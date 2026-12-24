@@ -14,7 +14,7 @@ impl OffsetRange {
     }
 
     /// 重なる部分。 どちらかが空なら空。
-    fn intersect(self, other: OffsetRange) -> OffsetRange {
+    pub(super) fn intersect(self, other: OffsetRange) -> OffsetRange {
         OffsetRange {
             lo: self.lo.max(other.lo),
             hi: self.hi.min(other.hi),

@@ -57,6 +57,8 @@ pub(crate) fn split_note(
     front.src = front_src;
     front.timing.base = base_timing(front_src);
     front.timing.manual = timings.map(|[front, _]| front);
+    // 触る音符の自動の値は引き継がない。 引き継ぎは f138
+    front.timing.quantize = None;
     front.curve_override = rebuild_curve(front_curve, front_src)?;
     front.boundaries_edited = true;
     // どちらも元の音符の印を引き継ぐ。 引き継いだ後に不変条件を満たさなければ外れる (カーブを持たない側など)
@@ -66,6 +68,7 @@ pub(crate) fn split_note(
     back.src = back_src;
     back.timing.base = base_timing(back_src);
     back.timing.manual = timings.map(|[_, back]| back);
+    back.timing.quantize = None;
     back.curve_override = rebuild_curve(back_curve, back_src)?;
     back.boundaries_edited = true;
     back.settle_correction_hold();
@@ -180,6 +183,8 @@ fn with_new_bounds(
     note.src = src;
     note.timing.base = base_timing(src);
     note.timing.manual = manual;
+    // 触る音符の自動の値は引き継がない。 引き継ぎは f138
+    note.timing.quantize = None;
     note.curve_override = rebuild_curve(curve, src)?;
     note.boundaries_edited = true;
     // カーブがすべて消えて手で直した値がなくなったら、補正の保留の印を外す
@@ -510,6 +515,8 @@ fn merged_note(members: &[&Note]) -> Note {
     let mut merged = head.clone();
     merged.src = src;
     merged.timing.base = base_timing(src);
+    // 触る音符の自動の値は引き継がない。 引き継ぎは f138
+    merged.timing.quantize = None;
     merged.confidence = weighted / total_len;
     merged.tags = tags;
     merged.boundaries_edited = true;
@@ -713,6 +720,71 @@ mod tests {
             "{}",
             notes[0].confidence
         );
+    }
+
+    /// 自動の値を持つ音符。
+    fn quantized(id: u64, start: u64, end: u64) -> Note {
+        let mut note = note(id, start, end);
+        note.timing.quantize = Some(OutputSpan {
+            start: TrackFrame(start as i64 + 10),
+            len: FrameCount(end - start),
+        });
+        note
+    }
+
+    fn has_quantize(analysis: &VocalAnalysis) -> Vec<bool> {
+        analysis
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .map(|note| note.timing.quantize.is_some())
+            .collect()
+    }
+
+    #[test]
+    fn splitting_clears_the_quantize_of_both_pieces() {
+        let analysis = analysis_of(vec![quantized(1, 0, 4800), quantized(2, 4800, 9600)], 3);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None);
+        assert_eq!(
+            split.as_ref().map(has_quantize),
+            Some(vec![false, false, true])
+        );
+    }
+
+    #[test]
+    fn moving_a_start_clears_the_quantize_of_the_touched_notes() {
+        // つながった前の音符も触る。
+        let analysis = analysis_of(
+            vec![
+                quantized(1, 0, 4800),
+                quantized(2, 4800, 9600),
+                quantized(3, 9600, 14400),
+            ],
+            4,
+        );
+        let moved = move_note_start(&analysis, NoteId(2), SourceFrame(6000), &[]);
+        assert_eq!(
+            moved.as_ref().map(has_quantize),
+            Some(vec![false, false, true])
+        );
+        // 間のある前の音符は触らない。
+        let analysis = analysis_of(vec![quantized(1, 0, 4800), quantized(2, 9600, 14400)], 3);
+        let moved = move_note_start(&analysis, NoteId(2), SourceFrame(10000), &[]);
+        assert_eq!(moved.as_ref().map(has_quantize), Some(vec![true, false]));
+    }
+
+    #[test]
+    fn merging_clears_the_quantize_of_the_merged_note() {
+        let analysis = analysis_of(
+            vec![
+                quantized(1, 0, 4800),
+                quantized(2, 4800, 9600),
+                quantized(3, 9600, 14400),
+            ],
+            4,
+        );
+        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]), &[]);
+        assert_eq!(merged.as_ref().map(has_quantize), Some(vec![false, true]));
     }
 
     #[test]

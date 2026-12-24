@@ -12,13 +12,6 @@ use super::resolve::{GapLimits, NoteLimits, Placement, to_u64};
 /// 開始は、もとの開始と自動の値の開始の間で、限界 (最短の長さ、間の長さと G、曲の頭と終わり) を守るように決める。
 /// 自動の値のない音符の開始は動かない。 重なる音符など、もとの配置が限界を満たさない壊れた入力では、panic せず、
 /// 解がなければもとの配置を返す。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "時間マップにつなぐ (#266 の Task 3) まで呼び出し元がない"
-    )
-)]
 pub(crate) fn quantized_placements(
     notes: &[NoteLimits],
     gaps: &[GapLimits],
@@ -56,24 +49,21 @@ pub(crate) fn quantized_placements(
                 hi: i128::MAX,
             }
         };
-        first.lo = first.lo.max(limit.lo);
-        first.hi = first.hi.min(limit.hi);
+        *first = first.intersect(limit);
     }
     // 曲の終わり。 最後の音符は、動くことでは縮めない。 終わりの間が 0 フレームなら終わりを固定する。
     if let Some(last) = own.last_mut() {
         let i = count - 1;
         let tail = gaps[count];
-        if !tail.keeps_len() {
-            let hi = total - i128::from(tail.limit_len) - src_len(i) - src_start(i);
-            last.hi = last.hi.min(hi);
+        let at_most = |hi: i128| OffsetRange { lo: i128::MIN, hi };
+        let limit = if !tail.keeps_len() {
+            at_most(total - i128::from(tail.limit_len) - src_len(i) - src_start(i))
         } else if notes[i].stretchable {
-            last.hi = last
-                .hi
-                .min(total - i128::from(notes[i].min_len) - src_start(i));
+            at_most(total - i128::from(notes[i].min_len) - src_start(i))
         } else {
-            last.lo = last.lo.max(fixed.lo);
-            last.hi = last.hi.min(fixed.hi);
-        }
+            fixed
+        };
+        *last = last.intersect(limit);
     }
     // 隣どうし: 次の開始 − 前の開始が、前の音符の最も短い長さと、間の最も短い長さの和以上。
     let steps: Vec<OffsetRange> = (1..count)

@@ -8,6 +8,10 @@
 //! 決める (手順 2)。 長さは、決めた開始位置の範囲の中で、希望の長さに最も近い値にする (手順 3)。 最後に、
 //! 手で決めていない音符の端を、もとの位置に最も近い値にする (手順 5)。
 //!
+//! 「もとの位置」「もとの長さ」は、自動の値だけで決まる配置 (P1。 `quantized.rs`) の開始位置と長さである
+//! (design doc `### 時間マップの 2 段`)。 自動の値がなければ `src` の位置と長さになる。 最短の長さ、短い間かどうかと
+//! その長さ、G、母音の伸ばし部分は `src` から求めたままである。
+//!
 //! 値を決めるたびに鎖の全体を伝播し直すことはしない。 変数 n の範囲は、手前の条件から決まる範囲と、後ろの
 //! 条件から決まる範囲の重なりである。 値は前から順に決めるので、後ろの条件は最初に 1 回求めたもののままで、
 //! 手前の条件は決めながら 1 つずつ先へ伝える。 端が動ける向きも、前からと後ろからの 1 回ずつの走査で求める。
@@ -23,6 +27,7 @@ use crate::{FrameCount, Note, NoteId, OutputSpan, SourceRange, TrackFrame};
 use super::layout::layout_gap;
 use super::layout::{NoteLayout, TrackLayout, layout_note, layout_track};
 use super::params::lengths;
+use super::quantized::quantized_placements;
 use super::{TimeMapInput, notes_are_in_order};
 
 /// δ に比例して動く値。 δ が t のとき `at + slope * t`。
@@ -114,17 +119,46 @@ impl Placement {
 }
 
 /// 音符ごとの開始位置と長さを解決する。 `notes` は元音源時刻の順で、`layout` はその音符から作ったもの。
-/// 戻り値は `notes` と同じ順。 手で決めた音符がどの値でも、panic も overflow もしない。
+/// 戻り値は `notes` と同じ順。 手で決めた音符と自動の値がどの値でも、panic も overflow もしない。
+#[cfg(test)]
 pub(crate) fn resolve_placements(
     notes: &[&Note],
     layout: &TrackLayout,
     source_len: u64,
 ) -> Vec<Placement> {
-    // 呼び出し側は、`layout` を `notes` から作る。 件数が違うのは呼び出し側の誤り。
-    debug_assert_eq!(notes.len(), layout.notes.len());
-    let solver = PlacementSolver::from_layout(notes, layout, source_len);
-    let manuals: Vec<Option<OutputSpan>> = notes.iter().map(|note| note.timing.manual).collect();
-    solver.solve_exact(&manuals)
+    PlacementSolver::from_layout(notes, layout, source_len).solve_placements(notes)
+}
+
+/// 元音源の範囲を、そのままの出力の開始位置と長さにしたもの。
+pub(super) fn source_span(src: SourceRange) -> OutputSpan {
+    OutputSpan {
+        start: TrackFrame(i64::try_from(src.start.0).unwrap_or(i64::MAX)),
+        len: src.len(),
+    }
+}
+
+fn span_of(placement: Placement) -> OutputSpan {
+    OutputSpan {
+        start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
+        len: FrameCount(placement.len),
+    }
+}
+
+/// 音符ごとの P1。 自動の値がなければ、1 段目を解かずに `src` の位置と長さにする。
+fn home_of(
+    notes: &[NoteLimits],
+    gaps: &[GapLimits],
+    source_len: u64,
+    quantizes: &[Option<OutputSpan>],
+) -> Vec<OutputSpan> {
+    if quantizes.iter().all(Option::is_none) {
+        notes.iter().map(|note| source_span(note.src)).collect()
+    } else {
+        quantized_placements(notes, gaps, source_len, quantizes)
+            .into_iter()
+            .map(span_of)
+            .collect()
+    }
 }
 
 /// 解き方が使う数。 解き方のコードは 1 つで、比較と足し引きはすべてここを通す。
@@ -365,7 +399,8 @@ struct Chain<V> {
     /// すべての差で `lo <= hi` のときだけである (空の差があると、重なりが空でないのに解がないことがある)。
     /// 今それが成り立つのは、次のため (N は音源の長さ)。
     /// - 音符の長さ: 下限はもとの長さ、最短の長さ、もとと希望の小さい方のどれかで、上限は順にもとの長さ、N か
-    ///   希望の長さ、大きい方である。 最短の長さはもとの長さ以下 (もとの長さは N 以下)、希望の長さは最短の長さ以上。
+    ///   希望の長さ、大きい方である。 最短の長さはもとの長さ以下 (もとの長さ = P1 の長さは、最短の長さ以上 N 以下)、
+    ///   希望の長さは最短の長さ以上。
     /// - 間の長さ: 変わらない間は下限と上限が同じ。 ほかは下限が `limit_len` で、間の長さ (N 以下) を超えず、
     ///   上限が N。
     step: Vec<Interval<V>>,
@@ -440,13 +475,17 @@ impl<'a, V: Copy> StartFloor<'a, V> {
     }
 }
 
-/// 音符の値 (`timing.manual`) だけを差し替えて、開始位置と長さを何度も解く。 配置の材料は 1 回だけ求める。
+/// 音符の値 (`timing.manual`) だけを差し替えて、開始位置と長さを何度も解く。 配置の材料と P1 は 1 回だけ求める。
 #[derive(Debug, Clone)]
 pub struct PlacementSolver {
     notes: Vec<NoteLimits>,
     /// 件数は音符 + 1。
     gaps: Vec<GapLimits>,
     source_len: u64,
+    /// 音符ごとの自動の値 (`timing.quantize`)。
+    quantizes: Vec<Option<OutputSpan>>,
+    /// 音符ごとの P1。 自動の値がなければ `src` の位置と長さ。
+    home: Vec<OutputSpan>,
 }
 
 impl PlacementSolver {
@@ -467,13 +506,22 @@ impl PlacementSolver {
         Some(PlacementSolver::from_layout(&notes, &layout, source_len))
     }
 
-    fn from_layout(notes: &[&Note], layout: &TrackLayout, source_len: u64) -> PlacementSolver {
+    /// `layout` は `notes` から作ったもの。
+    pub(super) fn from_layout(
+        notes: &[&Note],
+        layout: &TrackLayout,
+        source_len: u64,
+    ) -> PlacementSolver {
+        // 件数が違うのは呼び出し側の誤り。
+        debug_assert_eq!(notes.len(), layout.notes.len());
+        let quantizes: Vec<Option<OutputSpan>> =
+            notes.iter().map(|note| note.timing.quantize).collect();
         let notes: Vec<NoteLimits> = notes
             .iter()
             .zip(&layout.notes)
             .map(|(note, note_layout)| NoteLimits::new(note.id, note_layout))
             .collect();
-        let gaps = layout
+        let gaps: Vec<GapLimits> = layout
             .gaps
             .iter()
             .take(notes.len() + 1)
@@ -483,16 +531,34 @@ impl PlacementSolver {
                 is_short: gap.is_short,
             })
             .collect();
+        let home = home_of(&notes, &gaps, source_len, &quantizes);
         PlacementSolver {
             notes,
             gaps,
             source_len,
+            quantizes,
+            home,
         }
     }
 
+    /// P1 がすべて `src` の位置と長さと同じか。
+    pub(super) fn home_is_source(&self) -> bool {
+        self.notes
+            .iter()
+            .zip(&self.home)
+            .all(|(note, &home)| home == source_span(note.src))
+    }
+
+    /// `notes` (この口を作った音符) の手の値で解く。
+    pub(super) fn solve_placements(&self, notes: &[&Note]) -> Vec<Placement> {
+        let manuals: Vec<Option<OutputSpan>> =
+            notes.iter().map(|note| note.timing.manual).collect();
+        self.solve_exact(&manuals)
+    }
+
     /// `notes()` の `range` の、くっついて続く音符を 1 つにまとめた版の口。 まとめた版から `new` で作ったものと
-    /// 同じ材料になる。 まとめた音符は先頭の識別子を持つ。 まとめた音符の材料だけを求め直し、内側の間 (どれも
-    /// 0 フレーム) を除いて、ほかはこの口のものを使う。
+    /// 同じ材料になる。 まとめた音符は先頭の識別子を持ち、自動の値を持たない。 まとめた音符の材料だけを求め直し、
+    /// 内側の間 (どれも 0 フレーム) を除いて、ほかはこの口のものを使う。 P1 は求め直す。
     ///
     /// `input` はこの口を作ったものを渡す (`frames`・`params`・`sample_rate` を読み、`phrases` は読まない)。
     /// 解析のフレームの値がないとき、`range` が空か音符の外、内側の間が 0 フレームでないときは `None`。
@@ -516,14 +582,17 @@ impl PlacementSolver {
         let lengths = lengths(input.params, input.sample_rate);
         let merged = NoteLimits::new(head.id, &layout_note(frames, src, &lengths));
         let mut joined = self.clone();
-        joined.notes.splice(range, [merged]);
+        joined.notes.splice(range.clone(), [merged]);
         joined.gaps.drain(inner);
+        // 版を作る側 (`vox_core` の結合) と同じで、まとめた音符の自動の値は引き継がない。 引き継ぎは f138
+        joined.quantizes.splice(range, [None]);
+        joined.refresh_home();
         Some(joined)
     }
 
     /// 音符 `index` の始まりを元音源時刻 `at` に動かした版の口。 つながった前の音符 (間が 0 フレーム) は終わりも
-    /// `at` にする。 動かした版から `new` で作ったものと同じ材料になる。 触る音符と前の間の材料だけを求め直し、
-    /// ほかはこの口のものを使う。
+    /// `at` にする。 動かした版から `new` で作ったものと同じ材料になる。 触る音符は自動の値を持たない。 触る音符と
+    /// 前の間の材料だけを求め直し、ほかはこの口のものを使う。 P1 は求め直す。
     ///
     /// `input` はこの口を作ったものを渡す (`frames`・`params`・`sample_rate` を読み、`phrases` は読まない)。
     /// 解析のフレームの値がないとき、ない音符、`at` が音符の終わり以後、つながった前の音符の始まり以前、
@@ -581,7 +650,23 @@ impl PlacementSolver {
             limit_len: gap.limit_len,
             is_short: gap.is_short,
         };
+        // 版を作る側 (`vox_core` の発音位置の修正) と同じで、触る音符の自動の値は引き継がない。 引き継ぎは f138
+        moved.quantizes[index] = None;
+        if joined.is_some() {
+            moved.quantizes[index - 1] = None;
+        }
+        moved.refresh_home();
         Some(moved)
+    }
+
+    /// 材料か自動の値を変えた後に、P1 を求め直す。
+    fn refresh_home(&mut self) {
+        self.home = home_of(&self.notes, &self.gaps, self.source_len, &self.quantizes);
+    }
+
+    /// `notes()` と同じ順の、自動の値だけで決まる配置 (P1)。 自動の値がどの音符にもなければ `src` の位置と長さ。
+    pub fn home(&self) -> &[OutputSpan] {
+        &self.home
     }
 
     /// 元音源時刻の順の音符。
@@ -674,22 +759,24 @@ impl PlacementSolver {
         let desired_len = if note.stretchable {
             arith.max(len, A::constant(i128::from(note.min_len)))
         } else {
-            A::constant(self.src_len(i))
+            A::constant(self.home_len(i))
         };
         Wish { start, desired_len }
     }
 
-    fn src_start(&self, i: usize) -> i128 {
-        i128::from(self.notes[i].src.start.0)
+    /// 音符 `i` のもとの開始位置 (P1)。
+    fn home_start(&self, i: usize) -> i128 {
+        i128::from(self.home[i].start.0)
     }
 
-    fn src_end(&self, i: usize) -> i128 {
-        i128::from(self.notes[i].src.end.0)
+    /// 音符 `i` のもとの終わり (P1)。
+    fn home_end(&self, i: usize) -> i128 {
+        self.home_start(i) + self.home_len(i)
     }
 
-    fn src_len(&self, i: usize) -> i128 {
-        let src = self.notes[i].src;
-        i128::from(src.end.0.saturating_sub(src.start.0))
+    /// 音符 `i` のもとの長さ (P1)。
+    fn home_len(&self, i: usize) -> i128 {
+        i128::from(self.home[i].len.0)
     }
 
     /// 音符 `i` の前の間 (`i == notes.len()` は終わりの間) が長さを変えないとき、その長さ。
@@ -768,20 +855,20 @@ impl PlacementSolver {
     ) -> [Interval<A::Value>; 2] {
         let zero = A::constant(0);
         let total = A::constant(i128::from(self.source_len));
-        let src_start = A::constant(self.src_start(i));
-        let src_end = A::constant(self.src_end(i));
+        let home_start = A::constant(self.home_start(i));
+        let home_end = A::constant(self.home_end(i));
         let ends_its_column = i + 1 == self.notes.len() || self.coupled(i + 1).is_none();
         // 片側にだけ手で決めた音符があるときの、その希望が求める分まで動いた位置。
         let pushed = |arith: &mut A, from: A::Value, d: NearestManual| {
             wishes[d.note].map_or(from, |wish| {
-                let by = A::sub(wish.start, A::constant(self.src_start(d.note)));
+                let by = A::sub(wish.start, A::constant(self.home_start(d.note)));
                 A::add(from, arith.max(by, zero))
             })
         };
         let pulled = |arith: &mut A, from: A::Value, a: NearestManual| {
             wishes[a.note].map_or(from, |wish| {
                 let hoped_end = A::add(wish.start, wish.desired_len);
-                let by = A::sub(A::constant(self.src_end(a.note)), hoped_end);
+                let by = A::sub(A::constant(self.home_end(a.note)), hoped_end);
                 A::sub(from, arith.max(by, zero))
             })
         };
@@ -791,13 +878,13 @@ impl PlacementSolver {
             lo: match (next, prev) {
                 (Some(_), _) => zero,
                 (None, Some(a)) if a.rigid_from_start && a.note + 1 == i => zero,
-                (None, Some(a)) if a.rigid_from_start => pulled(arith, src_start, a),
-                _ => src_start,
+                (None, Some(a)) if a.rigid_from_start => pulled(arith, home_start, a),
+                _ => home_start,
             },
             hi: match (prev, next) {
                 (Some(_), _) => total,
-                (None, Some(d)) if d.rigid_from_start => pushed(arith, src_start, d),
-                _ => src_start,
+                (None, Some(d)) if d.rigid_from_start => pushed(arith, home_start, d),
+                _ => home_start,
             },
         };
         // 終わりの端。 面する端 (D の直前の音符の終わり) と、列の最後の音符の終わりには当てない。
@@ -805,14 +892,14 @@ impl PlacementSolver {
             lo: match (next, prev) {
                 (Some(_), _) => zero,
                 _ if ends_its_column => zero,
-                (None, Some(a)) if a.rigid_from_end => pulled(arith, src_end, a),
-                _ => src_end,
+                (None, Some(a)) if a.rigid_from_end => pulled(arith, home_end, a),
+                _ => home_end,
             },
             hi: match (prev, next) {
                 (Some(_), _) => total,
                 (None, Some(d)) if d.rigid_from_end && d.note == i + 1 => total,
-                (None, Some(d)) if d.rigid_from_end => pushed(arith, src_end, d),
-                _ => src_end,
+                (None, Some(d)) if d.rigid_from_end => pushed(arith, home_end, d),
+                _ => home_end,
             },
         };
         [start, end]
@@ -829,7 +916,12 @@ impl PlacementSolver {
         }
         self.try_place(arith, wishes).unwrap_or_else(|| {
             (0..self.notes.len())
-                .map(|i| (A::constant(self.src_start(i)), A::constant(self.src_len(i))))
+                .map(|i| {
+                    (
+                        A::constant(self.home_start(i)),
+                        A::constant(self.home_len(i)),
+                    )
+                })
                 .collect()
         })
     }
@@ -857,11 +949,11 @@ impl PlacementSolver {
             step: vec![Interval { lo: zero, hi: big }; vars],
         };
         for (i, note) in self.notes.iter().enumerate() {
-            let src_len = A::constant(self.src_len(i));
+            let home_len = A::constant(self.home_len(i));
             let min_len = A::constant(i128::from(note.min_len));
             // 音符の長さの範囲。
             chain.step[end_var(i)] = match wishes[i] {
-                _ if !note.stretchable => Interval::fixed(src_len),
+                _ if !note.stretchable => Interval::fixed(home_len),
                 None => Interval {
                     lo: min_len,
                     hi: big,
@@ -878,8 +970,8 @@ impl PlacementSolver {
                 // 次がくっついているか短い間を挟む手で決めていない音符、または曲の終わり:
                 // もとと希望の間。
                 Some(wish) => Interval {
-                    lo: arith.min(src_len, wish.desired_len),
-                    hi: arith.max(src_len, wish.desired_len),
+                    lo: arith.min(home_len, wish.desired_len),
+                    hi: arith.max(home_len, wish.desired_len),
                 },
             };
             // 前の間。
@@ -1063,7 +1155,7 @@ impl PlacementSolver {
                             chain.step[start_var(i)],
                         ),
                     };
-                    arith.clamp(A::constant(self.src_start(i)), range.lo, range.hi)
+                    arith.clamp(A::constant(self.home_start(i)), range.lo, range.hi)
                 }
             };
             let end = match wish {
@@ -1078,7 +1170,7 @@ impl PlacementSolver {
                         Interval::fixed(start),
                         chain.step[end_var(i)],
                     );
-                    arith.clamp(A::constant(self.src_end(i)), range.lo, range.hi)
+                    arith.clamp(A::constant(self.home_end(i)), range.lo, range.hi)
                 }
             };
             if arith.lt(start, cursor) || arith.lt(end, start) || arith.lt(total, end) {
@@ -1102,7 +1194,7 @@ impl PlacementSolver {
         match decided {
             Some(start) => start,
             None if neighbors.prev.is_some() => floor,
-            None => arith.max(A::constant(self.src_start(i)), floor),
+            None => arith.max(A::constant(self.home_start(i)), floor),
         }
     }
 
@@ -1119,9 +1211,9 @@ impl PlacementSolver {
         // `manual` の開始位置と開始の下限の、後ろの方。
         let candidate = arith.max(wish.start, floor);
         let len = A::sub(fixed_end, candidate);
-        let src_len = A::constant(self.src_len(i));
-        let between_min = arith.min(src_len, wish.desired_len);
-        let between_max = arith.max(src_len, wish.desired_len);
+        let home_len = A::constant(self.home_len(i));
+        let between_min = arith.min(home_len, wish.desired_len);
+        let between_max = arith.max(home_len, wish.desired_len);
         if arith.le(start_range.lo, candidate)
             && arith.le(candidate, start_range.hi)
             && arith.le(between_min, len)
@@ -1129,8 +1221,8 @@ impl PlacementSolver {
         {
             candidate
         } else {
-            let src_start = A::constant(self.src_start(i));
-            arith.clamp(src_start, start_range.lo, start_range.hi)
+            let home_start = A::constant(self.home_start(i));
+            arith.clamp(home_start, start_range.lo, start_range.hi)
         }
     }
 }
@@ -2851,8 +2943,12 @@ mod tests {
     #[test]
     fn joined_notes_match_the_solver_of_the_joined_version() {
         let mut rng = Rng(0x0BAD_5EED_1234_5677);
+        // 自動の値は別の乱数で作る (場面の作り方を変えない)。
+        let mut value_rng = Rng(0x2D35_8DCC_AA6C_78A5);
         let params = TimeMapParams::default();
         let mut joins = 0;
+        // まとめた版の自動の値で、配置が `src` と違った回数。
+        let mut moved_homes = 0;
         for round in 0..1500 {
             let mut scene = random_scene(&mut rng);
             // 続く列ができるように、半分の隣どうしをくっつける。
@@ -2874,7 +2970,13 @@ mod tests {
                 .map(|&(class, db)| (1, class, db))
                 .collect();
             let analysis = frames(&runs, hop);
-            let notes = build_notes(&scene.notes);
+            let mut notes = build_notes(&scene.notes);
+            for note in &mut notes {
+                if value_rng.below(2) == 0 {
+                    let start = note.src.start.0 as i64 + value_rng.below(201) as i64 - 100;
+                    note.timing.quantize = Some(output_span(start, note.src.len().0));
+                }
+            }
             let track = phrases(notes.clone());
             let source = input(&track, Some(&analysis), n, &params);
             let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
@@ -2895,6 +2997,8 @@ mod tests {
                     }
                     let mut merged = notes.clone();
                     merged[start].src.end = merged[end - 1].src.end;
+                    // まとめた音符の自動の値は引き継がない (`note_edit` と同じ)。
+                    merged[start].timing.quantize = None;
                     merged.drain(start + 1..end);
                     let track = phrases(merged);
                     let expected =
@@ -2903,16 +3007,65 @@ mod tests {
                     assert!(joined.is_some(), "round {round} {start}..{end}");
                     let Some(joined) = joined else { continue };
                     assert_eq!(
-                        (joined.notes(), joined.gaps()),
-                        (expected.notes(), expected.gaps()),
+                        (joined.notes(), joined.gaps(), joined.home()),
+                        (expected.notes(), expected.gaps(), expected.home()),
                         "round {round} {start}..{end}: {:?}",
                         scene.notes
                     );
+                    assert_eq!(joined.home().len(), joined.notes().len());
+                    moved_homes +=
+                        usize::from(joined.home().iter().zip(joined.notes()).any(
+                            |(home, note)| u64::try_from(home.start.0) != Ok(note.src.start.0),
+                        ));
                     joins += 1;
                 }
             }
         }
         assert!(joins > 1000, "まとめた回数が少ない: {joins}");
+        assert!(moved_homes > 100, "自動の値で動く曲が少ない: {moved_homes}");
+    }
+
+    fn output_span(start: i64, len: u64) -> OutputSpan {
+        OutputSpan {
+            start: TrackFrame(start),
+            len: FrameCount(len),
+        }
+    }
+
+    #[test]
+    fn joined_and_moved_notes_lose_their_quantizes() {
+        let params = TimeMapParams::default();
+        let analysis = standard_frames(&[(1000, 1300), (1300, 1600), (1700, 2000)], 3000);
+        let mut notes = build_notes(&[(1000, 1300, None), (1300, 1600, None), (1700, 2000, None)]);
+        for (note, start) in notes.iter_mut().zip([1050, 1350, 1750]) {
+            note.timing.quantize = Some(output_span(start, 300));
+        }
+        let track = phrases(notes);
+        let source = input(&track, Some(&analysis), 3000, &params);
+        let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
+        let home = |spans: &[(i64, u64)]| -> Vec<OutputSpan> {
+            spans
+                .iter()
+                .map(|&(start, len)| output_span(start, len))
+                .collect()
+        };
+        assert_eq!(
+            solver.home(),
+            home(&[(1050, 300), (1350, 300), (1750, 300)])
+        );
+        // まとめた音符だけが値を失う。
+        let joined = solver.join_notes(0..2, &source).expect("くっついた 2 つ");
+        assert_eq!(joined.home(), home(&[(1000, 600), (1750, 300)]));
+        // 始まりを動かすと、その音符と、つながった前の音符が値を失う。
+        let moved = solver
+            .move_note_start(1, crate::SourceFrame(1400), &source)
+            .expect("動かせる位置");
+        assert_eq!(moved.home(), home(&[(1000, 400), (1400, 200), (1750, 300)]));
+        // 間のある前の音符は値を持ったまま。
+        let moved = solver
+            .move_note_start(2, crate::SourceFrame(1750), &source)
+            .expect("動かせる位置");
+        assert_eq!(moved.home(), home(&[(1050, 300), (1350, 300), (1750, 250)]));
     }
 
     #[test]
@@ -3340,58 +3493,93 @@ mod tests {
         assert_eq!(empty.map(|solver| solver.gaps().len()), Some(1));
     }
 
-    /// 3000 音符すべてに手の値がある場面の時間。 release で実行する
+    /// 多くの音符が自動の値か手の値を持つ場面の時間。 release で実行する
     /// (`cargo test -p vox-model --release measure_solver -- --ignored --nocapture`)。
     #[test]
     #[ignore = "速さの計測"]
-    fn measure_solver_with_3000_manual_notes() {
+    fn measure_solver_with_quantized_and_manual_notes() {
+        const RUNS: usize = 7;
+        /// `run` を `RUNS` 回実行した時間の (最小, 中央値) (ミリ秒)。
+        fn timed<T>(mut run: impl FnMut() -> T) -> (f64, f64) {
+            let mut millis: Vec<f64> = (0..RUNS)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(run());
+                    started.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            millis.sort_by(f64::total_cmp);
+            (millis[0], millis[RUNS / 2])
+        }
+        let show = |(min, median): (f64, f64)| format!("{min:.3} / {median:.3} ms");
         let params = TimeMapParams::default();
         // (場面の名前, 音符の間)。 くっついた場面は、値の変化が鎖の端まで伝わる。
         for (name, gap) in [("くっつく", 0u64), ("間 100", 100)] {
-            let spec: Vec<NoteSpec> = (0..3000u64)
-                .map(|i| {
-                    let start = 1000 + i * (300 + gap);
-                    (start, start + 300, Some((start as i64 + 20, 300)))
-                })
-                .collect();
-            let n = 1000 + 3000 * (300 + gap) + 1000;
-            let ranges: Vec<(u64, u64)> =
-                spec.iter().map(|&(start, end, _)| (start, end)).collect();
-            let analysis = standard_frames(&ranges, n);
-            let notes = build_notes(&spec);
-            let refs: Vec<&Note> = notes.iter().collect();
-            let layout = layout_track(&refs, &analysis, n, &lengths(&params, SAMPLE_RATE));
-            let phrases = phrases(notes.clone());
-            let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), n, &params));
-            assert!(solver.is_some());
-            let Some(solver) = solver else { continue };
-            let manuals = manuals_of(&notes);
-            let linear: Vec<Option<LinearSpan>> = manuals
-                .iter()
-                .map(|manual| {
-                    manual.map(|manual| LinearSpan {
-                        start: Linear {
-                            at: manual.start.0,
-                            slope: 1,
-                        },
-                        len: Linear { at: 300, slope: 0 },
-                    })
-                })
-                .collect();
+            for count in [1500u64, 3000] {
+                for (quantized, manual) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let spec: Vec<NoteSpec> = (0..count)
+                        .map(|i| {
+                            let start = 1000 + i * (300 + gap);
+                            let value = manual.then_some((start as i64 + 20, 300));
+                            (start, start + 300, value)
+                        })
+                        .collect();
+                    let n = 1000 + count * (300 + gap) + 1000;
+                    let ranges: Vec<(u64, u64)> =
+                        spec.iter().map(|&(start, end, _)| (start, end)).collect();
+                    let analysis = standard_frames(&ranges, n);
+                    let mut notes = build_notes(&spec);
+                    if quantized {
+                        for note in &mut notes {
+                            let start = note.src.start.0 as i64 - 30;
+                            note.timing.quantize = Some(output_span(start, 300));
+                        }
+                    }
+                    let refs: Vec<&Note> = notes.iter().collect();
+                    let layout = layout_track(&refs, &analysis, n, &lengths(&params, SAMPLE_RATE));
+                    let phrases = phrases(notes.clone());
+                    let source = input(&phrases, Some(&analysis), n, &params);
+                    let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
+                    let manuals = manuals_of(&notes);
+                    let linear: Vec<Option<LinearSpan>> = manuals
+                        .iter()
+                        .map(|manual| {
+                            manual.map(|manual| LinearSpan {
+                                start: Linear {
+                                    at: manual.start.0,
+                                    slope: 1,
+                                },
+                                len: Linear { at: 300, slope: 0 },
+                            })
+                        })
+                        .collect();
 
-            let started = std::time::Instant::now();
-            let expected = resolve_placements_full(&refs, &layout, n);
-            let before = started.elapsed();
-            let started = std::time::Instant::now();
-            let solved = solver.solve(&manuals);
-            let after = started.elapsed();
-            let started = std::time::Instant::now();
-            let (_, width) = solver.solve_linear(&linear);
-            let linear_time = started.elapsed();
-            assert_eq!(solved, expected.iter().map(span_of).collect::<Vec<_>>());
-            eprintln!(
-                "{name}: 前 (全体の伝播) {before:?}、solve {after:?}、solve_linear {linear_time:?} (幅 {width})"
-            );
+                    let map_time = timed(|| resolve_time_map(&source));
+                    let new_time = timed(|| PlacementSolver::new(&source));
+                    let solve_time = timed(|| solver.solve(&manuals));
+                    let linear_time = timed(|| solver.solve_linear(&linear));
+                    // 遅い解き方と同じ結果。 手の値がある場面だけ解く。
+                    if manual {
+                        let expected = resolve_placements_full(&refs, &layout, n);
+                        assert_eq!(
+                            solver.solve(&manuals),
+                            expected.iter().map(span_of).collect::<Vec<_>>()
+                        );
+                    }
+                    eprintln!(
+                        "{name}、音符 {count}、自動の値 {}、手の値 {}: resolve_time_map {}、\
+                         PlacementSolver::new {}、solve {}、solve_linear {}",
+                        if quantized { count } else { 0 },
+                        if manual { count } else { 0 },
+                        show(map_time),
+                        show(new_time),
+                        show(solve_time),
+                        show(linear_time),
+                    );
+                }
+            }
         }
     }
 
@@ -3450,7 +3638,11 @@ mod tests {
     #[test]
     fn random_inputs_keep_the_invariants() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-        for round in 0..400 {
+        // 自動の値は別の乱数で作る (場面の作り方を変えない)。
+        let mut value_rng = Rng(0x6C62_272E_07BB_0142);
+        // 自動の値で、手で決めた音符のない場面の配置が `src` と違った回数。
+        let mut moved_homes = 0;
+        for round in 0..4000 {
             let n = 50 + rng.below(3000);
             // 重ならない音符 (間が 0 のものを含む)。
             let mut spec: Vec<NoteSpec> = Vec::new();
@@ -3476,7 +3668,14 @@ mod tests {
                 total += len;
             }
             let analysis = frames(&runs, 1);
-            let notes = build_notes(&spec);
+            let mut notes = build_notes(&spec);
+            // 偶数の回は自動の値を持たない。
+            for note in &mut notes {
+                if round % 2 == 1 {
+                    note.timing.quantize = random_manual(&mut value_rng, n)
+                        .map(|(start, len)| output_span(start, len));
+                }
+            }
             let refs: Vec<&Note> = notes.iter().collect();
             let lengths = lengths(&TimeMapParams::default(), SAMPLE_RATE);
             let layout = layout_track(&refs, &analysis, n, &lengths);
@@ -3498,6 +3697,33 @@ mod tests {
             );
             let placements = resolve_placements(&refs, &layout, n);
             assert_eq!(placements.len(), spec.len());
+            // もとの位置。 自動の値がなければ `src`。
+            let home: Vec<(u64, u64)> = solver
+                .home()
+                .iter()
+                .map(|home| {
+                    let start = u64::try_from(home.start.0).expect("0 以上");
+                    (start, start + home.len.0)
+                })
+                .collect();
+            assert_eq!(home.len(), spec.len());
+            if round % 2 == 0 {
+                assert!(
+                    home.iter()
+                        .zip(&spec)
+                        .all(|(&home, note)| home == (note.0, note.1))
+                );
+            }
+            if spec.iter().all(|note| note.2.is_none()) {
+                moved_homes +=
+                    usize::from(home.iter().zip(&spec).any(|(&home, note)| home.0 != note.0));
+                for (placement, &(start, end)) in placements.iter().zip(&home) {
+                    assert_eq!(
+                        (placement.start, placement.start + placement.len),
+                        (start, end)
+                    );
+                }
+            }
             let mut cursor = 0;
             for (i, placement) in placements.iter().enumerate() {
                 let context = format!("round {round}: {spec:?} n {n} -> {placements:?}");
@@ -3517,6 +3743,22 @@ mod tests {
                         "{context}"
                     );
                 }
+                // ほかの間と曲の頭・終わりの間は G 以上。
+                let previous_end = i
+                    .checked_sub(1)
+                    .map_or(0, |p| placements[p].start + placements[p].len);
+                if i == 0 || spec[i].0 - spec[i - 1].1 > 10 {
+                    assert!(
+                        placement.start - previous_end >= layout.gaps[i].limit_len,
+                        "{context}"
+                    );
+                }
+                if i + 1 == spec.len() {
+                    assert!(
+                        n - cursor >= layout.gaps[i + 1].limit_len.min(n - spec[i].1),
+                        "{context}"
+                    );
+                }
             }
             // 手で決めた音符のない続く列では、開始は動かず、列の最後の音符の終わりだけが手前へ動く。
             let mut head = 0;
@@ -3528,10 +3770,10 @@ mod tests {
                 if spec[head..=i].iter().all(|note| note.2.is_none()) {
                     for k in head..=i {
                         let context = format!("round {round}: {spec:?} n {n} -> {placements:?}");
-                        assert_eq!(placements[k].start, spec[k].0, "{context}");
+                        assert_eq!(placements[k].start, home[k].0, "{context}");
                         let end = placements[k].start + placements[k].len;
-                        assert!(end <= spec[k].1, "{context}");
-                        assert!(k == i || end == spec[k].1, "{context}");
+                        assert!(end <= home[k].1, "{context}");
+                        assert!(k == i || end == home[k].1, "{context}");
                     }
                 }
                 head = i + 1;
@@ -3548,5 +3790,134 @@ mod tests {
             // 同じ入力から同じ結果。
             assert_eq!(placements, resolve_placements(&refs, &layout, n));
         }
+        assert!(moved_homes > 100, "自動の値で動く曲が少ない: {moved_homes}");
+    }
+
+    /// 3 音符の小さい曲で、自動の値と手の値の組を総当たりする。 解が必ずあり (もとの配置へ逃げない)、
+    /// どの音符も限界を破らないこと。
+    #[test]
+    fn every_small_song_with_both_layers_keeps_the_limits() {
+        // (開始の `src` からのずれ, 長さ)。 長さ `None` は `src` の長さ。
+        const VALUES: [Option<(i64, Option<u64>)>; 5] = [
+            None,
+            Some((-150, None)),
+            Some((150, None)),
+            Some((-4000, Some(10))),
+            Some((4000, Some(4000))),
+        ];
+        const MANUALS: [Option<(i64, Option<u64>)>; 4] = [
+            None,
+            Some((0, None)),
+            Some((-150, Some(500))),
+            Some((150, Some(100))),
+        ];
+        let params = TimeMapParams::default();
+        let lengths = lengths(&params, SAMPLE_RATE);
+        let mut solved = 0u32;
+        // (曲の頭の間, 曲の終わりの間)。
+        for (head, tail) in [(0u64, 0u64), (0, 100), (100, 0), (100, 100)] {
+            for (first_gap, second_gap) in [0u64, 10, 100]
+                .into_iter()
+                .flat_map(|a| [0u64, 10, 100].map(|b| (a, b)))
+            {
+                // 真ん中の音符の長さ。 40 は伸ばせない。
+                for middle in [40u64, 300] {
+                    let a = (head, head + 300);
+                    let b = (a.1 + first_gap, a.1 + first_gap + middle);
+                    let c = (b.1 + second_gap, b.1 + second_gap + 300);
+                    let ranges = [a, b, c];
+                    let n = c.1 + tail;
+                    let analysis = standard_frames(&ranges, n);
+                    let value = |pick: Option<(i64, Option<u64>)>, i: usize| {
+                        pick.map(|(offset, len)| {
+                            let (start, end) = ranges[i];
+                            output_span(start as i64 + offset, len.unwrap_or(end - start))
+                        })
+                    };
+                    for code in 0..VALUES.len().pow(3) {
+                        let notes: Vec<Note> = (0..3)
+                            .map(|i| {
+                                let pick = VALUES[code / VALUES.len().pow(i as u32) % VALUES.len()];
+                                let mut note = note(i as u64 + 1, ranges[i].0, ranges[i].1);
+                                note.timing.quantize = value(pick, i);
+                                note
+                            })
+                            .collect();
+                        let refs: Vec<&Note> = notes.iter().collect();
+                        let layout = layout_track(&refs, &analysis, n, &lengths);
+                        let solver = PlacementSolver::from_layout(&refs, &layout, n);
+                        for manual_code in 0..MANUALS.len().pow(3) {
+                            let manuals: Vec<Option<OutputSpan>> = (0..3)
+                                .map(|i| {
+                                    let pick = MANUALS
+                                        [manual_code / MANUALS.len().pow(i as u32) % MANUALS.len()];
+                                    value(pick, i)
+                                })
+                                .collect();
+                            let context = format!(
+                                "{ranges:?} n {n} 自動 {:?} 手 {manuals:?}",
+                                notes.iter().map(|x| x.timing.quantize).collect::<Vec<_>>()
+                            );
+                            let wishes: Vec<Option<Wish<i128>>> = manuals
+                                .iter()
+                                .enumerate()
+                                .map(|(i, manual)| {
+                                    manual.map(|manual| {
+                                        let start = i128::from(manual.start.0);
+                                        solver.wish(&mut Exact, i, start, i128::from(manual.len.0))
+                                    })
+                                })
+                                .collect();
+                            assert!(
+                                solver.try_place(&mut Exact, &wishes).is_some(),
+                                "解がない: {context}"
+                            );
+                            let spans = solver.solve(&manuals);
+                            let mut previous_end = 0;
+                            for (i, span) in spans.iter().enumerate() {
+                                let start = u64::try_from(span.start.0).expect("0 以上");
+                                let src_len = ranges[i].1 - ranges[i].0;
+                                assert!(
+                                    span.len.0 >= layout.notes[i].min_len,
+                                    "最短: {context} -> {spans:?}"
+                                );
+                                if !layout.notes[i].stretchable() {
+                                    assert_eq!(span.len.0, src_len, "{context} -> {spans:?}");
+                                }
+                                assert!(start >= previous_end, "重なり: {context} -> {spans:?}");
+                                let gap = &layout.gaps[i];
+                                let gap_len = gap.src.len().0;
+                                if gap_len == 0 || gap.is_short {
+                                    assert_eq!(
+                                        start - previous_end,
+                                        gap_len,
+                                        "間の長さ: {context} -> {spans:?}"
+                                    );
+                                } else {
+                                    assert!(
+                                        start - previous_end >= gap.limit_len,
+                                        "G: {context} -> {spans:?}"
+                                    );
+                                }
+                                previous_end = start + span.len.0;
+                            }
+                            if tail == 0 {
+                                assert_eq!(previous_end, n, "終わり: {context} -> {spans:?}");
+                            } else {
+                                assert!(
+                                    previous_end + layout.gaps[3].limit_len <= n,
+                                    "終わりの G: {context} -> {spans:?}"
+                                );
+                            }
+                            if manuals.iter().all(Option::is_none) {
+                                assert_eq!(spans, solver.home(), "P1: {context}");
+                            }
+                            solved += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(solved, 4 * 9 * 2 * 125 * 64);
     }
 }

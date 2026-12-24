@@ -1,11 +1,15 @@
 //! テスト用の、時間マップの開始位置と長さの規則の遅い解き方。 design doc `### 時間マップ` の文のとおりに、
 //! 端ごと・音符ごとに続く列を毎回たどり、値を 1 つ決めるたびに鎖の全体を伝播し直す。 `resolve.rs` の結果との
 //! 突き合わせに使う。 本番のコードからは使わない。
+//!
+//! 「もとの位置」「もとの長さ」は、自動の値だけで決まる配置 (P1) である (design doc `### 時間マップの 2 段`)。
+//! 最短の長さ、短い間、G は `src` から求めたまま。
 
-use crate::Note;
+use crate::{Note, OutputSpan};
 
 use super::layout::TrackLayout;
-use super::resolve::Placement;
+use super::quantized::quantized_placements;
+use super::resolve::{GapLimits, NoteLimits, Placement};
 
 /// 遅い解き方の `resolve_placements`。
 pub(super) fn resolve_placements_full(
@@ -21,7 +25,7 @@ pub(super) fn resolve_placements_full(
     song.solve().unwrap_or_else(|| {
         song.infos
             .iter()
-            .map(|info| placement(info.src_start, info.src_end))
+            .map(|info| placement(info.home_start, info.home_end))
             .collect()
     })
 }
@@ -35,9 +39,9 @@ struct Manual {
 }
 
 struct Info {
-    src_start: i128,
-    src_end: i128,
-    src_len: i128,
+    home_start: i128,
+    home_end: i128,
+    home_len: i128,
     min_len: i128,
     stretchable: bool,
     manual: Option<Manual>,
@@ -120,12 +124,34 @@ struct Song {
 
 impl Song {
     fn new(notes: &[&Note], layout: &TrackLayout, source_len: u64) -> Song {
+        let limits: Vec<NoteLimits> = notes
+            .iter()
+            .zip(&layout.notes)
+            .map(|(note, note_layout)| NoteLimits {
+                id: note.id,
+                src: note_layout.src,
+                min_len: note_layout.min_len,
+                stretchable: note_layout.stretchable(),
+            })
+            .collect();
+        let gap_limits: Vec<GapLimits> = layout.gaps[..=notes.len()]
+            .iter()
+            .map(|gap| GapLimits {
+                len: gap.src.len().0,
+                limit_len: gap.limit_len,
+                is_short: gap.is_short,
+            })
+            .collect();
+        let quantizes: Vec<Option<OutputSpan>> =
+            notes.iter().map(|note| note.timing.quantize).collect();
+        let home = quantized_placements(&limits, &gap_limits, source_len, &quantizes);
         let infos: Vec<Info> = notes
             .iter()
             .zip(&layout.notes)
-            .map(|(note, note_layout)| {
-                let src_start = i128::from(note_layout.src.start.0);
-                let src_end = i128::from(note_layout.src.end.0);
+            .zip(&home)
+            .map(|((note, note_layout), home)| {
+                let home_start = i128::from(home.start);
+                let home_end = home_start + i128::from(home.len);
                 let min_len = i128::from(note_layout.min_len);
                 let stretchable = note_layout.stretchable();
                 let manual = note.timing.manual.map(|manual| Manual {
@@ -133,13 +159,13 @@ impl Song {
                     len: if stretchable {
                         i128::from(manual.len.0).max(min_len)
                     } else {
-                        src_end - src_start
+                        home_end - home_start
                     },
                 });
                 Info {
-                    src_start,
-                    src_end,
-                    src_len: src_end - src_start,
+                    home_start,
+                    home_end,
+                    home_len: home_end - home_start,
                     min_len,
                     stretchable,
                     manual,
@@ -212,8 +238,8 @@ impl Song {
     fn edge_range(&self, k: usize, edge: Edge) -> (i128, i128) {
         let info = &self.infos[k];
         let position = match edge {
-            Edge::Start => info.src_start,
-            Edge::End => info.src_end,
+            Edge::Start => info.home_start,
+            Edge::End => info.home_end,
         };
         let before = self.manuals_before(k);
         let after = self.manuals_after(k);
@@ -238,7 +264,7 @@ impl Song {
         {
             let faces = edge == Edge::End && d == k + 1;
             if !faces && let Some(manual) = self.infos[d].manual {
-                hi = position + (manual.start - self.infos[d].src_start).max(0);
+                hi = position + (manual.start - self.infos[d].home_start).max(0);
             }
         }
         let mut lo = if left { 0 } else { position };
@@ -251,7 +277,7 @@ impl Song {
                 && let Some(manual) = self.infos[a].manual
             {
                 let hoped_end = manual.start.saturating_add(manual.len);
-                lo = position - (self.infos[a].src_end.saturating_sub(hoped_end)).max(0);
+                lo = position - (self.infos[a].home_end.saturating_sub(hoped_end)).max(0);
             }
         }
         (lo, hi)
@@ -261,7 +287,7 @@ impl Song {
     fn len_range(&self, k: usize) -> (i128, i128) {
         let info = &self.infos[k];
         if !info.stretchable {
-            return (info.src_len, info.src_len);
+            return (info.home_len, info.home_len);
         }
         let Some(manual) = info.manual else {
             return (info.min_len, self.total);
@@ -271,7 +297,7 @@ impl Song {
         } else if k + 1 < self.count() && !self.joined(k + 1) {
             (info.min_len, manual.len)
         } else {
-            (info.src_len.min(manual.len), info.src_len.max(manual.len))
+            (info.home_len.min(manual.len), info.home_len.max(manual.len))
         }
     }
 
@@ -325,7 +351,7 @@ impl Song {
 
     /// 動かない終わりの位置。
     fn fixed_end(&self, k: usize) -> i128 {
-        let notes: i128 = (k + 1..self.count()).map(|j| self.infos[j].src_len).sum();
+        let notes: i128 = (k + 1..self.count()).map(|j| self.infos[j].home_len).sum();
         let gaps: i128 = (k + 1..=self.count()).map(|j| self.gap_len[j]).sum();
         self.total - notes - gaps
     }
@@ -344,7 +370,7 @@ impl Song {
             let tentative = match starts[j] {
                 Some(start) => start,
                 None if !self.manuals_before(j).is_empty() => floor,
-                None => floor.max(self.infos[j].src_start),
+                None => floor.max(self.infos[j].home_start),
             };
             previous_end = Some(tentative + chain.step_min[end_var(j)]);
         }
@@ -367,11 +393,11 @@ impl Song {
         let info = &self.infos[k];
         let candidate = manual.start.max(self.start_floor(chain, k, starts));
         let len = self.fixed_end(k).saturating_sub(candidate);
-        let between = info.src_len.min(manual.len)..=info.src_len.max(manual.len);
+        let between = info.home_len.min(manual.len)..=info.home_len.max(manual.len);
         if (lo..=hi).contains(&candidate) && between.contains(&len) {
             candidate
         } else {
-            info.src_start.max(lo).min(hi)
+            info.home_start.max(lo).min(hi)
         }
     }
 
@@ -433,9 +459,9 @@ impl Song {
             .map(|n| {
                 let info = &self.infos[n / 2];
                 let position = if n % 2 == 0 {
-                    info.src_start
+                    info.home_start
                 } else {
-                    info.src_end
+                    info.home_end
                 };
                 position.max(bounds.lo[n]).min(bounds.hi[n])
             })
