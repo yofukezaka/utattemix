@@ -819,7 +819,7 @@ impl VoxApp {
             SidePaneMode::Detail => {
                 self.clear_stale_selection();
                 // 下から「自動補正」の欄、「音符」の欄を置き、残りにインスペクターを描く (どれも全体に背景を塗る)。
-                // 2 つの欄の高さの和は、中身の高さまでに抑える
+                // 2 つの欄の高さの和は、中身の高さまでに抑える。 残りに入らないインスペクターは、縦にスクロールする
                 let auto_height = AUTO_CORRECTION_SECTION_HEIGHT.min(rects.content.height());
                 let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height() - auto_height);
                 let inspector_rect = Rect::from_min_max(

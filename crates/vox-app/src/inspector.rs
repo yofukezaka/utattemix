@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
+use eframe::egui::scroll_area::ScrollSource;
 use eframe::egui::{
-    self, Align, Color32, EventFilter, Id, Layout, Pos2, Rect, Sense, Stroke, TextEdit, Ui,
-    UiBuilder, WidgetInfo, vec2,
+    self, Align, Color32, EventFilter, Id, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, TextEdit,
+    Ui, UiBuilder, WidgetInfo, vec2,
 };
 use vox_core::{
     Command, FrameOffset, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId, TrackRole,
@@ -278,6 +279,8 @@ impl EditTool for SliderTool {
 pub struct InspectorState {
     edit: Option<FieldEdit>,
     slider: ToolMachine<SliderTool>,
+    /// 直近の描画で設定を出したトラック。 変わったら、縦のスクロールを上端に戻す。
+    shown_track: Option<TrackId>,
 }
 
 impl Default for InspectorState {
@@ -285,6 +288,7 @@ impl Default for InspectorState {
         Self {
             edit: None,
             slider: ToolMachine::new(SliderTool::new()),
+            shown_track: None,
         }
     }
 }
@@ -388,7 +392,9 @@ struct Panel<'a> {
 }
 
 /// インスペクターを `rect` に描く。 `selected` のトラックの設定を表示・編集する。
-/// 描いたスライダーの位置を返す。 トラックを選んでいなければ文を出し、入力中の欄は確定する。
+/// 中身が `rect` に入らなければ縦にスクロールする (ホイールとスクロールバーで動かす。 中身のドラッグでは動かない)。
+/// 別のトラックの設定に変わったら、上端に戻す。 描いたスライダーの位置を、`rect` に見えている部分に切って返す。
+/// トラックを選んでいなければ文を出し、入力中の欄は確定する。
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
@@ -398,11 +404,10 @@ pub fn show(
 ) -> SliderLayouts {
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, BACKGROUND);
-    let inner = rect.shrink(PADDING);
     let mut child = ui.new_child(
         UiBuilder::new()
             .id_salt("inspector")
-            .max_rect(inner)
+            .max_rect(rect)
             .layout(Layout::top_down(Align::Min)),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -412,11 +417,24 @@ pub fn show(
     let track = selected.and_then(|id| document.tracks().iter().find(|track| track.id == id));
     let source = track.and_then(|track| session.registry().get(&track.source).cloned());
     let (Some(track), Some(source)) = (track, source) else {
-        child.label(NO_TRACK_SELECTED);
+        egui::Frame::NONE
+            .inner_margin(PADDING)
+            .show(&mut child, |ui| ui.label(NO_TRACK_SELECTED));
+        state.shown_track = None;
         state.commit_pending(session);
         return SliderLayouts::default();
     };
 
+    // 余白は中身の側に持たせる (中身が入る高さのときの位置を、スクロールしない置き方と同じにする)
+    let mut scroll = ScrollArea::vertical()
+        .id_salt("inspector_scroll")
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
+        .content_margin(PADDING)
+        .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL);
+    if state.shown_track.replace(track.id) != Some(track.id) {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
     let mut panel = Panel {
         session,
         state,
@@ -424,8 +442,8 @@ pub fn show(
         source,
         focused: None,
     };
-    let mut sliders = panel.show(&mut child);
-    // 右ペインが低くて隠れた部分は、押す位置の当たり判定にしない (下に重なる「音符」の欄の部品を押せるように)
+    let mut sliders = scroll.show(&mut child, |ui| panel.show(ui)).inner;
+    // スクロールして隠れた部分は、押す位置の当たり判定にしない (下に重なる「音符」の欄の部品を押せるように)
     for slider in [&mut sliders.volume, &mut sliders.pan]
         .into_iter()
         .flatten()

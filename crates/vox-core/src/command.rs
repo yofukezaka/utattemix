@@ -4920,6 +4920,29 @@ mod tests {
     }
 
     #[test]
+    fn move_note_onset_can_join_notes_of_two_phrases_so_that_they_merge() {
+        let analysis = sm_analysis(
+            vec![
+                vec![pm_note(1, 1000, 2000, 6000.0)],
+                vec![pm_note(2, 2100, 3000, 6200.0)],
+                vec![pm_note(3, 5000, 6000, 6400.0)],
+            ],
+            4,
+        );
+        let (reg, doc) = sm_setup("onsetmerge", analysis);
+        assert_eq!(
+            merge(&[1, 2]).apply_to(&doc, &reg.registry),
+            None,
+            "間があるうちは結合できない"
+        );
+        let joined = applied(&move_onset(2, 2000), &doc, &reg);
+        let merged = applied(&merge(&[1, 2]), &joined, &reg);
+        assert_eq!(sm_layout(&merged), [vec![1], vec![3]]);
+        assert_note_bounds(&sm_note_of(&merged, 1), 1000, 3000, true);
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&merged)[1]));
+    }
+
+    #[test]
     fn o10_move_note_onset_keeps_the_pitch_and_the_other_values() {
         let analysis = onset_analysis(|note| {
             note.center.auto = Some(Cents(6020.0));
