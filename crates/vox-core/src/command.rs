@@ -117,6 +117,21 @@ pub enum Command {
         at: SourceFrame,
         timings: Option<[OutputSpan; 2]>,
     },
+    /// 音符 `note` の始まり (発音位置) を元音源時刻 `at` に動かす。 トラックの中で (フレーズをまたいで) すぐ前にあって
+    /// `src.end` が `note` の `src.start` と等しい音符 (つながった前の音符) があれば、その終わりも `at` にする。
+    /// 触る音符は `timing.base` を新しい `src` から作り直し、境界の印 (`boundaries_edited`) を真にする。 `src` から
+    /// 外れた描いたカーブは分割と同じ規則で切り、広がった側には足さない。
+    /// `timings` は、触る音符の `timing.manual` に書く値。 渡さない触る音符は手の値がないままにする。
+    /// ない音符、今の始まりと同じ `at`、`note` の `src.end` 以後の `at`、つながった前の音符の `src.start` 以前の `at`、
+    /// 間のある前の音符の `src.end` より前の `at`、長さ 0 の値、同じ識別子の重複、触らない音符の値、手の値を持つ
+    /// 触る音符に値がないときは、何も変えない。 解析のフレームの境かどうかと 1 フレームの長さは見ない (操作の計画が決める)。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    MoveNoteOnset {
+        track: TrackId,
+        note: NoteId,
+        at: SourceFrame,
+        timings: Vec<(NoteId, OutputSpan)>,
+    },
     /// `notes` の中の、接して (間が 0 フレームで) 並ぶ音符の列を、先頭の音符の値で 1 つずつにまとめる。
     /// `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。 値を渡した列は丸ごとまとめる。
     /// 値を渡さない列は、開始位置・長さを手で変えた音符で切って、残りの 2 つ以上の列をまとめる。
@@ -309,6 +324,7 @@ impl Command {
             | Command::SetNoteCenters { track, .. }
             | Command::SetNoteScale { track, .. }
             | Command::DrawNoteCurve { track, .. }
+            | Command::MoveNoteOnset { track, .. }
             | Command::SetNoteTimings { track, .. } => Some(*track),
         }
     }
@@ -404,6 +420,18 @@ impl Command {
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
                 let edited = note_edit::split_note(analysis, *note, *at, *timings)?;
+                doc.with_track_analysis(*track, Some(edited))
+            }
+            Command::MoveNoteOnset {
+                track,
+                note,
+                at,
+                timings,
+            } => {
+                let analysis = cover_vocal_analysis(doc, *track)?;
+                // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
+                track_sample_rate(doc, registry, *track)?;
+                let edited = note_edit::move_note_start(analysis, *note, *at, timings)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::MergeNotes {
@@ -1358,6 +1386,12 @@ mod tests {
                 note: NoteId(1),
                 at: SourceFrame(2400),
                 timings: None,
+            },
+            Command::MoveNoteOnset {
+                track: ghost,
+                note: NoteId(1),
+                at: SourceFrame(2400),
+                timings: Vec::new(),
             },
             Command::MergeNotes {
                 track: ghost,
@@ -4754,5 +4788,420 @@ mod tests {
             sm_note_of(session.document(), 2),
             pm_note(2, 4800, 9600, 6200.0)
         );
+    }
+
+    // ---- MoveNoteOnset (f123 O5・O6・O10〜O13) ----
+
+    fn move_onset(note: u64, at: u64) -> Command {
+        move_onset_with(note, at, &[])
+    }
+
+    /// `timings` は (音符の識別子, 開始位置, 長さ)。
+    fn move_onset_with(note: u64, at: u64, timings: &[(u64, i64, u64)]) -> Command {
+        Command::MoveNoteOnset {
+            track: T1,
+            note: NoteId(note),
+            at: SourceFrame(at),
+            timings: timings
+                .iter()
+                .map(|(id, start, len)| (NoteId(*id), timing_span(*start, *len)))
+                .collect(),
+        }
+    }
+
+    /// フレーズ 1 に接する音符 1 (1000..2000) と 2 (2000..3000)、フレーズ 2 に音符 3 (5000..6000)。
+    /// `edit` で音符 1・2 を変える。
+    fn onset_analysis(edit: impl Fn(&mut Note)) -> VocalAnalysis {
+        let mut pair = vec![
+            pm_note(1, 1000, 2000, 6000.0),
+            pm_note(2, 2000, 3000, 6200.0),
+        ];
+        pair.iter_mut().for_each(edit);
+        sm_analysis(vec![pair, vec![pm_note(3, 5000, 6000, 6400.0)]], 4)
+    }
+
+    /// `note` の `src` と解析値のタイミングが `start..end` で、境界の印が `marked`。
+    #[track_caller]
+    fn assert_note_bounds(note: &Note, start: u64, end: u64, marked: bool) {
+        assert_eq!(note.src, range(start, end), "src");
+        assert_eq!(note.timing.base, span_of(start, end - start), "timing.base");
+        assert_eq!(note.boundaries_edited, marked, "境界の印");
+    }
+
+    #[test]
+    fn o5_move_note_onset_moves_the_start_and_the_end_of_the_joined_previous_note() {
+        let (reg, doc) = sm_setup("o5joined", onset_analysis(|_| {}));
+        for at in [2400, 1700] {
+            let new = applied(&move_onset(2, at), &doc, &reg);
+            assert_note_bounds(&sm_note_of(&new, 1), 1000, at, true);
+            assert_note_bounds(&sm_note_of(&new, 2), at, 3000, true);
+            assert_eq!(sm_note_of(&new, 1).timing.manual, None);
+            assert_eq!(sm_note_of(&new, 2).timing.manual, None);
+            // 触らない音符のフレーズは共有する
+            let (old_phrases, new_phrases) = (phrase_arcs(&doc), phrase_arcs(&new));
+            assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+            assert_eq!(sm_layout(&new), [vec![1, 2], vec![3]]);
+            assert_eq!(sm_analysis_of(&new).next_note_id, NoteId(4));
+        }
+    }
+
+    #[test]
+    fn o6_move_note_onset_does_not_change_a_previous_note_after_a_gap() {
+        let analysis = sm_analysis(
+            vec![
+                vec![pm_note(1, 1000, 2000, 6000.0)],
+                vec![pm_note(2, 2100, 3000, 6200.0)],
+            ],
+            3,
+        );
+        let (reg, doc) = sm_setup("o6gap", analysis);
+        for at in [2000, 2050, 2400] {
+            let new = applied(&move_onset(2, at), &doc, &reg);
+            assert_note_bounds(&sm_note_of(&new, 2), at, 3000, true);
+            assert!(Arc::ptr_eq(&phrase_arcs(&doc)[0], &phrase_arcs(&new)[0]));
+        }
+        // 前の音符の終わりより前と、前の音符の始まりの位置は、何も変えない
+        for at in [1999, 1000] {
+            assert_eq!(
+                move_onset(2, at).apply_to(&doc, &reg.registry),
+                None,
+                "{at}"
+            );
+        }
+
+        // 同じフレーズの中の間のある前の音符も変えない
+        let analysis = sm_analysis(
+            vec![vec![
+                pm_note(1, 1000, 2000, 6000.0),
+                pm_note(2, 2100, 3000, 6200.0),
+            ]],
+            3,
+        );
+        let (reg, doc) = sm_setup("o6gapsame", analysis);
+        let new = applied(&move_onset(2, 2000), &doc, &reg);
+        assert_eq!(sm_note_of(&new, 1), sm_note_of(&doc, 1));
+        assert_note_bounds(&sm_note_of(&new, 2), 2000, 3000, true);
+        assert_eq!(move_onset(2, 1999).apply_to(&doc, &reg.registry), None);
+    }
+
+    #[test]
+    fn o13_move_note_onset_changes_a_joined_previous_note_in_another_phrase() {
+        let analysis = sm_analysis(
+            vec![
+                vec![pm_note(1, 1000, 2000, 6000.0)],
+                vec![pm_note(2, 2000, 3000, 6200.0)],
+                vec![pm_note(3, 5000, 6000, 6400.0)],
+            ],
+            4,
+        );
+        let (reg, doc) = sm_setup("o13phrases", analysis);
+        let new = applied(&move_onset(2, 2400), &doc, &reg);
+        assert_note_bounds(&sm_note_of(&new, 1), 1000, 2400, true);
+        assert_note_bounds(&sm_note_of(&new, 2), 2400, 3000, true);
+        assert_eq!(sm_layout(&new), [vec![1], vec![2], vec![3]]);
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&new)[2]));
+    }
+
+    #[test]
+    fn o10_move_note_onset_keeps_the_pitch_and_the_other_values() {
+        let analysis = onset_analysis(|note| {
+            note.center.auto = Some(Cents(6020.0));
+            note.center.manual = Some(Cents(6100.0));
+            note.modulation_scale.manual = Some(0.5);
+            note.drift_scale.manual = Some(1.5);
+            note.gain_db.manual = Some(-3.0);
+            note.muted = true;
+            note.confidence = 0.25;
+            note.tags = BTreeSet::from([vox_model::ExpressionTag::Vibrato]);
+        });
+        let (reg, doc) = sm_setup("o10values", analysis);
+        let new = applied(&move_onset(2, 2400), &doc, &reg);
+
+        for (id, start, end) in [(1, 1000, 2400), (2, 2400, 3000)] {
+            let mut expected = sm_note_of(&doc, id);
+            expected.src = range(start, end);
+            expected.timing.base = span_of(start, end - start);
+            expected.boundaries_edited = true;
+            assert_eq!(sm_note_of(&new, id), expected, "音符 {id}");
+        }
+        assert_eq!(sm_analysis_of(&new).frames, sm_analysis_of(&doc).frames);
+    }
+
+    #[test]
+    fn o11_move_note_onset_writes_the_timing_values_to_the_touched_notes() {
+        let (reg, doc) = sm_setup("o11values", onset_analysis(|_| {}));
+        let both = applied(
+            &move_onset_with(2, 2400, &[(1, 500, 700), (2, 1200, 800)]),
+            &doc,
+            &reg,
+        );
+        assert_eq!(
+            sm_note_of(&both, 1).timing.manual,
+            Some(timing_span(500, 700))
+        );
+        assert_eq!(
+            sm_note_of(&both, 2).timing.manual,
+            Some(timing_span(1200, 800))
+        );
+        let one = applied(&move_onset_with(2, 2400, &[(2, 1200, 800)]), &doc, &reg);
+        assert_eq!(sm_note_of(&one, 1).timing.manual, None);
+        assert_eq!(
+            sm_note_of(&one, 2).timing.manual,
+            Some(timing_span(1200, 800))
+        );
+    }
+
+    #[test]
+    fn o6_move_note_onset_refuses_the_positions_outside_the_two_notes() {
+        let (reg, doc) = sm_setup("o6refuse", onset_analysis(|_| {}));
+        let apply = |command: Command| command.apply_to(&doc, &reg.registry);
+
+        assert_eq!(apply(move_onset(9, 2400)), None, "ない音符");
+        assert_eq!(apply(move_onset(2, 2000)), None, "今の始まり");
+        // その音符の終わりの手前まで
+        let last = applied(&move_onset(2, 2999), &doc, &reg);
+        assert_note_bounds(&sm_note_of(&last, 2), 2999, 3000, true);
+        assert_eq!(apply(move_onset(2, 3000)), None);
+        assert_eq!(apply(move_onset(2, 3001)), None);
+        // つながった前の音符の始まりより後ろまで
+        let first = applied(&move_onset(2, 1001), &doc, &reg);
+        assert_note_bounds(&sm_note_of(&first, 1), 1000, 1001, true);
+        assert_eq!(apply(move_onset(2, 1000)), None);
+        assert_eq!(apply(move_onset(2, 999)), None);
+        // 前の音符がなければ、0 まで動かせる
+        let head = applied(&move_onset(1, 0), &doc, &reg);
+        assert_note_bounds(&sm_note_of(&head, 1), 0, 2000, true);
+        assert_eq!(sm_note_of(&head, 2), sm_note_of(&doc, 2));
+        assert!(apply(move_onset(1, 1999)).is_some());
+        assert_eq!(apply(move_onset(1, 2000)), None);
+
+        assert_only_an_analyzed_cover_vocal_is_accepted(&doc, &reg, |track| {
+            Command::MoveNoteOnset {
+                track,
+                note: NoteId(2),
+                at: SourceFrame(2400),
+                timings: Vec::new(),
+            }
+        });
+    }
+
+    #[test]
+    fn o11_move_note_onset_refuses_wrong_timing_values() {
+        let (reg, doc) = sm_setup("o11refuse", onset_analysis(|_| {}));
+        let apply = |command: Command| command.apply_to(&doc, &reg.registry);
+        assert!(apply(move_onset_with(2, 2400, &[(2, 100, 1)])).is_some());
+        assert_eq!(
+            apply(move_onset_with(2, 2400, &[(2, 100, 0)])),
+            None,
+            "長さ 0"
+        );
+        assert_eq!(
+            apply(move_onset_with(2, 2400, &[(2, 100, 1), (2, 100, 1)])),
+            None,
+            "同じ識別子の重複"
+        );
+        assert_eq!(
+            apply(move_onset_with(2, 2400, &[(3, 100, 1)])),
+            None,
+            "触らない音符"
+        );
+        assert_eq!(
+            apply(move_onset_with(2, 2400, &[(99, 100, 1)])),
+            None,
+            "ない音符"
+        );
+        // 間のある前の音符は触らない音符
+        let analysis = sm_analysis(
+            vec![vec![
+                pm_note(1, 1000, 2000, 6000.0),
+                pm_note(2, 2100, 3000, 6200.0),
+            ]],
+            3,
+        );
+        let (reg, gapped) = sm_setup("o11gap", analysis);
+        assert_eq!(
+            move_onset_with(2, 2400, &[(1, 100, 1)]).apply_to(&gapped, &reg.registry),
+            None
+        );
+    }
+
+    #[test]
+    fn o11_move_note_onset_needs_a_value_for_every_touched_note_with_a_manual_value() {
+        // 押した音符が手の値を持つ
+        let analysis = onset_analysis(|note| {
+            if note.id == NoteId(2) {
+                note.timing.manual = Some(timing_span(2000, 1000));
+            }
+        });
+        let (reg, doc) = sm_setup("o11manual2", analysis);
+        let apply = |command: Command| command.apply_to(&doc, &reg.registry);
+        assert_eq!(apply(move_onset(2, 2400)), None);
+        assert_eq!(apply(move_onset_with(2, 2400, &[(1, 1000, 1000)])), None);
+        assert!(apply(move_onset_with(2, 2400, &[(2, 2000, 1000)])).is_some());
+
+        // つながった前の音符が手の値を持つ
+        let analysis = onset_analysis(|note| {
+            if note.id == NoteId(1) {
+                note.timing.manual = Some(timing_span(1000, 1000));
+            }
+        });
+        let (reg, doc) = sm_setup("o11manual1", analysis);
+        let apply = |command: Command| command.apply_to(&doc, &reg.registry);
+        assert_eq!(apply(move_onset(2, 2400)), None);
+        assert_eq!(apply(move_onset_with(2, 2400, &[(2, 2000, 1000)])), None);
+        assert!(apply(move_onset_with(2, 2400, &[(1, 1000, 1000)])).is_some());
+
+        // 間のある前の音符の手の値は、値を渡さなくてよい (変えない)
+        let mut first = pm_note(1, 1000, 2000, 6000.0);
+        first.timing.manual = Some(timing_span(1000, 1000));
+        let analysis = sm_analysis(vec![vec![first, pm_note(2, 2100, 3000, 6200.0)]], 3);
+        let (reg, doc) = sm_setup("o11manualgap", analysis);
+        let new = applied(&move_onset(2, 2400), &doc, &reg);
+        assert_eq!(sm_note_of(&new, 1), sm_note_of(&doc, 1));
+    }
+
+    /// 音符 1 (1000..2000) と 2 (2000..3000) が接し、それぞれ 1 区間の描いたカーブを持つ解析結果。
+    fn onset_curves(first: &[(u64, f64)], second: &[(u64, f64)]) -> VocalAnalysis {
+        onset_analysis(|note| {
+            let points = if note.id == NoteId(1) { first } else { second };
+            note.curve_override = Some(curve_of(&[points], note.src));
+        })
+    }
+
+    /// 描いたカーブの 1 区間の点 (元音源時刻, 相対値)。
+    type Points = &'static [(u64, f64)];
+
+    #[test]
+    fn o12_move_note_onset_cuts_the_curve_outside_the_new_range() {
+        let first: Points = &[(1500, 0.0), (1900, 40.0)];
+        // 後ろへ動かす: 押した音符のカーブの 2400 より前を切る。 前の音符のカーブは、広がっても足さない
+        let cases: [(Points, Points); 3] = [
+            // 点が新しい境ちょうど
+            (
+                &[(2100, 0.0), (2400, 30.0), (2800, 70.0)],
+                &[(2400, 30.0), (2800, 70.0)],
+            ),
+            // 点が新しい境の 1 フレーム前 (2399 は切る側で、境には 2399 と 2500 の間の値を加える)
+            (
+                &[(2100, 0.0), (2399, 10.0), (2500, 111.0)],
+                &[(2400, 11.0), (2500, 111.0)],
+            ),
+            // またぐ区間には、境に補間の点を加える
+            (&[(2200, 0.0), (2600, 40.0)], &[(2400, 20.0), (2600, 40.0)]),
+        ];
+        for (second, expected) in cases {
+            let (reg, doc) = sm_setup("o12back", onset_curves(first, second));
+            let new = applied(&move_onset(2, 2400), &doc, &reg);
+            assert_curve_points(&curve_points(&sm_note_of(&new, 2)), &[expected]);
+            assert_curve_points(&curve_points(&sm_note_of(&new, 1)), &[first]);
+        }
+
+        // 前へ動かす: 前の音符のカーブの 1700 以後を切る。 押した音符のカーブは、広がっても足さない
+        let second: Points = &[(2200, 0.0), (2600, 40.0)];
+        let cases: [(Points, Points); 3] = [
+            // 点が新しい境ちょうど (1700 は切る側で、1699 に 1500 と 1700 の間の値を加える)
+            (
+                &[(1500, 0.0), (1700, 20.0), (1900, 40.0)],
+                &[(1500, 0.0), (1699, 19.9)],
+            ),
+            // 点が新しい境の 1 フレーム前
+            (
+                &[(1500, 0.0), (1699, 10.0), (1900, 40.0)],
+                &[(1500, 0.0), (1699, 10.0)],
+            ),
+            (&[(1500, 0.0), (1900, 40.0)], &[(1500, 0.0), (1699, 19.9)]),
+        ];
+        for (first, expected) in cases {
+            let (reg, doc) = sm_setup("o12forth", onset_curves(first, second));
+            let new = applied(&move_onset(2, 1700), &doc, &reg);
+            assert_curve_points(&curve_points(&sm_note_of(&new, 1)), &[expected]);
+            assert_curve_points(&curve_points(&sm_note_of(&new, 2)), &[second]);
+        }
+    }
+
+    #[test]
+    fn o12_move_note_onset_releases_the_held_correction_when_the_curve_is_gone() {
+        let held = |mut analysis: VocalAnalysis| {
+            let mut notes = analysis.phrases[0].notes().to_vec();
+            for note in &mut notes {
+                note.center.auto = Some(Cents(6300.0));
+                note.pitch_correction_held = true;
+            }
+            analysis.phrases[0] = Arc::new(Phrase::new(notes).unwrap());
+            analysis
+        };
+        // 後ろへ動かすと、押した音符のカーブがすべて消える
+        let analysis = held(onset_curves(
+            &[(1500, 0.0), (1900, 40.0)],
+            &[(2000, 0.0), (2100, 10.0)],
+        ));
+        let (reg, doc) = sm_setup("o12held2", analysis);
+        let new = applied(&move_onset(2, 2400), &doc, &reg);
+        assert_eq!(sm_note_of(&new, 2).curve_override, None);
+        assert!(!sm_note_of(&new, 2).pitch_correction_held);
+        // カーブが残る前の音符の印は残る
+        assert!(sm_note_of(&new, 1).pitch_correction_held);
+
+        // 前へ動かすと、前の音符のカーブがすべて消える
+        let analysis = held(onset_curves(
+            &[(1800, 0.0), (1900, 10.0)],
+            &[(2200, 0.0), (2600, 40.0)],
+        ));
+        let (reg, doc) = sm_setup("o12held1", analysis);
+        let new = applied(&move_onset(2, 1700), &doc, &reg);
+        assert_eq!(sm_note_of(&new, 1).curve_override, None);
+        assert!(!sm_note_of(&new, 1).pitch_correction_held);
+        assert!(sm_note_of(&new, 2).pitch_correction_held);
+    }
+
+    #[test]
+    fn o14_move_note_onset_is_reapplied_to_the_base_in_a_transaction() {
+        assert_eq!(move_onset(2, 2400).setting_target(), Some(T1));
+        let tmp = crate::test_support::TempDir::new("o14tx");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 48000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let mut analysis = onset_curves(&[(1500, 0.0), (1900, 40.0)], &[(2000, 0.0), (2100, 10.0)]);
+        let mut notes = analysis.phrases[0].notes().to_vec();
+        notes[1].center.auto = Some(Cents(6300.0));
+        notes[1].pitch_correction_held = true;
+        analysis.phrases[0] = Arc::new(Phrase::new(notes).unwrap());
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        session.reset_for_test(doc.unwrap());
+        let base = (**session.document()).clone();
+
+        assert!(session.begin_transaction());
+        session.update_transaction_from_base(move_onset(2, 2400));
+        assert_eq!(sm_note_of(session.document(), 2).curve_override, None);
+        assert!(!sm_note_of(session.document(), 2).pitch_correction_held);
+        // 当て直すので、前の版で切ったカーブと外れた印が戻る
+        session.update_transaction_from_base(move_onset(2, 1700));
+        assert_curve_points(
+            &curve_points(&sm_note_of(session.document(), 2)),
+            &[&[(2000, 0.0), (2100, 10.0)]],
+        );
+        assert!(sm_note_of(session.document(), 2).pitch_correction_held);
+        assert_curve_points(
+            &curve_points(&sm_note_of(session.document(), 1)),
+            &[&[(1500, 0.0), (1699, 19.9)]],
+        );
+        session.revert_transaction_draft();
+        assert_eq!(**session.document(), base);
+        assert!(!session.commit_transaction());
+        assert_eq!(session.history_len(), 0);
+
+        assert!(session.begin_transaction());
+        session.update_transaction_from_base(move_onset(2, 2400));
+        session.update_transaction_from_base(move_onset(2, 1700));
+        assert!(session.commit_transaction());
+        assert_eq!(session.history_len(), 1);
+        assert_note_bounds(&sm_note_of(session.document(), 2), 1700, 3000, true);
+        assert!(session.undo());
+        assert_eq!(**session.document(), base);
     }
 }

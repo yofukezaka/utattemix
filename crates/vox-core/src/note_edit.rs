@@ -1,6 +1,6 @@
-//! 音符の分割・結合・無音化・解析値に戻す編集と、描いたカーブの置き換え。 音符とフレーズを編集する関数だけを置く。
+//! 音符の分割・結合・始まりの移動・無音化・解析値に戻す編集と、描いたカーブの置き換え。 音符とフレーズを編集する関数だけを置く。
 //!
-//! 分割・結合・無音化とカーブの置き換えは、音符とフレーズを組み直して新しい解析結果を返す。 変わらないフレーズは `Arc` を
+//! 分割・結合・始まりの移動・無音化とカーブの置き換えは、音符とフレーズを組み直して新しい解析結果を返す。 変わらないフレーズは `Arc` を
 //! 共有し、結果が元と変わらないときは `None`。 `reset_to_analysis` は 1 つの音符をその場で変えるだけで、変わったかどうかの
 //! 判定 (と `Arc` の共有) は呼び出し元の `replace_notes` が行う。
 
@@ -78,6 +78,112 @@ pub(crate) fn split_note(
         next_note_id: NoteId(analysis.next_note_id.0.checked_add(1)?),
         ..analysis.clone()
     })
+}
+
+/// 音符 `note` の始まりを元音源時刻 `at` に動かした解析結果。
+///
+/// 触る音符は、`note` と、つながった前の音符 (トラックの中で、フレーズをまたいですぐ前にあり、`src.end` が `note` の
+/// `src.start` と等しい音符)。 `note` の `src.start` と前の音符の `src.end` を `at` にする。
+/// `timings` は、触る音符の `timing.manual` に書く値。
+/// ない音符、今の始まりと同じか `note` の `src.end` 以後の `at`、つながった前の音符の `src.start` 以前の `at`、
+/// 間のある前の音符の `src.end` より前の `at`、長さ 0 の値、同じ識別子の重複、触らない音符の値、手の値を持つ
+/// 触る音符に値がないときは `None`。
+/// 変わらないフレーズは `Arc` を共有し、フレーズは分け直さない。
+pub(crate) fn move_note_start(
+    analysis: &VocalAnalysis,
+    note: NoteId,
+    at: SourceFrame,
+    timings: &[(NoteId, OutputSpan)],
+) -> Option<VocalAnalysis> {
+    let mut values = HashMap::with_capacity(timings.len());
+    for &(id, span) in timings {
+        if span.len.0 == 0 || values.insert(id, span).is_some() {
+            return None;
+        }
+    }
+    let (phrase_index, note_index) = find_note(analysis, note)?;
+    let target = &analysis.phrases[phrase_index].notes()[note_index];
+    if at == target.src.start || at >= target.src.end {
+        return None;
+    }
+
+    // トラックの中ですぐ前の音符。 フレーズの先頭なら、前のフレーズの末尾
+    let previous = match note_index.checked_sub(1) {
+        Some(index) => Some((phrase_index, index)),
+        None => phrase_index
+            .checked_sub(1)
+            .map(|index| (index, analysis.phrases[index].notes().len() - 1)),
+    };
+    let mut joined = None;
+    if let Some((previous_phrase, previous_note)) = previous {
+        let previous = &analysis.phrases[previous_phrase].notes()[previous_note];
+        if previous.src.end == target.src.start {
+            if at <= previous.src.start {
+                return None;
+            }
+            joined = Some((previous_phrase, previous_note, previous));
+        } else if at < previous.src.end {
+            return None;
+        }
+    }
+
+    // 後ろへ動かすと押した音符のカーブの `at` より前が、前へ動かすと前の音符のカーブの `at` 以後が、`src` から外れる。
+    // 広がる側には点がないので、切る向きを分けなくてよい
+    let src = SourceRange {
+        start: at,
+        end: target.src.end,
+    };
+    let curve = split_curve(target.curve_override.as_ref(), at).1;
+    // 同じフレーズの 2 つの音符は、重なる途中の状態を作らないように、両方を置き換えてから組み直す
+    let mut notes = analysis.phrases[phrase_index].notes().to_vec();
+    notes[note_index] = with_new_bounds(target, src, curve, values.remove(&target.id))?;
+    let mut phrases = analysis.phrases.clone();
+    if let Some((previous_phrase, previous_note, previous)) = joined {
+        let src = SourceRange {
+            start: previous.src.start,
+            end: at,
+        };
+        let curve = split_curve(previous.curve_override.as_ref(), at).0;
+        let shortened = with_new_bounds(previous, src, curve, values.remove(&previous.id))?;
+        if previous_phrase == phrase_index {
+            notes[previous_note] = shortened;
+        } else {
+            let mut previous_notes = analysis.phrases[previous_phrase].notes().to_vec();
+            previous_notes[previous_note] = shortened;
+            phrases[previous_phrase] = Arc::new(Phrase::new(previous_notes)?);
+        }
+    }
+    // 値が残るのは、触らない音符に渡したとき
+    if !values.is_empty() {
+        return None;
+    }
+    phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
+    Some(VocalAnalysis {
+        phrases,
+        ..analysis.clone()
+    })
+}
+
+/// `note` の元音源の範囲を `src` にした音符。 `curve` は `src` の中に残る描いたカーブの区間、`manual` は
+/// `timing.manual` に書く値。 手の値を持つ音符に値がなければ `None`。
+fn with_new_bounds(
+    note: &Note,
+    src: SourceRange,
+    curve: Vec<CurvePoints>,
+    manual: Option<OutputSpan>,
+) -> Option<Note> {
+    if manual.is_none() && note.timing.manual.is_some() {
+        return None;
+    }
+    let mut note = note.clone();
+    note.src = src;
+    note.timing.base = base_timing(src);
+    note.timing.manual = manual;
+    note.curve_override = rebuild_curve(curve, src)?;
+    note.boundaries_edited = true;
+    // カーブがすべて消えて手で直した値がなくなったら、補正の保留の印を外す
+    note.settle_correction_hold();
+    Some(note)
 }
 
 /// 描いたカーブの両端のつなぎの幅 (ミリ秒)。

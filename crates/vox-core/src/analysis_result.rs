@@ -722,6 +722,66 @@ mod tests {
     }
 
     #[test]
+    fn o13_notes_with_a_moved_onset_survive_reanalysis() {
+        use crate::note_edit::move_note_start;
+
+        // 接する音符 1・2 が、同じフレーズにある場合と、別のフレーズにある場合
+        let layouts = [
+            vec![phrase(vec![
+                plain_note(1, 10000, 20000),
+                plain_note(2, 20000, 30000),
+            ])],
+            vec![
+                phrase(vec![plain_note(1, 10000, 20000)]),
+                phrase(vec![plain_note(2, 20000, 30000)]),
+            ],
+        ];
+        for mut phrases in layouts {
+            phrases.push(phrase(vec![plain_note(3, 50000, 51000)]));
+            let before = analysis(phrases, 4);
+            let moved = move_note_start(&before, NoteId(2), SourceFrame(24000), &[]);
+            assert!(moved.is_some());
+            let current = moved.unwrap();
+
+            let merged = merge_analysis(
+                Some(&current),
+                &[
+                    analyzed(10000, 20000, 6000.0),
+                    analyzed(20000, 30000, 6000.0),
+                    analyzed(50000, 51000, 6000.0),
+                ],
+                hash(0x12),
+                RATE,
+            )
+            .analysis;
+
+            // 直した 2 つの音符は残り、触っていない音符は置き換わる
+            assert_eq!(ids(&merged), [1, 2, 4]);
+            let bounds: Vec<(u64, u64, i64, u64)> = merged
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .map(|note| {
+                    (
+                        note.src.start.0,
+                        note.src.end.0,
+                        note.timing.base.start.0,
+                        note.timing.base.len.0,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                bounds,
+                [
+                    (10000, 24000, 10000, 14000),
+                    (24000, 30000, 24000, 6000),
+                    (50000, 51000, 50000, 1000),
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn j11_a_new_note_reaching_one_frame_into_a_kept_phrase_from_before_is_dropped() {
         let kept = phrase(vec![edited_note(1, 96000, 97000)]);
         let current = analysis(vec![Arc::clone(&kept)], 2);
