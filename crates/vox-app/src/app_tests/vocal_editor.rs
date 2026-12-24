@@ -107,6 +107,7 @@ pub(super) fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) 
                 start: TrackFrame(start),
                 len: FrameCount(len),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,

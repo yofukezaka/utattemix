@@ -1126,6 +1126,7 @@ fn note_from_json(json: &NoteJson, shift: i64) -> Option<Note> {
             .collect::<BTreeSet<_>>(),
         timing: TimingLayers {
             base: span(&json.timing.base)?,
+            quantize: None,
             manual: match &json.timing.manual {
                 Some(manual) => Some(span(manual)?),
                 None => None,

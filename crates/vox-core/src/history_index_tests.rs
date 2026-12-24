@@ -40,6 +40,7 @@ fn note(id: u64, start: u64, center: f64) -> Note {
                 start: TrackFrame(start as i64),
                 len: FrameCount(100),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,

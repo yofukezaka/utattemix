@@ -955,6 +955,7 @@ mod tests {
                     start: TrackFrame(4800),
                     len: FrameCount(4800),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,

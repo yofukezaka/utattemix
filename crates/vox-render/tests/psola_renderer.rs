@@ -180,6 +180,7 @@ fn note(id: u64, start: u64, end: u64) -> Note {
                 start: TrackFrame(start as i64),
                 len: FrameCount(end - start),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,

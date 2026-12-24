@@ -1429,6 +1429,7 @@ mod tests {
             tags: BTreeSet::new(),
             timing: TimingLayers {
                 base,
+                quantize: None,
                 manual: Some(OutputSpan {
                     start: TrackFrame(base.start.0 + shift),
                     len: base.len,

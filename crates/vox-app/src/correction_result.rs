@@ -163,6 +163,7 @@ mod tests {
                     start: TrackFrame(4800),
                     len: FrameCount(4800),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,
@@ -395,6 +396,7 @@ mod tests {
         let timing_only = Note {
             timing: TimingLayers {
                 base: base.timing.base,
+                quantize: None,
                 manual: Some(OutputSpan {
                     start: TrackFrame(4900),
                     len: FrameCount(4800),

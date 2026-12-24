@@ -55,6 +55,7 @@ pub(crate) fn notes_from_output(notes: &[AnalyzedNote], first_id: NoteId) -> Vec
             tags: note.tags.clone(),
             timing: TimingLayers {
                 base: base_timing(note.src),
+                quantize: None,
                 manual: None,
             },
             muted: false,
@@ -255,6 +256,7 @@ mod tests {
                     start: TrackFrame(start as i64),
                     len: FrameCount(end - start),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,

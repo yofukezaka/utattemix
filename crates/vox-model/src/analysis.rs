@@ -41,20 +41,23 @@ pub struct OutputSpan {
     pub len: FrameCount,
 }
 
-/// 音符の出力上の位置と長さの層。 Phase 2 round 1 は `base` と `manual` だけを持つ。
+/// 音符の出力上の位置と長さの層。 解析値 (`base`)・自動の値 (`quantize`)・手動値 (`manual`) を持つ。
+/// 有効値は `manual` があればそれ、なければ `quantize`、どちらもなければ `base`。
+/// `quantize` の開始位置は限界に収めた後の位置、長さは希望の長さ。
 ///
 /// 開始位置は、開始位置補正を 0 としたときの出力時刻 (`TrackFrame` の値として持つが、開始位置補正を足して
 /// いない)。 画面に置くときに、表示の時間の基準の開始位置補正を足す。 長さは補正に関係しない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimingLayers {
     pub base: OutputSpan,
+    pub quantize: Option<OutputSpan>,
     pub manual: Option<OutputSpan>,
 }
 
 impl TimingLayers {
-    /// 有効値。 `manual` があれば `manual`、なければ `base`。
+    /// 有効値。 `manual`、`quantize`、`base` の順で、値を持つ最初のもの。
     pub fn effective(&self) -> OutputSpan {
-        self.manual.unwrap_or(self.base)
+        self.manual.or(self.quantize).unwrap_or(self.base)
     }
 }
 
@@ -72,7 +75,7 @@ pub enum ExpressionTag {
 /// すべて有限の値とし、`confidence` は 0.0 以上 1.0 以下とする。
 /// `center` は解析値 (`base`)・自動補正値 (`auto`)・手動値 (`manual`) を持ち、分割・結合で `auto` も引き継ぐ。
 /// `center.auto` は値を持つなら有限。 ほかの層 (`modulation_scale`・`drift_scale`・`gain_db`) の `auto` は常に `None`。
-/// `has_manual_edit` は `auto` を見ない (自動補正の値は手で直した値ではない)。
+/// `has_manual_edit` は `auto` と `timing.quantize` を見ない (自動補正の値は手で直した値ではない)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     pub id: NoteId,
@@ -266,12 +269,19 @@ fn span_same_bits(left: OutputSpan, right: OutputSpan) -> bool {
 }
 
 fn timing_same_bits(left: &TimingLayers, right: &TimingLayers) -> bool {
-    let TimingLayers { base, manual } = left;
+    let TimingLayers {
+        base,
+        quantize,
+        manual,
+    } = left;
     let TimingLayers {
         base: other_base,
+        quantize: other_quantize,
         manual: other_manual,
     } = right;
-    span_same_bits(*base, *other_base) && option_same_bits(*manual, *other_manual, span_same_bits)
+    span_same_bits(*base, *other_base)
+        && option_same_bits(*quantize, *other_quantize, span_same_bits)
+        && option_same_bits(*manual, *other_manual, span_same_bits)
 }
 
 fn curve_same_bits(left: &CurveOverride, right: &CurveOverride) -> bool {
@@ -416,8 +426,13 @@ fn note_hash_bits<H: std::hash::Hasher>(note: &Note, state: &mut H) {
     for tag in tags {
         tag.hash(state);
     }
-    let TimingLayers { base, manual } = timing;
+    let TimingLayers {
+        base,
+        quantize,
+        manual,
+    } = timing;
     span_hash_bits(*base, state);
+    option_hash_bits(*quantize, state, span_hash_bits);
     option_hash_bits(*manual, state, span_hash_bits);
     muted.hash(state);
     match curve_override {
@@ -666,6 +681,7 @@ pub(crate) mod fixtures {
                     start: TrackFrame(4800),
                     len: FrameCount(4800),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,
@@ -695,6 +711,7 @@ pub(crate) mod fixtures {
                     start: TrackFrame(14400),
                     len: FrameCount(4800),
                 },
+                quantize: None,
                 manual: Some(OutputSpan {
                     start: TrackFrame(14000),
                     len: FrameCount(5000),
@@ -982,6 +999,7 @@ mod tests {
         let timing_only = Note {
             timing: TimingLayers {
                 base: note1().timing.base,
+                quantize: None,
                 manual: Some(OutputSpan {
                     start: TrackFrame(4900),
                     len: FrameCount(4800),
@@ -1280,6 +1298,46 @@ mod tests {
                 len: FrameCount(5000)
             }
         );
+    }
+
+    fn span(start: i64, len: u64) -> OutputSpan {
+        OutputSpan {
+            start: TrackFrame(start),
+            len: FrameCount(len),
+        }
+    }
+
+    #[test]
+    fn timing_effective_follows_manual_quantize_base() {
+        let base = span(4800, 4800);
+        let quantize = span(5000, 4600);
+        let manual = span(5200, 4400);
+        let effective = |quantize, manual| {
+            TimingLayers {
+                base,
+                quantize,
+                manual,
+            }
+            .effective()
+        };
+        assert_eq!(effective(None, None), base);
+        assert_eq!(effective(Some(quantize), None), quantize);
+        assert_eq!(effective(None, Some(manual)), manual);
+        assert_eq!(effective(Some(quantize), Some(manual)), manual);
+    }
+
+    #[test]
+    fn quantize_only_is_not_a_manual_edit() {
+        let quantize_only = Note {
+            timing: TimingLayers {
+                quantize: Some(span(5000, 4600)),
+                ..note1().timing
+            },
+            ..note1()
+        };
+        assert!(!quantize_only.has_manual_edit());
+        assert!(!quantize_only.is_hand_edited());
+        assert!(!quantize_only.has_render_edit());
     }
 
     #[test]
@@ -1701,6 +1759,10 @@ mod tests {
                 manual: Some(-2.0),
             },
             timing: TimingLayers {
+                quantize: Some(OutputSpan {
+                    start: TrackFrame(5000),
+                    len: FrameCount(4600),
+                }),
                 manual: Some(OutputSpan {
                     start: TrackFrame(4900),
                     len: FrameCount(4700),
@@ -1739,7 +1801,7 @@ mod tests {
     #[test]
     fn same_bits_and_hash_bits_see_every_note_field() {
         // `Option` がすべて `None` の音符 1 を基にする。 `Some` にする値は `base` と同じにして、有無の違いだけにする。
-        let from_none: [FieldChange; 24] = [
+        let from_none: [FieldChange; 25] = [
             ("id", |note| note.id = NoteId(2)),
             ("src.start", |note| note.src.start = SourceFrame(4801)),
             ("src.end", |note| note.src.end = SourceFrame(9601)),
@@ -1791,6 +1853,9 @@ mod tests {
             ("timing.base.len", |note| {
                 note.timing.base.len = FrameCount(4801)
             }),
+            ("timing.quantize", |note| {
+                note.timing.quantize = Some(note.timing.base)
+            }),
             ("timing.manual", |note| {
                 note.timing.manual = Some(note.timing.base)
             }),
@@ -1798,7 +1863,7 @@ mod tests {
         assert_every_change_is_seen(note1, &from_none);
 
         // `Option` がすべて `Some` の音符を基にする。 `Some` どうしの値の違いを見る。
-        let from_some: [FieldChange; 14] = [
+        let from_some: [FieldChange; 16] = [
             ("center.auto", |note| note.center.auto = Some(Cents(6951.0))),
             ("center.manual", |note| {
                 note.center.manual = Some(Cents(7001.0))
@@ -1815,6 +1880,18 @@ mod tests {
             }),
             ("gain_db.auto", |note| note.gain_db.auto = Some(-1.5)),
             ("gain_db.manual", |note| note.gain_db.manual = Some(-2.5)),
+            ("timing.quantize.start", |note| {
+                note.timing.quantize = Some(OutputSpan {
+                    start: TrackFrame(5001),
+                    len: FrameCount(4600),
+                })
+            }),
+            ("timing.quantize.len", |note| {
+                note.timing.quantize = Some(OutputSpan {
+                    start: TrackFrame(5000),
+                    len: FrameCount(4601),
+                })
+            }),
             ("timing.manual.start", |note| {
                 note.timing.manual = Some(OutputSpan {
                     start: TrackFrame(4901),
@@ -1859,6 +1936,30 @@ mod tests {
         assert!(!one.same_bits(&two));
         assert!(!two.same_bits(&one));
         assert_ne!(bits_hash(&one), bits_hash(&two));
+    }
+
+    #[test]
+    fn same_bits_and_hash_bits_distinguish_quantize_from_manual() {
+        let with = |quantize, manual| {
+            single_phrase(Note {
+                timing: TimingLayers {
+                    quantize,
+                    manual,
+                    ..note1().timing
+                },
+                ..note1()
+            })
+        };
+        let first = Some(span(5000, 4600));
+        let second = Some(span(5200, 4400));
+        for (left, right) in [
+            (with(first, None), with(None, first)),
+            (with(first, second), with(second, first)),
+        ] {
+            assert!(!left.same_bits(&right));
+            assert!(!right.same_bits(&left));
+            assert_ne!(bits_hash(&left), bits_hash(&right));
+        }
     }
 
     #[test]

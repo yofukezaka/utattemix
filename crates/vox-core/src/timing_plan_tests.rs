@@ -63,6 +63,7 @@ fn note(id: u64, start: u64, end: u64, manual: Option<(i64, u64)>) -> Note {
                 start: TrackFrame(start as i64),
                 len: FrameCount(end - start),
             },
+            quantize: None,
             manual: manual.map(|(start, len)| OutputSpan {
                 start: TrackFrame(start),
                 len: FrameCount(len),

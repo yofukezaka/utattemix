@@ -3538,6 +3538,7 @@ fn note1() -> Note {
                 start: TrackFrame(4800),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,
@@ -3567,6 +3568,7 @@ fn note2() -> Note {
                 start: TrackFrame(14400),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: Some(OutputSpan {
                 start: TrackFrame(14000),
                 len: FrameCount(5000),
@@ -8568,6 +8570,7 @@ fn note3_with_auto() -> Note {
                 start: TrackFrame(24000),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: None,
         },
         ..note
@@ -8591,6 +8594,7 @@ fn held_candidate4(held: bool) -> Note {
                 start: TrackFrame(33600),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: None,
         },
         ..note1()
@@ -9150,6 +9154,7 @@ fn two_phrase_analysis_at(
                 start: TrackFrame(first_start),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: None,
         },
         ..note1()
@@ -9160,6 +9165,7 @@ fn two_phrase_analysis_at(
                 start: TrackFrame(second_base_start),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: Some(OutputSpan {
                 start: TrackFrame(second_manual_start),
                 len: FrameCount(5000),

@@ -2028,6 +2028,7 @@ mod tests {
                     start: vox_model::TrackFrame(start as i64),
                     len: FrameCount(end - start),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,
