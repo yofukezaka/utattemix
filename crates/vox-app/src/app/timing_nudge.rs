@@ -63,7 +63,7 @@ impl VoxApp {
     }
 
     /// トラック `track` の音源のサンプルレート。 トラックか音源の登録がなければ `None`。
-    fn sample_rate_of(&self, track: TrackId) -> Option<u32> {
+    pub(super) fn sample_rate_of(&self, track: TrackId) -> Option<u32> {
         let source = self
             .session
             .document()

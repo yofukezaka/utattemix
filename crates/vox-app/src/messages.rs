@@ -8,6 +8,10 @@ use vox_core::{
     RateOption, SaveError, TimingStop, format_saved_at,
 };
 
+/// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J ではステータス表示に、選べない結合の
+/// 項目ではホバーの文に出す。
+pub const MERGE_REFUSED_MESSAGE: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
+
 /// 開始位置と長さの変更が止まった理由の文 (design doc `2026-12-22-phase3-timing-edit-design.md` の
 /// `### 理由の文の一覧`)。 左右と右端のドラッグのポインターの近くと、← / → のステータス表示に出す。
 pub fn timing_stop_message(stop: TimingStop) -> &'static str {
@@ -667,6 +671,14 @@ mod tests {
         assert_eq!(
             output_unusable_message("Broken Device"),
             "出力デバイス「Broken Device」を使えません。デバイスの接続を確かめるか、オーディオ設定で別のデバイスを選んでください。"
+        );
+    }
+
+    #[test]
+    fn merge_refused_names_the_reason_and_the_remedy() {
+        assert_eq!(
+            MERGE_REFUSED_MESSAGE,
+            "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。"
         );
     }
 

@@ -18,6 +18,7 @@ use vox_core::{
 };
 
 use super::VoxApp;
+use crate::messages::MERGE_REFUSED_MESSAGE;
 use crate::note_select_tool::DrawableNote;
 use crate::split_point::round_to_hop;
 use crate::track_time::TrackTime;
@@ -33,10 +34,10 @@ enum SelectedOperation {
 }
 
 /// 分割か結合の計画のうち、最後に作ったもの 1 つ。 計画は音符が多いと数 ms から 0.1 秒ほどかかるので、メニューを
-/// 開いている間に毎フレーム求め直さない。 分割できない・結合できない (`None`) という結果も覚える。 `R` は、
-/// 何を分けるか・まとめるか。
-pub(super) struct PlanMemo<R> {
-    last: RefCell<Option<(PlanBasis<R>, Option<Command>)>>,
+/// 開いている間に毎フレーム求め直さない。 分割できない・結合できないという結果も覚える。 `R` は、何を分けるか・
+/// まとめるか。 `P` は計画の結果。
+pub(super) struct PlanMemo<R, P> {
+    last: RefCell<Option<(PlanBasis<R>, P)>>,
     /// 計画を作った回数。
     #[cfg(test)]
     builds: Cell<usize>,
@@ -55,7 +56,7 @@ struct PlanBasis<R> {
     request: R,
 }
 
-impl<R> Default for PlanMemo<R> {
+impl<R, P> Default for PlanMemo<R, P> {
     fn default() -> Self {
         PlanMemo {
             last: RefCell::new(None),
@@ -65,15 +66,9 @@ impl<R> Default for PlanMemo<R> {
     }
 }
 
-impl<R: PartialEq> PlanMemo<R> {
+impl<R: PartialEq, P: Clone> PlanMemo<R, P> {
     /// `session` の今の版のトラック `track` への `request` の計画 (`get_for`)。
-    fn get(
-        &self,
-        session: &Session,
-        track: TrackId,
-        request: R,
-        plan: impl FnOnce(&R) -> Option<Command>,
-    ) -> Option<Command> {
+    fn get(&self, session: &Session, track: TrackId, request: R, plan: impl FnOnce(&R) -> P) -> P {
         let document = session.document();
         let found = document.tracks().iter().find(|found| found.id == track);
         let source = found
@@ -94,25 +89,21 @@ impl<R: PartialEq> PlanMemo<R> {
 
     /// `basis` の計画。 版 (`Arc` の同一性)、音源の値、解析のフレームの値の有無、トラック、`request` が前と同じなら、
     /// 覚えた結果を返す。 違えば `plan` で作って覚える。
-    fn get_for(
-        &self,
-        basis: PlanBasis<R>,
-        plan: impl FnOnce(&R) -> Option<Command>,
-    ) -> Option<Command> {
-        if let Some((last, command)) = self.last.borrow().as_ref()
+    fn get_for(&self, basis: PlanBasis<R>, plan: impl FnOnce(&R) -> P) -> P {
+        if let Some((last, planned)) = self.last.borrow().as_ref()
             && Arc::ptr_eq(&last.document, &basis.document)
             && last.source == basis.source
             && last.has_frames == basis.has_frames
             && last.track == basis.track
             && last.request == basis.request
         {
-            return command.clone();
+            return planned.clone();
         }
-        let command = plan(&basis.request);
+        let planned = plan(&basis.request);
         #[cfg(test)]
         self.builds.set(self.builds.get() + 1);
-        *self.last.borrow_mut() = Some((basis, command.clone()));
-        command
+        *self.last.borrow_mut() = Some((basis, planned.clone()));
+        planned
     }
 }
 
@@ -180,17 +171,24 @@ impl VoxApp {
     }
 
     /// 選んだ音符を結合する計画 (`Session::plan_merge`) と、対象のトラック。 表示対象の音符を選んでいないときと、
-    /// 結合できないときは `None`。
-    fn planned_merge(&self) -> Option<(TrackId, Command)> {
+    /// まとめる列がないなど、計画が何も返さないときは `None`。
+    fn planned_merge(&self) -> Option<(TrackId, MergeDecision)> {
         let (target, notes) = self.selected_notes_of_target()?;
-        let command = self.merge_plan.get(&self.session, target, notes, |notes| {
+        let decision = self.merge_plan.get(&self.session, target, notes, |notes| {
             let notes: Vec<NoteId> = notes.iter().copied().collect();
-            match self.session.plan_merge(target, &notes)? {
-                MergeDecision::Merge(command) => Some(command),
-                MergeDecision::MovesHandPlacedNote => None,
-            }
+            self.session.plan_merge(target, &notes)
         })?;
-        Some((target, command))
+        Some((target, decision))
+    }
+
+    /// 選んだ音符を結合できない理由の文。 まとめる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるとき
+    /// だけ `Some`。 選べない「結合」「音符を結合」のホバーの文にする。
+    pub(crate) fn merge_refusal(&self) -> Option<&'static str> {
+        matches!(
+            self.planned_merge(),
+            Some((_, MergeDecision::MovesHandPlacedNote))
+        )
+        .then_some(MERGE_REFUSED_MESSAGE)
     }
 
     /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が音符の領域の中 (欄の上を除く) で、音符の本体の上にあり
@@ -280,14 +278,20 @@ impl VoxApp {
 
     /// 選んだ音符のうち、接して並ぶ列を 1 つにまとめる (結合の計画の `Command::MergeNotes`)。 まとめた音符を選んだままにし
     /// (消えた識別子は外れる)、起点が消えたら、それを含んでいたまとめた音符を起点にする。 適用して履歴を積んだら真。
-    /// トランザクションの最中と、結合できない (まとめられる列がない、端の位置の変化が許される範囲に収まらない) ときは
-    /// 何もせず偽。
+    /// トランザクションの最中と、結合できないときは適用せず偽。 後ろの手で決めた音符が値の位置から遠ざかるために
+    /// 結合できないときは、ステータス表示に理由の文を出す。 ほかの原因では、出ている文も変えない。
     pub(crate) fn merge_selected_notes(&mut self) -> bool {
         if self.session.in_transaction() {
             return false;
         }
-        let Some((target, command)) = self.planned_merge() else {
-            return false;
+        let (target, command) = match self.planned_merge() {
+            Some((target, MergeDecision::Merge(command))) => (target, command),
+            // 来るのは J だけ (メニューの結合の項目は、このとき選べない)
+            Some((_, MergeDecision::MovesHandPlacedNote)) => {
+                self.set_operation_notice(Some(MERGE_REFUSED_MESSAGE));
+                return false;
+            }
+            None => return false,
         };
         let before = Arc::clone(self.session.document());
         let selected: Vec<NoteId> = self.selection.notes.ids().iter().copied().collect();
@@ -335,7 +339,7 @@ impl VoxApp {
 
     /// 選んだ音符を結合できるか (「編集」メニューの「音符を結合」と、音符のメニューの「結合」の有効)。
     pub(crate) fn can_merge_selected_notes(&self) -> bool {
-        self.planned_merge().is_some()
+        matches!(self.planned_merge(), Some((_, MergeDecision::Merge(_))))
     }
 
     /// 選んだ音符の無音を `muted` にできるか。 `true` は「音符を無音化」「無音にする」(どれかが無音でない)、`false` は
@@ -468,7 +472,7 @@ mod tests {
     /// 直接渡して確かめる。
     #[test]
     fn the_plan_is_made_again_when_only_the_source_values_change() {
-        let memo = PlanMemo::<u8>::default();
+        let memo = PlanMemo::<u8, Option<Command>>::default();
         let document = Arc::new(Document::default());
         let builds_after = |source| {
             let basis = PlanBasis {

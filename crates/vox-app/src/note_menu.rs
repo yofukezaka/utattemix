@@ -40,6 +40,8 @@ pub struct NoteMenuState {
     pub can_split: bool,
     /// 選んだ音符を結合できるか (「結合」の有効)。
     pub can_merge: bool,
+    /// 「結合」が無効な理由の、ホバーの文。 理由を出さないときは `None`。
+    pub merge_refusal: Option<&'static str>,
     /// 選んだ音符のどれかが無音でないか (「無音にする」の有効)。
     pub can_mute: bool,
     /// 選んだ音符のどれかが無音か (「無音を解除」の有効)。
@@ -87,7 +89,7 @@ pub fn show(ui: &mut Ui, state: NoteMenuState) -> Option<NoteMenuAction> {
         action = Some(NoteMenuAction::SplitHere);
     }
     groups.before_item(ui);
-    if menu_items::item(ui, "結合", state.can_merge, None) {
+    if menu_items::item_with_hint(ui, "結合", state.can_merge, None, state.merge_refusal) {
         action = Some(NoteMenuAction::Merge);
     }
 

@@ -7,8 +7,9 @@ use std::time::Duration;
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
-    Command, Document, MissingKind, Note, NoteId, Seconds, Session, SessionEvent, SourceFrame,
-    TimeMap, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    Command, Document, MergeDecision, MissingKind, Note, NoteId, Seconds, Session, SessionEvent,
+    SourceFrame, TimeMap, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis,
+    pitch_correction_counts,
 };
 
 mod dialogs;
@@ -228,8 +229,8 @@ pub struct VoxApp {
     /// 開いている音符の右クリックのメニュー。 UI 状態で、保存しない。 閉じていれば `None`。
     note_menu: Option<NoteMenuOpen>,
     /// 最後に作った分割の計画と結合の計画。 メニューを開いている間、毎フレーム作り直さないために覚える。
-    split_plan: note_ops::PlanMemo<(NoteId, SourceFrame)>,
-    merge_plan: note_ops::PlanMemo<BTreeSet<NoteId>>,
+    split_plan: note_ops::PlanMemo<(NoteId, SourceFrame), Option<Command>>,
+    merge_plan: note_ops::PlanMemo<BTreeSet<NoteId>, Option<MergeDecision>>,
     /// ステータス表示に出す、直前の操作の理由の文。 UI 状態で、保存しない。 出していなければ `None`。
     operation_notice: Option<timing_nudge::OperationNotice>,
     /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
@@ -1147,16 +1148,10 @@ impl VoxApp {
         let Some(drag) = self.note_select.tool().timing_drag() else {
             return;
         };
-        let sample_rate = self
-            .session
-            .document()
-            .tracks()
-            .iter()
-            .find(|track| track.id == drag.track)
-            .and_then(|track| self.session.registry().get(&track.source))
-            .map(|source| source.sample_rate);
-        let (Some(sample_rate), Some(now)) = (sample_rate, self.session.time_map(drag.track))
-        else {
+        let (Some(sample_rate), Some(now)) = (
+            self.sample_rate_of(drag.track),
+            self.session.time_map(drag.track),
+        ) else {
             return;
         };
         vocal_editor_view::paint_wrapped_hover_text(
@@ -1306,6 +1301,7 @@ impl VoxApp {
                 .split
                 .is_some_and(|(track, note, at)| self.can_split_note(track, note, at)),
             can_merge: self.can_merge_selected_notes(),
+            merge_refusal: self.merge_refusal(),
             can_mute: self.can_set_selected_notes_muted(true),
             can_unmute: self.can_set_selected_notes_muted(false),
         };

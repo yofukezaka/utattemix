@@ -24,7 +24,7 @@ const RIGHT: Key = Key::ArrowRight;
 
 /// ステータス表示の、プロジェクトの名前の行より下の行 (上から順)。
 #[track_caller]
-fn rows_below_name(fixture: &Fixture) -> Vec<String> {
+pub(super) fn rows_below_name(fixture: &Fixture) -> Vec<String> {
     let area = must(fixture.app().layout().status, "status");
     let mut rows = fixture.painted_texts_in(area);
     assert!(
@@ -394,9 +394,10 @@ fn displaced_behind(label: &str) -> Fixture {
 
 #[test]
 fn k5_a_displaced_note_behind_the_selection_stops_the_keys() {
+    // ← は理由 13 (後ろ)。 → は、後ろの音符との間が足りないほうが先に当たるので、理由 13 ではなく理由 6 になる
     for (label, key, reason) in [
         ("k5-13-after-l", LEFT, R13_AFTER),
-        ("k5-13-after-r", RIGHT, R6),
+        ("k5-6-not-13-after-r", RIGHT, R6),
     ] {
         let mut fixture = displaced_behind(label);
         let history = fixture.history();
