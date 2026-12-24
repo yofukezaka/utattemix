@@ -117,6 +117,8 @@ mod timed_playback_tests;
 mod timed_switch_tests;
 mod timing_plan;
 #[cfg(test)]
+mod timing_plan_playback_tests;
+#[cfg(test)]
 mod timing_plan_tests;
 mod track_plan;
 mod worker_pool;
