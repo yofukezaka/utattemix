@@ -137,7 +137,7 @@ pub(super) fn source_span(src: SourceRange) -> OutputSpan {
     }
 }
 
-fn span_of(placement: Placement) -> OutputSpan {
+pub(super) fn span_of(placement: Placement) -> OutputSpan {
     OutputSpan {
         start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
         len: FrameCount(placement.len),
@@ -681,13 +681,7 @@ impl PlacementSolver {
 
     /// `manuals` は `notes()` と同じ順と件数。
     pub fn solve(&self, manuals: &[Option<OutputSpan>]) -> Vec<OutputSpan> {
-        self.solve_exact(manuals)
-            .into_iter()
-            .map(|placement| OutputSpan {
-                start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
-                len: FrameCount(placement.len),
-            })
-            .collect()
+        self.solve_exact(manuals).into_iter().map(span_of).collect()
     }
 
     /// 値が δ に比例して動くときの、δ = 0 の解と、その解が同じ式のまま正しい最大の δ (0 以上)。

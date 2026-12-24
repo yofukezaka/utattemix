@@ -340,10 +340,7 @@ fn placed_map(
         .zip(&layout.notes)
         .map(|((note, placement), note_layout)| ResolvedNote {
             id: note.id,
-            span: OutputSpan {
-                start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
-                len: FrameCount(placement.len),
-            },
+            span: resolve::span_of(*placement),
             start_differs: placement.start_differs(note),
             len_differs: placement.len_differs(note),
             stretch: segments::stretch_of(
@@ -421,6 +418,7 @@ pub fn resolve_quantized_time_map(input: &TimeMapInput) -> TimeMap {
 /// 同じ値も消す)。 直した値で求める P1 は、直す前と同じになる。
 ///
 /// 戻り値は直す音符だけで、`None` は値を消す。 解析のフレームの値がないとき、音符が元音源時刻の順でないときは空。
+/// 値と比べる「`src` の開始と長さ」は、音源の長さで切った `src` のもの (`NoteLimits::src`)。
 pub fn settle_quantizes(input: &TimeMapInput) -> Vec<(NoteId, Option<OutputSpan>)> {
     let notes = notes_of(input);
     if !has_quantize(&notes) {
@@ -1264,6 +1262,11 @@ mod tests {
             let map = resolve(notes(a_manual), Some(&frames), 3000);
             assert_eq!(map.segments(), &[identity_segment(3000)], "{a_manual:?}");
             assert_eq!(spans_of(&map), [(0, 300), (300, 300)]);
+            // 恒等の時間マップは伸縮比を持たない。
+            assert!(
+                map.notes().iter().all(|note| note.stretch.is_none()),
+                "{a_manual:?}"
+            );
             let quantized = quantized_map(notes(a_manual), Some(&frames), 3000);
             assert_eq!(quantized.segments(), &[identity_segment(3000)]);
             assert_eq!(spans_of(&quantized), [(0, 300), (300, 300)]);
