@@ -368,6 +368,7 @@ impl VoxApp {
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice
             | SessionEvent::OutputUnusable { .. }
+            | SessionEvent::VocalAlignmentFailed { .. }
             // 結果の知らせは、書き出しの画面で作る
             | SessionEvent::ExportCompleted { .. }
             | SessionEvent::ExportFailed { .. } => {}

@@ -175,6 +175,7 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         auto_analyze: false,
         analysis_estimator: None,
         karaoke_analyzer: None,
+        vocal_aligner: None,
     }
 }
 

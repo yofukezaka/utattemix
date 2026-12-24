@@ -137,6 +137,10 @@ mod timing_plan_playback_tests;
 #[cfg(test)]
 mod timing_plan_tests;
 mod track_plan;
+mod vocal_alignment;
+mod vocal_alignment_job;
+#[cfg(test)]
+mod vocal_alignment_job_tests;
 mod vocal_alignment_store;
 #[cfg(test)]
 mod vocal_alignment_tests;
@@ -190,9 +194,11 @@ pub use settings_store::{
 pub use split_merge_plan::MergeDecision;
 pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop};
+pub use vocal_alignment::{AlignmentReport, ReportOutcome, VocalPosition, VocalPositionKind};
+pub use vocal_alignment_job::VocalAligner;
 pub use vox_analysis::{
-    AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, KeyAnalysis, KeyCandidate, Pyin,
-    TempoAnalysis,
+    AlignmentPeak, AlignmentSearch, AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track,
+    KeyAnalysis, KeyCandidate, NoAlignment, Pyin, ShiftRange, TempoAnalysis,
 };
 pub use vox_engine::{
     AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,

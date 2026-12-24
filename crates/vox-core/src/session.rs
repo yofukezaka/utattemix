@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crossbeam_channel::{Receiver, Sender};
 use vox_analysis::{
     F0Estimator, KeyAnalysis, PITCH_MARK_METHOD_VERSION, TempoAnalysis, VocalAnalysisOutput,
+    is_worth_moving,
 };
 #[cfg(test)]
 use vox_engine::EngineHandle;
@@ -19,9 +20,10 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Document, Grid, NoteId, PitchMarks, PitchMarksHash, Seconds,
-    SourceFrame, SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole,
-    TrackTimebase, ViewSettings, VocalAlignment, VocalAnalysis, track_name_from_file_name,
+    AlignmentOutcome, AnalysisFrames, AnalysisHash, Document, FrameOffset, Grid, NoteId,
+    PitchMarks, PitchMarksHash, Seconds, SourceFrame, SourceHash, TimeMap, TimeMapInput,
+    TimeMapParams, Track, TrackId, TrackRole, TrackTimebase, ViewSettings, VocalAlignment,
+    VocalAnalysis, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -61,6 +63,11 @@ use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
 use crate::tempo_edit::tempo_origin_seconds;
 use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
+use crate::vocal_alignment::{
+    AlignmentReport, AlignmentStart, ReportOutcome, VocalPosition, alignment_input, difference,
+    offset_seconds, outcome_of, positions_of,
+};
+use crate::vocal_alignment_job::{AlignOutput, VocalAligner, VocalAlignmentJob};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::worker_pool::WorkerPool;
 
@@ -117,6 +124,13 @@ pub enum SessionEvent {
         track_name: String,
         failure: AnalysisFailure,
     },
+    /// ユーザーが始めた、ボーカル `track_name` (ジョブを始めた時点の名前) の歌い出しの探索が失敗した。 原因は
+    /// `failure` (サンプルレートはカラオケのもの)。 ドキュメントと試した結果は変わっていない。 自動で始めた探索の
+    /// 失敗は、出来事にせず結果の行 (`ReportOutcome::Failed`) にする。 キャンセルでは出ない。
+    VocalAlignmentFailed {
+        track_name: String,
+        failure: AnalysisFailure,
+    },
     /// 書き出し先 `path` への書き出しが終わった。 `attenuation_tenths_db` は、音が上限を超えるので下げた量
     /// (0.1 dB 単位)。 下げなければ `None`。
     ExportCompleted {
@@ -159,6 +173,8 @@ pub struct SessionConfig {
     /// カラオケのテンポとキーの判定の計算 (既定の `None` は `analyze_tempo` の後に `analyze_key`)。 テストが、止める・
     /// 決めた結果を返す実装を差し込む。
     pub karaoke_analyzer: Option<Arc<dyn KaraokeAnalyzer + Send + Sync>>,
+    /// 歌い出しの探索の計算 (既定の `None` は本物の計算)。 テストが、止める・決めた結果を返す実装を差し込む。
+    pub vocal_aligner: Option<Arc<dyn VocalAligner + Send + Sync>>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -186,6 +202,7 @@ impl Default for SessionConfig {
             auto_analyze: true,
             analysis_estimator: None,
             karaoke_analyzer: None,
+            vocal_aligner: None,
         }
     }
 }
@@ -285,6 +302,12 @@ pub struct Session {
     /// 「未保存の変更あり」・自動保存の契機は変わらない。 `install` が差し替え、歌ってみたボーカルの追加が
     /// 同じ識別子の結果を消す。
     vocal_alignments: VocalAlignmentStore,
+    /// ステータス表示の、歌い出しの探索の結果の行 (トラックごとに 1 つ、出た順)。 ユーザーがドキュメントを変える操作
+    /// (元に戻す・やり直すを含む) と差し替えで空にし、読み込み・解析・判定・探索の反映では消さない。
+    alignment_reports: Vec<AlignmentReport>,
+    /// トランザクションの最中に終わった歌い出しの探索。 commit で、保留したコマンドを適用した後に反映する。
+    /// 破棄と差し替えでは捨てる。
+    held_alignments: Vec<(AlignmentStart, AlignOutput)>,
     /// トラックごとの時間マップの置き場。 再生の計画と `time_map` が共有する。 入力と比べて使い回すので、差し替えでは
     /// 空にしない (再生の列を作り直すときに、ないトラックの分を捨てる)。
     time_maps: TimeMapStore,
@@ -436,6 +459,8 @@ impl Session {
             analysis: AnalysisStore::default(),
             pitch_marks: PitchMarkStore::default(),
             vocal_alignments: VocalAlignmentStore::default(),
+            alignment_reports: Vec::new(),
+            held_alignments: Vec::new(),
             time_maps: TimeMapStore::default(),
             pitch_marks_failed: HashSet::new(),
             karaoke_runs: HashMap::new(),
@@ -539,6 +564,11 @@ impl Session {
             .tracks()
             .iter()
             .find(|candidate| candidate.id == track)?;
+        self.time_map_of(track)
+    }
+
+    /// トラック `track` (どの版のものでも) の時間マップ。 解析結果か音源の登録がなければ `None`。
+    fn time_map_of(&self, track: &Track) -> Option<Arc<TimeMap>> {
         let analysis = track.analysis.as_ref()?;
         let source = self.registry.get(&track.source)?;
         let frames = self.analysis.get(&analysis.frames);
@@ -663,13 +693,11 @@ impl Session {
 
     /// 歌い出しを試した結果を持つ。 同じ組 (トラック、音源) の結果は置き換える。 ドキュメントの版ではないので、
     /// 版は増えず、Undo の段も「未保存の変更あり」も変わらない。
-    #[cfg_attr(not(test), expect(dead_code, reason = "探索のジョブが使う (#263)"))]
     pub(crate) fn set_vocal_alignment(&mut self, result: VocalAlignment) {
         self.vocal_alignments.set(result);
     }
 
     /// 組 (`track`, `source`) の歌い出しを試した結果。
-    #[cfg_attr(not(test), expect(dead_code, reason = "探索のジョブが使う (#263)"))]
     pub(crate) fn stored_vocal_alignment(
         &self,
         track: TrackId,
@@ -704,6 +732,16 @@ impl Session {
             return false;
         };
         self.history.push(Arc::new(next));
+        // ユーザーの操作で版が変わったら、結果の行を消す。 読み込みと、解析・判定・探索の反映では残す
+        if !matches!(
+            cmd,
+            Command::AddTrack { .. }
+                | Command::ApplyAnalysis { .. }
+                | Command::ApplyKaraokeAnalysis { .. }
+                | Command::AlignVocalOffset { .. }
+        ) {
+            self.alignment_reports.clear();
+        }
         // 再生に知らせる版は、積んだ版 (同じ中身のフレーズをまとめた後の版)
         let new = Arc::clone(self.history.current());
         let inputs = RenderInputs {
@@ -754,6 +792,7 @@ impl Session {
         if !step(&mut self.history) {
             return false;
         }
+        self.alignment_reports.clear();
         let new = Arc::clone(self.history.current());
         let inputs = RenderInputs {
             analysis: &self.analysis,
@@ -885,7 +924,8 @@ impl Session {
     }
 
     /// トランザクションを確定し、仮の版を 1 つの履歴として積む。 始めたときと同じ版なら積まず `false`。
-    /// そのあと、保留していたコマンドを受けた順に適用する。 最中でなければ何もせず `false`。
+    /// そのあと、保留していたコマンドを受けた順に適用し、保留していた歌い出しの探索の結果を反映する。
+    /// 最中でなければ何もせず `false`。
     ///
     /// 積む版は、同じ中身のフレーズをまとめた仮の版とは別の `Arc` になりうる。 ただし値は仮の版と
     /// ビット単位で同じなので、表示と再生に使う版の値は変わらず、確定そのものは再生に知らせない。
@@ -898,8 +938,10 @@ impl Session {
             && !transaction.draft.same_content(&transaction.base);
         if changed {
             self.history.push(transaction.draft);
+            self.alignment_reports.clear();
         }
         self.flush_pending_commands();
+        self.flush_held_alignments();
         changed
     }
 
@@ -912,6 +954,7 @@ impl Session {
         let transaction = self.transaction.take();
         self.pending_commands.clear();
         self.deferred_events.clear();
+        self.held_alignments.clear();
         if let Some(transaction) = transaction
             && !Arc::ptr_eq(&transaction.draft, self.history.current())
             && !transaction.draft.same_content(self.history.current())
@@ -944,6 +987,8 @@ impl Session {
         self.transaction = None;
         self.pending_commands.clear();
         self.deferred_events.clear();
+        self.held_alignments.clear();
+        self.alignment_reports.clear();
         self.history = History::new(Arc::new(document));
         self.history.set_sharing(self.phrase_sharing);
         self.last_saved = self.history.current_id();
@@ -1138,6 +1183,253 @@ impl Session {
                 track_name: track_name.to_string(),
                 failure,
             });
+        }
+    }
+
+    // ---- 歌い出しの自動補正 ----
+
+    /// ユーザーが始める、トラック `track` の歌い出しの探索。 今の位置を中心に探し、手の印があっても動かす。
+    /// `can_start_vocal_alignment` が偽なら、始めず `None`。 完了すると、`poll` が、始めたときと組と開始位置が同じ
+    /// ときだけ結果を残し、30 ms 以上ずれていれば開始位置を 1 つの履歴として動かす (トランザクションの最中なら
+    /// commit の後)。 失敗すると `VocalAlignmentFailed` を返し、キャンセルでは何も残さない。
+    pub fn start_vocal_alignment(&mut self, track: TrackId) -> Option<JobId> {
+        self.start_vocal_alignment_as(track, false)
+    }
+
+    /// `start_vocal_alignment` の本体。 `automatic` が真 (自動で始めた探索) なら、適用のときに手の印がないことも
+    /// 確かめ、失敗は出来事ではなく結果の行にする。
+    pub(crate) fn start_vocal_alignment_as(
+        &mut self,
+        track: TrackId,
+        automatic: bool,
+    ) -> Option<JobId> {
+        let (vocal, karaoke) = self.startable_alignment(track)?;
+        let analysis = vocal.analysis.as_ref()?;
+        let map = self.time_map_of(&vocal)?;
+        let sample_rate = self.registry.get(&vocal.source)?.sample_rate;
+        let karaoke_source = self.registry.get(&karaoke.source)?.clone();
+        let pcm = self.registry.pcm(&karaoke.source)?;
+        let frames = self.analysis.get(&analysis.frames);
+        let input = alignment_input(
+            &vocal,
+            analysis,
+            frames.as_deref(),
+            &map,
+            sample_rate,
+            offset_seconds(karaoke.offset, karaoke_source.sample_rate),
+        );
+        let job = VocalAlignmentJob::new(
+            AlignmentStart {
+                track: vocal.id,
+                source: vocal.source,
+                track_name: vocal.name.clone(),
+                offset: vocal.offset,
+                karaoke: karaoke.id,
+                karaoke_source: karaoke.source,
+                karaoke_offset: karaoke.offset,
+                automatic,
+            },
+            karaoke_source.path,
+            karaoke_source.sample_rate,
+            karaoke_source.channels,
+            Some(pcm),
+            input,
+            self.pool.get(),
+            self.config.vocal_aligner.clone(),
+        );
+        Some(self.start_job(job))
+    }
+
+    /// `start_vocal_alignment` がジョブを始める条件を満たすか。 使うカラオケがないか参照切れ、ボーカルが未解析、
+    /// そのトラックの探索が動いている (終わって反映を待っているものを含む)、のどれかなら偽。 カラオケが未判定でも、
+    /// ボーカルが参照切れでも始められる。
+    pub fn can_start_vocal_alignment(&self, track: TrackId) -> bool {
+        self.startable_alignment(track).is_some()
+    }
+
+    /// 探索を始められる、最後に commit した版のボーカルと使うカラオケのトラック。
+    fn startable_alignment(&self, track: TrackId) -> Option<(Arc<Track>, Arc<Track>)> {
+        if self.vocal_alignment_percent(track).is_some() {
+            return None;
+        }
+        let document = self.history.current();
+        let vocal = document.tracks().iter().find(|found| found.id == track)?;
+        if vocal.role != TrackRole::CoverVocal || vocal.analysis.is_none() {
+            return None;
+        }
+        let (karaoke, _) = self.used_karaoke_pair()?;
+        let karaoke = document.tracks().iter().find(|found| found.id == karaoke)?;
+        self.registry.pcm(&karaoke.source)?;
+        Some((Arc::clone(vocal), Arc::clone(karaoke)))
+    }
+
+    /// トラック `track` の歌い出しの探索の進捗 (0〜100)。 ステータス表示の行と同じ値。 トランザクションの最中に
+    /// 終わって反映を待っている間は 100。 動いていない (キャンセルを要求したジョブを含む) ときは `None`。
+    pub fn vocal_alignment_percent(&self, track: TrackId) -> Option<u8> {
+        let source = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .find(|found| found.id == track)?
+            .source;
+        let pair = (track, source);
+        if self
+            .held_alignments
+            .iter()
+            .any(|(start, _)| start.vocal_pair() == pair)
+        {
+            return Some(100);
+        }
+        self.host
+            .active_percent_of::<VocalAlignmentJob>(|job| job.vocal_pair() == pair)
+    }
+
+    /// トラック `track` を今の使うカラオケで試した結果。 前のカラオケでの結果は返さない。
+    pub fn vocal_alignment(&self, track: TrackId) -> Option<&VocalAlignment> {
+        let document = self.document();
+        let vocal = document.tracks().iter().find(|found| found.id == track)?;
+        let karaoke = document.used_karaoke()?;
+        self.stored_vocal_alignment(track, vocal.source)
+            .filter(|result| {
+                (result.karaoke, result.karaoke_source) == (karaoke.id, karaoke.source)
+            })
+    }
+
+    /// ①-2 に並べる位置 (元の位置、最良、ほかの順)。 今の使うカラオケで試した結果がないか、合う位置がなかった
+    /// 結果なら空。
+    pub fn vocal_positions(&self, track: TrackId) -> Vec<VocalPosition> {
+        let Some(result) = self.vocal_alignment(track) else {
+            return Vec::new();
+        };
+        let document = self.document();
+        let offset_of = |found: &Track| {
+            let sample_rate = self.registry.get(&found.source)?.sample_rate;
+            Some((offset_seconds(found.offset, sample_rate), sample_rate))
+        };
+        let vocal = document.tracks().iter().find(|found| found.id == track);
+        let vocal = vocal.and_then(|found| offset_of(found));
+        let karaoke = document.used_karaoke().and_then(|found| offset_of(found));
+        let (Some((vocal_offset, sample_rate)), Some((karaoke_offset, _))) = (vocal, karaoke)
+        else {
+            return Vec::new();
+        };
+        positions_of(result, karaoke_offset, vocal_offset, sample_rate)
+    }
+
+    /// ステータス表示の結果の行 (トラックごとに 1 つ、出た順)。
+    pub fn alignment_reports(&self) -> &[AlignmentReport] {
+        &self.alignment_reports
+    }
+
+    /// 探索の終わりを反映する。 トランザクションの最中は、commit の後まで保留する。
+    pub(crate) fn complete_vocal_alignment(
+        &mut self,
+        start: AlignmentStart,
+        output: AlignOutput,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        if self.transaction.is_some() {
+            self.held_alignments.push((start, output));
+            return;
+        }
+        self.apply_vocal_alignment(start, output, events);
+    }
+
+    /// 保留していた探索の終わりを、終わった順に反映する。 出来事は次の `poll` が返す。
+    fn flush_held_alignments(&mut self) {
+        for (start, output) in std::mem::take(&mut self.held_alignments) {
+            let mut events = std::mem::take(&mut self.deferred_events);
+            self.apply_vocal_alignment(start, output, &mut events);
+            self.deferred_events = events;
+        }
+    }
+
+    /// 最後に commit した版が、始めたときの条件を満たすときだけ、結果を残し、30 ms 以上ずれていれば開始位置を動かす。
+    /// 条件を満たさなければ、何も動かさず、結果も残さない。 失敗は、ボーカルと使うカラオケが始めたときの組のまま
+    /// のときだけ、ユーザーの探索なら `VocalAlignmentFailed`、自動の探索なら結果の行にする。
+    fn apply_vocal_alignment(
+        &mut self,
+        start: AlignmentStart,
+        output: AlignOutput,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let search = match output {
+            AlignOutput::Searched(search) => search,
+            AlignOutput::Failed(failure) => {
+                if start.pairs_remain(self.history.current()) {
+                    if start.automatic {
+                        self.report_alignment(start.track, ReportOutcome::Failed);
+                    } else {
+                        events.push(SessionEvent::VocalAlignmentFailed {
+                            track_name: start.track_name,
+                            failure,
+                        });
+                    }
+                }
+                return;
+            }
+            AlignOutput::Cancelled => return,
+        };
+        if !start.still_applies(self.history.current()) {
+            return;
+        }
+        let (Some(vocal), Some(karaoke)) = (
+            self.registry.get(&start.source),
+            self.registry.get(&start.karaoke_source),
+        ) else {
+            return;
+        };
+        let (vocal_rate, karaoke_rate) = (vocal.sample_rate, karaoke.sample_rate);
+        let karaoke_offset = offset_seconds(start.karaoke_offset, karaoke_rate);
+        let original = Seconds(offset_seconds(start.offset, vocal_rate) - karaoke_offset);
+        let outcome = outcome_of(original, &search);
+        let report = match &outcome {
+            AlignmentOutcome::NotFound => ReportOutcome::NotFound,
+            AlignmentOutcome::Found { best, .. } => {
+                let shift = difference(original, *best);
+                if is_worth_moving(shift) {
+                    let frames = (karaoke_offset + best.0) * f64::from(vocal_rate);
+                    self.apply_now(&Command::AlignVocalOffset {
+                        track: start.track,
+                        source: start.source,
+                        offset: FrameOffset(frames.round() as i64),
+                    });
+                    ReportOutcome::Moved { shift }
+                } else {
+                    ReportOutcome::InPlace
+                }
+            }
+        };
+        self.set_vocal_alignment(VocalAlignment {
+            track: start.track,
+            source: start.source,
+            karaoke: start.karaoke,
+            karaoke_source: start.karaoke_source,
+            original,
+            outcome,
+        });
+        self.report_alignment(start.track, report);
+    }
+
+    /// トラック `track` の結果の行を足す。 そのトラックの行があれば、置き換える。
+    fn report_alignment(&mut self, track: TrackId, outcome: ReportOutcome) {
+        let document = self.history.current();
+        let Some(found) = document.tracks().iter().find(|found| found.id == track) else {
+            return;
+        };
+        let report = AlignmentReport {
+            track,
+            track_name: found.name.clone(),
+            outcome,
+        };
+        match self
+            .alignment_reports
+            .iter_mut()
+            .find(|shown| shown.track == track)
+        {
+            Some(shown) => *shown = report,
+            None => self.alignment_reports.push(report),
         }
     }
 
@@ -2163,18 +2455,22 @@ impl Session {
         vocal_alignments: VocalAlignmentStore,
         project_path: Option<PathBuf>,
     ) {
-        // 読み込み・再リンク・解析・判定のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
-        // 解析結果や判定値を入れたりしない)。 書き出しは、始めた時点の内容を持つので続ける
+        // 読み込み・再リンク・解析・判定・歌い出しの探索のジョブはキャンセルする (差し替えた後のドキュメントに
+        // トラックを加えたり、パスを変えたり、解析結果や判定値や試した結果を入れたりしない)。 書き出しは、始めた
+        // 時点の内容を持つので続ける
         self.host.cancel_matching(|kind| match kind {
             JobKind::Load
             | JobKind::Relink
             | JobKind::Analyze
             | JobKind::AnalyzeKaraoke
+            | JobKind::AlignVocal
             | JobKind::PitchMarks => true,
             JobKind::OpenProject | JobKind::Export => false,
         });
         self.transaction = None;
         self.pending_commands.clear();
+        self.held_alignments.clear();
+        self.alignment_reports.clear();
         // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせは残す)
         self.deferred_events
             .retain(|event| matches!(event, SessionEvent::ProjectOpenFailed { .. }));
