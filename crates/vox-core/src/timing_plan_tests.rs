@@ -1758,6 +1758,61 @@ fn c12_a_base_that_the_written_value_of_the_selected_note_changes_reports_no_rea
     assert_eq!(song.stops(&[2], TimingEdit::Move), ((0, 0), None, None));
 }
 
+#[test]
+fn c12_following_the_message_can_reach_a_selection_without_a_reason() {
+    // #1 と #3 は伸ばせない。 #1 の本体は、後ろの手で決めた #2 が値の開始 48 と M0 の開始 28 の間から出ないので、
+    // 0 から +20 までで、両方向とも理由 3 になる。
+    let song = Song::new(
+        SMALL_RATE,
+        180,
+        &[
+            (4, 5, Some((25, 8))),
+            (7, 58, Some((48, 9))),
+            (58, 65, None),
+            (67, 156, None),
+        ],
+    );
+    assert_eq!(song.spans(), [(25, 1), (28, 30), (58, 7), (67, 89)]);
+    assert_eq!(
+        song.stops(&[1], TimingEdit::Move),
+        stopped(
+            (0, 20),
+            TimingStop::NextFixedByHand,
+            TimingStop::NextFixedByHand
+        )
+    );
+    // 文に従って #2 も選ぶと、#2 の値の開始が 28 になり、#3 の終わりが 55 まで前へ動けるので、基準の版で #2 が
+    // 短くなって #3 と #4 が前へ動く。 値を書かない手で決めた音符はない。
+    assert_eq!(song.stops(&[1, 2], TimingEdit::Move), ((0, 0), None, None));
+    // #3 も選ぶと広がる。 前は #1 の開始が 1、後ろは #4 の終わりが 178 まで。
+    assert_eq!(
+        song.stops(&[1, 2, 3], TimingEdit::Move),
+        stopped((-24, 91), TimingStop::HeadGap, TimingStop::TailGap)
+    );
+}
+
+#[test]
+fn c12_a_selected_auto_note_behind_a_displaced_note_can_report_no_reason() {
+    // #2 は値の開始 29 に置けず 18 にある。 #5 に値を書くと、#3 と #4 の「動く量の限り」がなくなって #2 が短く
+    // なる。 #2 の開始は変わらないので、13 の原因の音符もない。
+    let song = Song::new(
+        SMALL_RATE,
+        138,
+        &[
+            (12, 18, Some((12, 6))),
+            (18, 104, Some((29, 24))),
+            (106, 114, None),
+            (116, 128, None),
+            (129, 132, None),
+        ],
+    );
+    assert_eq!(
+        song.spans(),
+        [(12, 6), (18, 35), (55, 8), (65, 63), (129, 3)]
+    );
+    assert_eq!(song.stops(&[5], TimingEdit::Move), ((0, 0), None, None));
+}
+
 // ---- 跳ぶ手前で止める ----
 
 #[test]
@@ -2527,6 +2582,10 @@ struct Tally {
     round_trips_blocked: AtomicU64,
     /// 手順 4 による 10 で、文に従う照合から除いた行き止まりの数。
     excused: AtomicU64,
+    /// 文に従った先が理由の出ない配置で、文に従う照合から除いた行き止まりの数。
+    excused_silent: AtomicU64,
+    /// 原因の音符を足した先が理由の出ない配置だった数。
+    mismatch_silent: AtomicU64,
     /// 範囲の端の 1 フレーム先で返った原因の数。 添字は優先の数 - 1。
     stops: [AtomicU64; 14],
     /// 跳ぶことだけで止まった向きの数。
@@ -2632,8 +2691,9 @@ fn check_case(
     assert_eq!(plan.step(i64::MAX).delta, expected.hi, "{}", context());
     assert_eq!(plan.step(i64::MIN).delta, expected.lo, "{}", context());
     check_stops(&naive, &plan, &expected, &ids, gaps, tally, &context);
-    let excused = check_advice(scene, mask, edit, &plan, plans, &context);
-    tally.excused.fetch_add(excused, Ordering::Relaxed);
+    let (fixed_end, silent) = check_advice(scene, mask, edit, &plan, plans, &context);
+    tally.excused.fetch_add(fixed_end, Ordering::Relaxed);
+    tally.excused_silent.fetch_add(silent, Ordering::Relaxed);
     plans.insert(mask, plan.clone());
     // P2: δ = 0 はコマンドなし。 書く値は、端と 0 の隣で確かめる。
     assert_eq!(plan.step(0).command, None, "{}", context());
@@ -2654,7 +2714,9 @@ fn check_case(
     }
     if expected.base != *m0 {
         tally.mismatched.fetch_add(1, Ordering::Relaxed);
-        check_mismatch(&naive, &expected.base, &context);
+        if check_mismatch(&naive, &expected.base, &context) {
+            tally.mismatch_silent.fetch_add(1, Ordering::Relaxed);
+        }
     }
     let placements: HashMap<i64, &Spans> = expected
         .inside
@@ -2685,11 +2747,7 @@ fn check_stops(
     }
     // 基準の版が M0 と違うのに、値を書かない手で決めた音符が原因でないことがある。 選んだ音符の値を書くだけで、後ろの
     // 音符の動く量の限りが変わるときで、13・14 の指す音符がないので、理由は出さない。
-    let silent = expected.base != *naive.m0
-        && naive.column_head_reason(naive.m0, -1).is_none()
-        && naive.column_head_reason(naive.m0, 1).is_none()
-        && displaced_and_moved(naive, &expected.base).is_empty();
-    if silent {
+    if naive.is_silent(&expected.base) {
         assert_eq!((expected.lo, expected.hi), (0, 0), "{}", context());
         for desired in [-1, 1, i64::MIN, i64::MAX] {
             assert_eq!(plan.step(desired).stop, None, "{}", context());
@@ -2771,8 +2829,8 @@ fn check_stops(
 ///
 /// 本体の操作では、止まった向きの範囲が広がる。 選んだまとまりが複数あると文は複数の音符を指せるので、1 つずつ
 /// 足して、どれかの足し方で広がればよい。 どの足し方でも広がらないのは、どの音符を足しても広がらない場合だけである。
-/// ただし、前へ動かして、文に従った先の理由が手順 4 による 10 になる配置は、行き止まってよい。 返すのは、そうして
-/// 除いた数。
+/// ただし、前へ動かして、文に従った先の理由が手順 4 による 10 になる配置と、文に従った先が `Naive::is_silent` の
+/// 配置になるものは、行き止まってよい。 返すのは、そうして除いた数 (手順 4 による 10、理由の出ない配置)。
 ///
 /// 右端の操作では、足していった先のどれも、範囲が広がらないまま 11・12 で終わらない。 11・12 はほかの理由より先に
 /// 返るので、1・4 を返すのは列の先頭が伸び縮みできるときだけで、後ろの音符を足しても列の先頭は増えない。 足しても
@@ -2784,10 +2842,11 @@ fn check_advice(
     plan: &TimingPlan,
     plans: &mut HashMap<u32, TimingPlan>,
     context: &dyn Fn() -> String,
-) -> u64 {
+) -> (u64, u64) {
     let count = scene.song.notes.len();
-    // 手順 4 による 10 で除いた行き止まりの数。
-    let mut excused = 0;
+    // 除いた行き止まりの数。
+    let mut excused_fixed_end = 0;
+    let mut excused_silent = 0;
     // `plans` は、この曲と操作で作った計画。 同じ選び方の計画は作り直さない。
     let mut plan_for = |chosen: u32| {
         if let Some(cached) = plans.get(&chosen) {
@@ -2824,6 +2883,8 @@ fn check_advice(
         let mut widened = false;
         // 前へ動かすとき、文に従った先が手順 4 による 10 になった。
         let mut reached_fixed_end = false;
+        // 文に従った先が、理由の出ない配置になった。
+        let mut reached_silent = false;
         while let Some((chosen, current)) = open.pop() {
             if limit(&current) > limit(plan) {
                 widened = true;
@@ -2857,6 +2918,17 @@ fn check_advice(
                 let beyond = naive.song_at(edge - 1).spans();
                 reached_fixed_end |= naive.is_held_only_by_the_fixed_end(&at_edge, &beyond);
             }
+            if edit == TimingEdit::Move && stop_of(&current).is_none() {
+                let selected: Vec<bool> = (0..count).map(|i| chosen & (1 << i) != 0).collect();
+                let naive = Naive {
+                    song: &scene.song,
+                    limits: &scene.notes,
+                    m0: &scene.m0,
+                    selected: &selected,
+                    edit,
+                };
+                reached_silent |= naive.is_silent(&naive.song_at(0).spans());
+            }
             let Some(advice) = stop_of(&current).filter(advises) else {
                 continue;
             };
@@ -2880,12 +2952,16 @@ fn check_advice(
             }
         }
         if !widened && edit == TimingEdit::Move {
-            // 行き止まり。 どう足しても広がらないのでなければ、手順 4 による 10 の配置に限る。
+            // 行き止まり。 どう足しても広がらないのでなければ、手順 4 による 10 か、理由の出ない配置に限る。
             let widening = (0..(1u32 << count))
                 .filter(|&more| more & mask == mask)
                 .find(|&more| limit(&plan_for(more)) > limit(plan));
             if widening.is_some() && reached_fixed_end {
-                excused += 1;
+                excused_fixed_end += 1;
+                continue;
+            }
+            if widening.is_some() && reached_silent {
+                excused_silent += 1;
                 continue;
             }
             assert!(
@@ -2895,7 +2971,7 @@ fn check_advice(
             );
         }
     }
-    excused
+    (excused_fixed_end, excused_silent)
 }
 
 /// 止まった原因 `stop` の文に従って、1 回で足す音符の候補。 `limit` は止まった向きの範囲の大きさ。
@@ -3113,6 +3189,15 @@ impl Naive<'_> {
     fn is_held_only_by_the_fixed_end(&self, at_edge: &Spans, beyond: &Spans) -> bool {
         let held = self.held_at_fixed_end(at_edge, beyond);
         !held.is_empty() && !held.iter().any(|&b| self.is_fully_grown(at_edge, b))
+    }
+
+    /// 基準の版 `base` が M0 と違うのに、値を書かない手で決めた音符にも、列の先頭にも原因がない。 範囲は 0 だけで、
+    /// 理由は出ない。
+    fn is_silent(&self, base: &Spans) -> bool {
+        base != self.m0
+            && self.column_head_reason(self.m0, -1).is_none()
+            && self.column_head_reason(self.m0, 1).is_none()
+            && displaced_and_moved(self, base).is_empty()
     }
 
     /// 鎖に入る音符か。 選んでおらず、手で決めておらず、伸ばせないか、押されて (`pressed`) 最短になっているもの。
@@ -3365,11 +3450,12 @@ fn displaced_and_moved(naive: &Naive, base: &Spans) -> Vec<usize> {
 }
 
 /// P2: 基準の版が M0 と違う配置には、値の位置に置けずにいて、基準の版で開始が動く、値を書かない手で決めた
-/// 音符がある。 本体の操作では、それを選択に加えていくと、基準の版が M0 と同じになる。
-fn check_mismatch(naive: &Naive, base: &Spans, context: &dyn Fn() -> String) {
+/// 音符がある。 本体の操作では、それを選択に加えていくと、基準の版が M0 と同じになるか、`Naive::is_silent` の
+/// 配置になる。 後者なら true を返す。
+fn check_mismatch(naive: &Naive, base: &Spans, context: &dyn Fn() -> String) -> bool {
     // 選んだ音符の値を書くだけで基準の版が変わるとき (`check_stops` で調べる) は、足す音符がない。
     if displaced_and_moved(naive, base).is_empty() {
-        return;
+        return false;
     }
     let mut selected = naive.selected.to_vec();
     let mut base = base.clone();
@@ -3382,9 +3468,12 @@ fn check_mismatch(naive: &Naive, base: &Spans, context: &dyn Fn() -> String) {
             edit: naive.edit,
         };
         let causes = displaced_and_moved(&current, &base);
+        if current.is_silent(&base) {
+            return true;
+        }
         assert!(!causes.is_empty(), "原因の音符がない: {}", context());
         if naive.edit != TimingEdit::Move {
-            return;
+            return false;
         }
         for i in causes {
             selected[i] = true;
@@ -3399,6 +3488,7 @@ fn check_mismatch(naive: &Naive, base: &Spans, context: &dyn Fn() -> String) {
         .song_at(0)
         .spans();
     }
+    false
 }
 
 /// P1・P3・J2: 範囲の中の δ の配置。 `previous` は 0 の側の隣の δ の配置。
@@ -3632,7 +3722,8 @@ fn check_scenes(
     });
     eprintln!(
         "{label}: 曲 {scenes}、選び方と操作 {}、動かせる {}、基準の版が M0 と違う {}、範囲の中の δ {}、往復 {}、\
-         戻れずに除いた往復 {}、手順 4 の 10 で除いた行き止まり {}、原因 (優先 1〜14) {:?}、跳びで止まった {}、\
+         戻れずに除いた往復 {}、手順 4 の 10 で除いた行き止まり {}、\
+         理由の出ない配置で除いた行き止まり {}、原因の音符を足して理由の出ない配置 {}、原因 (優先 1〜14) {:?}、跳びで止まった {}、\
          理由なし {}、{threads} スレッド、{:?}",
         tally.cases.load(Ordering::Relaxed),
         tally.movable.load(Ordering::Relaxed),
@@ -3641,6 +3732,8 @@ fn check_scenes(
         tally.round_trips.load(Ordering::Relaxed),
         tally.round_trips_blocked.load(Ordering::Relaxed),
         tally.excused.load(Ordering::Relaxed),
+        tally.excused_silent.load(Ordering::Relaxed),
+        tally.mismatch_silent.load(Ordering::Relaxed),
         tally.stop_counts(),
         tally.jumped.load(Ordering::Relaxed),
         tally.silent.load(Ordering::Relaxed),
