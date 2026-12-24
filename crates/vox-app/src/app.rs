@@ -845,12 +845,15 @@ impl VoxApp {
                 );
                 let scales = self.scale_view();
                 let draw_curve_enabled = self.target_has_notes();
+                let edit_onsets_enabled = self.onset_edit_available();
                 let scale_sliders = note_section::show(
                     ui,
                     section_rect,
                     &mut self.vocal_editor.snap_to_semitone,
                     &mut self.vocal_editor.draw_curve,
                     draw_curve_enabled,
+                    &mut self.vocal_editor.edit_onsets,
+                    edit_onsets_enabled,
                     &scales,
                 );
                 let can_apply = self.can_apply_correction_to_selected_notes() && !self.flow.closing;
@@ -881,9 +884,10 @@ impl VoxApp {
             SidePaneMode::Guide => {
                 // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
                 self.inspector.commit_pending(&mut self.session);
-                // 見えない「カーブを描く」を残さない。 右ペインの「ガイド」への切り替え (見出しと「表示」メニュー。 どちらも右ペインを
-                // 出す) は、すべてこの腕を通る
+                // 見えない「カーブを描く」「発音位置を直す」を残さない。 右ペインの「ガイド」への切り替え (見出しと「表示」メニュー。
+                // どちらも右ペインを出す) は、すべてこの腕を通る
                 self.vocal_editor.draw_curve = false;
+                self.vocal_editor.edit_onsets = false;
                 let cover = guide::cover_vocal_step(&self.session, self.selection.track);
                 // ①-2・①-3 の済みも、①-1 と同じく最後に commit した版から求める
                 let karaoke_done = guide::karaoke_step_done(self.session.committed_document());
@@ -1134,6 +1138,7 @@ impl VoxApp {
                 checked: checked.as_ref(),
                 overlays: &overlays,
                 key_frame,
+                onset_lines: self.onset_edit_active(),
             },
         );
         if let Some((analysis, time)) = hover {
@@ -1558,6 +1563,22 @@ impl VoxApp {
                     .iter()
                     .any(|phrase| !phrase.notes().is_empty())
             })
+    }
+
+    /// 「発音位置を直す」を選べるか。 表示対象に音符が 1 つ以上あり、解析のフレームの値があるとき真 (今の版で見る)。
+    fn onset_edit_available(&self) -> bool {
+        let document = self.session.document();
+        self.target_has_notes()
+            && vocal_editor_target(self.selection.track, document)
+                .and_then(|target| document.tracks().iter().find(|track| track.id == target))
+                .and_then(|track| track.analysis.as_ref())
+                .is_some_and(|analysis| self.session.analysis_frames(&analysis.frames).is_some())
+    }
+
+    /// 「発音位置を直す」が効いているか。 ON で、かつ選べるとき真。 選べない間も `edit_onsets` の値は変えない。
+    /// 縦線の表示と、ポインターと操作は、すべてこれで決める。
+    fn onset_edit_active(&self) -> bool {
+        self.vocal_editor.edit_onsets && self.onset_edit_available()
     }
 
     /// 表示対象のトラックの音符をすべて (無音化したものを含めて) 選ぶ。 起点は変えない。 表示対象がなければ何もしない。

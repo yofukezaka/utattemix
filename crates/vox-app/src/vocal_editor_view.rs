@@ -6,8 +6,8 @@
 //! 左の列は、段の塗り・線・音名のあとに鍵盤の枠 (音高のドラッグの間だけ) を描く。
 //! 音符の領域の描く順は、段の背景、無声区間、半透明の音符 (表示対象でない歌ってみたボーカルのトラックごと・音符ごとに、塗り、輪郭)、
 //! (表示対象の音符ごとに) 塗り、手で直した線、輪郭、チェック (補正をかけた後のトラックの、目標の高さに合った音符)、
-//! ピッチカーブ、再生位置、範囲のドラッグの四角。 欄は、背景、グラフ、上端の線、
-//! 再生位置の順。
+//! ピッチカーブ、音符の始まりの縦線 (「発音位置を直す」が効いている間だけ)、再生位置、範囲のドラッグの四角。 欄は、背景、
+//! グラフ、上端の線、再生位置の順。
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use vox_core::{
     target_pitch_curve_window,
 };
 
+use crate::onset_line::{ONSET_LINE_WIDTH_PX, onset_line};
 use crate::theme;
 use crate::time_axis::TimeAxis;
 use crate::track_time::TrackTime;
@@ -77,6 +78,9 @@ pub const SELECTED_NOTE_STROKE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
 const SELECTED_NOTE_STROKE_WIDTH: f32 = 2.0;
 /// 音高のドラッグ中に左の列へ描く枠の線の太さ (px)。 色は `SELECTED_NOTE_STROKE`。
 const KEY_FRAME_STROKE_WIDTH: f32 = 2.0;
+
+/// 音符の始まり (発音位置) の縦線の色。
+const ONSET_LINE_COLOR: Color32 = Color32::from_rgb(0xFF, 0xE1, 0x4D);
 
 /// 半透明の音符 (表示対象でない歌ってみたボーカルのトラックの音符) の色の RGB。
 const OVERLAY_NOTE_RGB: [u8; 3] = [0xB4, 0xBC, 0xCC];
@@ -188,6 +192,8 @@ pub struct VocalEditorView<'a> {
     pub overlays: &'a [OverlayTrack<'a>],
     /// 音高のドラッグの間、掴んだ音符の今の版の有効な中心音高。 左の列にこの音高を中心とする枠を描く。 ドラッグでないときは `None`。
     pub key_frame: Option<Cents>,
+    /// 表示対象の音符の始まりに縦線 (`onset_line`) を描くか。 「発音位置を直す」が効いている間だけ真。
+    pub onset_lines: bool,
 }
 
 impl<'a> VocalEditorView<'a> {
@@ -242,6 +248,9 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
             && let Some(visible) = &visible
         {
             paint_curve(&painter, view, analysis, visible);
+        }
+        if view.onset_lines {
+            paint_onset_lines(&painter, view, analysis);
         }
     }
     paint_playhead(&painter, view, view.area);
@@ -659,6 +668,18 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
         {
             paint_check(painter, body);
         }
+    }
+}
+
+/// 表示対象の音符の始まり (時間マップで写した本体の左端) に、縦線を描く。 すべての音符とピッチカーブの上に重ねる。
+/// 形は `onset_line`。 領域の外にはみ出す部分は `painter` の切る範囲で切る。
+fn paint_onset_lines(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
+    let time = &analysis.time;
+    let stroke = Stroke::new(ONSET_LINE_WIDTH_PX, ONSET_LINE_COLOR);
+    for (note, resolved) in time.placed_notes(analysis.analysis) {
+        let body = note_body_rect(&view.geometry(), time, note, resolved.span);
+        let (x, y) = onset_line(body);
+        painter.line_segment([Pos2::new(x, y.min), Pos2::new(x, y.max)], stroke);
     }
 }
 
@@ -2034,6 +2055,7 @@ mod tests {
             checked: None,
             overlays: &[],
             key_frame: None,
+            onset_lines: false,
         });
     }
 

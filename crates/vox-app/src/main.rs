@@ -33,6 +33,7 @@ mod note_menu;
 mod note_section;
 mod note_select_tool;
 mod number_input;
+mod onset_line;
 mod panels;
 mod pitch_move;
 mod project_menu;
