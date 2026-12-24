@@ -193,8 +193,8 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     let circles = fixture.guide_circles();
     assert_eq!(circles.len(), 4);
     assert_eq!(circles[3].1, theme::TEXT, "手順 4 の丸の線の色");
-    // 手順 2 と手順 3 も有効 (f062)
-    assert_eq!(circles[1].1, theme::TEXT);
+    // 手順 1 と手順 3 も有効 (f062)
+    assert_eq!(circles[0].1, theme::TEXT);
     assert_eq!(circles[2].1, theme::TEXT);
     let titles = fixture.guide_step_titles();
     assert_eq!(titles[0], ("カラオケ音源を読み込む".to_string(), false));

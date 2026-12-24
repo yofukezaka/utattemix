@@ -715,7 +715,7 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
     // 番号の丸 (手順 2 の丸は有効の色)
     let circles = fixture.guide_circle_centers();
     assert_eq!(circles.len(), 4);
-    let first_circle_color = fixture.shapes().into_iter().find_map(|shape| match shape {
+    let step_2_circle_color = fixture.shapes().into_iter().find_map(|shape| match shape {
         Shape::Circle(circle)
             if circle.center == circles[1]
                 && circle.radius == 9.0
@@ -725,7 +725,7 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
         }
         _ => None,
     });
-    assert_eq!(first_circle_color, Some(theme::TEXT));
+    assert_eq!(step_2_circle_color, Some(theme::TEXT));
     // 配置: ボタンは手順 2 の行の下の行 (28 px) で、題と同じ左端から始まる
     let (button, _) = must_part(fixture.guide_step_part(1, Role::Button, "読み込む…"));
     let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
