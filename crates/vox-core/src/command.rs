@@ -95,7 +95,8 @@ pub enum Command {
     /// ボーカルの解析の結果を、トラックの解析結果に反映する。 `source` はジョブを始めたときのトラックのソース
     /// (今のトラックのソースと違えば拒む)。 `frames` はセッションに加えた解析のフレームの値のハッシュ。
     /// 音符は、今の解析結果の手で直した値を持つフレーズを残して合わせる (解析し直す)。
-    /// 残すフレーズでも、描いたカーブを持たない音符の補正の値 (`center.auto`) は消す。 補正の値が 1 つでも消えたら、
+    /// 残すフレーズでも、描いたカーブを持たない音符の補正の値 (`center.auto`) と、すべての音符のタイミングの自動の値
+    /// (`timing.quantize`) は消す。 この 2 つの自動の値が 1 つでも消えたら、
     /// 補正の記録の `reanalyzed` を真にする。 記録にこのトラックがなければこのトラックの今の有効なキー (`TrackKey::effective`)
     /// で足し (記録がなければ、このトラックだけの記録を作る)、ほかのトラックのキーは変えない。
     ApplyAnalysis {
@@ -199,12 +200,17 @@ pub enum Command {
         notes: Vec<NoteId>,
     },
     /// `notes` の音符を解析した値に戻す。 中心音高の手動値と補正の値、補正の保留の印、揺れ・ふらつきの倍率、描いたカーブ、
-    /// 無音、開始位置と長さの手の値を消す。 元音源の範囲、境界の印 (`boundaries_edited`)、音量、補正の記録は変えない。
-    /// どの音符も変わらない、またはない音符の識別子が 1 つでもあれば、何も変えない。
+    /// 無音、開始位置と長さの手の値と自動の値を消す。 元音源の範囲、境界の印 (`boundaries_edited`)、音量、補正の記録は
+    /// 変えない。
+    /// `quantizes` は、`notes` を戻すと置かれる位置が変わる、選んでいない音符に書く自動の値 (`timing.quantize`。 `None` は
+    /// 消す)。 `notes` の音符への値は無視し、同じ音符が複数あれば後ろの値を使う。 コマンドは解析のフレームの値を
+    /// 受け取らないので、作る側が求めて渡す (`Session::plan_reset_to_analysis`)。
+    /// 長さ 0 の値かない音符の識別子が `notes`・`quantizes` に 1 つでもある、どの音符も変わらないときは、何も変えない。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     ResetNotesToAnalysis {
         track: TrackId,
         notes: Vec<NoteId>,
+        quantizes: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// ドキュメントのキーの手の値を `key` にする (`None` は手で選んだ「キーなし」)。 手の値と同じなら、何も変えない。
     /// 有効なキーと同じでも、手の値がなければ手の値にする (「推定」が消える)。
@@ -463,7 +469,8 @@ impl Command {
                 if merged.cleared_auto == 0 {
                     return Some(replaced);
                 }
-                // 補正の値が消えたので、記録に再解析の印を付ける (このトラックの記録がなければ今の有効なキーで足す)
+                // 自動の値 (音高の補正の値、タイミングの自動の値) が消えたので、記録に再解析の印を付ける
+                // (このトラックの項目がなければ、今の有効なキーで足す)
                 let mut record = pitch_correction::record_including(&replaced, *track);
                 record.reanalyzed = true;
                 Some(replaced.with_auto_pitch(Some(record)))
@@ -560,9 +567,11 @@ impl Command {
             Command::ResetNoteTimings { track, notes } => {
                 edit_selected_notes(doc, *track, notes, |note| note.timing.manual = None)
             }
-            Command::ResetNotesToAnalysis { track, notes } => {
-                edit_selected_notes(doc, *track, notes, note_edit::reset_to_analysis)
-            }
+            Command::ResetNotesToAnalysis {
+                track,
+                notes,
+                quantizes,
+            } => reset_notes_to_analysis(doc, *track, notes, quantizes),
             Command::SetKey { key } => {
                 if doc.song_key().manual == Some(KeyChoice::from(*key)) {
                     return None;
@@ -752,6 +761,38 @@ fn set_note_timings(
         count_note_id_visit();
         if let Some(span) = timings.get(&note.id) {
             note.timing.manual = Some(*span);
+        }
+    })
+}
+
+/// `ResetNotesToAnalysis` の適用。 値と音符の識別子を先に全部検査し、1 つでも不正なら `None`。
+fn reset_notes_to_analysis(
+    doc: &Document,
+    id: TrackId,
+    notes: &[NoteId],
+    quantizes: &[(NoteId, Option<OutputSpan>)],
+) -> Option<Document> {
+    let analysis = cover_vocal_analysis(doc, id)?;
+    if quantizes
+        .iter()
+        .any(|(_, value)| value.is_some_and(|span| span.len.0 == 0))
+    {
+        return None;
+    }
+    let listed: Vec<NoteId> = notes
+        .iter()
+        .copied()
+        .chain(quantizes.iter().map(|(note_id, _)| *note_id))
+        .collect();
+    let targets = selected_note_set(analysis, &listed)?;
+    let selected: HashSet<NoteId> = notes.iter().copied().collect();
+    let quantizes: HashMap<NoteId, Option<OutputSpan>> = quantizes.iter().copied().collect();
+    replace_notes(doc, id, analysis, NoteTargets::Only(&targets), |note| {
+        count_note_id_visit();
+        if selected.contains(&note.id) {
+            note_edit::reset_to_analysis(note);
+        } else if let Some(value) = quantizes.get(&note.id) {
+            note.timing.quantize = *value;
         }
     })
 }
@@ -957,7 +998,10 @@ fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
 mod tests {
     use super::*;
     use crate::test_support::{TestRegistry, example_analysis, key_of, registry_with};
-    use crate::{AutoPitchRecord, KeyMode, Seconds, TempoOrigin};
+    use crate::{
+        AutoPitchRecord, BeatResolution, KeyMode, Seconds, TempoOrigin, TempoSection,
+        TempoSections, TimingRecord, TrackCorrection,
+    };
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -1485,6 +1529,7 @@ mod tests {
             Command::ResetNotesToAnalysis {
                 track: ghost,
                 notes: vec![NoteId(1)],
+                quantizes: Vec::new(),
             },
         ];
         for command in commands {
@@ -1898,8 +1943,26 @@ mod tests {
         analysis.phrases[0] = Arc::new(phrase.unwrap());
         let with_record = doc.with_track_analysis(T1, Some(analysis));
         assert!(with_record.is_some());
+        // タイミングの記録は、解析し直しで変わらない
+        let timing = TimingRecord::new(
+            TempoSections::new(vec![TempoSection {
+                start: None,
+                bpm: 120.0,
+                bar_start: Seconds(0.0),
+                on_detected_beats: false,
+            }])
+            .expect("区切り"),
+            BeatResolution::Eighth,
+        );
         let doc = with_record.unwrap().with_auto_pitch(Some(AutoPitchRecord {
-            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(key_of(0, KeyMode::Major)),
+                    timing: Some(timing.clone()),
+                },
+            )]
+            .into(),
             reanalyzed: false,
         }));
         let with_offset = applied(&set_offset(1000), &doc, &reg);
@@ -1907,7 +1970,14 @@ mod tests {
         let recorded_at_zero = applied(&command, &doc, &reg);
         let recorded_at_1000 = applied(&command, &with_offset, &reg);
         let expected = Some(AutoPitchRecord {
-            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(key_of(0, KeyMode::Major)),
+                    timing: Some(timing.clone()),
+                },
+            )]
+            .into(),
             reanalyzed: true,
         });
         assert_eq!(recorded_at_zero.auto_pitch(), expected.as_ref());
@@ -2097,6 +2167,7 @@ mod tests {
                     start: vox_model::TrackFrame(start as i64),
                     len: FrameCount(end - start),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,
@@ -2498,6 +2569,7 @@ mod tests {
                 Command::ResetNotesToAnalysis {
                     track: T1,
                     notes: selected.clone(),
+                    quantizes: Vec::new(),
                 },
                 &with_manual,
                 &manual_reg,
@@ -4459,7 +4531,14 @@ mod tests {
     fn set_key_changes_only_the_key() {
         let (reg, doc) = sm_setup("setkey", sm_standard());
         let record = AutoPitchRecord {
-            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(key_of(0, KeyMode::Major)),
+                    timing: None,
+                },
+            )]
+            .into(),
             reanalyzed: true,
         };
         let doc = doc.with_auto_pitch(Some(record.clone()));
@@ -4546,6 +4625,7 @@ mod tests {
         Command::ResetNotesToAnalysis {
             track: T1,
             notes: notes.iter().map(|id| NoteId(*id)).collect(),
+            quantizes: Vec::new(),
         }
     }
 
@@ -4738,7 +4818,7 @@ mod tests {
     type NamedEdit = (&'static str, fn(&mut Note));
 
     /// 解析値に戻すコマンドが消す値を 1 種類ずつ持たせる編集。
-    fn analysis_reset_edits() -> [NamedEdit; 7] {
+    fn analysis_reset_edits() -> [NamedEdit; 8] {
         [
             ("center.manual", |note| {
                 note.center.manual = Some(Cents(6100.0))
@@ -4754,6 +4834,9 @@ mod tests {
             ("muted", |note| note.muted = true),
             ("timing.manual", |note| {
                 note.timing.manual = Some(timing_span(100, 4000))
+            }),
+            ("timing.quantize", |note| {
+                note.timing.quantize = Some(timing_span(100, 4000))
             }),
         ]
     }
@@ -4794,7 +4877,15 @@ mod tests {
         });
         let (reg, doc) = sm_setup("p11all", analysis);
         let record = AutoPitchRecord {
-            keys: [(T1, Some(a_minor()))].into_iter().collect(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(a_minor()),
+                    timing: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
             reanalyzed: false,
         };
         let doc = doc.with_auto_pitch(Some(record.clone()));
@@ -4830,6 +4921,7 @@ mod tests {
             Command::ResetNotesToAnalysis {
                 track,
                 notes: vec![NoteId(1)],
+                quantizes: Vec::new(),
             }
         });
         for command in [
@@ -4838,6 +4930,112 @@ mod tests {
             reset_to_analysis(&[2, 3]),
         ] {
             assert_eq!(command.apply_to(&doc, &reg.registry), None, "{command:?}");
+        }
+    }
+
+    fn reset_with_quantizes(notes: &[u64], quantizes: &[(u64, Option<(i64, u64)>)]) -> Command {
+        Command::ResetNotesToAnalysis {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+            quantizes: quantizes
+                .iter()
+                .map(|&(id, value)| {
+                    (
+                        NoteId(id),
+                        value.map(|(start, len)| timing_span(start, len)),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// 音符 1〜3 がどれも自動の値を持つ解析結果。
+    fn quantized_analysis() -> VocalAnalysis {
+        timing_analysis(|note| {
+            note.timing.quantize = Some(timing_span(note.src.start.0 as i64 + 10, 4000));
+        })
+    }
+
+    #[test]
+    fn n8_reset_to_analysis_writes_the_quantizes_only_to_unselected_notes() {
+        let (reg, doc) = sm_setup("n8write", quantized_analysis());
+        // 選んだ音符 1 への値は無視する。 音符 2 は書き直し、音符 3 は消す
+        let command = reset_with_quantizes(
+            &[1],
+            &[(1, Some((7, 7))), (2, Some((4900, 4100))), (3, None)],
+        );
+        let new = applied(&command, &doc, &reg);
+
+        for (id, value) in [(1, None), (2, Some(timing_span(4900, 4100))), (3, None)] {
+            let mut expected = sm_note_of(&doc, id);
+            expected.timing.quantize = value;
+            assert_eq!(sm_note_of(&new, id), expected, "音符 {id}");
+        }
+
+        // 同じ音符が 2 回あれば、後ろの値
+        let twice = reset_with_quantizes(&[1], &[(2, Some((1, 1))), (2, Some((4900, 4100)))]);
+        assert_eq!(
+            sm_note_of(&applied(&twice, &doc, &reg), 2).timing.quantize,
+            Some(timing_span(4900, 4100))
+        );
+        // 値のないフレーズは、前の `Arc` のまま
+        let only_first = applied(&reset_with_quantizes(&[1], &[]), &doc, &reg);
+        assert!(Arc::ptr_eq(
+            &phrase_arcs(&doc)[1],
+            &phrase_arcs(&only_first)[1]
+        ));
+    }
+
+    #[test]
+    fn n8_reset_to_analysis_with_an_unknown_note_or_a_zero_length_changes_nothing() {
+        let (reg, doc) = sm_setup("n8none", quantized_analysis());
+        for command in [
+            reset_with_quantizes(&[1], &[(99, Some((100, 100)))]),
+            reset_with_quantizes(&[1], &[(99, None)]),
+            reset_with_quantizes(&[1], &[(2, Some((100, 0)))]),
+            // 無視する選んだ音符の値でも、長さ 0 は拒む
+            reset_with_quantizes(&[1], &[(1, Some((100, 0)))]),
+            reset_with_quantizes(&[1], &[(2, Some((100, 0))), (2, Some((100, 100)))]),
+        ] {
+            assert_eq!(command.apply_to(&doc, &reg.registry), None, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn n9_reanalysis_marks_the_record_only_when_a_quantize_is_cleared() {
+        let record = AutoPitchRecord {
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(a_minor()),
+                    timing: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            reanalyzed: false,
+        };
+        for (quantized, reanalyzed) in [(false, false), (true, true)] {
+            // 手の値で残るフレーズ。 補正の値はない
+            let analysis = timing_analysis(|note| {
+                note.timing.manual = Some(timing_span(100, 4000));
+                if quantized && note.id == NoteId(2) {
+                    note.timing.quantize = Some(timing_span(200, 4000));
+                }
+            });
+            let (reg, doc) = sm_setup("n9mark", analysis);
+            let doc = doc.with_auto_pitch(Some(record.clone()));
+
+            let new = applied(&apply_analysis(T1, hash(1), Vec::new()), &doc, &reg);
+
+            let note = sm_note_of(&new, 2);
+            assert_eq!(note.timing.quantize, None);
+            assert_eq!(note.timing.manual, Some(timing_span(100, 4000)));
+            assert_eq!(
+                new.auto_pitch().map(|record| record.reanalyzed),
+                Some(reanalyzed),
+                "自動の値 {quantized}"
+            );
         }
     }
 
@@ -4857,6 +5055,13 @@ mod tests {
 
         assert!(session.apply(reset_timings(&[1])));
         assert_eq!(sm_note_of(session.document(), 1).timing.manual, None);
+        // 音源の登録もフレームの値もなくても、コマンドは作れる。 書く自動の値はない
+        let planned = session.plan_reset_to_analysis(T1, &[NoteId(2)]);
+        assert_eq!(planned, Some(reset_to_analysis(&[2])));
+        assert_eq!(
+            session.plan_reset_to_analysis(TrackId(9), &[NoteId(2)]),
+            None
+        );
         assert!(session.apply(reset_to_analysis(&[2])));
         assert_eq!(
             sm_note_of(session.document(), 2),

@@ -12,7 +12,7 @@ use egui::Key;
 use egui::accesskit::{Role, Toggled};
 use vox_core::{
     AutoPitchRecord, Cents, Command, KeyChoice, KeyMode, MusicalKey, Note, NoteId, Pyin,
-    SourceFrame, TrackId, TrackKey, pitch_correction_counts,
+    SourceFrame, TrackCorrection, TrackId, TrackKey, pitch_correction_counts,
 };
 
 use super::guide::{STAGES, must_part, two_note_wav};
@@ -869,7 +869,14 @@ fn gc7_all_three_sentences_are_listed_in_order() {
     fixture.press_step(APPLY);
     // 記録を {キーなし, 解析し直した} にし、キーを変える
     fixture.set_record(Some(AutoPitchRecord {
-        keys: [(TrackId(1), None)].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: true,
     }));
     assert_eq!(
@@ -1066,7 +1073,14 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
         Fixture::correction_fixture("gc8-wrap", &[plain(&[Kind::Plain, Kind::HandPitch])]);
     fixture.press_step(APPLY);
     fixture.set_record(Some(AutoPitchRecord {
-        keys: [(TrackId(1), None)].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: true,
     }));
     fixture.set_key(d_major());

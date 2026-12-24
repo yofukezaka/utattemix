@@ -310,6 +310,7 @@ fn note(kind: Kind, id: u64, start: usize, end: usize) -> Note {
                 start: TrackFrame(start as i64),
                 len: FrameCount((end - start) as u64),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,

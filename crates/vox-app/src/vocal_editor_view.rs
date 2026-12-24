@@ -1280,6 +1280,7 @@ mod tests {
                     start: TrackFrame(start),
                     len: FrameCount(len),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,

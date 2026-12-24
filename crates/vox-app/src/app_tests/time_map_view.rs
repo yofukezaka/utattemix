@@ -16,7 +16,7 @@ use egui::epaint::{ColorMode, RectShape};
 use egui::{Event, Key, Rect, Shape};
 use vox_core::{
     AnalysisFrames, AutoPitchRecord, Cents, Command, FrameClass, FrameCount, FrameOffset, Note,
-    OutputSpan, Phrase, Seconds, TimeMap, TrackFrame, TrackId, TrackRole,
+    OutputSpan, Phrase, Seconds, TimeMap, TrackCorrection, TrackFrame, TrackId, TrackRole,
 };
 
 use super::note_selection::{at, ids};
@@ -71,6 +71,15 @@ pub(super) fn voiced_at(voiced: &[(usize, usize)]) -> AnalysisFrames {
 /// 開始位置と長さを手で決めた (`timing.manual`) 音符。
 pub(super) fn moved(mut made: Note, start: i64, len: u64) -> Note {
     made.timing.manual = Some(OutputSpan {
+        start: TrackFrame(start),
+        len: FrameCount(len),
+    });
+    made
+}
+
+/// 開始位置と長さの自動の値 (`timing.quantize`) を持つ音符。
+fn quantized(mut made: Note, start: i64, len: u64) -> Note {
+    made.timing.quantize = Some(OutputSpan {
         start: TrackFrame(start),
         len: FrameCount(len),
     });
@@ -340,7 +349,14 @@ fn w3_the_check_is_drawn_at_the_left_end_of_the_resolved_body() {
         Some(voiced_at(&[(200, 600)])),
     );
     fixture.set_record(Some(AutoPitchRecord {
-        keys: [(TrackId(1), None)].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: false,
     }));
     let origin = fixture.vocal_area().min.to_vec2();
@@ -999,6 +1015,12 @@ pub(super) fn peak_xs(fixture: &Fixture) -> Vec<f32> {
 /// 無音の中の元 48000 (音符の始まり) にだけ山がある、48000 Hz、10 秒のステレオの歌ってみたボーカルに、音符を +4800 動かした
 /// 解析結果を入れ、開始位置補正を `offset` にした場面。
 pub(super) fn peak_scene(label: &str, offset: i64) -> Fixture {
+    let note = moved(note(1, 48000, 48000, 6000.0, 1.0), 52800, 48000);
+    peak_scene_of(label, offset, note)
+}
+
+/// `peak_scene` と同じ音源に、音符 `made` の解析結果を入れた場面。
+fn peak_scene_of(label: &str, offset: i64, made: Note) -> Fixture {
     let mut fixture = Fixture::new(label);
     let mut samples = vec![0i16; RATE as usize * 10 * 2];
     samples[48000 * 2] = 30000;
@@ -1007,10 +1029,7 @@ pub(super) fn peak_scene(label: &str, offset: i64) -> Fixture {
     fixture.load(&path);
     fixture.set_lower_height_for_scene();
     fixture.calibrate_default(Some(1000.0));
-    fixture.install_analysis(
-        vec![moved(note(1, 48000, 48000, 6000.0, 1.0), 52800, 48000)],
-        Some(voiced_at(&[(200, 400)])),
-    );
+    fixture.install_analysis(vec![made], Some(voiced_at(&[(200, 400)])));
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
     if offset != 0 {
         let track = fixture.track_id(0);
@@ -1141,4 +1160,56 @@ fn x6_the_waveform_moves_in_the_same_frame_as_the_time_map() {
     fixture.session_mut().push_version_for_test(document);
     fixture.frame_with(Vec::new());
     assert_eq!(peak_xs(&fixture), [110.0, 110.0]);
+}
+
+// ---- 自動の値 (`docs/superpowers/specs/2026-12-22-f137-quantize-layer.md` の N10) ----
+
+#[test]
+fn n10_quantized_notes_are_drawn_and_hit_at_the_new_positions_without_the_manual_line() {
+    // くっついた音符 1 (48000..96000) と音符 2 (96000..144000)。 値がないときは x 100〜200 と 200〜300
+    let notes = |second: Note| vec![note(1, 48000, 48000, 6000.0, 1.0), second];
+    let second = note(2, 96000, 48000, 6000.0, 1.0);
+    let frames = || Some(voiced_at(&[(200, 600)]));
+    let mut fixture = scene("n10-bodies", notes(second.clone()), frames());
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(100.0, 200.0, 33.5), (200.0, 300.0, 33.5)],
+    );
+
+    // 音符 2 の自動の値を +4800 (10 px) にする。 音符 1 はくっついたまま伸びる
+    fixture.install_analysis(notes(quantized(second.clone(), 100800, 48000)), frames());
+    fixture.harness.run();
+
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(100.0, 210.0, 33.5), (210.0, 310.0, 33.5)],
+    );
+    assert_ranges(&manual_line_ranges(&fixture), &[], "手で直した線");
+    assert_click_selects(&mut fixture, 209.5, 41.5, &[1]);
+    assert_click_selects(&mut fixture, 309.5, 41.5, &[2]);
+    assert_click_selects(&mut fixture, 310.5, 41.5, &[]);
+
+    // 値を変えると、また動く
+    fixture.install_analysis(notes(quantized(second, 105600, 48000)), frames());
+    fixture.harness.run();
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(100.0, 220.0, 33.5), (220.0, 320.0, 33.5)],
+    );
+}
+
+#[test]
+fn n10_the_waveform_follows_a_quantize() {
+    let made = quantized(note(1, 48000, 48000, 6000.0, 1.0), 52800, 48000);
+    let fixture = peak_scene_of("n10-peak", 0, made);
+
+    assert!(lane_time_map_of(&fixture, 0).is_some_and(|map| map.has_time_edit()));
+    let body = bodies(&fixture, note_fill());
+    assert_eq!(body.len(), 1);
+    assert!(near(body[0].left(), 110.0), "本体の左端 {}", body[0].left());
+    assert_eq!(peak_xs(&fixture), [110.0, 110.0]);
+    assert_ranges(&manual_line_ranges(&fixture), &[], "手で直した線");
 }

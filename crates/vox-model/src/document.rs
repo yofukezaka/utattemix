@@ -121,7 +121,7 @@ impl Document {
             .min_by_key(|track| track.id)
     }
 
-    /// 自動ピッチ補正の記録。 補正していなければ `None`。
+    /// 自動補正の記録。 補正していなければ `None`。
     pub fn auto_pitch(&self) -> Option<&AutoPitchRecord> {
         self.auto_pitch.as_ref()
     }
@@ -370,7 +370,7 @@ mod tests {
     use crate::analysis::fixtures;
     use crate::{
         AnalysisHash, Estimated, KeyChoice, KeyMode, NoteId, Phrase, TempoOrigin, TempoSection,
-        TempoSections, TimeSignature,
+        TempoSections, TimeSignature, TrackCorrection,
     };
 
     fn hash(byte: u8) -> SourceHash {
@@ -580,7 +580,14 @@ mod tests {
 
     fn record() -> AutoPitchRecord {
         AutoPitchRecord {
-            keys: [(TrackId(2), Some(a_minor()))].into(),
+            tracks: [(
+                TrackId(2),
+                TrackCorrection {
+                    key: Some(a_minor()),
+                    timing: None,
+                },
+            )]
+            .into(),
             reanalyzed: true,
         }
     }

@@ -721,6 +721,7 @@ mod tests {
                     start: TrackFrame(i64::try_from(start).expect("収まる")),
                     len: FrameCount(end - start),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,

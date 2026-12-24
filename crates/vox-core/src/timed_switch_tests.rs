@@ -29,7 +29,7 @@ use crate::render_work::Renderers;
 use crate::segment_planner::range_of;
 use crate::test_support::{TempDir, WAIT_LIMIT};
 use crate::timed_playback_tests::{
-    column_audio, direct_plan, expected_timed, marked, moved, moved_b, show_and_wait,
+    column_audio, direct_plan, expected_timed, marked, moved, moved_b, quantized, show_and_wait,
 };
 use crate::{Command, CompareTarget, ViewSettings};
 
@@ -722,6 +722,34 @@ fn e7_missing_frames_or_marks_play_the_original_run() {
     rig.assert_plays(BUFFER, &expected, "解析のフレームの値が入った後");
 }
 
+/// 自動の値だけを持つ版で、解析のフレームの値がまだないときは元の音が鳴り、値が入ると新しい位置になる (f137)。
+#[test]
+fn e7_missing_frames_with_a_quantize_play_the_original_then_the_new_position() {
+    let tmp = TempDir::new("timed-switch");
+    let mut rig = Rig::new(&tmp);
+    let frames = analysis_frames_with(0.7);
+    let hash = analysis_hash(&encode_analysis_frames(&frames));
+    rig.analysis = hash;
+    rig.frames = frames.clone();
+    rig.insert_marks();
+    let phrases = phrases_with(quantized(&[(3, 960, 0), (4, 960, 0)]));
+    let (source, expected) = (rig.samples.clone(), expected_timed(&rig, &phrases));
+    assert!(expected != source, "前提: 値を入れた版は元の音と違う");
+
+    rig.show_analysis(hash, phrases);
+    rig.settle();
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays(BUFFER, &source, "解析のフレームの値がない");
+
+    assert_eq!(rig.loaded.session.insert_analysis_frames(frames), hash);
+    let relinked = rig.source;
+    rig.loaded.session.source_relinked_for_test(relinked);
+    rig.wait_jobs_finished();
+    assert_bit_identical(&rig.heard_column(), &expected, "値が入った後の列");
+    rig.assert_plays(BUFFER, &expected, "解析のフレームの値が入った後");
+}
+
 /// B を動かす編集 `change` の版で、B のひと続きのジョブ `run_jobs` のうち `failing` を失敗させると、そのひと続きだけが
 /// 元の位置の元の音になり、版が変わると `failing` だけを出し直すこと。 直前の版は `previous`。
 #[track_caller]
@@ -925,11 +953,11 @@ fn e9_a_saved_project_plays_the_same() {
         false,
     ));
     rig.wait_until("保存", |session| !session.is_saving());
-    // 保存形式の版は、この変更の前と同じ
+    // 切り替えの仕組みは保存する内容を持たないので、保存する版はアプリの今の版
     let json = std::fs::read(dir.join("project.json")).expect("project.json");
     let json: serde_json::Value = serde_json::from_slice(&json).expect("JSON");
-    assert_eq!(json["schema_version"], 8);
-    assert_eq!(vox_io::project::Migrations::default().current_version(), 8);
+    assert_eq!(json["schema_version"], 9);
+    assert_eq!(vox_io::project::Migrations::default().current_version(), 9);
 
     // 結果のキャッシュを持たない別のセッションで開く
     let other_tmp = TempDir::new("timed-switch");

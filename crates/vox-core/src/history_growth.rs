@@ -90,6 +90,7 @@ fn growth_note(id: u64, start: u64) -> Note {
                 start: TrackFrame(start as i64),
                 len: FrameCount(NOTE_LEN_FRAMES),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,

@@ -10,7 +10,9 @@
 
 use egui::epaint::{ColorMode, PathShape, RectShape};
 use egui::{CornerRadius, Event, Key, Modifiers, Rect, Stroke, StrokeKind};
-use vox_core::{AutoPitchRecord, Cents, Command, FrameOffset, NoteId, TrackId, TrackRole};
+use vox_core::{
+    AutoPitchRecord, Cents, Command, FrameOffset, NoteId, TrackCorrection, TrackId, TrackRole,
+};
 
 use super::note_selection::ids;
 use super::vocal_editor::{
@@ -445,7 +447,14 @@ fn o2_an_overlay_has_no_decorations() {
         Some(frames_with_loudness(|_| -30.0)),
     );
     fixture.set_record(Some(AutoPitchRecord {
-        keys: [(TrackId(1), None)].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: false,
     }));
     fixture.scroll_vocal_to(SCROLL_NOTCHES);

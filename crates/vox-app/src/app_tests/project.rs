@@ -1955,8 +1955,8 @@ fn s8_the_schema_version_decides_between_open_newer_and_broken() {
     // (版の書き換え, 期待する結果)。 パスは `v<番号>.voxproj`
     type Case = (&'static str, fn(&str) -> String, bool, bool);
     let cases: [Case; 6] = [
-        ("8", |t| format!("{}\n", t.trim_end()), true, false),
-        ("9", |t| set_value(t, "schema_version", "9"), false, true),
+        ("9", |t| format!("{}\n", t.trim_end()), true, false),
+        ("10", |t| set_value(t, "schema_version", "10"), false, true),
         ("0", |t| set_value(t, "schema_version", "0"), false, false),
         (
             "1.5",
@@ -1972,7 +1972,7 @@ fn s8_the_schema_version_decides_between_open_newer_and_broken() {
         ),
         (
             "missing",
-            |t| t.replacen("  \"schema_version\": 8,\n", "", 1),
+            |t| t.replacen("  \"schema_version\": 9,\n", "", 1),
             false,
             false,
         ),
@@ -2001,7 +2001,7 @@ fn s8b_the_history_header_version_decides_between_newer_and_lost_history() {
     let mut newer = Fixture::new("p-s8b-a");
     let a = newer.write_a();
     let dir = make_project(newer.tmp.path(), "h", &[&a], &[]);
-    set_history_header_version(&dir, 9);
+    set_history_header_version(&dir, 10);
     assert_eq!(
         newer.open_outcome(&dir),
         Outcome::Error(newer_version_message(&dir))
@@ -2032,7 +2032,7 @@ fn s21_a_newer_project_leaves_the_document_and_shows_the_message() {
     let (mut fixture, _fs) = p0("p-s21");
     let a = fixture.tmp.path().join("a.wav");
     let dir = make_project(fixture.tmp.path(), "future", &[&a], &[]);
-    edit_project(&dir, |text| set_value(text, "schema_version", "9"));
+    edit_project(&dir, |text| set_value(text, "schema_version", "10"));
     let version = fixture.session().current_version_id();
     fixture.open_dir(&dir);
     assert_eq!(fixture.error_messages(), [newer_version_message(&dir)]);
@@ -2523,7 +2523,7 @@ fn p3_saving_writes_the_screen_widths_even_for_hidden_panes() {
     fixture.toggle_panel("トラック一覧");
     fixture.toggle_panel("右ペイン");
     let saved = fixture.save_as("p3");
-    assert_eq!(json_field(&saved, "schema_version"), "8");
+    assert_eq!(json_field(&saved, "schema_version"), "9");
     assert_eq!(json_field(&saved, "track_list_width"), "300.0");
     assert_eq!(json_field(&saved, "inspector_width"), "400.0");
 }
@@ -2872,8 +2872,8 @@ fn s28c_broken_project_json_cannot_be_opened_and_broken_history_loses_only_the_h
             "(r) 未知のキー",
             project(|t| {
                 let t = t.replacen(
-                    "\"schema_version\": 8,",
-                    "\"schema_version\": 8,\n  \"extra\": 1,",
+                    "\"schema_version\": 9,",
+                    "\"schema_version\": 9,\n  \"extra\": 1,",
                     1,
                 );
                 let t = t.replacen(
@@ -2912,7 +2912,7 @@ fn s28c_j_broken_project_json_wins_over_a_newer_history_header() {
     let a = fixture.write_a();
     let dir = make_project(fixture.tmp.path(), "c", &[&a], &[]);
     edit_project(&dir, |text| set_value(text, "name", "\"\""));
-    set_history_header_version(&dir, 9);
+    set_history_header_version(&dir, 10);
     assert_eq!(
         fixture.open_outcome(&dir),
         Outcome::Error(cannot_open_message(&dir))

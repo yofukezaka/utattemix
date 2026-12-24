@@ -14,7 +14,7 @@ use egui::epaint::{ColorMode, PathShape, RectShape};
 use egui::{CornerRadius, Rect, Stroke};
 use vox_core::{
     AutoPitchRecord, Cents, Command, FrameCount, KeyChoice, KeyMode, MusicalKey, NoteId,
-    OutputSpan, SourceFrame, TrackId, TrackKey,
+    OutputSpan, SourceFrame, TrackCorrection, TrackId, TrackKey,
 };
 
 use super::note_selection::{at, ids};
@@ -39,7 +39,14 @@ fn corrected(id: u64, left: i64, width: u64, auto: Option<f64>) -> vox_core::Not
 /// 補正の記録 (キーなし)。
 fn record() -> Option<AutoPitchRecord> {
     Some(AutoPitchRecord {
-        keys: [(TrackId(1), None)].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: false,
     })
 }
@@ -696,7 +703,14 @@ fn p14_old_corrections_lose_the_check_without_a_notice() {
     let mut fixture = scene("p14", notes, false);
     fixture.set_key(c_major());
     fixture.set_record(Some(AutoPitchRecord {
-        keys: [(TrackId(1), c_major())].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: c_major(),
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: false,
     }));
     assert_lefts(&fixture.check_note_lefts(), &[20.0, 200.0], "かけ直しの前");

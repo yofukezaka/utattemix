@@ -23,7 +23,7 @@ use vox_model::{
     AlignmentOutcome, AnalysisFrames, AnalysisHash, Document, FrameOffset, Grid, NoteId,
     PitchMarks, PitchMarksHash, Seconds, SourceFrame, SourceHash, TimeMap, TimeMapInput,
     TimeMapParams, Track, TrackId, TrackRole, TrackTimebase, ViewSettings, VocalAlignment,
-    VocalAnalysis, track_name_from_file_name,
+    VocalAnalysis, settle_quantizes, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -43,6 +43,7 @@ use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done}
 use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
 use crate::load_job::LoadJob;
 use crate::logging;
+use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
 use crate::peaks::WaveformPeaks;
 use crate::pitch_mark_job::PitchMarkJob;
@@ -606,6 +607,30 @@ impl Session {
         self.with_plan_materials(track, |_, materials| {
             let (input, m0) = materials?;
             plan_timing(track, input, m0, notes, edit)
+        })
+    }
+
+    /// 今の版の歌ってみたボーカルのトラック `track` の音符 `notes` を解析した値に戻すコマンド
+    /// (`Command::ResetNotesToAnalysis`)。 解析結果のある歌ってみたボーカルでないときは `None`。 適用できるか
+    /// (どれかの音符が変わるか) は、返したコマンドを試して確かめる。
+    ///
+    /// 選んでいない音符に書く自動の値は、`notes` の自動の値を消した版を収め直して求める (`settle_quantizes`)。
+    /// トラックのどの音符にも自動の値がないか、解析のフレームの値か音源の登録がないときは、書く値はない。
+    pub fn plan_reset_to_analysis(&self, track: TrackId, notes: &[NoteId]) -> Option<Command> {
+        cover_vocal_analysis(self.document(), track)?;
+        let quantizes = self.with_plan_materials(track, |analysis, materials| {
+            let (input, _) = materials?;
+            let selected = notes.iter().copied().collect();
+            let phrases = without_quantizes(&analysis.phrases, &selected);
+            Some(settle_quantizes(&TimeMapInput {
+                phrases: &phrases,
+                ..*input
+            }))
+        });
+        Some(Command::ResetNotesToAnalysis {
+            track,
+            notes: notes.to_vec(),
+            quantizes: quantizes.unwrap_or_default(),
         })
     }
 
