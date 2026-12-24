@@ -371,25 +371,24 @@ fn d6_dragging_past_the_limit_stops_and_comes_back_from_the_limit() {
 
 #[test]
 fn d6_a_lengthened_note_stops_with_its_length() {
-    // 1 は 400 ms に延ばしてある。 +100 ms で、後ろの 2 が最短になる。 間は 0 と 10 ms
+    // 1 は 400 ms に延ばしてある。 後ろの 2 は 100 ms まで縮むと、その長さのままずれる。 2 の終わりが、長い間の先の
+    // 3 との間が 10 ms になる 1790 ms に達した所で、1 は 400 ms のまま止まる。 1 と 2 の間は 0 と 10 ms
     for gap in [0, 10] {
         let mut fixture = scene(
             "d6-lengthened",
             vec![
                 hand(timed(1, 1000, 1300), 1000, 400),
                 timed(2, 1300 + gap, 1600 + gap),
-                hand(
-                    timed(3, 1600 + 2 * gap, 1900 + 2 * gap),
-                    1600 + 2 * gap,
-                    300,
-                ),
+                timed(3, 1800, 2100),
             ],
-            Some(voiced(&[(1000, 1920)])),
+            Some(voiced(&[(1000, 1600 + gap as usize), (1800, 2100)])),
         );
-        fixture.drag_x(115.0, 130.0);
+        fixture.drag_x(115.0, 160.0);
         // 時間マップも、延ばした長さのまま解決する
-        assert_eq!(resolved(&fixture, 1), span(1100, 400), "間 {gap} ms");
-        assert_eq!(timing_of(&fixture, 1), span(1100, 400), "間 {gap} ms");
+        assert_eq!(resolved(&fixture, 1), span(1290 - gap, 400), "間 {gap} ms");
+        assert_eq!(timing_of(&fixture, 1), span(1290 - gap, 400), "間 {gap} ms");
+        assert_eq!(resolved(&fixture, 2), span(1690, 100), "間 {gap} ms");
+        assert_eq!(resolved(&fixture, 3), span(1800, 300), "間 {gap} ms");
     }
 }
 
@@ -908,22 +907,120 @@ fn d5_no_resize_cursor_under_the_note_menu() {
     assert_ne!(cursor_at(&mut fixture, 128.0, 45.0), RESIZE);
 }
 
+// ---- C13・C14: 伸び縮みできない短い隣 ----
+
+/// A (1000〜1400 ms)、伸ばせない c (1400〜1440)、B (1440〜1840) がくっつく場面。 x は順に 100〜140、140〜144、144〜184。
+pub(super) fn short_between(label: &str) -> Fixture {
+    scene(
+        label,
+        vec![
+            timed(1, 1000, 1400),
+            timed(2, 1400, 1440),
+            timed(3, 1440, 1840),
+        ],
+        Some(voiced(&[(1000, 1840)])),
+    )
+}
+
+#[test]
+fn c14_the_body_and_the_right_edge_pass_a_short_neighbor() {
+    // (名前, 押す x, 100 ms 先の A・c・B の本体の左右, 1 フレーム先の A の (開始, 長さ))。 本体でも右端でも、c は
+    // 長さのまま 100 ms ずれ、B は終わりがもとのままで 100 ms 縮む
+    for (label, from, bodies, first) in [
+        (
+            "c14-body",
+            115.0,
+            [(110.0, 150.0), (150.0, 154.0), (154.0, 184.0)],
+            (48_001, 19_200),
+        ),
+        (
+            "c14-edge",
+            138.0,
+            [(100.0, 150.0), (150.0, 154.0), (154.0, 184.0)],
+            (48_000, 19_201),
+        ),
+    ] {
+        let mut fixture = short_between(label);
+        let press = at(&fixture, from, BODY_Y);
+        fixture.press_with(press, NONE);
+        let to = at(&fixture, from + 10.0, BODY_Y);
+        fixture.move_to(to);
+        assert!(
+            fixture.session().in_transaction(),
+            "{label}: ドラッグの最中"
+        );
+        assert_bodies(
+            &fixture,
+            note_fill(),
+            &bodies.map(|(left, right)| (left, right, 33.5)),
+        );
+        assert_eq!(resolved(&fixture, 2), span(1500, 40), "{label}: c");
+        assert_eq!(resolved(&fixture, 3), span(1540, 300), "{label}: B");
+
+        // 押した点の 1 フレーム先でも、c が 1 フレームずれ、B が 1 フレーム縮む
+        let to = at(&fixture, from + FRAME_PX, BODY_Y);
+        fixture.move_to(to);
+        assert_eq!(timing_of(&fixture, 1), Some(first), "{label}");
+        assert_eq!(resolved(&fixture, 2), Some((67_201, 1_920)), "{label}: c");
+        assert_eq!(resolved(&fixture, 3), Some((69_121, 19_199)), "{label}: B");
+    }
+}
+
+#[test]
+fn c13_a_carried_note_is_not_marked_and_comes_back() {
+    let original = [span(1000, 400), span(1400, 40), span(1440, 400)];
+    let places = |fixture: &Fixture| [1, 2, 3].map(|id| resolved(fixture, id));
+    let mut fixture = short_between("c13");
+    assert_eq!(places(&fixture), original, "前提");
+    let history = fixture.history();
+    fixture.drag_x(115.0, 125.0);
+
+    assert_eq!(timing_of(&fixture, 1), span(1100, 400));
+    assert_eq!(
+        places(&fixture),
+        [span(1100, 400), span(1500, 40), span(1540, 300)]
+    );
+    for id in [2, 3] {
+        assert_eq!(timing_of(&fixture, id), None, "{id}: 値を書かない");
+        assert!(
+            !note_of(&fixture, id).has_manual_edit(),
+            "{id}: 印が付かない"
+        );
+    }
+    // 白い線は A (x 110〜150) だけ
+    let lines = manual_line_ranges(&fixture);
+    assert!(
+        lines.len() == 1 && near(lines[0].0, 110.0) && near(lines[0].1, 150.0),
+        "手で直した線 {lines:?}"
+    );
+    assert_eq!(fixture.history(), history + 1);
+
+    fixture.ctrl_z();
+    assert_eq!(places(&fixture), original, "元に戻す");
+    assert_eq!(timing_of(&fixture, 1), None);
+
+    fixture.drag_x(115.0, 125.0);
+    assert_eq!(resolved(&fixture, 2), span(1500, 40), "前提");
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    fixture.press_note_menu_item("タイミングを元に戻す");
+    assert_eq!(timing_of(&fixture, 1), None);
+    assert_eq!(places(&fixture), original, "タイミングを元に戻す");
+    assert_eq!(manual_line_ranges(&fixture), [], "白い線が消える");
+}
+
 // ---- D11〜D13: ポインターの近くの文 ----
 
 const STRETCH_WARNING: &str = "伸び縮みが大きいため、不自然に聞こえることがあります。";
 pub(super) const R1: &str = "後ろの音符が短すぎて伸び縮みできないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
-pub(super) const R2: &str = "前の音符が短すぎて伸び縮みできないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
-pub(super) const R3: &str =
-    "後ろの音符を手で動かしてあるため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
+pub(super) const R2: &str = "前の手で動かした音符が短すぎて伸び縮みできないため、これ以上動かせません。その音符までを一緒に選ぶと動かせます。";
+pub(super) const R3: &str = "後ろに手で動かした音符があるため、これ以上動かせません。その音符までを一緒に選ぶと動かせます。";
 pub(super) const R4: &str =
     "後ろの音符が短いため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
 pub(super) const R5: &str =
-    "前の音符が短いため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
-pub(super) const R6: &str =
-    "後ろの音符との間が足りないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
-const R7: &str = "後ろの音符との間が足りないため、これ以上動かせません。先に後ろの音符だけを選んで右へ動かすと動かせます。";
-pub(super) const R8: &str =
-    "前の音符との間が足りないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
+    "前の手で動かした音符が短いため、これ以上動かせません。その音符までを一緒に選ぶと動かせます。";
+pub(super) const R6: &str = "後ろの音符との間が足りないため、これ以上動かせません。その間の向こうの音符までを一緒に選ぶと動かせます。";
+const R7: &str = "後ろの音符との間が足りないため、これ以上動かせません。先に間の向こうの音符だけを選んで右へ動かすと動かせます。";
+pub(super) const R8: &str = "前の音符との間が足りないため、これ以上動かせません。その間の向こうの音符までを一緒に選ぶと動かせます。";
 pub(super) const R9: &str = "曲の頭との間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。";
 pub(super) const R10: &str = "曲の終わりとの間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。";
 const R11: &str = "選んだ音符が短すぎて伸び縮みできないため、長さを変えられません。つながった音符と結合すると変えられます。";
@@ -1089,6 +1186,58 @@ pub(super) fn hand_third(label: &str) -> Fixture {
     )
 }
 
+/// 接する 3 つ (1000〜1900)。 1 と 3 は手で決めた値がもとの位置。 2 の本体は x 130〜160。
+pub(super) fn between_hands(label: &str) -> Fixture {
+    scene(
+        label,
+        vec![
+            hand(timed(1, 1000, 1300), 1000, 300),
+            timed(2, 1300, 1600),
+            hand(timed(3, 1600, 1900), 1600, 300),
+        ],
+        Some(voiced(&[(1000, 1900)])),
+    )
+}
+
+/// `short_between` と同じ配置で、B は手で決めてある (値はもとの位置)。
+pub(super) fn short_before_hand(label: &str) -> Fixture {
+    scene(
+        label,
+        vec![
+            timed(1, 1000, 1400),
+            timed(2, 1400, 1440),
+            hand(timed(3, 1440, 1840), 1440, 400),
+        ],
+        Some(voiced(&[(1000, 1840)])),
+    )
+}
+
+/// 手で決めた 40 ms で伸ばせない 1 (1000〜1040) に、2 (1040〜1340) が続く。 2 の本体は x 104〜134。
+pub(super) fn after_rigid_hand(label: &str) -> Fixture {
+    scene(
+        label,
+        vec![hand(timed(1, 1000, 1040), 1000, 40), timed(2, 1040, 1340)],
+        Some(voiced(&[(1000, 1340)])),
+    )
+}
+
+/// くっついた 3 つ (9100〜10000 ms。 曲の終わりまで)。 1 は 9600 に置く手の値を持つが、2・3 が 100 ms になる 9500 まで
+/// しか行けない。 2 は 9800〜9900 (x 980〜990)。
+pub(super) fn displaced_in_front(label: &str) -> Fixture {
+    let fixture = scene(
+        label,
+        vec![
+            hand(timed(1, 9100, 9400), 9600, 300),
+            timed(2, 9400, 9700),
+            timed(3, 9700, 10000),
+        ],
+        Some(voiced(&[(9100, 10000)])),
+    );
+    assert_eq!(resolved(&fixture, 1), span(9500, 300), "前提");
+    assert_eq!(resolved(&fixture, 2), span(9800, 100), "前提");
+    fixture
+}
+
 /// 間が 100 ms の 3 つ (1000〜1300、1400〜1700、1800〜2100)。 2 の本体は x 140〜170。
 pub(super) fn gapped(label: &str) -> Fixture {
     scene(
@@ -1124,10 +1273,10 @@ fn d12_the_next_and_previous_note_reasons() {
         reason: R4,
         warns: true,
     });
-    // 5: 前へは、1 が 100 ms になる所まで
+    // 5: 前へは、手で決めた 1 が 100 ms になる所まで
     check_limit(Limit {
         label: "5",
-        fixture: hand_third("d12-5"),
+        fixture: between_hands("d12-5"),
         from: 145.0,
         end: -20.0,
         amount: "-200 ms",
@@ -1216,30 +1365,37 @@ fn d12_the_song_head_and_end_reasons() {
 
 #[test]
 fn d12_reasons_when_the_range_is_only_zero() {
-    // 1: 2 は 40 ms で伸ばせない
-    for (label, from) in [("1-body", 145.0), ("1-edge", 158.0)] {
+    // 1: 1 と 3 を選んだ右端 (1 の右端は x 134〜140)。 間に挟まる 2 は 40 ms で伸ばせず、3 の開始は動かない
+    for (label, direction) in [("1-later", 1.0), ("1-earlier", -1.0)] {
+        let mut fixture = short_between(label);
+        fixture.click_note(115.0, NONE);
+        fixture.click_note(165.0, CTRL);
+        assert_eq!(fixture.selected_note_ids(), ids(&[1, 3]), "前提");
         check_held(Held {
             label,
-            fixture: scene(
-                label,
-                vec![timed(1, 1300, 1600), timed(2, 1600, 1640)],
-                Some(voiced(&[(1300, 1640)])),
-            ),
-            from,
-            direction: 1.0,
+            fixture,
+            from: 138.0,
+            direction,
             reason: R1,
             warns: false,
         });
     }
-    // 2: 1 は 40 ms で伸ばせない
+    // 3: 1 の右端。 短い 2 の先の 3 は手で決めてあり、位置を変えない
+    for (label, direction) in [("3-later", 1.0), ("3-earlier", -1.0)] {
+        check_held(Held {
+            label,
+            fixture: short_before_hand(label),
+            from: 138.0,
+            direction,
+            reason: R3,
+            warns: false,
+        });
+    }
+    // 2: 前の 1 は手で決めた音符で、40 ms で伸ばせない
     for (label, direction) in [("2-later", 1.0), ("2-earlier", -1.0)] {
         check_held(Held {
             label,
-            fixture: scene(
-                label,
-                vec![timed(1, 1000, 1040), timed(2, 1040, 1340)],
-                Some(voiced(&[(1000, 1340)])),
-            ),
+            fixture: after_rigid_hand(label),
             from: 119.0,
             direction,
             reason: R2,
@@ -1263,22 +1419,12 @@ fn d12_reasons_when_the_range_is_only_zero() {
 
 #[test]
 fn d12_a_displaced_note_before_the_selection() {
-    // 1 は 1300 に置く手の値を持つが、2 が 100 ms になる 1200 までしか行けない。 2 は 1500〜1600 (x 150〜160) に
-    // 縮んでいて、伸縮比 0.2 の警告が、動かす前から出る
-    for (label, from, reason) in [("13", 153.0, R13_BEFORE), ("14", 158.0, R14_BEFORE)] {
-        let fixture = scene(
-            label,
-            vec![
-                hand(timed(1, 1000, 1300), 1300, 300),
-                timed(2, 1300, 1600),
-                timed(3, 1600, 1900),
-            ],
-            Some(voiced(&[(1000, 1900)])),
-        );
-        assert_eq!(resolved(&fixture, 2), span(1500, 100), "前提");
+    // 2 に値を書くと、2 の開始は動かず、値の位置に置けずにいる 1 が 9600 へ寄るので、動かせない。 2 は縮んでいて、
+    // 伸縮比 0.2 の警告が、動かす前から出る
+    for (label, from, reason) in [("13", 983.0, R13_BEFORE), ("14", 988.0, R14_BEFORE)] {
         check_held(Held {
             label,
-            fixture,
+            fixture: displaced_in_front(label),
             from,
             direction: 1.0,
             reason,
