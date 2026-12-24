@@ -23,7 +23,7 @@ use super::note_selection::{at, ids};
 use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
 use super::time_map_view::{attached_scene, manual_line_ranges, moved, scene, voiced_at};
 use super::timing_drag::{
-    BODY_Y, frames_of_ms, gapped, hand, lone, note_of, timed, timing_of, voiced,
+    BODY_Y, displaced_in_front, frames_of_ms, gapped, lone, note_of, timed, timing_of, voiced,
 };
 use super::vocal_editor::{SCROLL_NOTCHES, curve_paths, near, note, note_a, note_b};
 use super::*;
@@ -781,25 +781,17 @@ fn o8_the_song_start() {
 
 #[test]
 fn o8_a_heard_position_that_cannot_be_kept() {
-    // 1 は 1300 に置く手の値を持つが、2 が 100 ms になる 1200 までしか行けない。 2 は 1500〜1600 (x 150〜160) で
-    // 最短なので、2 の線は後ろへ動かすと 2 の端を保てない
-    let mut fixture = scene(
-        "o8-5",
-        vec![
-            hand(timed(1, 1000, 1300), 1300, 300),
-            timed(2, 1300, 1600),
-            timed(3, 1600, 1900),
-        ],
-        Some(voiced(&[(1000, 1900)])),
-    );
+    // 1 は 9600 に置く手の値を持つが、2 と 3 が 100 ms になる 9500 までしか行けない。 2 は 9800〜9900 (x 980〜990)
+    // で最短なので、2 の線は後ろへ動かすと 2 が最短を割り、端を保てない
+    let mut fixture = displaced_in_front("o8-5");
     fixture.turn_onsets_on();
-    fixture.press_and_move((150.0, BODY_Y), (160.0, BODY_Y));
+    fixture.press_and_move((980.0, BODY_Y), (990.0, BODY_Y));
     assert_eq!(fixture.reason_texts(), [HEARD_POSITION]);
-    for (x, expected) in [(150.0, &[][..]), (150.5, &[HEARD_POSITION][..])] {
+    for (x, expected) in [(980.0, &[][..]), (980.5, &[HEARD_POSITION][..])] {
         let to = at(&fixture, x, BODY_Y);
         fixture.move_to(to);
         assert_eq!(fixture.reason_texts(), expected, "x {x}");
-        assert_eq!(src_of(&fixture, 2), src_ms(1300, 1600), "x {x}");
+        assert_eq!(src_of(&fixture, 2), src_ms(9400, 9700), "x {x}");
     }
 }
 
