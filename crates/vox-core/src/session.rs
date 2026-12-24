@@ -166,7 +166,8 @@ pub struct SessionConfig {
     pub engine_config: EngineConfig,
     /// プロジェクトのスキーマバージョンの移行関数の列 (既定は空。 現在の版は 1)。 テストが与える。
     pub migrations: Migrations,
-    /// 読み込み・プロジェクトを開く・再リンクの後に、歌ってみたボーカルを自動で解析するか。 既定は `true`。
+    /// 読み込み・プロジェクトを開く・再リンクの後に、歌ってみたボーカルを自動で解析するか。 カラオケの読み込みでの
+    /// テンポとキーの自動の判定と、歌い出しの自動の探索にも効く。 既定は `true`。
     pub auto_analyze: bool,
     /// 解析に使う F0 推定器 (既定の `None` は `Pyin`)。 テストが止められる推定器を差し込む。
     pub analysis_estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
