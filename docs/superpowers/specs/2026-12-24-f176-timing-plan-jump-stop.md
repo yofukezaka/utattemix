@@ -4,6 +4,7 @@
 - design doc: [2026-12-22-phase3-timing-edit-design.md](2026-12-22-phase3-timing-edit-design.md) (規則の正本)
 - 対象: vox-core、`docs/tech-spec.md`
 - 依存: f119
+- 改訂 (2026-12-24): [f177](2026-12-24-f177-carry-short-neighbors.md) が時間マップの規則と原因の決め方を変え、跳ぶ配置の例の多くが跳ばなくなる。 本文は変えず、J1・J3〜J5 の読み替えは f177 の `### 以前の feature からの意図した変更` に置く
 
 ## 目的
 

@@ -4,6 +4,7 @@
 - design doc: [2026-12-22-phase3-timing-edit-design.md](2026-12-22-phase3-timing-edit-design.md)
 - 対象クレート: vox-core、vox-app
 - 依存: f119
+- 改訂 (2026-12-24): [f177](2026-12-24-f177-carry-short-neighbors.md) が時間マップの規則を変え、結合できない配置の範囲が狭まる見込みである。 本文は変えず、M2・M3・M5 の読み替えは f177 の `### 以前の feature からの意図した変更` に置く
 
 ## 目的
 

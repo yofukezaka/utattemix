@@ -4,6 +4,7 @@
 - design doc: [2026-12-22-phase3-timing-edit-design.md](2026-12-22-phase3-timing-edit-design.md)
 - 対象クレート: vox-core
 - 依存: f117
+- 改訂 (2026-12-24): [f176](2026-12-24-f176-timing-plan-jump-stop.md) と [f177](2026-12-24-f177-carry-short-neighbors.md) が、範囲の条件と原因の決め方を変える。 本文は変えず、検証項目の読み替えはそれぞれの `### 以前の feature からの意図した変更` に置く
 
 ## 目的
 

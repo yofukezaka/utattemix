@@ -4,6 +4,7 @@
 - design doc: [2026-12-22-phase3-timing-edit-design.md](2026-12-22-phase3-timing-edit-design.md)
 - 対象クレート: vox-core (結合できない理由を返す口)、vox-app
 - 依存: f121
+- 改訂 (2026-12-24): [f177](2026-12-24-f177-carry-short-neighbors.md) が、止まる場面と理由の文を変える。 本文は変えず、K5・K12 の読み替えは f177 の `### 以前の feature からの意図した変更` に置く
 
 ## 目的
 
