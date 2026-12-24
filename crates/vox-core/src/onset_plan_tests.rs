@@ -362,8 +362,9 @@ fn o6_no_values_are_written_when_the_move_keeps_every_end_without_them() {
 // ---- O7: 名前つきの場面 ----
 
 #[test]
-fn o7_a_displaced_note_behind_blocks_both_directions() {
-    // 手で決めた C は、A と B が最短でも値の 500 に置けず 550 にいる。
+fn o7_notes_at_the_minimum_length_stop_the_lines() {
+    // A と B は最短の 100。 止まるのは、どちらかが最短を割るため。 手で決めた C を触ると、値の 500 でなく、
+    // 今の位置の 550 を基準にした値を書く
     let song = hop5(
         1400,
         &[
@@ -390,8 +391,9 @@ fn o7_a_displaced_note_behind_blocks_both_directions() {
 }
 
 #[test]
-fn o7_a_displaced_note_in_front() {
-    // 手で決めた A は、B と C が最短でも値の 600 に置けず 500 にいる。 曲の終わりの間は 0。
+fn o7_a_touched_value_is_rewritten_from_the_current_position() {
+    // B と C は最短の 100 で、曲の終わりの間は 0。 止まるのは最短を割るか、C の端が動くため。 手で決めた A を
+    // 触ると、値の 600 でなく、今の位置の 500 を書く
     let song = hop5(
         1000,
         &[
@@ -415,6 +417,69 @@ fn o7_a_displaced_note_in_front() {
     // C の線はどちらにも動かせない
     assert_eq!(one_step(&song, 3, 50), (700, None, blocked));
     assert_eq!(one_step(&song, 3, -50), (700, None, blocked));
+}
+
+#[test]
+fn o7_a_displaced_note_behind_blocks_both_directions() {
+    // A・B と C は、長い間で分かれた別の続く列。 A は長さ 300 のままなので、C は B が最短でも 660 より前に
+    // 置けない。 C の値が 600 なら置けずにいて、660 なら置けている
+    let song = |value| {
+        hop5(
+            1600,
+            &[
+                (100, 400, Some((250, 300))),
+                (400, 700, None),
+                (800, 1100, Some((value, 300))),
+            ],
+        )
+    };
+    let (displaced, placed) = (song(600), song(660));
+    for song in [&displaced, &placed] {
+        assert_eq!(song.spans(), vec![(250, 300), (550, 100), (660, 300)]);
+    }
+    let blocked = Some(OnsetStop::MovesHeardPosition);
+    // B の線。 後ろへは B が最短より短くなる。 前へは B が最短より長いままだが、C が値の側へ動く
+    assert_eq!(one_step(&displaced, 2, 50), (400, None, blocked));
+    assert_eq!(one_step(&displaced, 2, -50), (400, None, blocked));
+    // C が値の位置に置けていれば、前へは動く
+    assert_eq!(one_step(&placed, 2, 50), (400, None, blocked));
+    assert_eq!(
+        one_step(&placed, 2, -50),
+        (350, Some(vec![(1, (250, 250)), (2, (500, 150))]), None)
+    );
+}
+
+#[test]
+fn o7_a_displaced_note_in_front() {
+    // [750, 780) は無声なので c は伸ばせず、曲の終わりの間は 0。 A は 300 より後ろに置けない。 A の値が 400
+    // なら置けずにいて、300 なら置けている
+    let song = |value| {
+        let mut song = Song::new(
+            780,
+            &[
+                (100, 400, Some((value, 300))),
+                (400, 700, None),
+                (700, 780, None),
+            ],
+        );
+        song.unvoiced = vec![(750, 780)];
+        with_hop(song, 5)
+    };
+    let (displaced, placed) = (song(400), song(300));
+    for song in [&displaced, &placed] {
+        assert_eq!(song.spans(), vec![(300, 300), (600, 100), (700, 80)]);
+    }
+    // c の線の後ろ。 置けずにいると、c が短くなって空く分だけ A が値の側へ動くので止まる
+    assert_eq!(
+        one_step(&displaced, 3, 50),
+        (700, None, Some(OnsetStop::MovesHeardPosition))
+    );
+    // 置けていれば、c が 1 フレームになるまで動く
+    assert_eq!(one_step(&placed, 3, 50), (750, unwritten(), None));
+    assert_eq!(
+        one_step(&placed, 3, 500),
+        (775, unwritten(), Some(OnsetStop::NoteTooShort))
+    );
 }
 
 #[test]
@@ -656,7 +721,8 @@ fn o7_a_carried_note() {
         one_step(&song, 2, 500),
         (1435, Some(vec![(1, (1000, 535)), (2, (1535, 5))]), short)
     );
-    // B の線。 前へは c が 1 フレームになるまで。 後ろへは c が伸びられる長さになる 1495 の手前まで
+    // B の線。 前へは c が 1 フレームになるまで。 後ろへは 1495 の手前まで。 境が B の出だしの終わりを越えると
+    // 縮んで写り、c に残る長さが c の最短に足りなくなる
     assert_eq!(reached(&song, 3), (1405, 1490));
     assert_eq!(
         one_step(&song, 3, -500),
