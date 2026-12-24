@@ -1,9 +1,9 @@
-//! 音符の分割・結合・無音化 (f053) の操作。 S・J・Delete、「編集」メニュー、音符のメニューが呼ぶ。
+//! 音符の分割・結合・無音化 (f053) と、値を元に戻す操作。 S・J・Delete、「編集」メニュー、音符のメニューが呼ぶ。
 //!
 //! 操作が有効かどうかは、規則をここに書き直さず、分割と結合は計画 (`Session::plan_split`・`plan_merge`) がコマンドを返すか、
-//! 無音化とカーブを消す操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める。 分割と結合の計画は、
+//! ほかの操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める。 分割と結合の計画は、
 //! 最後に作ったものを覚えて使い回す (`PlanMemo`)。
-//! 3 つの操作は、トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に
+//! どの操作も、トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に
 //! 予期しない段が積まれる)。 操作を適用したら、そのまま選択を決める (消えた識別子は、あとの `refresh_note_selection` が外す)。
 
 #[cfg(test)]
@@ -31,6 +31,10 @@ enum SelectedOperation {
     SetMuted(bool),
     /// 描いたカーブを消す (`Command::ClearNoteCurves`)。
     ClearCurves,
+    /// 開始位置と長さの手の値を消す (`Command::ResetNoteTimings`)。
+    ResetTimings,
+    /// 解析した値に戻す (`Command::ResetNotesToAnalysis`)。
+    ResetToAnalysis,
 }
 
 /// 分割か結合の計画のうち、最後に作ったもの 1 つ。 計画は音符が多いと数 ms から 0.1 秒ほどかかるので、メニューを
@@ -328,13 +332,7 @@ impl VoxApp {
     /// 選んだ音符の無音を `muted` にする (`Command::SetNotesMuted`)。 選択は変えない。 適用して履歴を積んだら真。
     /// トランザクションの最中と、どの音符も変わらないときは何もせず偽。
     pub(crate) fn set_selected_notes_muted(&mut self, muted: bool) -> bool {
-        if self.session.in_transaction() {
-            return false;
-        }
-        match self.selected_notes_command(SelectedOperation::SetMuted(muted)) {
-            Some((_, command)) => self.session.apply(command),
-            None => false,
-        }
+        self.apply_to_selected_notes(SelectedOperation::SetMuted(muted))
     }
 
     /// 選んだ音符を結合できるか (「編集」メニューの「音符を結合」と、音符のメニューの「結合」の有効)。
@@ -352,18 +350,36 @@ impl VoxApp {
     /// 選んだ音符の描いたカーブを消す (`Command::ClearNoteCurves`)。 選択は変えない。 適用して履歴を積んだら真。
     /// トランザクションの最中と、選んだ音符のどれも描いたカーブを持たないときは何もせず偽。
     pub(crate) fn clear_selected_curves(&mut self) -> bool {
-        if self.session.in_transaction() {
-            return false;
-        }
-        match self.selected_notes_command(SelectedOperation::ClearCurves) {
-            Some((_, command)) => self.session.apply(command),
-            None => false,
-        }
+        self.apply_to_selected_notes(SelectedOperation::ClearCurves)
     }
 
     /// 選んだ音符のどれかが描いたカーブを持つか (音符のメニューの「描いたカーブを消す」の有効)。
     pub(crate) fn can_clear_selected_curves(&self) -> bool {
         self.selected_notes_command(SelectedOperation::ClearCurves)
+            .is_some()
+    }
+
+    /// 選んだ音符の開始位置と長さの手の値を消す (`Command::ResetNoteTimings`)。 選択は変えない。 適用して履歴を積んだら真。
+    /// トランザクションの最中と、選んだ音符のどれも手の値を持たないときは何もせず偽。
+    pub(crate) fn reset_selected_timings(&mut self) -> bool {
+        self.apply_to_selected_notes(SelectedOperation::ResetTimings)
+    }
+
+    /// 選んだ音符のどれかが開始位置と長さの手の値を持つか (音符のメニューの「タイミングを元に戻す」の有効)。
+    pub(crate) fn can_reset_selected_timings(&self) -> bool {
+        self.selected_notes_command(SelectedOperation::ResetTimings)
+            .is_some()
+    }
+
+    /// 選んだ音符を解析した値に戻す (`Command::ResetNotesToAnalysis`)。 選択は変えない。 適用して履歴を積んだら真。
+    /// トランザクションの最中と、どの音符も変わらないときは何もせず偽。
+    pub(crate) fn reset_selected_notes_to_analysis(&mut self) -> bool {
+        self.apply_to_selected_notes(SelectedOperation::ResetToAnalysis)
+    }
+
+    /// 解析した値に戻すと変わる音符を選んでいるか (「編集」メニューの「音符を解析値に戻す」の有効)。
+    pub(crate) fn can_reset_selected_notes_to_analysis(&self) -> bool {
+        self.selected_notes_command(SelectedOperation::ResetToAnalysis)
             .is_some()
     }
 
@@ -425,6 +441,18 @@ impl VoxApp {
             .then(|| (track, notes.clone()))
     }
 
+    /// 選んだ音符に `operation` を適用する。 適用して履歴を積んだら真。 トランザクションの最中と、どの音符も変わらない
+    /// ときは何もせず偽。
+    fn apply_to_selected_notes(&mut self, operation: SelectedOperation) -> bool {
+        if self.session.in_transaction() {
+            return false;
+        }
+        match self.selected_notes_command(operation) {
+            Some((_, command)) => self.session.apply(command),
+            None => false,
+        }
+    }
+
     /// 選んだ音符への `operation` のコマンドを、今の版に適用できるときだけ返す (対象のトラックも)。
     fn selected_notes_command(&self, operation: SelectedOperation) -> Option<(TrackId, Command)> {
         let document = self.session.document();
@@ -440,6 +468,8 @@ impl VoxApp {
                 muted,
             },
             SelectedOperation::ClearCurves => Command::ClearNoteCurves { track, notes },
+            SelectedOperation::ResetTimings => Command::ResetNoteTimings { track, notes },
+            SelectedOperation::ResetToAnalysis => Command::ResetNotesToAnalysis { track, notes },
         };
         command
             .apply_to(document, self.session.registry())

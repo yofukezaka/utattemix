@@ -324,7 +324,7 @@ fn m2_edit_menu_items() {
     assert_eq!(fixture.popup_disabled_labels(), labels[1..]);
     fixture.open_menu(&["編集"]);
 
-    // 表示対象が音符を持つときは、「すべての音符を選択」も有効 (ほかの音符の 4 つの項目は常に無効)
+    // 表示対象が音符を持つときは、「すべての音符を選択」も有効 (「音符を分割」は常に無効で、ほかの 3 つは音符を選んでいないので無効)
     fixture.install_analysis(vec![note_a()], None);
     fixture.open_menu(&["編集"]);
     assert_eq!(fixture.popup_labels(), labels);
@@ -1113,10 +1113,9 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 11] = [
+const DISABLED_ITEMS: [(&str, &str); 10] = [
     ("ファイル", "MIX 音源を書き出す…"),
     ("編集", "音符を分割"),
-    ("編集", "音符を解析値に戻す"),
     ("補正", "もっと補正（オリジナル基準）"),
     ("補正", "声の大きさをそろえる"),
     ("補正", "バランスと音圧を整える"),

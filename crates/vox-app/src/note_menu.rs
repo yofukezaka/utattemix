@@ -2,9 +2,11 @@
 //!
 //! 1. 「ここで分割」「結合」 (f053)
 //! 2. 区切り
-//! 3. 「音高を元に戻す」 (f052)、「描いたカーブを消す」 (本 feature)
+//! 3. 「後ろのつながった音符も選ぶ」 (f122)
 //! 4. 区切り
-//! 5. 「無音にする」「無音を解除」 (f053)
+//! 5. 「音高を元に戻す」 (f052)、「タイミングを元に戻す」 (f122)、「描いたカーブを消す」 (f055)
+//! 6. 区切り
+//! 7. 「無音にする」「無音を解除」 (f053)
 //!
 //! 項目のない区切りは描かない (`Groups`)。 開く・閉じる・位置は呼ぶ側 (`VoxApp::show_note_menu`) が持ち、ここは中身だけを描く。
 
@@ -15,8 +17,12 @@ use crate::menu_items;
 /// メニューの項目を押した結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteMenuAction {
+    /// 「後ろのつながった音符も選ぶ」: 選んだ音符の後ろにつながった音符を選択に加える。
+    SelectConnected,
     /// 「音高を元に戻す」: 選んだ音符すべての手動の中心音高を消す。
     ResetPitch,
+    /// 「タイミングを元に戻す」: 選んだ音符すべての開始位置と長さの手の値を消す。
+    ResetTiming,
     /// 「描いたカーブを消す」: 選んだ音符すべての描いたカーブ (`curve_override`) を消す。
     ClearCurves,
     /// 「ここで分割」: メニューを開いた位置で音符を分割する。
@@ -32,6 +38,10 @@ pub enum NoteMenuAction {
 /// メニューを描くために呼ぶ側が決める、項目の有効・無効。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoteMenuState {
+    /// 選んだ音符の後ろに、選択に加える音符があるか (「後ろのつながった音符も選ぶ」の有効)。
+    pub can_select_connected: bool,
+    /// 選んだ音符のどれかが開始位置と長さの手の値 (`timing.manual`) を持つか (「タイミングを元に戻す」の有効)。
+    pub can_reset_timing: bool,
     /// 選んだ音符のどれかが手動の中心音高 (`center.manual`) を持つか (「音高を元に戻す」の有効)。
     pub can_reset_pitch: bool,
     /// 選んだ音符のどれかが描いたカーブ (`curve_override`) を持つか (「描いたカーブを消す」の有効)。
@@ -93,18 +103,34 @@ pub fn show(ui: &mut Ui, state: NoteMenuState) -> Option<NoteMenuAction> {
         action = Some(NoteMenuAction::Merge);
     }
 
-    // 3. 「音高を元に戻す」「描いたカーブを消す」
+    // 3. 「後ろのつながった音符も選ぶ」
+    groups.begin_group();
+    groups.before_item(ui);
+    if menu_items::item(
+        ui,
+        "後ろのつながった音符も選ぶ",
+        state.can_select_connected,
+        None,
+    ) {
+        action = Some(NoteMenuAction::SelectConnected);
+    }
+
+    // 5. 「音高を元に戻す」「タイミングを元に戻す」「描いたカーブを消す」
     groups.begin_group();
     groups.before_item(ui);
     if menu_items::item(ui, "音高を元に戻す", state.can_reset_pitch, None) {
         action = Some(NoteMenuAction::ResetPitch);
     }
     groups.before_item(ui);
+    if menu_items::item(ui, "タイミングを元に戻す", state.can_reset_timing, None) {
+        action = Some(NoteMenuAction::ResetTiming);
+    }
+    groups.before_item(ui);
     if menu_items::item(ui, "描いたカーブを消す", state.can_clear_curves, None) {
         action = Some(NoteMenuAction::ClearCurves);
     }
 
-    // 5. 「無音にする」「無音を解除」
+    // 7. 「無音にする」「無音を解除」
     groups.begin_group();
     groups.before_item(ui);
     if menu_items::item(ui, "無音にする", state.can_mute, None) {

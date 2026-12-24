@@ -1293,6 +1293,8 @@ impl VoxApp {
             return;
         }
         let state = NoteMenuState {
+            can_select_connected: !self.selection.notes.connected_after(&document).is_empty(),
+            can_reset_timing: self.can_reset_selected_timings(),
             can_reset_pitch: notes.iter().any(|note| note.has_manual),
             can_clear_curves: self.can_clear_selected_curves(),
             // 「ここで分割」は、開いたときに決めた分割の計画が、今の版でコマンドを返すときだけ有効 (表示が動いても変わらない。
@@ -1321,6 +1323,12 @@ impl VoxApp {
             return;
         };
         match action {
+            NoteMenuAction::SelectConnected => {
+                self.selection.notes.extend_connected(&document);
+            }
+            NoteMenuAction::ResetTiming => {
+                self.reset_selected_timings();
+            }
             NoteMenuAction::ResetPitch => {
                 if let Some(target) = target {
                     self.session.apply(Command::ResetNoteCenters {

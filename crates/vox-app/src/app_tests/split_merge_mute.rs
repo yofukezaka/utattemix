@@ -729,7 +729,9 @@ fn sm_a_muted_note_can_be_split_merged_and_moved() {
 
 const SPLIT_LABEL: &str = "ここで分割";
 const MERGE_LABEL: &str = "結合";
+const SELECT_CONNECTED_LABEL: &str = "後ろのつながった音符も選ぶ";
 const RESET_LABEL: &str = "音高を元に戻す";
+const RESET_TIMING_LABEL: &str = "タイミングを元に戻す";
 const CLEAR_CURVES_LABEL: &str = "描いたカーブを消す";
 const MUTE_LABEL: &str = "無音にする";
 const UNMUTE_LABEL: &str = "無音を解除";
@@ -764,7 +766,9 @@ fn sm_note_menu_lists_the_f053_items_in_the_documented_order() {
         [
             SPLIT_LABEL,
             MERGE_LABEL,
+            SELECT_CONNECTED_LABEL,
             RESET_LABEL,
+            RESET_TIMING_LABEL,
             CLEAR_CURVES_LABEL,
             MUTE_LABEL,
             UNMUTE_LABEL
@@ -773,7 +777,8 @@ fn sm_note_menu_lists_the_f053_items_in_the_documented_order() {
     assert_eq!(
         fixture.popup_separators(),
         [
-            (MERGE_LABEL.to_string(), RESET_LABEL.to_string()),
+            (MERGE_LABEL.to_string(), SELECT_CONNECTED_LABEL.to_string()),
+            (SELECT_CONNECTED_LABEL.to_string(), RESET_LABEL.to_string()),
             (CLEAR_CURVES_LABEL.to_string(), MUTE_LABEL.to_string()),
         ]
     );
@@ -1799,6 +1804,70 @@ fn k12_without_the_analysis_frames_nothing_is_shown() {
         assert_eq!(fixture.refusals_around_hover(name, 125.0), (0, 0), "{name}");
         assert!(fixture.item_disabled(name), "{name}: 前提");
     }
+}
+
+impl Fixture {
+    /// 音符 `id` だけを選び、右の領域の x `x` (その音符の本体の上) の音符のメニューで「タイミングを元に戻す」を使う。
+    fn reset_timing_by_menu(&mut self, id: u64, x: f32) {
+        self.select(&[id]);
+        self.open_note_menu_at(at(self, x, BODY_Y));
+        assert_eq!(self.selected_note_ids(), ids(&[id]), "前提: {id} の上");
+        self.press_note_menu_item(RESET_TIMING_LABEL);
+        assert_eq!(self.manual_timing_of(id), None, "{id} の値が消える");
+    }
+}
+
+#[test]
+fn k12_resetting_the_timing_of_the_leaving_note_allows_the_merge() {
+    for middle in [36480, 17281] {
+        let mut fixture = unmergeable_scene("k12-reset", middle);
+        fixture.select(&[1, 2]);
+        fixture.press_j();
+        assert_eq!(rows_below_name(&fixture), [REFUSED], "{middle}: 前提");
+        // 3 は (430 ms, 100 ms) に置かれる (x 43〜53)
+        fixture.reset_timing_by_menu(3, 48.0);
+        fixture.select(&[1, 2]);
+        fixture.press_j();
+        assert_eq!(fixture.note_ids(), [1, 3], "{middle}");
+        assert_eq!(rows_below_name(&fixture), [""; 0], "{middle}");
+    }
+}
+
+/// `split_merge_plan_tests.rs` の `two_hindered_runs` (1000 Hz、曲の長さ 1070) を 48 倍にした場面。 遠ざかる音符は、
+/// 列 (1・2) には 3 つ目、列 (5・6) には 7 つ目で、置かれる位置は順に (430 ms, 100 ms) と (970 ms, 100 ms)。
+fn two_hindered_scene(label: &str) -> Fixture {
+    let notes = vec![
+        note(1, 12480, 4800, 6000.0, 1.0),
+        moved(note(2, 17280, 1920, 6000.0, 1.0), 36480, 1920),
+        moved(note(3, 19200, 6240, 6000.0, 1.0), 23040, 4800),
+        note(4, 25440, 1920, 6000.0, 1.0),
+        note(5, 38400, 4800, 6000.0, 1.0),
+        moved(note(6, 43200, 1920, 6000.0, 1.0), 62400, 1920),
+        moved(note(7, 45120, 6240, 6000.0, 1.0), 48960, 4800),
+    ];
+    short_scene(label, 51360, notes)
+}
+
+#[test]
+fn k12_each_leaving_note_is_reset_in_turn_until_the_merge_is_possible() {
+    let mut fixture = two_hindered_scene("k12-two");
+    fixture.select(&[1, 2, 5, 6]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED], "前提");
+
+    fixture.reset_timing_by_menu(3, 48.0);
+    fixture.select(&[1, 2, 5, 6]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED], "1 つ戻しても同じ文");
+    assert_eq!(fixture.note_ids(), [1, 2, 3, 4, 5, 6, 7]);
+
+    fixture.reset_timing_by_menu(7, 102.0);
+    fixture.select(&[1, 2, 5, 6]);
+    fixture.press_j();
+    assert_eq!(fixture.note_ids(), [1, 3, 4, 5, 7]);
+    assert_eq!(fixture.manual_timing_of(1), Some((12480, 8160)));
+    assert_eq!(fixture.manual_timing_of(5), Some((38400, 8160)));
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
 }
 
 #[test]
