@@ -9,6 +9,6 @@ use crate::{MusicalKey, TrackId};
 pub struct AutoPitchRecord {
     /// 補正したトラックごとの、補正したときの有効なキー。 キーなしで補正したなら `None`。
     pub keys: BTreeMap<TrackId, Option<MusicalKey>>,
-    /// 再解析で補正の値 (`center.auto`) を 1 つ以上消したなら真。
+    /// 再解析で自動の値 (`center.auto` か `timing.quantize`) を 1 つ以上消したなら真。
     pub reanalyzed: bool,
 }

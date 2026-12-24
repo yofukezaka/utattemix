@@ -304,7 +304,7 @@ pub(crate) fn draw_note_curve(
 }
 
 /// `note` を解析した値に戻す。 中心音高の手動値と補正の値・保留の印、揺れ・ふらつきの倍率、描いたカーブ、無音、
-/// 開始位置と長さの手の値を消す。 元音源の範囲、境界の印、音量は変えない。
+/// 開始位置と長さの手の値と自動の値を消す。 元音源の範囲、境界の印、音量は変えない。
 pub(crate) fn reset_to_analysis(note: &mut Note) {
     clear_correction(note);
     note.center.manual = None;
@@ -313,6 +313,30 @@ pub(crate) fn reset_to_analysis(note: &mut Note) {
     note.curve_override = None;
     note.muted = false;
     note.timing.manual = None;
+    note.timing.quantize = None;
+}
+
+/// `notes` の音符の自動の値 (`timing.quantize`) を消したフレーズの列。 消す値のないフレーズは `Arc` を共有する。
+pub(crate) fn without_quantizes(
+    phrases: &[Arc<Phrase>],
+    notes: &HashSet<NoteId>,
+) -> Vec<Arc<Phrase>> {
+    phrases
+        .iter()
+        .map(|phrase| {
+            let clears = |note: &Note| notes.contains(&note.id) && note.timing.quantize.is_some();
+            if !phrase.notes().iter().any(clears) {
+                return Arc::clone(phrase);
+            }
+            let mut edited = phrase.notes().to_vec();
+            for note in edited.iter_mut().filter(|note| notes.contains(&note.id)) {
+                note.timing.quantize = None;
+            }
+            let rebuilt = Phrase::new(edited)
+                .expect("音符の元音源の範囲は変えないので、フレーズの条件を満たす");
+            Arc::new(rebuilt)
+        })
+        .collect()
 }
 
 /// `note` を含むフレーズの番号と、フレーズの中での音符の番号。

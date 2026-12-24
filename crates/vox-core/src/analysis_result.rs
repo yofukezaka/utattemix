@@ -69,15 +69,15 @@ pub(crate) fn notes_from_output(notes: &[AnalyzedNote], first_id: NoteId) -> Vec
 /// `merge_analysis` の結果。
 pub(crate) struct MergedAnalysis {
     pub analysis: VocalAnalysis,
-    /// 解析し直しで失った補正の値 (`center.auto`) の数。
+    /// 解析し直しで失った自動の値 (音高の `center.auto` とタイミングの `timing.quantize`) の数。
     pub cleared_auto: usize,
 }
 
 /// 新しい音符を今の解析結果と合わせた `VocalAnalysis` (解析し直すときの規則)。
 ///
-/// 今の解析結果のフレーズのうち、手で直した値を持つ音符を含むものは残す。 残すフレーズの音符のうち、描いたカーブを持たない
-/// ものは補正の値 (`center.auto`) を消す (1 つも消さなければ `Arc` を共有してそのまま残す)。
-/// 捨てるフレーズの補正の値も含め、消えた補正の値の数を `cleared_auto` に入れる。
+/// 今の解析結果のフレーズのうち、手で直した値を持つ音符を含むものは残す。 残すフレーズでは、描いたカーブを持たない音符の
+/// 補正の値 (`center.auto`) と、すべての音符のタイミングの自動の値 (`timing.quantize`) を消す (1 つも消さなければ `Arc` を
+/// 共有してそのまま残す)。 捨てるフレーズの値も含め、消えた 2 つの自動の値の数を `cleared_auto` に入れる。
 /// 残すフレーズの元音源上の範囲 (最初の音符の始まりから最後の音符の終わりまで) と重なる新しい音符は捨てる。
 /// 残りの新しい音符は、今の解析結果の次の識別子から時刻順に番号を振り、残すフレーズの境界で区切った
 /// 区間ごとにフレーズへ分ける。 残すフレーズと新しいフレーズは、元音源時刻の順に並べる。
@@ -88,20 +88,24 @@ pub(crate) fn merge_analysis(
     frames: AnalysisHash,
     sample_rate: u32,
 ) -> MergedAnalysis {
-    // 残すフレーズでは描いたカーブを持たない音符の補正の値を消し、捨てるフレーズでは補正の値の数を数える
+    // 残すフレーズでは描いたカーブを持たない音符の補正の値と、すべての音符のタイミングの自動の値を消し、
+    // 捨てるフレーズではその 2 つの値の数を数える
     let mut cleared_auto = 0;
     let mut kept: Vec<Arc<Phrase>> = Vec::new();
     for phrase in current.iter().flat_map(|analysis| analysis.phrases.iter()) {
         if phrase.notes().iter().any(Note::has_manual_edit) {
-            let (kept_phrase, cleared) = without_pitch_correction(phrase);
+            let (kept_phrase, cleared) = without_auto_values(phrase);
             cleared_auto += cleared;
             kept.push(kept_phrase);
         } else {
             cleared_auto += phrase
                 .notes()
                 .iter()
-                .filter(|note| note.center.auto.is_some())
-                .count();
+                .map(|note| {
+                    usize::from(note.center.auto.is_some())
+                        + usize::from(note.timing.quantize.is_some())
+                })
+                .sum::<usize>();
         }
     }
     let mut ranges: Vec<(u64, u64)> = kept
@@ -158,14 +162,17 @@ pub(crate) fn merge_analysis(
     }
 }
 
-/// 補正の値 (`center.auto`) のうち、描いたカーブを持たない音符のものを消したフレーズと、消した数。
-/// 1 つも消さなければ、同じ `Arc` を返す。
-fn without_pitch_correction(phrase: &Arc<Phrase>) -> (Arc<Phrase>, usize) {
-    let cleared = phrase
+/// 残すフレーズの自動の値を消したフレーズと、消した数。 消すのは、描いたカーブを持たない音符の補正の値
+/// (`center.auto`) と、すべての音符のタイミングの自動の値 (`timing.quantize`。 カーブは音高の差で持つので、
+/// タイミングには関わらない)。 手の値は残す。 1 つも消さなければ、同じ `Arc` を返す。
+fn without_auto_values(phrase: &Arc<Phrase>) -> (Arc<Phrase>, usize) {
+    let loses_center =
+        |note: &Note| note.center.auto.is_some() && !note.keeps_pitch_correction_on_reanalysis();
+    let cleared: usize = phrase
         .notes()
         .iter()
-        .filter(|note| note.center.auto.is_some() && !note.keeps_pitch_correction_on_reanalysis())
-        .count();
+        .map(|note| usize::from(loses_center(note)) + usize::from(note.timing.quantize.is_some()))
+        .sum();
     if cleared == 0 {
         return (Arc::clone(phrase), 0);
     }
@@ -174,6 +181,7 @@ fn without_pitch_correction(phrase: &Arc<Phrase>) -> (Arc<Phrase>, usize) {
         .iter()
         .cloned()
         .map(|mut note| {
+            note.timing.quantize = None;
             if !note.keeps_pitch_correction_on_reanalysis() {
                 note.center.auto = None;
                 // `center.auto` が消えたので、補正の保留の印も外す (不変条件)
@@ -648,6 +656,55 @@ mod tests {
         let mut expected = marked.notes()[0].clone();
         expected.center.auto = None;
         assert_eq!(merged.analysis.phrases[1].notes(), [expected]);
+    }
+
+    #[test]
+    fn n9_reanalysis_clears_every_quantize_even_on_curved_notes() {
+        let span = |start: i64| OutputSpan {
+            start: TrackFrame(start),
+            len: FrameCount(1000),
+        };
+        let with_quantize = |mut note: Note| {
+            note.timing.quantize = Some(span(note.src.start.0 as i64 + 10));
+            note
+        };
+
+        // 描いたカーブで残る音符: 音高の補正の値は残り、タイミングの自動の値だけが消える
+        let mut curved = with_quantize(curved_note(1, 10000, 15000));
+        curved.center.auto = Some(Cents(6010.0));
+        // 手の値で残るフレーズ: 手の値は残り、自動の値は消える
+        let mut placed = with_quantize(plain_note(2, 30000, 31000));
+        placed.timing.manual = Some(span(30020));
+        let current = analysis(
+            vec![phrase(vec![curved.clone()]), phrase(vec![placed.clone()])],
+            3,
+        );
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
+
+        assert_eq!(merged.cleared_auto, 2);
+        let mut expected = curved.clone();
+        expected.timing.quantize = None;
+        assert_eq!(merged.analysis.phrases[0].notes(), [expected]);
+        let mut expected = placed.clone();
+        expected.timing.quantize = None;
+        assert_eq!(merged.analysis.phrases[1].notes(), [expected]);
+
+        // 消す値が 0 個なら、数えず、`Arc` を共有したままにする
+        curved.timing.quantize = None;
+        let kept = phrase(vec![curved]);
+        let current = analysis(vec![Arc::clone(&kept)], 2);
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
+        assert_eq!(merged.cleared_auto, 0);
+        assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &kept));
+
+        // 捨てるフレーズの自動の値も、音高の値と同じく消えた数に足す
+        let current = analysis(
+            vec![phrase(vec![with_quantize(plain_note(3, 50000, 51000))])],
+            4,
+        );
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
+        assert_eq!(merged.cleared_auto, 1);
+        assert!(merged.analysis.phrases.is_empty());
     }
 
     #[test]

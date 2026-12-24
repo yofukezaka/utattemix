@@ -8,12 +8,12 @@
 use std::sync::Arc;
 
 use egui::Key;
-use vox_core::{Cents, Command, NoteId, SourceFrame};
+use vox_core::{Cents, Command, FrameCount, Note, NoteId, OutputSpan, SourceFrame, TrackFrame};
 
 use super::note_selection::{at, ids};
 use super::time_map_view::{manual_line_ranges, scene};
 use super::timing_drag::{
-    BODY_Y, frames_of_ms, hand, lone, note_of, span, timed, timing_of, voiced,
+    BODY_Y, frames_of_ms, hand, lone, note_of, resolved, span, timed, timing_of, voiced,
 };
 use super::*;
 
@@ -301,4 +301,97 @@ fn k10_the_item_works_without_the_analysis_frames() {
     assert!(!fixture.edit_item_disabled(RESET_TO_ANALYSIS));
     fixture.edit_menu(RESET_TO_ANALYSIS);
     assert_eq!(note_of(&fixture, 1), timed(1, 1000, 1300));
+}
+
+// ---- タイミングの自動の値 (`docs/superpowers/specs/2026-12-22-f137-quantize-layer.md` の N7・N8) ----
+
+/// `made` に、開始位置と長さの自動の値 (`timing.quantize`) を持たせた音符。
+fn auto(mut made: Note, start_ms: i64, len_ms: i64) -> Note {
+    made.timing.quantize = Some(OutputSpan {
+        start: TrackFrame(frames_of_ms(start_ms)),
+        len: FrameCount(frames_of_ms(len_ms) as u64),
+    });
+    made
+}
+
+fn quantize_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
+    note_of(fixture, id)
+        .timing
+        .quantize
+        .map(|span| (span.start.0, span.len.0))
+}
+
+/// くっついた 1 (1000〜1300 ms) と 2 (1300〜1600 ms)。 自動の値で、1 は 800 ms から、2 は 950 ms から始まる。
+/// 1 の値がなければ 1 は 1000 ms に戻り、2 は 1 の最短の長さ (100 ms) の後ろの 1100 ms より前に置けない。
+fn limited_scene(label: &str, with_frames: bool) -> Fixture {
+    scene(
+        label,
+        vec![
+            auto(timed(1, 1000, 1300), 800, 300),
+            auto(timed(2, 1300, 1600), 950, 300),
+        ],
+        with_frames.then(|| voiced(&[(1000, 1600)])),
+    )
+}
+
+#[test]
+fn n8_resetting_rewrites_the_quantize_of_the_neighbor_that_the_limit_stops() {
+    let mut fixture = limited_scene("n8-limit", true);
+    assert_eq!(resolved(&fixture, 1), span(800, 150), "前提");
+    assert_eq!(resolved(&fixture, 2), span(950, 300), "前提");
+    fixture.select_notes_of(0, &[1]);
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+
+    fixture.edit_menu(RESET_TO_ANALYSIS);
+
+    assert_eq!(note_of(&fixture, 1), timed(1, 1000, 1300));
+    assert_eq!(quantize_of(&fixture, 2), span(1100, 300));
+    assert_eq!(resolved(&fixture, 2), span(1100, 300), "値と置かれる位置");
+    assert_eq!(fixture.history(), history + 1);
+    fixture.ctrl_z();
+    assert!(**fixture.session().document() == *before, "元に戻す");
+}
+
+#[test]
+fn n8_a_note_with_only_a_quantize_can_be_reset() {
+    let mut fixture = limited_scene("n8-only", true);
+    fixture.select_notes_of(0, &[2]);
+    let history = fixture.history();
+    assert!(!fixture.edit_item_disabled(RESET_TO_ANALYSIS));
+
+    fixture.edit_menu(RESET_TO_ANALYSIS);
+
+    assert_eq!(note_of(&fixture, 2), timed(2, 1300, 1600));
+    assert_eq!(quantize_of(&fixture, 1), span(800, 300));
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn n8_without_the_analysis_frames_only_the_selected_quantize_is_cleared() {
+    let mut fixture = limited_scene("n8-no-frames", false);
+    fixture.select_notes_of(0, &[1]);
+    assert!(!fixture.edit_item_disabled(RESET_TO_ANALYSIS));
+
+    fixture.edit_menu(RESET_TO_ANALYSIS);
+
+    assert_eq!(note_of(&fixture, 1), timed(1, 1000, 1300));
+    assert_eq!(quantize_of(&fixture, 2), span(950, 300));
+}
+
+#[test]
+fn n7_resetting_the_timing_keeps_the_quantize_and_goes_back_to_p1() {
+    let mut fixture = scene(
+        "n7-reset",
+        vec![hand(auto(timed(1, 1000, 1300), 1200, 300), 1500, 300)],
+        Some(voiced(&[(1000, 1300)])),
+    );
+    assert_eq!(resolved(&fixture, 1), span(1500, 300), "前提");
+    fixture.select_notes_of(0, &[1]);
+
+    fixture.press_note_menu_item_at(165.0, RESET_TIMING);
+
+    assert_eq!(timing_of(&fixture, 1), None);
+    assert_eq!(quantize_of(&fixture, 1), span(1200, 300));
+    assert_eq!(resolved(&fixture, 1), span(1200, 300));
 }

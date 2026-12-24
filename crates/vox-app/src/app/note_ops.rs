@@ -1,7 +1,8 @@
 //! 音符の分割・結合・無音化 (f053) と、値を元に戻す操作。 S・J・Delete、「編集」メニュー、音符のメニューが呼ぶ。
 //!
 //! 操作が有効かどうかは、規則をここに書き直さず、分割と結合は計画 (`Session::plan_split`・`plan_merge`) がコマンドを返すか、
-//! ほかの操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める。 分割と結合の計画は、
+//! ほかの操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める (解析値に戻すコマンドは
+//! `Session::plan_reset_to_analysis` で作る)。 分割と結合の計画は、
 //! 最後に作ったものを覚えて使い回す (`PlanMemo`)。
 //! どの操作も、トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に
 //! 予期しない段が積まれる)。 操作を適用したら、そのまま選択を決める (消えた識別子は、あとの `refresh_note_selection` が外す)。
@@ -470,7 +471,9 @@ impl VoxApp {
             },
             SelectedOperation::ClearCurves => Command::ClearNoteCurves { track, notes },
             SelectedOperation::ResetTimings => Command::ResetNoteTimings { track, notes },
-            SelectedOperation::ResetToAnalysis => Command::ResetNotesToAnalysis { track, notes },
+            SelectedOperation::ResetToAnalysis => {
+                self.session.plan_reset_to_analysis(track, &notes)?
+            }
         };
         command
             .apply_to(document, self.session.registry())

@@ -718,6 +718,7 @@ fn cases() -> Vec<Case> {
             command: Command::ResetNotesToAnalysis {
                 track: T1,
                 notes: note_ids(&[2, 3]),
+                quantizes: Vec::new(),
             },
             frozen: frozen_reset_to_analysis,
             all: false,
