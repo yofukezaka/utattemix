@@ -1461,3 +1461,39 @@ fn a_plan_is_made_again_when_the_analysis_frames_arrive() {
     assert!(!fixture.item_disabled(MERGE_LABEL), "値が入ると結合できる");
     assert_eq!(fixture.app().plan_builds().1, 2);
 }
+
+#[test]
+fn a_plan_kept_for_one_track_is_not_used_for_another() {
+    // 2 本の歌ってみたボーカルが、同じ識別子の接する音符を持つ。 版、音源の値、選んだ識別子は同じで、トラックだけが違う
+    let mut fixture = Fixture::vocal_fixture_without_analysis("plan-track");
+    fixture.load_wav("cover1.wav", RATE, RATE as usize * 10);
+    fixture.install_analysis_on(0, vec![n1(), n2()], None);
+    fixture.install_analysis_on(1, vec![n1(), n2()], None);
+    let note_ids_on = |fixture: &Fixture, index: usize| -> Vec<u64> {
+        fixture
+            .track_at(index)
+            .analysis
+            .iter()
+            .flat_map(|analysis| &analysis.phrases)
+            .flat_map(|phrase| phrase.notes())
+            .map(|note| note.id.0)
+            .collect()
+    };
+    let select_on = |fixture: &mut Fixture, index: usize| {
+        fixture.click_row(index);
+        let track = fixture.track_id(index);
+        fixture.set_note_selection(|notes| {
+            notes.select_only(track, NoteId(1));
+            notes.toggle(track, NoteId(2));
+        });
+    };
+
+    // 先頭のトラックで結合の計画を作らせる (「編集」メニューを開く)
+    select_on(&mut fixture, 0);
+    assert!(!fixture.edit_item_is_disabled("音符を結合"));
+
+    select_on(&mut fixture, 1);
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert_eq!(note_ids_on(&fixture, 1), [1]);
+    assert_eq!(note_ids_on(&fixture, 0), [1, 2]);
+}

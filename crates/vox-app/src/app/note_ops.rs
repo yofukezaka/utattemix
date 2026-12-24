@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect};
-use vox_core::{Command, Document, Note, NoteId, Session, SourceFrame, TrackId};
+use vox_core::{Command, Document, FrameCount, Note, NoteId, Session, SourceFrame, TrackId};
 
 use super::VoxApp;
 use crate::note_select_tool::DrawableNote;
@@ -44,6 +44,9 @@ pub(super) struct PlanMemo<R> {
 struct PlanBasis<R> {
     /// 版。 `Arc::ptr_eq` で比べる (持っている間は、同じ番地に別の版が作られない)。
     document: Arc<Document>,
+    /// トラックの音源のフレーム数とサンプルレート。 再リンクは版を変えずにこの値を置き換えうる (`TimeMapStore` も
+    /// 比べる)。 音源の登録がなければ `None`。
+    source: Option<(FrameCount, u32)>,
     /// 解析のフレームの値があるか。
     has_frames: bool,
     track: TrackId,
@@ -61,8 +64,7 @@ impl<R> Default for PlanMemo<R> {
 }
 
 impl<R: PartialEq> PlanMemo<R> {
-    /// `session` の今の版のトラック `track` への `request` の計画。 版 (`Arc` の同一性)、解析のフレームの値の有無、
-    /// トラック、`request` が前と同じなら、覚えた結果を返す。 違えば `plan` で作って覚える。
+    /// `session` の今の版のトラック `track` への `request` の計画 (`get_for`)。
     fn get(
         &self,
         session: &Session,
@@ -71,29 +73,42 @@ impl<R: PartialEq> PlanMemo<R> {
         plan: impl FnOnce(&R) -> Option<Command>,
     ) -> Option<Command> {
         let document = session.document();
-        let has_frames = document
-            .tracks()
-            .iter()
-            .find(|candidate| candidate.id == track)
-            .and_then(|track| track.analysis.as_ref())
+        let found = document.tracks().iter().find(|found| found.id == track);
+        let source = found
+            .and_then(|found| session.registry().get(&found.source))
+            .map(|source| (source.frames, source.sample_rate));
+        let has_frames = found
+            .and_then(|found| found.analysis.as_ref())
             .is_some_and(|analysis| session.analysis_frames(&analysis.frames).is_some());
-        if let Some((basis, command)) = self.last.borrow().as_ref()
-            && Arc::ptr_eq(&basis.document, document)
-            && basis.has_frames == has_frames
-            && basis.track == track
-            && basis.request == request
-        {
-            return command.clone();
-        }
-        let command = plan(&request);
-        #[cfg(test)]
-        self.builds.set(self.builds.get() + 1);
         let basis = PlanBasis {
             document: Arc::clone(document),
+            source,
             has_frames,
             track,
             request,
         };
+        self.get_for(basis, plan)
+    }
+
+    /// `basis` の計画。 版 (`Arc` の同一性)、音源の値、解析のフレームの値の有無、トラック、`request` が前と同じなら、
+    /// 覚えた結果を返す。 違えば `plan` で作って覚える。
+    fn get_for(
+        &self,
+        basis: PlanBasis<R>,
+        plan: impl FnOnce(&R) -> Option<Command>,
+    ) -> Option<Command> {
+        if let Some((last, command)) = self.last.borrow().as_ref()
+            && Arc::ptr_eq(&last.document, &basis.document)
+            && last.source == basis.source
+            && last.has_frames == basis.has_frames
+            && last.track == basis.track
+            && last.request == basis.request
+        {
+            return command.clone();
+        }
+        let command = plan(&basis.request);
+        #[cfg(test)]
+        self.builds.set(self.builds.get() + 1);
         *self.last.borrow_mut() = Some((basis, command.clone()));
         command
     }
@@ -438,4 +453,42 @@ fn notes_of(document: &Document, track: TrackId) -> Vec<Note> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 再リンクは、版を変えずに音源のフレーム数とサンプルレートを置き換えうる。 画面の操作では組めないので、条件を
+    /// 直接渡して確かめる。
+    #[test]
+    fn the_plan_is_made_again_when_only_the_source_values_change() {
+        let memo = PlanMemo::<u8>::default();
+        let document = Arc::new(Document::default());
+        let builds_after = |source| {
+            let basis = PlanBasis {
+                document: Arc::clone(&document),
+                source,
+                has_frames: true,
+                track: TrackId(1),
+                request: 0,
+            };
+            memo.get_for(basis, |_| None);
+            memo.builds.get()
+        };
+        let first = Some((FrameCount(48_000), 48_000));
+        assert_eq!(builds_after(first), 1);
+        assert_eq!(builds_after(first), 1, "同じ値");
+        assert_eq!(
+            builds_after(Some((FrameCount(47_000), 48_000))),
+            2,
+            "フレーム数"
+        );
+        assert_eq!(
+            builds_after(Some((FrameCount(47_000), 44_100))),
+            3,
+            "サンプルレート"
+        );
+        assert_eq!(builds_after(None), 4, "登録がない");
+    }
 }
