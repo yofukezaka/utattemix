@@ -11,6 +11,8 @@ use vox_model::{BeatResolution, Grid, ResolutionLine, Seconds};
 const CANDIDATES_EACH_SIDE: usize = 4;
 
 /// 推定の数値。 時間は秒。
+///
+/// 前提: 範囲は (下限, 上限) の順で下限 <= 上限、`bias_limit` は 0 以上、どの値も有限とする。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EstimateSettings {
     /// 推定に要るまとまりの数。
@@ -181,27 +183,30 @@ fn updated(
 pub(crate) struct Estimation {
     /// 最後の更新の後の値。
     pub(crate) estimate: BeatEstimate,
-    /// 渡した位置と同じ順の、確信が最も高い線とその確信。 確信は、最後の更新の前の値で求めたもの。
+    /// 渡した位置と同じ順の、確信が最も高い線とその確信。 位置がなければ `None`。 確信は、最後の更新の前の値で
+    /// 求めたもの。
     pub(crate) likeliest: Vec<Option<(Seconds, f64)>>,
 }
 
-/// まとまりの先頭の補正前の位置から推定する。 まとまりが足りないか、途中で有限でない値が出たら `None`。
+/// まとまりの先頭の補正前の位置から推定する。 `positions` はまとまりの順で、無音のまとまりは `None`。
+/// 無音でないまとまりが足りないか、途中で有限でない値が出たら `None`。
 pub(crate) fn estimate_lines(
-    positions: &[Seconds],
+    positions: &[Option<Seconds>],
     grid: &Grid,
     settings: &EstimateSettings,
 ) -> Option<Estimation> {
-    if positions.len() < settings.min_clusters {
-        return None;
-    }
     let lines = grid.resolution_lines(BeatResolution::Auto);
     let clusters: Vec<Candidates> = positions
         .iter()
+        .flatten()
         .map(|&at| {
             let around = lines.around(at, CANDIDATES_EACH_SIDE);
             Candidates::new(at, &around, grid.quarter_at(at))
         })
         .collect();
+    if clusters.len() < settings.min_clusters {
+        return None;
+    }
     let mut estimate = BeatEstimate {
         weights: settings.weights,
         spread: settings.spread,
@@ -216,10 +221,14 @@ pub(crate) fn estimate_lines(
             .collect();
         estimate = updated(&clusters, &confidences, settings)?;
     }
-    let likeliest = clusters
+    let mut found = clusters
         .iter()
         .zip(&confidences)
-        .map(|(cluster, confidences)| cluster.likeliest(confidences))
+        .map(|(cluster, confidences)| cluster.likeliest(confidences));
+    // `clusters` は `positions` の `Some` から順に作ったので、数は同じ
+    let likeliest = positions
+        .iter()
+        .map(|position| position.and_then(|_| found.next().flatten()))
         .collect();
     Some(Estimation {
         estimate,

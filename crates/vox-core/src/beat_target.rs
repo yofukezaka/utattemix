@@ -87,6 +87,9 @@ fn joins(previous: &Note, note: &Note, sample_rate: u32) -> bool {
         && !stands_alone(note)
 }
 
+/// まとまりの狙いと確信。
+type Aim = (BeatTarget, Option<f64>);
+
 /// まとまりごとの、合わせる線を求める。 `notes` は元音源時刻の順とする。
 ///
 /// 補正前の位置は、まとまりの先頭の音符の `src` の始まりに開始位置補正を足した出力時刻で、`timing` の値は見ない。
@@ -99,61 +102,35 @@ pub fn beat_targets(
     settings: &EstimateSettings,
 ) -> BeatTargets {
     let clusters = note_clusters(notes, timebase.sample_rate());
-    // 無音でないまとまりの、先頭の補正前の位置
-    let positions: Vec<Seconds> = clusters
+    // まとまりの順の、先頭の補正前の位置。 無音のまとまりは `None`
+    let positions: Vec<Option<Seconds>> = clusters
         .iter()
-        .filter(|cluster| !cluster.muted)
-        .map(|cluster| timebase.seconds_at_source(notes[cluster.notes.start].src.start))
+        .map(|cluster| {
+            (!cluster.muted)
+                .then(|| timebase.seconds_at_source(notes[cluster.notes.start].src.start))
+        })
         .collect();
-    let unaimed = || vec![(BeatTarget::Stay, None); positions.len()];
-    // `aims` は `positions` と同じ順の、狙いと確信
+    // `aims` は `positions` と同じ順
     let (status, estimate, aims) = match grid {
-        None => (TargetStatus::NoTempo, None, unaimed()),
-        Some(grid) if resolution == BeatResolution::Auto => {
-            match estimate_lines(&positions, grid, settings) {
-                None => (TargetStatus::CannotEstimate, None, unaimed()),
-                Some(estimation) => {
-                    let aims = positions
-                        .iter()
-                        .zip(estimation.likeliest)
-                        .map(|(&at, found)| match found {
-                            Some((line, confidence)) if confidence >= settings.min_confidence => {
-                                (aim(line, at), Some(confidence))
-                            }
-                            _ => (BeatTarget::Stay, found.map(|(_, confidence)| confidence)),
-                        })
-                        .collect();
-                    (TargetStatus::Found, Some(estimation.estimate), aims)
-                }
-            }
-        }
+        None => (TargetStatus::NoTempo, None, stay_all(&positions)),
+        Some(grid) if resolution == BeatResolution::Auto => auto_aims(&positions, grid, settings),
         Some(grid) => {
             let lines = grid.resolution_lines(resolution);
-            let aims = positions
-                .iter()
-                .map(|&at| {
-                    let target = nearest_line(&lines.around(at, 1), at)
-                        .map_or(BeatTarget::Stay, |line| aim(line, at));
-                    (target, None)
-                })
-                .collect();
+            let aims = aims_at(&positions, |at| {
+                let target = nearest_line(&lines.around(at, 1), at)
+                    .map_or(BeatTarget::Stay, |line| aim(line, at));
+                (target, None)
+            });
             (TargetStatus::Found, None, aims)
         }
     };
-    let mut aims = aims.into_iter();
     let clusters = clusters
         .into_iter()
-        .map(|cluster| {
-            let (target, confidence) = if cluster.muted {
-                (BeatTarget::NoAim, None)
-            } else {
-                aims.next().unwrap_or((BeatTarget::Stay, None))
-            };
-            ClusterTarget {
-                cluster,
-                target,
-                confidence,
-            }
+        .zip(aims)
+        .map(|(cluster, (target, confidence))| ClusterTarget {
+            cluster,
+            target,
+            confidence,
         })
         .collect();
     BeatTargets {
@@ -161,6 +138,49 @@ pub fn beat_targets(
         clusters,
         estimate,
     }
+}
+
+/// 位置ごとの狙いを `aim_at` で決める。 位置のない (無音の) まとまりは狙いなし。
+fn aims_at(positions: &[Option<Seconds>], aim_at: impl Fn(Seconds) -> Aim) -> Vec<Aim> {
+    positions
+        .iter()
+        .map(|position| position.map_or((BeatTarget::NoAim, None), &aim_at))
+        .collect()
+}
+
+/// 無音でないまとまりを、すべて動かさない。
+fn stay_all(positions: &[Option<Seconds>]) -> Vec<Aim> {
+    aims_at(positions, |_| (BeatTarget::Stay, None))
+}
+
+/// `自動` の結果、推定の値、位置ごとの狙い。
+fn auto_aims(
+    positions: &[Option<Seconds>],
+    grid: &Grid,
+    settings: &EstimateSettings,
+) -> (TargetStatus, Option<BeatEstimate>, Vec<Aim>) {
+    let Some(estimation) = estimate_lines(positions, grid, settings) else {
+        return (TargetStatus::CannotEstimate, None, stay_all(positions));
+    };
+    let aims = positions
+        .iter()
+        .zip(estimation.likeliest)
+        .map(|(position, found)| {
+            position.map_or((BeatTarget::NoAim, None), |at| {
+                likely_aim(at, found, settings.min_confidence)
+            })
+        })
+        .collect();
+    (TargetStatus::Found, Some(estimation.estimate), aims)
+}
+
+/// 補正前の位置 `at` のまとまりの、確信が最も高い線 `found` による狙い。 確信が足りなければ動かさない。
+fn likely_aim(at: Seconds, found: Option<(Seconds, f64)>, min_confidence: f64) -> Aim {
+    let target = match found {
+        Some((line, confidence)) if confidence >= min_confidence => aim(line, at),
+        _ => BeatTarget::Stay,
+    };
+    (target, found.map(|(_, confidence)| confidence))
 }
 
 /// 早い順の `lines` のうち、`at` に最も近い線の時刻。 同じ距離なら後ろの線。

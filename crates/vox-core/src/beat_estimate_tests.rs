@@ -452,10 +452,10 @@ fn an_extreme_tempo_or_notes_far_from_every_line_leave_no_wild_line() {
     assert_cannot_estimate(&run(&far, &grid(1.0), &EstimateSettings::default()));
     assert_cannot_estimate(&run(&notes, &grid(1e-300), &EstimateSettings::default()));
 
+    // 1e300 BPM の線は 0.25 ms おきで、どの音符も線から 20 ms 未満。 推定はできて、どれも動かさない
     let fast = run(&notes, &grid(1e300), &EstimateSettings::default());
-    for target in targets(&fast) {
-        assert!(!matches!(target, BeatTarget::Line(at) if !at.0.is_finite()));
-    }
+    assert_eq!(fast.status, TargetStatus::Found);
+    assert_eq!(targets(&fast), [BeatTarget::Stay; 40]);
 }
 
 // ---- H11 ----
