@@ -13,8 +13,8 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 use vox_model::{
-    FrameCount, Linear, LinearSpan, NoteId, OutputSpan, PlacementSolver, TimeMap, TimeMapInput,
-    TrackFrame, TrackId,
+    FrameCount, GapLimits, Linear, LinearSpan, NoteId, OutputSpan, PlacementSolver, TimeMap,
+    TimeMapInput, TrackFrame, TrackId,
 };
 
 use crate::command::Command;
@@ -573,21 +573,39 @@ impl Operation {
                 causes.extend(self.column_head_stop(&beyond, first));
             }
         }
-        let first_by_priority =
-            |causes: Vec<TimingStop>| causes.into_iter().min_by_key(|cause| cause.priority());
-        first_by_priority(causes)
-            .or_else(|| first_by_priority(weak_causes))
+        // 付いて来られる隣どうしでは、前へ動かす向きの後ろの手で決めた音符は付いて来る側で、止めているのは前の
+        // 側である。
+        let follows = |cause: &TimingStop| direction < 0 && *cause == TimingStop::NextFixedByHand;
+        causes
+            .into_iter()
+            .min_by_key(|cause| cause.priority())
+            .or_else(|| {
+                weak_causes
+                    .into_iter()
+                    .min_by_key(|cause| (follows(cause), cause.priority()))
+            })
             .or_else(|| self.displaced_stop(&beyond.spans))
     }
 
-    /// 音符 `i` が、動かす向きの曲の端にあって、もう動けないか。 前へは開始が 0 なら動けない。 後ろへは、終わりが
-    /// 曲の終わりにあっても縮んで開始を譲れるので、伸び縮みできないか最短の長さのときに限る。
+    /// 音符 `i` が、動かす向きの曲の端の間が縮む限界にあって、もう動けないか。 前へは先頭の音符が、後ろへは最後の
+    /// 音符が当たる。 後ろへは、限界にあっても縮んで開始を譲れるので、伸び縮みできないか最短の長さのときに限る。
     fn is_at_song_edge(&self, beyond: &Beyond, i: usize) -> bool {
+        // 端の間がこれより短くならない長さ。
+        let floor = |gap: &GapLimits| {
+            i128::from(if gap.keeps_len() {
+                gap.len
+            } else {
+                gap.limit_len
+            })
+        };
+        let gaps = self.solver.gaps();
         let span = beyond.before[i];
         if beyond.direction < 0 {
-            return span.start.0 == 0;
+            return i == 0 && i128::from(span.start.0) <= floor(&gaps[0]);
         }
-        i128::from(span.start.0) + i128::from(span.len.0) >= i128::from(self.source_len)
+        let end = i128::from(span.start.0) + i128::from(span.len.0);
+        i + 1 == self.m0.len()
+            && end >= i128::from(self.source_len) - floor(&gaps[i + 1])
             && (!self.solver.notes()[i].stretchable || self.is_at_min(beyond, i))
     }
 

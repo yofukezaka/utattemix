@@ -5,6 +5,7 @@
 //! `resolve_time_map` を呼ぶ。
 
 use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -1342,6 +1343,94 @@ fn p9_a_neighbor_at_the_song_edge_cannot_follow() {
     assert_eq!((range, upper), ((0, 0), Some(TimingStop::GapToNextMove)));
 }
 
+#[test]
+fn p9_a_neighbor_at_the_limit_of_the_song_edge_gap_cannot_follow() {
+    // 前の手で決めた音符の値は曲の外にあるが、曲の頭の間が縮む限界にあるので、もう前へ動けない。
+    let before_an_auto_note =
+        Song::new(SMALL_RATE, 53, &[(18, 33, Some((-1, 11))), (33, 53, None)]);
+    let (_, lower, _) = before_an_auto_note.stops(&[2], TimingEdit::Move);
+    assert_eq!(lower, Some(TimingStop::PreviousAtMinimum));
+    let before_a_hand_note = Song::new(
+        SMALL_RATE,
+        70,
+        &[
+            (10, 30, Some((0, 30))),
+            (30, 35, None),
+            (35, 56, Some((11, 11))),
+        ],
+    );
+    let (_, lower, _) = before_a_hand_note.stops(&[2], TimingEdit::Move);
+    assert_eq!(lower, Some(TimingStop::PreviousAtMinimum));
+}
+
+#[test]
+fn p9_moving_earlier_the_following_note_is_blamed_last() {
+    // 両側とも付いて来られる形のとき、前へ動かす向きでは、後ろの手で決めた音符は付いて来る側である。
+    let song = Song::new(
+        SMALL_RATE,
+        79,
+        &[
+            (19, 39, Some((32, 5))),
+            (39, 50, Some((39, 21))),
+            (50, 58, Some((37, 20))),
+            (58, 79, Some((45, 15))),
+        ],
+    );
+    let (_, lower, _) = song.stops(&[3], TimingEdit::Move);
+    assert_eq!(lower, Some(TimingStop::PreviousAtMinimum));
+}
+
+#[test]
+fn p9_following_the_message_widens_the_range_around_the_song_edges() {
+    // 曲の端の間と、両側の手で決めた音符で止まる配置。 選び方のすべてで、文に従うと行き止まらない。
+    let examples: [(u64, &[Spec]); 4] = [
+        (53, &[(18, 33, Some((-1, 11))), (33, 53, None)]),
+        (
+            70,
+            &[
+                (10, 30, Some((0, 30))),
+                (30, 35, None),
+                (35, 56, Some((11, 11))),
+            ],
+        ),
+        (
+            79,
+            &[
+                (19, 39, Some((32, 5))),
+                (39, 50, Some((39, 21))),
+                (50, 58, Some((37, 20))),
+                (58, 79, Some((45, 15))),
+            ],
+        ),
+        // 後ろへ動かす向きで、前の側の原因を後回しにすると行き止まる。
+        (
+            40,
+            &[
+                (3, 11, Some((-9, 25))),
+                (11, 19, Some((21, 6))),
+                (19, 29, Some((-1, 9))),
+                (29, 40, Some((44, 25))),
+            ],
+        ),
+    ];
+    for (source_len, specs) in examples {
+        let scene = Scene::new(Song::new(SMALL_RATE, source_len, specs));
+        for mask in 1..(1u32 << specs.len()) {
+            let ids: Vec<u64> = (0..specs.len() as u64)
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| i + 1)
+                .collect();
+            for edit in [TimingEdit::Move, TimingEdit::RightEdge] {
+                let plan = scene.song.try_plan_from(&scene.map, &ids, edit);
+                assert!(plan.is_some(), "計画が作れない");
+                let context = || format!("N {source_len} {specs:?} 選択 {ids:?} {edit:?}");
+                let plan = plan.expect("計画");
+                check_advice(&scene, mask, edit, &plan, &mut HashMap::new(), &context);
+            }
+        }
+    }
+}
+
 // ---- 総当たり ----
 
 /// 総当たりの曲のサンプルレート。 出だし 10、最短 20、残す母音 10、短い間の上限 2 フレーム。
@@ -1677,7 +1766,13 @@ impl Scene {
 }
 
 /// 1 つの曲の 1 つの選び方と操作を、素朴な計算と比べる。
-fn check_case(scene: &Scene, mask: u32, edit: TimingEdit, tally: &Tally) {
+fn check_case(
+    scene: &Scene,
+    mask: u32,
+    edit: TimingEdit,
+    plans: &mut HashMap<u32, TimingPlan>,
+    tally: &Tally,
+) {
     let Scene {
         song,
         map,
@@ -1730,7 +1825,8 @@ fn check_case(scene: &Scene, mask: u32, edit: TimingEdit, tally: &Tally) {
     assert_eq!(plan.step(i64::MAX).delta, expected.hi, "{}", context());
     assert_eq!(plan.step(i64::MIN).delta, expected.lo, "{}", context());
     check_stops(&naive, &plan, &expected, (notes, gaps), tally, &context);
-    check_advice(scene, mask, edit, &plan, &context);
+    check_advice(scene, mask, edit, &plan, plans, &context);
+    plans.insert(mask, plan.clone());
     // P2: δ = 0 はコマンドなし。 書く値は、端と 0 の隣で確かめる。
     assert_eq!(plan.step(0).command, None, "{}", context());
     for delta in [expected.lo, expected.hi, -1, 1] {
@@ -1795,15 +1891,37 @@ fn check_stops(
 }
 
 /// P9: 「一緒に選ぶと動かせます」の行 (1〜6・8・13) では、文の指す音符を選択に足すことを繰り返すと、止まった
-/// 向きの範囲が広がるか、別の原因に変わる。 文の指す音符が 1 つもないことはない。
+/// 向きの範囲が広がる。 選んだまとまりが複数あると文は複数の音符を指せるので、1 つずつ足して、どれかの足し方で
+/// 広がればよい。 どの足し方でも広がらないのは、どの音符を足しても広がらない場合だけである。 文の指す音符が 1 つも
+/// ないことはない。
+///
+/// 右端の操作では、行き止まりを誤りとするのは、音符を 1 つ足すだけで広がる場合に限る。 優先 1・4 は 11・12 より
+/// 先なので、後ろの音符を足した後に「選んだ音符は伸び縮みできない」で文が終わり、文の指さない手前の音符まで足すと
+/// 広がる配置がある。
 fn check_advice(
     scene: &Scene,
     mask: u32,
     edit: TimingEdit,
     plan: &TimingPlan,
+    plans: &mut HashMap<u32, TimingPlan>,
     context: &dyn Fn() -> String,
 ) {
     let count = scene.song.notes.len();
+    // `plans` は、この曲と操作で作った計画。 同じ選び方の計画は作り直さない。
+    let mut plan_for = |chosen: u32| {
+        if let Some(cached) = plans.get(&chosen) {
+            return cached.clone();
+        }
+        let ids: Vec<u64> = (0..count as u64)
+            .filter(|i| chosen & (1 << i) != 0)
+            .map(|i| i + 1)
+            .collect();
+        let next = scene.song.try_plan_from(&scene.map, &ids, edit);
+        assert!(next.is_some(), "計画が作れない");
+        let next = next.expect("計画");
+        plans.insert(chosen, next.clone());
+        next
+    };
     for direction in [-1i64, 1] {
         let limit = |plan: &TimingPlan| {
             if direction > 0 {
@@ -1816,68 +1934,87 @@ fn check_advice(
             plan.step(if direction > 0 { i64::MAX } else { i64::MIN })
                 .stop
         };
-        let Some(stop) = stop_of(plan) else {
+        let advises = |stop: &TimingStop| matches!(row(*stop), 1..=6 | 8 | 13);
+        let Some(first) = stop_of(plan).filter(advises) else {
             continue;
         };
-        if !matches!(row(stop), 1..=6 | 8 | 13) {
-            continue;
-        }
-        let mut chosen = mask;
-        loop {
+        let mut visited = HashSet::from([mask]);
+        let mut open = vec![(mask, plan.clone())];
+        let mut widened = false;
+        while let Some((chosen, current)) = open.pop() {
+            if limit(&current) > limit(plan) {
+                widened = true;
+                break;
+            }
+            let Some(advice) = stop_of(&current).filter(advises) else {
+                continue;
+            };
             let selected: Vec<bool> = (0..count).map(|i| chosen & (1 << i) != 0).collect();
-            let naive = Naive {
-                song: &scene.song,
-                m0: &scene.m0,
-                selected: &selected,
-                edit,
-            };
-            let ahead = |i: usize| i > 0 && selected[i - 1];
-            let behind = |i: usize| i + 1 < count && selected[i + 1];
-            let named: Vec<usize> = match row(stop) {
-                1 | 3 | 4 | 6 => (0..count).filter(|&i| !selected[i] && ahead(i)).collect(),
-                2 | 5 | 8 => (0..count).filter(|&i| !selected[i] && behind(i)).collect(),
-                _ => {
-                    // 13: 動かした位置に置けていない、手で動かした音符。
-                    let beyond = if direction > 0 {
-                        limit(plan) + 1
-                    } else {
-                        -limit(plan) - 1
-                    };
-                    let base = naive.song_at(0).spans();
-                    let version = if base == scene.m0 {
-                        naive.song_at(beyond).spans()
-                    } else {
-                        base
-                    };
-                    (0..count)
-                        .filter(|&i| {
-                            !selected[i]
-                                && naive.song.notes[i].timing.manual.is_some_and(|manual| {
-                                    manual.start.0 != scene.m0[i].0 && version[i].0 != scene.m0[i].0
-                                })
-                        })
-                        .collect()
-                }
-            };
+            let named = named_notes(scene, &selected, edit, advice, direction, limit(&current));
             assert!(
                 !named.is_empty(),
-                "文の指す音符がない {stop:?} ({direction}): {}",
+                "文の指す音符がない {advice:?} ({direction}): {}",
                 context()
             );
             for i in named {
-                chosen |= 1 << i;
+                let more = chosen | (1 << i);
+                if visited.insert(more) {
+                    open.push((more, plan_for(more)));
+                }
             }
-            let ids: Vec<u64> = (0..count as u64)
-                .filter(|i| chosen & (1 << i) != 0)
-                .map(|i| i + 1)
-                .collect();
-            let next = scene.song.try_plan_from(&scene.map, &ids, edit);
-            assert!(next.is_some(), "計画が作れない");
-            let next = next.expect("計画");
-            let changed = stop_of(&next).map(row) != Some(row(stop));
-            if limit(&next) > limit(plan) || changed {
-                break;
-            }
+        }
+        if !widened {
+            // 行き止まり。 どう足しても広がらないのでなければ誤り。
+            let widening = (0..(1u32 << count))
+                .filter(|&more| more & mask == mask)
+                .filter(|&more| edit == TimingEdit::Move || (more & !mask).count_ones() == 1)
+                .find(|&more| limit(&plan_for(more)) > limit(plan));
+            assert!(
+                widening.is_none(),
+                "文に従うと行き止まる {first:?} ({direction})、広がる選択 {widening:?}: {}",
+                context()
+            );
+        }
+    }
+}
+
+/// 止まった原因 `stop` の文が指す、選んでいない音符。 `limit` は止まった向きの範囲の大きさ。
+fn named_notes(
+    scene: &Scene,
+    selected: &[bool],
+    edit: TimingEdit,
+    stop: TimingStop,
+    direction: i64,
+    limit: i64,
+) -> Vec<usize> {
+    let count = selected.len();
+    let ahead = |i: usize| i > 0 && selected[i - 1];
+    let behind = |i: usize| i + 1 < count && selected[i + 1];
+    match row(stop) {
+        1 | 3 | 4 | 6 => (0..count).filter(|&i| !selected[i] && ahead(i)).collect(),
+        2 | 5 | 8 => (0..count).filter(|&i| !selected[i] && behind(i)).collect(),
+        _ => {
+            // 13: 動かした位置に置けていない、手で動かした音符。
+            let naive = Naive {
+                song: &scene.song,
+                m0: &scene.m0,
+                selected,
+                edit,
+            };
+            let base = naive.song_at(0).spans();
+            let version = if base == scene.m0 {
+                naive.song_at(direction * (limit + 1)).spans()
+            } else {
+                base
+            };
+            (0..count)
+                .filter(|&i| {
+                    !selected[i]
+                        && naive.song.notes[i].timing.manual.is_some_and(|manual| {
+                            manual.start.0 != scene.m0[i].0 && version[i].0 != scene.m0[i].0
+                        })
+                })
+                .collect()
         }
     }
 }
@@ -1972,10 +2109,21 @@ fn cause_fact(
             && naive.song.notes[i].timing.manual.is_some_and(|manual| {
                 let value = manual.start.0;
                 let range = naive.m0[i].0.min(value)..=naive.m0[i].0.max(value);
+                // 端の間がこれより短くならない長さ。
+                let floor = |g: usize| {
+                    let gap = gaps[g];
+                    if gap.keeps_len() {
+                        gap.len as i64
+                    } else {
+                        gap.limit_len as i64
+                    }
+                };
                 let pinned = if direction < 0 {
-                    at_edge[i].0 == 0
+                    i == 0 && at_edge[i].0 <= floor(0)
                 } else {
-                    end(i) == naive.song.source_len as i64 && (rigid(i) || at_min(i))
+                    i + 1 == count
+                        && end(i) >= naive.song.source_len as i64 - floor(count)
+                        && (rigid(i) || at_min(i))
                 };
                 !pinned
                     && (value - at_edge[i].0).signum() == direction
@@ -2280,9 +2428,11 @@ fn check_scenes(
                     }
                     let (song, masks) = build(index);
                     let scene = Scene::new(song);
-                    for mask in masks {
-                        for edit in [TimingEdit::Move, TimingEdit::RightEdge] {
-                            check_case(&scene, mask, edit, &tally);
+                    for edit in [TimingEdit::Move, TimingEdit::RightEdge] {
+                        // 大きい選び方から調べると、文に従う照合の使う、音符を足した計画がそろっている。
+                        let mut plans = HashMap::new();
+                        for &mask in masks.iter().rev() {
+                            check_case(&scene, mask, edit, &mut plans, &tally);
                         }
                     }
                 }
