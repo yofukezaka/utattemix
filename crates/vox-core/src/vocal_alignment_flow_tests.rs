@@ -1149,6 +1149,47 @@ fn r16_redoing_the_judgement_of_a_judged_karaoke_keeps_searching_when_it_stops()
 }
 
 #[test]
+fn r16_an_analysis_ending_after_the_redo_of_a_judged_karaoke_stopped_is_searched() {
+    for end in [End::Cancel, End::Fail] {
+        let (mut fx, _) = judged_karaoke();
+        fx.start_judgement();
+        let vocal = fx.held_vocal(1);
+        assert!(fx.waiting(vocal), "{end:?}");
+
+        end_judgement(&mut fx, end);
+        assert!(fx.waiting(vocal), "{end:?}");
+        assert_eq!(fx.searches(), 0, "{end:?}");
+        fx.release_analysis(1, vocal);
+
+        assert_searched_once(&mut fx, vocal);
+    }
+}
+
+#[test]
+fn r16_an_analyzed_vocal_is_not_searched_when_the_redo_of_an_empty_judgement_stops() {
+    for end in [End::Cancel, End::Fail] {
+        let mut fx = Flow::new();
+        fx.judge
+            .set_result(TempoAnalysis::Undetectable, KeyAnalysis::Undetectable);
+        fx.karaoke(100);
+        fx.finish_judgement();
+        fx.start_judgement();
+        let vocal = fx.analyzed_vocal(1);
+        assert!(fx.waiting(vocal), "{end:?}");
+
+        end_judgement(&mut fx, end);
+
+        assert!(!fx.waiting(vocal), "{end:?}");
+        assert_never_searched(&mut fx, vocal, 0);
+        assert!(fx.session.can_start_vocal_alignment(vocal), "①-2 のボタン");
+
+        // その後に加えたボーカルも同じ
+        let later = fx.analyzed_vocal(2);
+        assert_never_searched(&mut fx, later, 0);
+    }
+}
+
+#[test]
 fn r16_a_karaoke_removed_during_the_redo_and_restored_is_searched() {
     let (mut fx, karaoke) = judged_karaoke();
     fx.start_judgement();
@@ -1274,6 +1315,61 @@ fn r16_cancelling_the_analysis_again_after_the_judgement_is_pending_keeps_it_wai
     fx.finish_judgement();
 
     assert_searched_once(&mut fx, vocal);
+}
+
+#[test]
+fn r16_a_failed_analysis_again_of_an_analyzed_vocal_keeps_it_waiting() {
+    let mut fx = Flow::new();
+    fx.karaoke(100);
+    let vocal = fx.analyzed_vocal(1);
+    fx.reanalyze_held(1, vocal);
+    fx.finish_judgement();
+    assert!(fx.waiting(vocal), "解析し直しの間は始めない");
+    assert_eq!(fx.searches(), 0);
+
+    fx.estimator.fail(1);
+    fx.release_analysis(1, vocal);
+
+    assert!(
+        fx.events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::AnalysisFailed { .. })),
+        "解析し直しは失敗している"
+    );
+    assert_searched_once(&mut fx, vocal);
+}
+
+#[test]
+fn r16_a_waiting_vocal_that_is_removed_and_restored_does_not_wait_again() {
+    let mut fx = Flow::new();
+    fx.karaoke(100);
+    let vocal = fx.analyzed_vocal(1);
+    assert!(fx.waiting(vocal));
+
+    fx.remove(vocal);
+    assert!(!fx.waiting(vocal));
+    assert!(fx.session.undo());
+
+    assert!(!fx.waiting(vocal));
+    fx.finish_judgement();
+    assert_never_searched(&mut fx, vocal, 0);
+}
+
+#[test]
+fn r16_a_waiting_vocal_whose_load_is_undone_and_redone_does_not_wait_again() {
+    let mut fx = Flow::new();
+    fx.karaoke(100);
+    let vocal = fx.held_vocal(1);
+    assert!(fx.waiting(vocal));
+
+    assert!(fx.session.undo());
+    assert!(!fx.waiting(vocal));
+    assert!(fx.session.redo());
+
+    assert!(!fx.waiting(vocal));
+    fx.release_analysis(1, vocal);
+    fx.finish_judgement();
+    assert_never_searched(&mut fx, vocal, 0);
 }
 
 #[test]

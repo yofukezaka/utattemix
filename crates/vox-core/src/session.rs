@@ -309,7 +309,8 @@ pub struct Session {
     /// 破棄と差し替えでは捨てる。
     held_alignments: Vec<(AlignmentStart, AlignOutput)>,
     /// 歌い出しの探索を、条件が揃うまで待っているボーカル (トラックと音源の組)。 版の外にあり、保存しない。 加えるのは
-    /// 歌ってみたボーカルの追加とカラオケの読み込みだけで、外すのは `settle_waiting`、探索の開始、差し替え。
+    /// 歌ってみたボーカルの追加とカラオケの読み込みだけで、外すのは `settle_waiting`、探索の開始、差し替え、終了の処理
+    /// (`cancel_all_and_wait`)。
     waiting_alignments: HashSet<(TrackId, SourceHash)>,
     /// カラオケの読み込みで始めた判定が、トランザクションの最中に終わったときの、そのカラオケの組。 commit で反映の
     /// 後に、手の印の行を出す。
