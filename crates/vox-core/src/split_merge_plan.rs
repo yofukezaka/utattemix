@@ -1,13 +1,19 @@
-//! 分割と結合の操作の計画。 design doc (Phase 3 の 2 回目) の `### 操作の共通の決まり: 操作の計画`。
+//! 分割と結合の操作の計画。 design doc (Phase 3 の 2 回目) の `### 操作の共通の決まり: 操作の計画` と、design doc
+//! (Phase 3 の 4 回目) の `### 分割・結合・発音位置の修正・ドラッグ`。
 //!
-//! 版と解析のフレームの値から、コマンドと、コマンドが書く `timing.manual` の値を決める。 基準にするのは、今の版の
-//! 時間マップ (M0) である。 音符の端は、操作を当てた版を `PlacementSolver` で解いて調べ、別の式では求めない。
+//! 版と解析のフレームの値から、コマンドと、コマンドが書く `timing.quantize` と `timing.manual` の値を決める。 段は
+//! 2 つある。
+//! - 自動の値の段: トラックに自動の値があるときだけ行う。 自動の値だけで決まる配置 (P1) で触った音符の新しい端を
+//!   写し、その値にする。 触った音符の端が写した値と、ほかの音符の端が前の P1 と一致しなければ、操作できない。
+//! - 手の値の段: 自動の値を決めた版に当てる。 基準にするのは、今の版の時間マップ (M0) である。
+//!
+//! 音符の端は、操作を当てた版を `PlacementSolver` で解いて調べ、別の式では求めない。
 
 use std::collections::HashSet;
 
 use vox_model::{
-    FrameCount, NoteId, OutputSpan, PlacementSolver, SourceFrame, TimeMap, TimeMapInput,
-    TrackFrame, TrackId, VocalAnalysis,
+    FrameCount, NoteId, OutputSpan, PlacementSolver, SourceFrame, SourceRange, TimeMap,
+    TimeMapInput, TrackFrame, TrackId, VocalAnalysis, resolve_quantized_time_map,
 };
 
 use crate::command::Command;
@@ -16,8 +22,9 @@ use crate::note_edit;
 /// トラック `track` の音符 `note` を `at` で分けるコマンド。 `analysis` はトラックの解析結果で、`input` は
 /// その時間マップの材料と M0 (解析のフレームの値があるときだけ)。
 ///
-/// 手で決めた音符がないトラックでは、値を書かないコマンドで、`input` は見ない。 あるトラックでは、すべての音符の
-/// 端の出力時刻が変わらないときだけコマンドを返し、`input` がなければ返さない。
+/// 自動の値も手で決めた音符もないトラックでは、値を書かないコマンドで、`input` は見ない。 どちらかがあるトラックでは、
+/// すべての音符の端の出力時刻が変わらないときだけコマンドを返し、`input` がなければ返さない。 自動の値があるトラック
+/// では、分けた 2 つの自動の値 (値なしも含む) をコマンドに必ず持たせる。
 pub(crate) fn plan_split(
     track: TrackId,
     analysis: &VocalAnalysis,
@@ -25,18 +32,24 @@ pub(crate) fn plan_split(
     note: NoteId,
     at: SourceFrame,
 ) -> Option<Command> {
-    let command = |timings| Command::SplitNote {
+    let command = |timings, quantizes| Command::SplitNote {
         track,
         note,
         at,
         timings,
-        quantizes: None,
+        quantizes,
     };
-    if !has_hand_placed(analysis) {
-        return note_edit::split_note(analysis, note, at, None, None).map(|_| command(None));
+    let quantized = has_quantize(analysis);
+    if !quantized && !has_hand_placed(analysis) {
+        return note_edit::split_note(analysis, note, at, None, None).map(|_| command(None, None));
     }
 
     let (input, m0) = input?;
+    let quantizes = if quantized {
+        Some(split_quantizes(analysis, input, note, at)?)
+    } else {
+        None
+    };
     let index = m0.notes().iter().position(|placed| placed.id == note)?;
     // 分けた 2 つの端は、もとの音符の M0 の始まり、`at` を M0 で写して丸めた境、M0 の終わり
     let boundary = m0.output_at(at.0 as f64).round() as i64;
@@ -44,15 +57,62 @@ pub(crate) fn plan_split(
     let mut expected: Vec<OutputSpan> = m0.notes().iter().map(|placed| placed.span).collect();
     expected.splice(index..=index, ends);
     let keeps_ends = |timings| {
-        note_edit::split_note(analysis, note, at, timings, None)
+        note_edit::split_note(analysis, note, at, timings, quantizes)
             .and_then(|edited| solve_spans(input, &edited))
             .is_some_and(|spans| spans == expected)
     };
     // 値を渡さない分割は、手で決めた音符には使えない (`split_note` が拒む)
     if keeps_ends(None) {
-        return Some(command(None));
+        return Some(command(None, quantizes));
     }
-    keeps_ends(Some(ends)).then(|| command(Some(ends)))
+    keeps_ends(Some(ends)).then(|| command(Some(ends), quantizes))
+}
+
+/// 分割の自動の値の段。 分けた 2 つの音符の自動の値。 P1 の端を保てないときと、長さ 0 の端ができるときは `None`。
+fn split_quantizes(
+    analysis: &VocalAnalysis,
+    input: &TimeMapInput,
+    note: NoteId,
+    at: SourceFrame,
+) -> Option<[Option<OutputSpan>; 2]> {
+    let current = PlacementSolver::new(input)?;
+    let index = current
+        .notes()
+        .iter()
+        .position(|limits| limits.id == note)?;
+    let src = current.notes()[index].src;
+    if at <= src.start || src.end <= at {
+        return None;
+    }
+    let p1 = resolve_quantized_time_map(input);
+    let boundary = p1.output_at(at.0 as f64).round() as i64;
+    let ends = split_span(current.home()[index], TrackFrame(boundary));
+    if ends.iter().any(|end| end.len.0 == 0) {
+        return None;
+    }
+    let [front, back] = ends;
+    let quantizes = [
+        quantize_of(
+            front,
+            SourceRange {
+                start: src.start,
+                end: at,
+            },
+        ),
+        quantize_of(
+            back,
+            SourceRange {
+                start: at,
+                end: src.end,
+            },
+        ),
+    ];
+    let mut expected = current.home().to_vec();
+    expected.splice(index..=index, ends);
+    // P1 は手の値に依らない。 手の値を持つ音符も分けられるように、端を仮の手の値として渡す
+    let edited = note_edit::split_note(analysis, note, at, Some(ends), Some(quantizes))?;
+    let kept = solver_of(input, &edited)?.home() == expected;
+    kept.then_some(quantizes)
 }
 
 /// 結合の計画の結果。
@@ -68,10 +128,15 @@ pub enum MergeDecision {
 /// トラック `track` の音符 `notes` のうち、接して並ぶ列を 1 つずつにまとめる計画。 `analysis` と `input` は
 /// `plan_split` と同じ。 `notes` の中の知らない識別子はコマンドに入れない。 まとめる列がなければ `None`。
 ///
-/// 手で決めた音符がないトラックでは、値を書かないコマンドで、`input` は見ない。 あるトラックでは、列を前から 1 つずつ
-/// まとめ、どの列も規則 1〜4 か「結合の例外」を満たすときだけコマンドを返し、`input` がなければ `None`。 どちらも
-/// 満たせない列があれば、残りの列は調べずに `MergeDecision::MovesHandPlacedNote` を返す。 手で決めた音符を含む列には、
-/// 必ず値を付ける (付けないと、コマンドはその音符で列を切る)。
+/// 自動の値も手で決めた音符もないトラックでは、値を書かないコマンドで、`input` は見ない。 どちらかがあるトラックでは、
+/// `input` がなければ `None`。
+///
+/// 自動の値があるトラックでは、まず、すべての列に自動の値の段を当てる。 端を保てない列があれば `None`。 列ごとの
+/// 自動の値 (値なしも含む) をコマンドに必ず持たせる。
+///
+/// 次に手の値の段で、列を前から 1 つずつまとめ、どの列も規則 1〜4 か「結合の例外」を満たすときだけコマンドを返す。
+/// どちらも満たせない列があれば、残りの列は調べずに `MergeDecision::MovesHandPlacedNote` を返す。 手で決めた音符を
+/// 含む列には、必ず手の値を付ける (付けないと、コマンドはその音符で列を切る)。
 pub(crate) fn plan_merge(
     track: TrackId,
     analysis: &VocalAnalysis,
@@ -90,15 +155,16 @@ pub(crate) fn plan_merge(
         .filter(|id| known.contains(id))
         .collect();
     let selected: HashSet<NoteId> = notes.iter().copied().collect();
-    let command = |timings| Command::MergeNotes {
+    let command = |timings, quantizes| Command::MergeNotes {
         track,
         notes,
         timings,
-        quantizes: Vec::new(),
+        quantizes,
     };
-    if !has_hand_placed(analysis) {
+    let quantized = has_quantize(analysis);
+    if !quantized && !has_hand_placed(analysis) {
         return note_edit::merge_notes(analysis, &selected, &[], &[])
-            .map(|_| MergeDecision::Merge(command(Vec::new())));
+            .map(|_| MergeDecision::Merge(command(Vec::new(), Vec::new())));
     }
 
     let (input, m0) = input?;
@@ -106,6 +172,12 @@ pub(crate) fn plan_merge(
     if runs.is_empty() {
         return None;
     }
+    // 自動の値の段は手の値に依らない。 後ろの列の失敗を `MovesHandPlacedNote` にしないように、先にすべて調べる
+    let quantizes = if quantized {
+        merge_quantizes(input, &runs)?
+    } else {
+        Vec::new()
+    };
     let mut current = Joined {
         solver: PlacementSolver::new(input)?,
         manuals: analysis
@@ -117,16 +189,45 @@ pub(crate) fn plan_merge(
         spans: m0.notes().iter().map(|note| note.span).collect(),
     };
     let mut timings = Vec::new();
-    for run in runs {
-        let Some((merged, timing)) = merge_run(input, &current, &run)? else {
+    for (number, run) in runs.iter().enumerate() {
+        let quantize = quantizes.get(number).and_then(|&(_, value)| value);
+        let Some((merged, timing)) = merge_run(input, &current, run, quantize)? else {
             return Some(MergeDecision::MovesHandPlacedNote);
         };
         timings.extend(timing.map(|timing| (run[0], timing)));
         current = merged;
     }
     // 版を作るのは 1 回だけ。 作れない値があれば、コマンドを返さない
-    note_edit::merge_notes(analysis, &selected, &timings, &[])?;
-    Some(MergeDecision::Merge(command(timings)))
+    note_edit::merge_notes(analysis, &selected, &timings, &quantizes)?;
+    Some(MergeDecision::Merge(command(timings, quantizes)))
+}
+
+/// 結合の自動の値の段。 列を前から 1 つずつまとめ、(列の先頭の音符の識別子, まとめた音符の自動の値) を返す。
+/// P1 の端を保てない列があれば `None`。
+fn merge_quantizes(
+    input: &TimeMapInput,
+    runs: &[Vec<NoteId>],
+) -> Option<Vec<(NoteId, Option<OutputSpan>)>> {
+    let mut solver = PlacementSolver::new(input)?;
+    let mut quantizes = Vec::with_capacity(runs.len());
+    for run in runs {
+        let index = solver.notes().iter().position(|note| note.id == run[0])?;
+        let range = index..index + run.len();
+        let value = union_of(&solver.home()[range.clone()])?;
+        let src = SourceRange {
+            start: solver.notes()[index].src.start,
+            end: solver.notes()[range.end - 1].src.end,
+        };
+        let quantize = quantize_of(value, src);
+        let mut expected = solver.home().to_vec();
+        expected.splice(range.clone(), [value]);
+        solver = solver.join_notes(range, input, quantize)?;
+        if solver.home() != expected {
+            return None;
+        }
+        quantizes.push((run[0], quantize));
+    }
+    Some(quantizes)
 }
 
 /// 列を前からまとめていく途中の版。 版そのものは作らず、解くのに使うものだけを持つ。
@@ -138,28 +239,23 @@ struct Joined {
     spans: Vec<OutputSpan>,
 }
 
-/// `current` の列 `run` をまとめた版と、まとめた音符に書く値。 版を解く材料を作れなければ `None`。 規則 1〜4 も
-/// 「結合の例外」も満たせなければ、内側が `None`。
+/// `current` の列 `run` をまとめた版と、まとめた音符に書く手の値。 `quantize` は、まとめた音符の自動の値。
+/// 版を解く材料を作れなければ `None`。 規則 1〜4 も「結合の例外」も満たせなければ、内側が `None`。
 fn merge_run(
     input: &TimeMapInput,
     current: &Joined,
     run: &[NoteId],
+    quantize: Option<OutputSpan>,
 ) -> Option<Option<(Joined, Option<OutputSpan>)>> {
     let notes = current.solver.notes();
     let index = notes.iter().position(|note| note.id == run[0])?;
     let range = index..index + run.len();
     let hand_placed = current.manuals[range.clone()].iter().any(Option::is_some);
     // 規則 1: まとめた音符の端は、列の最初の始まりから最後の終わりまで
-    let start = current.spans[index].start;
-    let tail = current.spans[range.end - 1];
-    let end = tail.start.0.saturating_add_unsigned(tail.len.0);
-    let value = OutputSpan {
-        start,
-        len: FrameCount(u64::try_from(end.saturating_sub(start.0)).ok()?),
-    };
+    let value = union_of(&current.spans[range.clone()])?;
     let mut expected = current.spans.clone();
     expected.splice(range.clone(), [value]);
-    let solver = current.solver.join_notes(range.clone(), input, None)?;
+    let solver = current.solver.join_notes(range.clone(), input, quantize)?;
     let mut manuals = current.manuals.clone();
     manuals.splice(range, [None]);
 
@@ -209,6 +305,32 @@ fn is_merge_exception(
     toward_value && (position < index || keeps_front())
 }
 
+/// 自動の値を持つ音符が 1 つでもあるか。
+pub(crate) fn has_quantize(analysis: &VocalAnalysis) -> bool {
+    analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .any(|note| note.timing.quantize.is_some())
+}
+
+/// 元音源の範囲が `src` の音符を、出力の `end` に置くための自動の値。 開始も長さも `src` と同じなら、値は要らない
+/// (`None`)。 `src` は、音源の長さで切ったもの (`NoteLimits::src`)。
+pub(crate) fn quantize_of(end: OutputSpan, src: SourceRange) -> Option<OutputSpan> {
+    let same = i128::from(end.start.0) == i128::from(src.start.0) && end.len == src.len();
+    (!same).then_some(end)
+}
+
+/// 続いて並ぶ端 `spans` の、最初の始まりから最後の終わりまで。 `spans` が空か、終わりが始まりより前なら `None`。
+fn union_of(spans: &[OutputSpan]) -> Option<OutputSpan> {
+    let (head, tail) = (spans.first()?, spans.last()?);
+    let end = tail.start.0.saturating_add_unsigned(tail.len.0);
+    Some(OutputSpan {
+        start: head.start,
+        len: FrameCount(u64::try_from(end.saturating_sub(head.start.0)).ok()?),
+    })
+}
+
 /// 手で決めた音符が 1 つでもあるか。
 pub(crate) fn has_hand_placed(analysis: &VocalAnalysis) -> bool {
     analysis
@@ -234,12 +356,17 @@ pub(crate) fn split_span(span: OutputSpan, boundary: TrackFrame) -> [OutputSpan;
     ]
 }
 
-/// 解析結果を `edited` にした版の、音符ごとの端 (元音源時刻の順)。 ほかの材料は `input` のものを使う。
-fn solve_spans(input: &TimeMapInput, edited: &VocalAnalysis) -> Option<Vec<OutputSpan>> {
-    let solver = PlacementSolver::new(&TimeMapInput {
+/// 解析結果を `edited` にした版の口。 ほかの材料は `input` のものを使う。
+fn solver_of(input: &TimeMapInput, edited: &VocalAnalysis) -> Option<PlacementSolver> {
+    PlacementSolver::new(&TimeMapInput {
         phrases: &edited.phrases,
         ..input.clone()
-    })?;
+    })
+}
+
+/// 解析結果を `edited` にした版の、音符ごとの端 (元音源時刻の順)。 ほかの材料は `input` のものを使う。
+fn solve_spans(input: &TimeMapInput, edited: &VocalAnalysis) -> Option<Vec<OutputSpan>> {
+    let solver = solver_of(input, edited)?;
     let manuals: Vec<Option<OutputSpan>> = edited
         .phrases
         .iter()

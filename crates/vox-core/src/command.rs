@@ -155,7 +155,8 @@ pub enum Command {
     /// `quantizes` は (まとめる範囲の先頭の音符の識別子、まとめた音符の `timing.quantize` に書く値。 `None` は自動の
     /// 値なし)。 範囲のどれかの音符が自動の値を持つのに値を渡さないときは、どの列もまとめない。
     /// まとめる列がない、ない音符の識別子が 1 つでもある、長さ 0 の値、同じ識別子の重複、`timings` の列の先頭でない
-    /// 識別子の値か `quantizes` のまとめる範囲の先頭でない識別子の値があるときは、何も変えない。 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    /// 識別子の値か `quantizes` のまとめる範囲の先頭でない識別子の値があるときは、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     MergeNotes {
         track: TrackId,
         notes: Vec<NoteId>,
@@ -5436,6 +5437,15 @@ mod tests {
         for (label, command) in cases {
             assert_eq!(apply(command), None, "{label}");
         }
+
+        // 手の値を渡さない結合は、手の値を持つ音符 3 で列を切り、[1, 2] と [4, 5] をまとめる。 音符 3 は
+        // まとめる範囲の先頭でないので、自動の値を渡せない
+        let (reg, doc) = sm_setup("qbadcut", quantize_analysis(&[], &[3]));
+        let apply = |quantizes: &[(u64, Quantize)]| {
+            merge_quantized(&[1, 2, 3, 4, 5], quantizes).apply_to(&doc, &reg.registry)
+        };
+        assert!(apply(&[(1, value), (4, value)]).is_some());
+        assert_eq!(apply(&[(3, value)]), None, "切った列の手の値を持つ音符");
     }
 
     // ---- MoveNoteOnset (f123 O5・O6・O10〜O13) ----
