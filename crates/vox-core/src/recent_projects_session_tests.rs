@@ -145,7 +145,7 @@ fn p1_failed_opens_do_not_add() {
     let mut writer = Rig::new();
     let newer = writer.s4_project();
     rewrite_json(&newer, "project.json", |json| {
-        json["schema_version"] = 9.into()
+        json["schema_version"] = 10.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();

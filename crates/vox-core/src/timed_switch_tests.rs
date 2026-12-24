@@ -956,8 +956,8 @@ fn e9_a_saved_project_plays_the_same() {
     // 保存形式の版は、この変更の前と同じ
     let json = std::fs::read(dir.join("project.json")).expect("project.json");
     let json: serde_json::Value = serde_json::from_slice(&json).expect("JSON");
-    assert_eq!(json["schema_version"], 8);
-    assert_eq!(vox_io::project::Migrations::default().current_version(), 8);
+    assert_eq!(json["schema_version"], 9);
+    assert_eq!(vox_io::project::Migrations::default().current_version(), 9);
 
     // 結果のキャッシュを持たない別のセッションで開く
     let other_tmp = TempDir::new("timed-switch");

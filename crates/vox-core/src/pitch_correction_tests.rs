@@ -10,9 +10,10 @@ use vox_model::{CurveOverride, CurveSpan};
 
 use crate::test_support::{TempDir, config, key_of, load_and_wait, registry_with};
 use crate::{
-    AnalysisHash, AutoPitchRecord, Cents, Command, Document, FrameCount, KeyChoice, KeyMode,
-    Layered, MusicalKey, Note, NoteId, NoteScaleKind, OutputSpan, Phrase, PitchCorrectionCounts,
-    Session, SongKey, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, TrackId,
+    AnalysisHash, AutoPitchRecord, BeatResolution, Cents, Command, Document, FrameCount, KeyChoice,
+    KeyMode, Layered, MusicalKey, Note, NoteId, NoteScaleKind, OutputSpan, Phrase,
+    PitchCorrectionCounts, Seconds, Session, SongKey, SourceFrame, SourceHash, SourceRange,
+    TempoSection, TempoSections, TimingLayers, TimingRecord, TrackCorrection, TrackFrame, TrackId,
     TrackKey, TrackRole, VocalAnalysis, pitch_correction_counts,
 };
 use vox_testkit::wav_pcm16;
@@ -26,7 +27,10 @@ fn c_major() -> MusicalKey {
 
 fn record(keys: &[(TrackId, Option<MusicalKey>)], reanalyzed: bool) -> Option<AutoPitchRecord> {
     Some(AutoPitchRecord {
-        keys: keys.iter().copied().collect(),
+        tracks: keys
+            .iter()
+            .map(|&(id, key)| (id, TrackCorrection { key, timing: None }))
+            .collect(),
         reanalyzed,
     })
 }
@@ -690,6 +694,45 @@ fn full_correction_rebuilds_the_records_of_every_target_track() {
     let new = applied(&apply_all(0.5), &doc);
     let both = [(T1, Some(c_major())), (T2, Some(c_major()))];
     assert_eq!(new.auto_pitch(), record(&both, false).as_ref());
+}
+
+/// 線の記録を書く補正はまだない (f137)。 全体の補正は線の記録を「なし」にし、選んだ音符だけの補正は今の記録を残す。
+/// 項目を足すときは「なし」にする。
+#[test]
+fn only_the_full_correction_drops_the_timing_record() {
+    let section = TempoSection {
+        start: None,
+        bpm: 120.0,
+        bar_start: Seconds(0.0),
+        on_detected_beats: false,
+    };
+    let timing = TimingRecord::new(
+        some(TempoSections::new(vec![section]), "区切り"),
+        BeatResolution::Eighth,
+    );
+    let correction = |timing: Option<TimingRecord>| TrackCorrection {
+        key: Some(c_major()),
+        timing,
+    };
+    let recorded = |entries: Vec<(TrackId, TrackCorrection)>| {
+        Some(AutoPitchRecord {
+            tracks: entries.into_iter().collect(),
+            reanalyzed: false,
+        })
+    };
+    let doc = two_cover_doc(hash(1))
+        .with_auto_pitch(recorded(vec![(T1, correction(Some(timing.clone())))]));
+
+    let selected = applied(&apply_notes(T1, &[1], 1.0), &doc);
+    assert_eq!(selected.auto_pitch(), doc.auto_pitch());
+
+    let other = applied(&apply_notes(T2, &[1], 1.0), &doc);
+    let both = vec![(T1, correction(Some(timing))), (T2, correction(None))];
+    assert_eq!(other.auto_pitch(), recorded(both).as_ref());
+
+    let full = applied(&apply_all(0.5), &doc);
+    let cleared = vec![(T1, correction(None)), (T2, correction(None))];
+    assert_eq!(full.auto_pitch(), recorded(cleared).as_ref());
 }
 
 #[test]

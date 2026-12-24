@@ -929,7 +929,10 @@ fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
 mod tests {
     use super::*;
     use crate::test_support::{TestRegistry, example_analysis, key_of, registry_with};
-    use crate::{AutoPitchRecord, KeyMode, Seconds, TempoOrigin};
+    use crate::{
+        AutoPitchRecord, BeatResolution, KeyMode, Seconds, TempoOrigin, TempoSection,
+        TempoSections, TimingRecord, TrackCorrection,
+    };
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -1871,8 +1874,26 @@ mod tests {
         analysis.phrases[0] = Arc::new(phrase.unwrap());
         let with_record = doc.with_track_analysis(T1, Some(analysis));
         assert!(with_record.is_some());
+        // 線の記録は、解析し直しで変わらない
+        let timing = TimingRecord::new(
+            TempoSections::new(vec![TempoSection {
+                start: None,
+                bpm: 120.0,
+                bar_start: Seconds(0.0),
+                on_detected_beats: false,
+            }])
+            .expect("区切り"),
+            BeatResolution::Eighth,
+        );
         let doc = with_record.unwrap().with_auto_pitch(Some(AutoPitchRecord {
-            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(key_of(0, KeyMode::Major)),
+                    timing: Some(timing.clone()),
+                },
+            )]
+            .into(),
             reanalyzed: false,
         }));
         let with_offset = applied(&set_offset(1000), &doc, &reg);
@@ -1880,7 +1901,14 @@ mod tests {
         let recorded_at_zero = applied(&command, &doc, &reg);
         let recorded_at_1000 = applied(&command, &with_offset, &reg);
         let expected = Some(AutoPitchRecord {
-            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(key_of(0, KeyMode::Major)),
+                    timing: Some(timing.clone()),
+                },
+            )]
+            .into(),
             reanalyzed: true,
         });
         assert_eq!(recorded_at_zero.auto_pitch(), expected.as_ref());
@@ -4434,7 +4462,14 @@ mod tests {
     fn set_key_changes_only_the_key() {
         let (reg, doc) = sm_setup("setkey", sm_standard());
         let record = AutoPitchRecord {
-            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(key_of(0, KeyMode::Major)),
+                    timing: None,
+                },
+            )]
+            .into(),
             reanalyzed: true,
         };
         let doc = doc.with_auto_pitch(Some(record.clone()));
@@ -4773,7 +4808,15 @@ mod tests {
         });
         let (reg, doc) = sm_setup("p11all", analysis);
         let record = AutoPitchRecord {
-            keys: [(T1, Some(a_minor()))].into_iter().collect(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(a_minor()),
+                    timing: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
             reanalyzed: false,
         };
         let doc = doc.with_auto_pitch(Some(record.clone()));
@@ -4892,7 +4935,15 @@ mod tests {
     #[test]
     fn n9_reanalysis_marks_the_record_only_when_a_quantize_is_cleared() {
         let record = AutoPitchRecord {
-            keys: [(T1, Some(a_minor()))].into_iter().collect(),
+            tracks: [(
+                T1,
+                TrackCorrection {
+                    key: Some(a_minor()),
+                    timing: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
             reanalyzed: false,
         };
         for (quantized, reanalyzed) in [(false, false), (true, true)] {

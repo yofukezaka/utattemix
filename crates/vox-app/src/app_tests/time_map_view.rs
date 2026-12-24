@@ -16,7 +16,7 @@ use egui::epaint::{ColorMode, RectShape};
 use egui::{Event, Key, Rect, Shape};
 use vox_core::{
     AnalysisFrames, AutoPitchRecord, Cents, Command, FrameClass, FrameCount, FrameOffset, Note,
-    OutputSpan, Phrase, Seconds, TimeMap, TrackFrame, TrackId, TrackRole,
+    OutputSpan, Phrase, Seconds, TimeMap, TrackCorrection, TrackFrame, TrackId, TrackRole,
 };
 
 use super::note_selection::{at, ids};
@@ -349,7 +349,14 @@ fn w3_the_check_is_drawn_at_the_left_end_of_the_resolved_body() {
         Some(voiced_at(&[(200, 600)])),
     );
     fixture.set_record(Some(AutoPitchRecord {
-        keys: [(TrackId(1), None)].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: false,
     }));
     let origin = fixture.vocal_area().min.to_vec2();

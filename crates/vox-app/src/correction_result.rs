@@ -123,7 +123,7 @@ mod tests {
     use vox_core::{
         AnalysisHash, AutoPitchRecord, CurveOverride, CurveSpan, ExpressionTag, FrameCount,
         KeyMode, Layered, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
-        TrackFrame, TrackRole,
+        TrackCorrection, TrackFrame, TrackRole,
     };
 
     use super::*;
@@ -441,7 +441,14 @@ mod tests {
         }
         if record {
             document = document.with_auto_pitch(Some(AutoPitchRecord {
-                keys: [(TrackId(1), None)].into(),
+                tracks: [(
+                    TrackId(1),
+                    TrackCorrection {
+                        key: None,
+                        timing: None,
+                    },
+                )]
+                .into(),
                 reanalyzed: false,
             }));
         }

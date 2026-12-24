@@ -15,12 +15,12 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
-    AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, Estimated,
-    ExpressionTag, FrameCount, FrameOffset, KeyChoice, KeyMode, Layered, MusicalKey, Note, NoteId,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey,
-    SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
-    TempoSections, TimeSignature, TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
+    AnalysisHash, AutoPitchRecord, BeatResolution, Cents, CurveOverride, CurveSpan, Document,
+    Estimated, ExpressionTag, FrameCount, FrameOffset, KeyChoice, KeyMode, Layered, MusicalKey,
+    Note, NoteId, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds,
+    SongKey, SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
+    TempoSections, TimeSignature, TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame,
+    TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -48,7 +48,7 @@ struct SourceJson {
     frames: u64,
 }
 
-/// 常に `null` で書き、`null` だけを読む値 (`quantize`・`original`)。
+/// 常に `null` で書き、`null` だけを読む値 (`original`)。
 /// キーが欠けたとき・`null` 以外のときは誤りになる。
 struct Null;
 
@@ -85,12 +85,13 @@ struct SpanJson {
     len: i64,
 }
 
-/// タイミングの層。 round 1 は `base` と `manual` だけを使い、`quantize` と `original` は常に `null`。
+/// タイミングの層。 `quantize` (自動の値) は版 9 から値を持ち、`original` は常に `null`。
 #[derive(Serialize, Deserialize)]
 struct TimingJson {
     #[serde(deserialize_with = "object")]
     base: SpanJson,
-    quantize: Null,
+    #[serde(deserialize_with = "required_option_object")]
+    quantize: Option<SpanJson>,
     original: Null,
     #[serde(deserialize_with = "required_option_object")]
     manual: Option<SpanJson>,
@@ -253,15 +254,36 @@ struct TempoJson {
     time_signature: String,
 }
 
-/// 自動ピッチ補正の記録の 1 トラック分 (版 8)。
+/// 線の記録の細かさ (版 9)。 記録は `自動` を 16 分にするので、`auto` はない。
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResolutionJson {
+    Quarter,
+    Eighth,
+    EighthTriplet,
+    Sixteenth,
+    SixteenthTriplet,
+}
+
+/// タイミングを合わせたときの線の記録 (版 9)。
+#[derive(Serialize, Deserialize)]
+struct TimingRecordJson {
+    #[serde(deserialize_with = "objects")]
+    sections: Vec<TempoSectionJson>,
+    resolution: ResolutionJson,
+}
+
+/// 自動補正の記録の 1 トラック分 (版 8。 `timing` は版 9)。
 #[derive(Serialize, Deserialize)]
 struct RecordKeyJson {
     track: i64,
     #[serde(deserialize_with = "required_option_object")]
     key: Option<KeyJson>,
+    #[serde(deserialize_with = "required_option_object")]
+    timing: Option<TimingRecordJson>,
 }
 
-/// 自動ピッチ補正の記録。
+/// 自動補正の記録。
 #[derive(Serialize, Deserialize)]
 struct AutoPitchJson {
     #[serde(deserialize_with = "objects")]
@@ -292,7 +314,7 @@ struct DocumentJson {
     /// 判定に使ったカラオケ (版 8)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option")]
     analyzed_karaoke: Option<i64>,
-    /// 自動ピッチ補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
+    /// 自動補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option_object")]
     auto_pitch: Option<AutoPitchJson>,
 }
@@ -346,7 +368,7 @@ struct VersionJson {
     /// 判定に使ったカラオケ (版 8)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option")]
     analyzed_karaoke: Option<i64>,
-    /// 自動ピッチ補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
+    /// 自動補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option_object")]
     auto_pitch: Option<AutoPitchJson>,
 }
@@ -517,15 +539,30 @@ fn sections_json(sections: &TempoSections) -> Vec<TempoSectionJson> {
         .collect()
 }
 
+fn timing_record_json(record: &TimingRecord) -> TimingRecordJson {
+    TimingRecordJson {
+        sections: sections_json(record.sections()),
+        resolution: match record.resolution() {
+            BeatResolution::Quarter => ResolutionJson::Quarter,
+            BeatResolution::Eighth => ResolutionJson::Eighth,
+            BeatResolution::EighthTriplet => ResolutionJson::EighthTriplet,
+            // `TimingRecord::new` が `Auto` を 16 分にする
+            BeatResolution::Auto | BeatResolution::Sixteenth => ResolutionJson::Sixteenth,
+            BeatResolution::SixteenthTriplet => ResolutionJson::SixteenthTriplet,
+        },
+    }
+}
+
 /// 64 bit 符号付き整数に収まらない識別子は書けない (`None`)。
 fn auto_pitch_json(record: &AutoPitchRecord) -> Option<AutoPitchJson> {
     let keys = record
-        .keys
+        .tracks
         .iter()
-        .map(|(track, key)| {
+        .map(|(track, correction)| {
             Some(RecordKeyJson {
                 track: i64::try_from(track.0).ok()?,
-                key: key.map(key_json),
+                key: correction.key.map(key_json),
+                timing: correction.timing.as_ref().map(timing_record_json),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -649,7 +686,10 @@ fn note_json(note: &Note) -> Option<NoteJson> {
             .collect(),
         timing: TimingJson {
             base: span_json(note.timing.base)?,
-            quantize: Null,
+            quantize: match note.timing.quantize {
+                Some(span) => Some(span_json(span)?),
+                None => None,
+            },
             original: Null,
             manual: match note.timing.manual {
                 Some(span) => Some(span_json(span)?),
@@ -860,6 +900,10 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
 /// 足した値で書かれているので、読み込みで、切り詰めた後の `offset` を引く (`track_from_json`)。
 const OFFSET_FREE_NOTE_TIMING_VERSION: u32 = 7;
 
+/// 自動の値 (`timing.quantize`) が値を持てる保存形式の版。 これより前の版のファイルは `null` だけが正しく、値があれば
+/// 壊れたファイルとする (`track_from_json`)。
+const QUANTIZE_VERSION: u32 = 9;
+
 /// 読み込みで音符の時刻から引く開始位置補正 (フレーム数)。 `file_version` は移行する前のファイルの版。
 /// 版 7 以降のファイルは音符の時刻が開始位置補正を含まないので 0 を返す。
 fn note_time_shift(file_version: u32, offset: FrameOffset) -> i64 {
@@ -1014,21 +1058,39 @@ fn tempo_from_json(json: &TempoJson) -> Option<SongTempo> {
     })
 }
 
-/// 補正の記録を読む。 同じトラックが 2 回あるときは `None`。 トラックは版になくてもよい。
+/// 線の記録を読む。 区切りの列が不正なときは `None`。
+fn timing_record_from_json(json: &TimingRecordJson) -> Option<TimingRecord> {
+    let sections = sections_from_json(Some(&json.sections))??;
+    let resolution = match json.resolution {
+        ResolutionJson::Quarter => BeatResolution::Quarter,
+        ResolutionJson::Eighth => BeatResolution::Eighth,
+        ResolutionJson::EighthTriplet => BeatResolution::EighthTriplet,
+        ResolutionJson::Sixteenth => BeatResolution::Sixteenth,
+        ResolutionJson::SixteenthTriplet => BeatResolution::SixteenthTriplet,
+    };
+    Some(TimingRecord::new(sections, resolution))
+}
+
+/// 補正の記録を読む。 同じトラックが 2 回あるとき、キーか線の記録が不正なときは `None`。 トラックは版になくてもよい。
 fn auto_pitch_from_json(json: &AutoPitchJson) -> Option<AutoPitchRecord> {
-    let mut keys = BTreeMap::new();
+    let mut tracks = BTreeMap::new();
     for entry in &json.keys {
         let track = TrackId(u64::try_from(entry.track).ok()?);
         let key = match &entry.key {
             Some(key) => Some(key_from_json(key)?),
             None => None,
         };
-        if keys.insert(track, key).is_some() {
+        let timing = match &entry.timing {
+            Some(timing) => Some(timing_record_from_json(timing)?),
+            None => None,
+        };
+        let correction = TrackCorrection { key, timing };
+        if tracks.insert(track, correction).is_some() {
             return None;
         }
     }
     Some(AutoPitchRecord {
-        keys,
+        tracks,
         reanalyzed: json.reanalyzed,
     })
 }
@@ -1073,7 +1135,8 @@ fn build_document(
 /// `confidence` は 0.0 以上 1.0 以下にする。 揺れの倍率とドリフトの倍率の `base` は、読んだ値によらず 1.0 にする
 /// (`scale_layer_from_json`)。 トラックの中での順序・重なり・識別子の重なり、ソースのフレーム数との
 /// 比較は、トラック全体を見る `analysis_from_json` が行う。
-/// `shift` は `timing.base.start` と `timing.manual.start` から引くフレーム数 (版 7 未満のファイルの読み替え)。
+/// `shift` は `timing` の各層の `start` から引くフレーム数 (版 7 未満のファイルの読み替え。 版 7 未満のファイルは
+/// `quantize` を持たない)。
 /// 引き算が `i64` に収まらないときは `None`。
 fn note_from_json(json: &NoteJson, shift: i64) -> Option<Note> {
     let span = |span: &SpanJson| -> Option<OutputSpan> {
@@ -1126,7 +1189,10 @@ fn note_from_json(json: &NoteJson, shift: i64) -> Option<Note> {
             .collect::<BTreeSet<_>>(),
         timing: TimingLayers {
             base: span(&json.timing.base)?,
-            quantize: None,
+            quantize: match &json.timing.quantize {
+                Some(quantize) => Some(span(quantize)?),
+                None => None,
+            },
             manual: match &json.timing.manual {
                 Some(manual) => Some(span(manual)?),
                 None => None,
@@ -1256,6 +1322,9 @@ fn track_from_json<P>(
         Some(_) => return None,
         None => None,
     };
+    if file_version < QUANTIZE_VERSION && analysis.as_ref().is_some_and(has_quantize) {
+        return None;
+    }
     let key = match &json.key {
         Some(choice) => TrackKey::Own(key_choice_from_json(choice)?),
         None => TrackKey::SameAsSong,
@@ -1277,6 +1346,15 @@ fn track_from_json<P>(
         key,
         analysis,
     })
+}
+
+/// 自動の値を持つ音符があるか。
+fn has_quantize(analysis: &VocalAnalysis) -> bool {
+    analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .any(|note| note.timing.quantize.is_some())
 }
 
 /// フェードの長さを 0 以上 `frames` 以下にする。

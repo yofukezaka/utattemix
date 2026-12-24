@@ -4,8 +4,8 @@
 
 use egui::accesskit::Role;
 use vox_core::{
-    AnalysisProgress, AutoPitchRecord, Cents, Command, F0Estimator, F0Track, NoteId, Pyin, TrackId,
-    TrackRole,
+    AnalysisProgress, AutoPitchRecord, Cents, Command, F0Estimator, F0Track, NoteId, Pyin,
+    TrackCorrection, TrackId, TrackRole,
 };
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
@@ -1552,7 +1552,14 @@ impl Fixture {
 /// 補正の記録 (キーなし)。
 fn done_record() -> Option<AutoPitchRecord> {
     Some(AutoPitchRecord {
-        keys: [(TrackId(1), None)].into(),
+        tracks: [(
+            TrackId(1),
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: false,
     })
 }

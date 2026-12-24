@@ -901,8 +901,8 @@ mod tests {
 
     use vox_core::{
         AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, FrameCount, Layered, Note,
-        NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
-        VocalAnalysis,
+        NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
+        TrackCorrection, TrackFrame, VocalAnalysis,
     };
 
     use super::*;
@@ -980,7 +980,14 @@ mod tests {
     /// キーなしの補正の記録。
     fn record() -> Option<AutoPitchRecord> {
         Some(AutoPitchRecord {
-            keys: [(TrackId(1), None)].into(),
+            tracks: [(
+                TrackId(1),
+                TrackCorrection {
+                    key: None,
+                    timing: None,
+                },
+            )]
+            .into(),
             reanalyzed: false,
         })
     }

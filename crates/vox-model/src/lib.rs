@@ -22,7 +22,7 @@ pub use analysis::{
     AnalysisFrames, AnalysisHash, ExpressionTag, FrameClass, Layered, Note, NoteId, OutputSpan,
     Phrase, TimingLayers, VocalAnalysis, group_phrases,
 };
-pub use auto_pitch::AutoPitchRecord;
+pub use auto_pitch::{AutoPitchRecord, TimingRecord, TrackCorrection};
 pub use curve::{CurveOverride, CurveSpan};
 pub use document::Document;
 pub use estimated::Estimated;

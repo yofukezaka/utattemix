@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use vox_model::{
-    AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
-    corrected_center, pitch_target_centers,
+    AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, TrackCorrection, TrackId,
+    TrackRole, VocalAnalysis, corrected_center, pitch_target_centers,
 };
 
 use crate::command::{
@@ -158,13 +158,16 @@ fn effective_key(doc: &Document, track: TrackId) -> Option<MusicalKey> {
 /// `track` の記録があれば、そのキーは変えない。
 pub(crate) fn record_including(doc: &Document, track: TrackId) -> AutoPitchRecord {
     let mut record = doc.auto_pitch().cloned().unwrap_or(AutoPitchRecord {
-        keys: BTreeMap::new(),
+        tracks: BTreeMap::new(),
         reanalyzed: false,
     });
     record
-        .keys
+        .tracks
         .entry(track)
-        .or_insert_with(|| effective_key(doc, track));
+        .or_insert_with(|| TrackCorrection {
+            key: effective_key(doc, track),
+            timing: None,
+        });
     record
 }
 
@@ -207,9 +210,15 @@ pub(crate) fn apply_to_all(
         doc,
         changed,
         Some(AutoPitchRecord {
-            keys: tracks
+            tracks: tracks
                 .iter()
-                .map(|&id| (id, effective_key(doc, id)))
+                .map(|&id| {
+                    let correction = TrackCorrection {
+                        key: effective_key(doc, id),
+                        timing: None,
+                    };
+                    (id, correction)
+                })
                 .collect(),
             reanalyzed: false,
         }),

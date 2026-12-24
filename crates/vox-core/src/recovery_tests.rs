@@ -865,9 +865,9 @@ fn a_v1_autosave_session_recovers_like_a_v1_project() {
         assert_eq!(version.key(), None);
         assert_eq!(version.auto_pitch(), None);
     }
-    // 復旧の強制の自動保存は版 8 で書く
+    // 復旧の強制の自動保存は版 9 で書く
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 8);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 9);
     // Undo で前の版 (2 つ目のトラックの音量の変更の前) に戻る
     assert!(app.session().undo());
     assert_eq!(app.volumes(), vec![-3.0, 0.0]);
@@ -1084,7 +1084,7 @@ fn a17_a_newer_version_keeps_the_folder_and_proposes_the_next() {
     let older = writer.leftover(&root, "1000-42", 1000, None);
     let newer = writer.leftover(&root, "2000-42", 2000, None);
     rewrite_json(&newer, "project.json", |value| {
-        value["schema_version"] = json!(9);
+        value["schema_version"] = json!(10);
     });
     let before = snapshot(&newer);
     let mut app = App::start(base, vec![writer]);
@@ -1868,10 +1868,10 @@ fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
     // 強制の自動保存が 1 回書かれている (残ったセッションは版 1 で、移行を通ってから書き直される)
     assert_eq!(app.rig.count(), 1);
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 9);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 10);
     assert_eq!(
         history_header(&own),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 9, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 10, 0, 0, 0]
     );
 }
 
@@ -2055,10 +2055,10 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
     let mut writer = Writer { rig };
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
     // 前提: 自動保存したファイルの版が 8 で、音符が描いたカーブと境界の印を持つ
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 8);
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 9);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 8, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 9, 0, 0, 0]
     );
     let mut app = App::start(base, vec![writer]);
     let leftover = app.only();
@@ -2073,10 +2073,10 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
         app.session().document().tracks()[0].analysis,
         Some(curve_analysis())
     );
-    // 強制の自動保存が書き直した自分のフォルダにも、同じ値が版 8 の形で書かれている
+    // 強制の自動保存が書き直した自分のフォルダにも、同じ値が版 9 の形で書かれている
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 8);
+    assert_eq!(project["schema_version"], 9);
     let phrases = &project["document"]["tracks"][0]["analysis"]["phrases"];
     assert_eq!(
         phrases[0]["notes"][0]["curve_override"],
@@ -2179,7 +2179,7 @@ fn center_auto_analysis() -> vox_model::VocalAnalysis {
 
 #[test]
 fn recovery_restores_key_auto_pitch_and_center_auto() {
-    use vox_model::{AutoPitchRecord, Cents, KeyMode, MusicalKey};
+    use vox_model::{AutoPitchRecord, Cents, KeyMode, MusicalKey, TrackCorrection};
     let b_minor = MusicalKey::new(11, KeyMode::Minor).expect("B minor");
     let base = TempDir::new("f060-recovery");
     let mut rig = AutosaveRig::start(Rig::new(), ScriptAutosaveFs::new(), 0, "autosave");
@@ -2187,7 +2187,14 @@ fn recovery_restores_key_auto_pitch_and_center_auto() {
         .rig
         .add_file("f060.wav", &wav_f32(1, 48000, &[0.25; 48000]));
     let record = AutoPitchRecord {
-        keys: [(id, None)].into(),
+        tracks: [(
+            id,
+            TrackCorrection {
+                key: None,
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: true,
     };
     let document = (**rig.rig.session.document()).clone();
@@ -2211,14 +2218,14 @@ fn recovery_restores_key_auto_pitch_and_center_auto() {
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
     // 前提: 自動保存したファイルに、キーと補正の記録と `center.auto` が書かれている
     let project = read_json(&folder, "project.json");
-    assert_eq!(project["schema_version"], 8);
+    assert_eq!(project["schema_version"], 9);
     assert_eq!(
         project["document"]["key"],
         json!({ "detected": null, "manual": { "key": { "tonic": 11, "mode": "minor" } } })
     );
     assert_eq!(
         project["document"]["auto_pitch"],
-        json!({ "keys": [{ "track": 1, "key": null }], "reanalyzed": true })
+        json!({ "keys": [{ "track": 1, "key": null, "timing": null }], "reanalyzed": true })
     );
     assert_eq!(
         project["document"]["tracks"][0]["analysis"]["phrases"][0]["notes"][0]["center"]["auto"],
@@ -2251,7 +2258,7 @@ fn recovery_restores_key_auto_pitch_and_center_auto() {
     // 強制の自動保存が書き直した自分のフォルダにも、同じ値が書かれている
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 8);
+    assert_eq!(project["schema_version"], 9);
     assert_eq!(
         project["document"]["key"],
         json!({ "detected": null, "manual": { "key": { "tonic": 11, "mode": "minor" } } })
@@ -2286,10 +2293,10 @@ fn a_v4_autosave_session_recovers_with_no_key_and_no_auto_pitch() {
         assert_eq!(version.key(), None);
         assert_eq!(version.auto_pitch(), None);
     }
-    // 強制の自動保存は版 8 で書く
+    // 強制の自動保存は版 9 で書く
     assert_eq!(
         read_json(&app.rig.folder(), "project.json")["schema_version"],
-        json!(8)
+        json!(9)
     );
 }
 
@@ -2777,10 +2784,10 @@ fn f046_p9_recovering_a_v2_autosave_session_starts_one_pitch_mark_job_per_pair()
             .started_job_count_for_test(JobKind::PitchMarks),
         2
     );
-    // 自動保存は版 8 で書く
+    // 自動保存は版 9 で書く
     assert_eq!(
         read_json(&app.rig.folder(), "project.json")["schema_version"],
-        json!(8)
+        json!(9)
     );
 }
 
@@ -2826,8 +2833,8 @@ fn b6_recovering_from_an_autosave_session_normalizes_scale_bases() {
 // ---- f096: 版 6 の自動保存の復旧は、音符の時刻から開始位置補正を引く ----
 // 期待値は feature doc (f096) の T12 の literal。 自動保存したフォルダを版 6 の形にしてから復旧する。
 
-/// 版 8 の形で保存したフォルダ `dir` の `project.json` と `history.bin` の JSON を、版 7 の形にする (版の番号は
-/// 変えない)。 版 5〜版 7 からの移行は版 8 の項目を上書きするとは限らないので、版 8 の形のままでは版 5〜版 7 のファイルに
+/// 版 9 の形で保存したフォルダ `dir` の `project.json` と `history.bin` の JSON を、版 7 の形にする (版の番号は
+/// 変えない)。 版 5〜版 7 からの移行は版 8 の項目を上書きするとは限らないので、版 9 の形のままでは版 5〜版 7 のファイルに
 /// ならない。
 pub(crate) fn reshape_to_v7(dir: &Path) {
     let strip_track = |track: &mut Value| {
@@ -3016,10 +3023,10 @@ fn f096_t12_recovering_a_v6_autosave_subtracts_the_offset_of_each_history_versio
         app.session().document().tracks()[0].analysis,
         Some(example_analysis_with_starts(5100, 14700, 14300))
     );
-    // 強制の自動保存が書き直した自分のフォルダは、版 8 で、読み替えた値を書く
+    // 強制の自動保存が書き直した自分のフォルダは、版 9 で、読み替えた値を書く
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 8);
+    assert_eq!(project["schema_version"], 9);
     let phrases = &project["document"]["tracks"][0]["analysis"]["phrases"];
     assert_eq!(phrases[0]["notes"][0]["timing"]["base"]["start"], 5100);
     assert_eq!(phrases[1]["notes"][0]["timing"]["base"]["start"], 14700);
@@ -3054,7 +3061,8 @@ fn f096_t12_recovering_a_v6_autosave_leaves_the_original_files_byte_for_byte() {
 fn f124_document(base: &vox_model::Document) -> vox_model::Document {
     use vox_model::{
         AutoPitchRecord, Estimated, FrameOffset, KeyChoice, KeyMode, MusicalKey, Seconds, SongKey,
-        SongTempo, TempoOrigin, TempoSection, TempoSections, TimeSignature, Track, TrackKey,
+        SongTempo, TempoOrigin, TempoSection, TempoSections, TimeSignature, Track, TrackCorrection,
+        TrackKey,
     };
     let key = |tonic, mode| MusicalKey::new(tonic, mode).expect("キー");
     let section = |start: Option<f64>, bpm, bar_start, on_detected_beats| TempoSection {
@@ -3100,7 +3108,14 @@ fn f124_document(base: &vox_model::Document) -> vox_model::Document {
     })
     .with_analyzed_karaoke(Some(base.tracks()[0].id))
     .with_auto_pitch(Some(AutoPitchRecord {
-        keys: [(vocal_id, Some(key(7, KeyMode::Major)))].into(),
+        tracks: [(
+            vocal_id,
+            TrackCorrection {
+                key: Some(key(7, KeyMode::Major)),
+                timing: None,
+            },
+        )]
+        .into(),
         reanalyzed: true,
     }))
 }
@@ -3139,6 +3154,78 @@ fn m12_recovery_restores_every_tempo_key_and_hand_mark_value() {
     assert!(!app.session().opened_without_history());
     assert_eq!(app.session().history_parts(), expected_history);
     assert_eq!(*app.session().document(), expected_history.0[1]);
+    assert!(app.session().undo());
+    assert_eq!(*app.session().document(), Arc::new(document));
+}
+
+// ---- f137: 自動の値とタイミングの記録の、自動保存と復旧の往復 ----
+
+#[test]
+fn n12_recovery_restores_quantizes_and_timing_records() {
+    use vox_model::{
+        AutoPitchRecord, BeatResolution, FrameCount, OutputSpan, Phrase, Seconds, TempoSection,
+        TempoSections, TimingRecord, TrackCorrection, TrackFrame,
+    };
+    let base = TempDir::new("f137-recovery");
+    let mut rig = AutosaveRig::start(Rig::new(), ScriptAutosaveFs::new(), 0, "autosave");
+    let (_, id) = rig
+        .rig
+        .add_file("f137.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+    rig.rig.session.insert_analysis_frames(frames_of(F));
+    let mut analysis = example_analysis_with_starts(4800, 14400, 14000);
+    let mut note = analysis.phrases[0].notes()[0].clone();
+    note.timing.quantize = Some(OutputSpan {
+        start: TrackFrame(5000),
+        len: FrameCount(4000),
+    });
+    analysis.phrases[0] = Arc::new(Phrase::new(vec![note]).expect("音符が 1 つ"));
+    let section = TempoSection {
+        start: None,
+        bpm: 113.98765432109876,
+        bar_start: Seconds(-0.25),
+        on_detected_beats: false,
+    };
+    let timing = TimingRecord::new(
+        TempoSections::new(vec![section]).expect("区切り"),
+        BeatResolution::EighthTriplet,
+    );
+    let document = rig
+        .rig
+        .session
+        .document()
+        .with_track_analysis(id, Some(analysis))
+        .expect("トラックがある")
+        .with_auto_pitch(Some(AutoPitchRecord {
+            tracks: [(
+                id,
+                TrackCorrection {
+                    key: None,
+                    timing: Some(timing),
+                },
+            )]
+            .into(),
+            reanalyzed: false,
+        }));
+    rig.rig.session.reset_for_test(document.clone());
+    rig.rig
+        .session
+        .push_version_for_test(document.with_auto_pitch(None));
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let mut writer = Writer { rig };
+    let expected_history = writer.rig.session().history_parts();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // 前提: 自動保存は版 9 で書く
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 9);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    assert_eq!(app.session().history_parts(), expected_history);
     assert!(app.session().undo());
     assert_eq!(*app.session().document(), Arc::new(document));
 }
