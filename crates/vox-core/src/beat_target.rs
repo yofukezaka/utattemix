@@ -7,6 +7,9 @@ use vox_model::{
     BeatResolution, Grid, Note, ResolutionLine, SAME_TIME_SECONDS, Seconds, TrackTimebase,
 };
 
+use crate::beat_estimate::estimate_lines;
+use crate::{BeatEstimate, EstimateSettings};
+
 /// 前の音符とまとまる短い音符は、長さがこの分の 1 秒 (100 ms) 未満。
 const SHORT_NOTES_PER_SECOND: u64 = 10;
 /// 狙う線との差がこれ (秒) 未満のまとまりは動かさない。
@@ -54,6 +57,8 @@ pub enum TargetStatus {
 pub struct BeatTargets {
     pub status: TargetStatus,
     pub clusters: Vec<ClusterTarget>,
+    /// `自動` で推定できたときだけ `Some`。
+    pub estimate: Option<BeatEstimate>,
 }
 
 /// 音符の列 (元音源時刻の順) をまとまりに分ける。
@@ -85,37 +90,77 @@ fn joins(previous: &Note, note: &Note, sample_rate: u32) -> bool {
 /// まとまりごとの、合わせる線を求める。 `notes` は元音源時刻の順とする。
 ///
 /// 補正前の位置は、まとまりの先頭の音符の `src` の始まりに開始位置補正を足した出力時刻で、`timing` の値は見ない。
+/// `settings` は `自動` の推定だけが使う。
 pub fn beat_targets(
     notes: &[&Note],
     timebase: TrackTimebase,
     grid: Option<&Grid>,
     resolution: BeatResolution,
+    settings: &EstimateSettings,
 ) -> BeatTargets {
-    let (status, lines) = match grid {
-        None => (TargetStatus::NoTempo, None),
-        Some(_) if resolution == BeatResolution::Auto => (TargetStatus::CannotEstimate, None),
-        Some(grid) => (TargetStatus::Found, Some(grid.resolution_lines(resolution))),
+    let clusters = note_clusters(notes, timebase.sample_rate());
+    // 無音でないまとまりの、先頭の補正前の位置
+    let positions: Vec<Seconds> = clusters
+        .iter()
+        .filter(|cluster| !cluster.muted)
+        .map(|cluster| timebase.seconds_at_source(notes[cluster.notes.start].src.start))
+        .collect();
+    let unaimed = || vec![(BeatTarget::Stay, None); positions.len()];
+    // `aims` は `positions` と同じ順の、狙いと確信
+    let (status, estimate, aims) = match grid {
+        None => (TargetStatus::NoTempo, None, unaimed()),
+        Some(grid) if resolution == BeatResolution::Auto => {
+            match estimate_lines(&positions, grid, settings) {
+                None => (TargetStatus::CannotEstimate, None, unaimed()),
+                Some(estimation) => {
+                    let aims = positions
+                        .iter()
+                        .zip(estimation.likeliest)
+                        .map(|(&at, found)| match found {
+                            Some((line, confidence)) if confidence >= settings.min_confidence => {
+                                (aim(line, at), Some(confidence))
+                            }
+                            _ => (BeatTarget::Stay, found.map(|(_, confidence)| confidence)),
+                        })
+                        .collect();
+                    (TargetStatus::Found, Some(estimation.estimate), aims)
+                }
+            }
+        }
+        Some(grid) => {
+            let lines = grid.resolution_lines(resolution);
+            let aims = positions
+                .iter()
+                .map(|&at| {
+                    let target = nearest_line(&lines.around(at, 1), at)
+                        .map_or(BeatTarget::Stay, |line| aim(line, at));
+                    (target, None)
+                })
+                .collect();
+            (TargetStatus::Found, None, aims)
+        }
     };
-    let clusters = note_clusters(notes, timebase.sample_rate())
+    let mut aims = aims.into_iter();
+    let clusters = clusters
         .into_iter()
         .map(|cluster| {
-            let target = if cluster.muted {
-                BeatTarget::NoAim
+            let (target, confidence) = if cluster.muted {
+                (BeatTarget::NoAim, None)
             } else {
-                let at = timebase.seconds_at_source(notes[cluster.notes.start].src.start);
-                lines
-                    .as_ref()
-                    .and_then(|lines| nearest_line(&lines.around(at, 1), at))
-                    .map_or(BeatTarget::Stay, |line| aim(line, at))
+                aims.next().unwrap_or((BeatTarget::Stay, None))
             };
             ClusterTarget {
                 cluster,
                 target,
-                confidence: None,
+                confidence,
             }
         })
         .collect();
-    BeatTargets { status, clusters }
+    BeatTargets {
+        status,
+        clusters,
+        estimate,
+    }
 }
 
 /// 早い順の `lines` のうち、`at` に最も近い線の時刻。 同じ距離なら後ろの線。

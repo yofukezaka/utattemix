@@ -12,6 +12,9 @@ mod audio_settings_tests;
 mod autosave;
 #[cfg(test)]
 mod autosave_tests;
+mod beat_estimate;
+#[cfg(test)]
+mod beat_estimate_tests;
 mod beat_target;
 #[cfg(test)]
 mod beat_target_tests;
@@ -149,6 +152,7 @@ pub use audio_settings::{
 pub use autosave::{
     AUTOSAVE_INTERVAL_NS, AutosaveSession, AutosaveStatus, default_autosave_dir, format_saved_at,
 };
+pub use beat_estimate::{BeatEstimate, EstimateSettings};
 pub use beat_target::{
     BeatTarget, BeatTargets, ClusterTarget, NoteCluster, TargetStatus, beat_targets, note_clusters,
 };

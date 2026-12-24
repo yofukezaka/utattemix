@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    BeatResolution, BeatTarget, BeatTargets, Cents, FrameCount, FrameOffset, Grid, Layered, Note,
-    NoteCluster, NoteId, OutputSpan, Seconds, SourceFrame, SourceRange, TargetStatus, TempoSection,
-    TempoSections, TimeSignature, TimingLayers, TrackFrame, TrackTimebase, beat_targets,
-    note_clusters,
+    BeatResolution, BeatTarget, BeatTargets, Cents, EstimateSettings, FrameCount, FrameOffset,
+    Grid, Layered, Note, NoteCluster, NoteId, OutputSpan, Seconds, SourceFrame, SourceRange,
+    TargetStatus, TempoSection, TempoSections, TimeSignature, TimingLayers, TrackFrame,
+    TrackTimebase, beat_targets, note_clusters,
 };
 
 // ---- 治具 ----
@@ -22,7 +22,7 @@ fn layer(value: f64) -> Layered<f64> {
 }
 
 /// 元音源の `[start, end)` の音符。
-fn note(start: u64, end: u64) -> Note {
+pub(crate) fn note(start: u64, end: u64) -> Note {
     Note {
         id: NoteId(start + 1),
         src: SourceRange {
@@ -53,13 +53,13 @@ fn note(start: u64, end: u64) -> Note {
     }
 }
 
-fn muted(mut note: Note) -> Note {
+pub(crate) fn muted(mut note: Note) -> Note {
     note.muted = true;
     note
 }
 
 /// 手で決めた音符。 手の値は `start` に置く。
-fn hand_placed(mut note: Note, start: i64) -> Note {
+pub(crate) fn hand_placed(mut note: Note, start: i64) -> Note {
     note.timing.manual = Some(OutputSpan {
         start: TrackFrame(start),
         len: note.src.len(),
@@ -68,11 +68,11 @@ fn hand_placed(mut note: Note, start: i64) -> Note {
 }
 
 /// `start` から 200 ms (短くない) の音符。
-fn long_note(start: u64) -> Note {
+pub(crate) fn long_note(start: u64) -> Note {
     note(start, start + 9600)
 }
 
-fn grid(bpm: f64) -> Grid {
+pub(crate) fn grid(bpm: f64) -> Grid {
     let section = TempoSection {
         start: None,
         bpm,
@@ -83,7 +83,7 @@ fn grid(bpm: f64) -> Grid {
     Grid::new(&sections, Seconds(0.0), TimeSignature::FourFour)
 }
 
-fn timebase(offset: i64) -> TrackTimebase {
+pub(crate) fn timebase(offset: i64) -> TrackTimebase {
     TrackTimebase::new(48000, FrameOffset(offset))
 }
 
@@ -94,10 +94,11 @@ fn run(
     resolution: BeatResolution,
 ) -> BeatTargets {
     let notes: Vec<&Note> = notes.iter().collect();
-    beat_targets(&notes, timebase(offset), grid, resolution)
+    let settings = EstimateSettings::default();
+    beat_targets(&notes, timebase(offset), grid, resolution, &settings)
 }
 
-fn targets(result: &BeatTargets) -> Vec<BeatTarget> {
+pub(crate) fn targets(result: &BeatTargets) -> Vec<BeatTarget> {
     result.clusters.iter().map(|found| found.target).collect()
 }
 
@@ -106,13 +107,13 @@ fn aimed(notes: &[Note], resolution: BeatResolution) -> Vec<BeatTarget> {
     targets(&run(notes, 0, Some(&grid(120.0)), resolution))
 }
 
-fn line(seconds: f64) -> BeatTarget {
+pub(crate) fn line(seconds: f64) -> BeatTarget {
     BeatTarget::Line(Seconds(seconds))
 }
 
 /// 線の時刻は 1e-9 秒の幅で比べる。
 #[track_caller]
-fn assert_targets(actual: &[BeatTarget], expected: &[BeatTarget]) {
+pub(crate) fn assert_targets(actual: &[BeatTarget], expected: &[BeatTarget]) {
     let same = actual.len() == expected.len()
         && actual.iter().zip(expected).all(|pair| match pair {
             (BeatTarget::Line(a), BeatTarget::Line(e)) => (a.0 - e.0).abs() < 1e-9,
@@ -343,14 +344,11 @@ fn h6_only_the_first_note_of_a_cluster_decides() {
 
 #[test]
 fn h6_a_hand_placed_note_gets_the_same_target() {
-    for start in [48959, 48960] {
-        let plain = aimed(&[long_note(start)], BeatResolution::Sixteenth);
-        let placed = aimed(
-            &[hand_placed(long_note(start), 90000)],
-            BeatResolution::Sixteenth,
-        );
-        assert_eq!(placed.len(), 1);
-        assert_eq!(placed, plain);
+    // 1.0 秒の線の 959 フレーム後と 960 フレーム後
+    for (start, expected) in [(48959, BeatTarget::Stay), (48960, line(1.0))] {
+        for note in [long_note(start), hand_placed(long_note(start), 90000)] {
+            assert_targets(&aimed(&[note], BeatResolution::Sixteenth), &[expected]);
+        }
     }
 }
 
