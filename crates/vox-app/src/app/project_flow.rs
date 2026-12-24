@@ -10,8 +10,9 @@ use vox_core::{PanelVisibility, ProjectOpenFailure, SessionEvent, SourceHash, Vi
 use super::VoxApp;
 use crate::edit_tool::{self, CancelKind};
 use crate::messages::{
-    analysis_failed_message, autosave_status_message, open_failure_message,
-    relink_hash_mismatch_message, relink_unreadable_message, save_error_message,
+    analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
+    open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
+    save_error_message,
 };
 use crate::project_menu::FileAction;
 use crate::selection::NoteSelection;
@@ -355,6 +356,13 @@ impl VoxApp {
             } => {
                 self.errors
                     .push(analysis_failed_message(&track_name, failure));
+            }
+            SessionEvent::KaraokeAnalysisFailed {
+                track_name,
+                failure,
+            } => {
+                self.errors
+                    .push(karaoke_analysis_failed_message(&track_name, failure));
             }
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)

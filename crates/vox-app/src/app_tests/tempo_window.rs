@@ -44,13 +44,13 @@ impl Fixture {
 
     /// ツールバーの文字が `text` のボタンを押して、画面を開く。
     #[track_caller]
-    fn open_tempo_window(&mut self, text: &str) {
+    pub(super) fn open_tempo_window(&mut self, text: &str) {
         self.press(text);
         assert!(self.tempo_window_open(), "「{text}」で画面が開く");
     }
 
     #[track_caller]
-    fn bpm_field_value(&self) -> String {
+    pub(super) fn bpm_field_value(&self) -> String {
         self.part(Role::TextInput, "BPM")
             .accesskit_node()
             .value()
@@ -59,7 +59,7 @@ impl Fixture {
 
     /// BPM の欄にフォーカスを移し、中身を `text` に打ち替える (確定はしない)。
     #[track_caller]
-    fn type_tempo(&mut self, text: &str) {
+    pub(super) fn type_tempo(&mut self, text: &str) {
         self.part(Role::TextInput, "BPM").click();
         self.harness.run();
         self.harness.key_press_modifiers(CTRL, Key::A);
@@ -69,7 +69,7 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn enter_tempo(&mut self, text: &str) {
+    pub(super) fn enter_tempo(&mut self, text: &str) {
         self.type_tempo(text);
         self.harness.key_press(Key::Enter);
         self.harness.run();
@@ -110,11 +110,11 @@ impl Fixture {
         })
     }
 
-    fn bpms(&self) -> Vec<f64> {
+    pub(super) fn bpms(&self) -> Vec<f64> {
         self.sections().iter().map(|s| s.1).collect()
     }
 
-    fn manual_tempo(&self) -> bool {
+    pub(super) fn manual_tempo(&self) -> bool {
         self.session().document().tempo().layers.manual.is_some()
     }
 

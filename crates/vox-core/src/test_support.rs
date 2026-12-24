@@ -174,6 +174,7 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         // 解析を扱わない既存のテストは、解析のジョブを自動で始めない
         auto_analyze: false,
         analysis_estimator: None,
+        karaoke_analyzer: None,
     }
 }
 

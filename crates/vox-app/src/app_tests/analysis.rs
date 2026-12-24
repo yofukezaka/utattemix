@@ -121,7 +121,7 @@ impl Fixture {
     }
 }
 
-/// 子の項目の期待値。 `notes` は `音符` が有効か。 ほかの 3 つは常に無効。
+/// 子の項目の期待値。 `notes` は `音符` が有効か。 ほかの 3 つは、このモジュールの場面 (カラオケ音源がない) では無効。
 fn expected_children(notes: bool) -> Vec<(String, bool)> {
     vec![
         ("音符".to_string(), notes),

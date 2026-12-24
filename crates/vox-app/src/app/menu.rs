@@ -49,6 +49,8 @@ pub(super) enum TrackAction {
 pub(super) enum CorrectionAction {
     /// 「解析し直す」>「音符」。 メニューを開いた時点の表示対象のトラック (解析を始められるもの) の解析を始める。
     ReanalyzeNotes(TrackId),
+    /// 「解析し直す」>「テンポとキー」。 使うカラオケのテンポとキーの判定を始める。 ①-1 の `判定する` と同じ操作。
+    ReanalyzeTempoAndKey,
     /// 「ボーカルを自動補正」>「全体を補正」。 ①-3 の `補正する` と同じ操作。
     ApplyAll,
     /// 「ボーカルを自動補正」>「補正を取り消す」と、「補正を取り消す」>「自動補正」。 ①-3 の `補正を取り消す` と同じ操作。
@@ -162,6 +164,9 @@ impl VoxApp {
         match outcome.correction_action.filter(|_| !closing) {
             Some(CorrectionAction::ReanalyzeNotes(track)) => {
                 self.session.start_analysis(track);
+            }
+            Some(CorrectionAction::ReanalyzeTempoAndKey) => {
+                self.session.start_karaoke_analysis();
             }
             Some(CorrectionAction::ApplyAll) => self.run_correction(CorrectionRequest::Apply),
             Some(CorrectionAction::ClearAll) => self.run_correction(CorrectionRequest::Clear),
@@ -354,7 +359,8 @@ impl VoxApp {
     /// - 「ボーカルを自動補正」: 子は `全体を補正` と `補正を取り消す`。 ガイドの ①-3 の `補正する` と `補正を取り消す` と
     ///   同じ条件で有効になり、同じ操作 (`run_correction`) を実行する。 補正率は ①-3 で選んでいる強さ
     /// - 「補正を取り消す」: 子の `自動補正` が `補正を取り消す` と同じ条件で有効。 ほかの 3 つの子は常に無効
-    /// - 「解析し直す」: 子の `音符` は、表示対象のトラックを解析できるときだけ有効で、ほかの 3 つの子は常に無効
+    /// - 「解析し直す」: 子の `音符` は、表示対象のトラックを解析できるときだけ有効。 子の `テンポとキー` は、使うカラオケの
+    ///   判定を始められる (`Session::can_start_karaoke_analysis`) ときだけ有効。 ほかの 2 つの子は常に無効
     ///
     /// そのほかの 3 つの項目 (「もっと補正（オリジナル基準）」など) は Phase 2 より先の機能のため常に無効で、押しても何も起きない。
     fn correction_menu(&self, ui: &mut egui::Ui) -> Option<CorrectionAction> {
@@ -386,13 +392,14 @@ impl VoxApp {
             .filter(|track| self.session.can_start_analysis(*track));
         let children = [
             ("音符", target.is_some()),
-            ("テンポとキー", false),
+            ("テンポとキー", self.session.can_start_karaoke_analysis()),
             ("歌い出しの位置", false),
             ("お手本の歌声", false),
         ];
-        if let (Some(0), Some(track)) = (menu_items::submenu(ui, "解析し直す", &children), target)
-        {
-            action = Some(CorrectionAction::ReanalyzeNotes(track));
+        match (menu_items::submenu(ui, "解析し直す", &children), target) {
+            (Some(0), Some(track)) => action = Some(CorrectionAction::ReanalyzeNotes(track)),
+            (Some(1), _) => action = Some(CorrectionAction::ReanalyzeTempoAndKey),
+            _ => {}
         }
         action
     }

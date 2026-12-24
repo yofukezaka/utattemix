@@ -1,13 +1,15 @@
 //! 編集セッション。 ドキュメント、ソースの登録簿、読み込みのジョブを持つ。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender};
-use vox_analysis::{F0Estimator, PITCH_MARK_METHOD_VERSION, VocalAnalysisOutput};
+use vox_analysis::{
+    F0Estimator, KeyAnalysis, PITCH_MARK_METHOD_VERSION, TempoAnalysis, VocalAnalysisOutput,
+};
 #[cfg(test)]
 use vox_engine::EngineHandle;
 use vox_engine::{AudioOutput, CpalOutput, DeviceInfo, EngineConfig};
@@ -36,6 +38,7 @@ use crate::export_request::PreparedExport;
 use crate::files_in_use::FilesInUse;
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
+use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
 use crate::load_job::LoadJob;
 use crate::logging;
 use crate::onset_plan::{OnsetPlan, plan_onset};
@@ -107,6 +110,12 @@ pub enum SessionEvent {
         track_name: String,
         failure: AnalysisFailure,
     },
+    /// カラオケ `track_name` (ジョブを始めた時点の名前) のテンポとキーの判定に失敗した。 原因は `failure`。
+    /// ドキュメントは変わっていない。 キャンセルと、判定できないときは出ない。
+    KaraokeAnalysisFailed {
+        track_name: String,
+        failure: AnalysisFailure,
+    },
     /// 書き出し先 `path` への書き出しが終わった。 `attenuation_tenths_db` は、音が上限を超えるので下げた量
     /// (0.1 dB 単位)。 下げなければ `None`。
     ExportCompleted {
@@ -146,6 +155,9 @@ pub struct SessionConfig {
     pub auto_analyze: bool,
     /// 解析に使う F0 推定器 (既定の `None` は `Pyin`)。 テストが止められる推定器を差し込む。
     pub analysis_estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
+    /// カラオケのテンポとキーの判定の計算 (既定の `None` は `analyze_tempo` の後に `analyze_key`)。 テストが、止める・
+    /// 決めた結果を返す実装を差し込む。
+    pub karaoke_analyzer: Option<Arc<dyn KaraokeAnalyzer + Send + Sync>>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -172,6 +184,7 @@ impl Default for SessionConfig {
             migrations: Migrations::default(),
             auto_analyze: true,
             analysis_estimator: None,
+            karaoke_analyzer: None,
         }
     }
 }
@@ -271,6 +284,9 @@ pub struct Session {
     /// ピッチマークだけを求めるジョブが失敗した組。 `install` で空にし、`source_relinked` でその音源の組を除く。
     /// ここにある組は、自動では求め直さない。
     pitch_marks_failed: HashSet<(SourceHash, AnalysisHash)>,
+    /// この起動で最後まで動いたカラオケの判定の結果 (トラックと音源の組ごと)。 その組の判定を始めたときに除き、
+    /// `install` で空にする。
+    karaoke_runs: HashMap<(TrackId, SourceHash), KaraokeAnalysisRun>,
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
     host: JobHost,
@@ -414,6 +430,7 @@ impl Session {
             pitch_marks: PitchMarkStore::default(),
             time_maps: TimeMapStore::default(),
             pitch_marks_failed: HashSet::new(),
+            karaoke_runs: HashMap::new(),
             host: JobHost::new(),
             pool,
             #[cfg(test)]
@@ -655,6 +672,7 @@ impl Session {
     /// トラックの追加は、読み込みの完了・保留した追加の適用・`apply` の直接の呼び出しのどれでも、同じに
     /// 再生へ知らせ、`TrackAdded` を次の `poll` が返す出来事に積む。 歌ってみたボーカルのトラックの追加を適用したとき、
     /// 自動で解析する設定 (`auto_analyze`) が有効なら、そのトラックの自動の解析 (`auto_analyze_tracks`) も始める。
+    /// カラオケがない版にカラオケを加えたときは、同じ設定が有効なら、テンポとキーの判定 (`start_karaoke_analysis`) も始める。
     fn apply_now(&mut self, cmd: &Command) -> bool {
         let old = Arc::clone(self.history.current());
         let Some(next) = cmd.apply_to(&old, &self.registry) else {
@@ -676,6 +694,13 @@ impl Session {
             // 歌ってみたボーカルを加えたら、そのトラックを自動で解析する
             if *role == TrackRole::CoverVocal {
                 self.auto_analyze_tracks(|track| track.id == added);
+            }
+            // カラオケがないところに加えたら、テンポとキーを自動で判定する
+            if *role == TrackRole::Karaoke
+                && old.used_karaoke().is_none()
+                && self.config.auto_analyze
+            {
+                self.start_karaoke_analysis();
             }
         }
         true
@@ -964,6 +989,131 @@ impl Session {
         Some(self.start_job(job))
     }
 
+    // ---- カラオケのテンポとキーの判定 ----
+
+    /// 使うカラオケ (最後に commit した版) の判定のジョブを始める。 使うカラオケがない、ソースが参照切れ、使うカラオケの
+    /// 判定が動いている (キャンセルを要求したものは数えない) ときは、始めず `None`。 始めるときは、ほかのカラオケの判定を
+    /// キャンセルし、このカラオケの最後まで動いた結果を忘れる。 完了すると、`poll` が結果を 1 つの履歴として積む
+    /// (トランザクションの最中なら commit の後。 値が変わらなければ積まない)。 失敗すると `KaraokeAnalysisFailed` を返し、
+    /// キャンセルでは何も返さない。
+    pub fn start_karaoke_analysis(&mut self) -> Option<JobId> {
+        let (track, target) = self.startable_karaoke()?;
+        self.host
+            .cancel_matching(|kind| kind == JobKind::AnalyzeKaraoke);
+        self.karaoke_runs.remove(&(track, target.source.hash));
+        let pool = self.pool.get();
+        let job = KaraokeAnalysisJob::new(
+            track,
+            target.source.hash,
+            target.name,
+            target.source.path,
+            target.source.sample_rate,
+            target.source.channels,
+            Some(target.pcm),
+            pool,
+            self.config.karaoke_analyzer.clone(),
+        );
+        Some(self.start_job(job))
+    }
+
+    /// `start_karaoke_analysis` がジョブを始める条件を満たすか。
+    pub fn can_start_karaoke_analysis(&self) -> bool {
+        self.startable_karaoke().is_some()
+    }
+
+    /// 使うカラオケの判定の進捗 (0〜100)。 ステータス表示の行と同じ値。 動いていない (キャンセルを要求したジョブを含む)
+    /// ときは `None`。
+    pub fn karaoke_analysis_percent(&self) -> Option<u8> {
+        let pair = self.used_karaoke_pair()?;
+        self.host
+            .active_percent_of::<KaraokeAnalysisJob>(|job| job.pair() == pair)
+    }
+
+    /// 使うカラオケの、この起動で最後まで動いた判定。 キャンセル・失敗・破棄は、最後まで動いたことに数えない。
+    pub fn karaoke_analysis_run(&self) -> Option<KaraokeAnalysisRun> {
+        let pair = self.used_karaoke_pair()?;
+        self.karaoke_runs.get(&pair).copied()
+    }
+
+    /// 最後に commit した版の、使うカラオケのトラックと音源の組。
+    fn used_karaoke_pair(&self) -> Option<(TrackId, SourceHash)> {
+        self.history
+            .current()
+            .used_karaoke()
+            .map(|track| (track.id, track.source))
+    }
+
+    /// 判定を始められる使うカラオケの識別子と入力。
+    fn startable_karaoke(&self) -> Option<(TrackId, AnalysisTarget)> {
+        let pair = self.used_karaoke_pair()?;
+        if self
+            .host
+            .any_active_of::<KaraokeAnalysisJob>(|job| job.pair() == pair)
+        {
+            return None;
+        }
+        let karaoke = self.history.current().used_karaoke()?;
+        Some((karaoke.id, self.target_of(karaoke)?))
+    }
+
+    /// 判定の完了を反映する: 最後に commit した版の使うカラオケが、ジョブを始めたときと同じ組でなければ捨てる。
+    /// 同じなら、最後まで動いた結果を覚えてから、`ApplyKaraokeAnalysis` を適用する (トランザクションの最中は
+    /// 保留して、commit の後に適用する)。
+    pub(crate) fn complete_karaoke_analysis(
+        &mut self,
+        track: TrackId,
+        source: SourceHash,
+        tempo: TempoAnalysis,
+        key: KeyAnalysis,
+    ) {
+        if self.used_karaoke_pair() != Some((track, source)) {
+            return;
+        }
+        let tempo = match tempo {
+            TempoAnalysis::Detected(sections) => Some(sections),
+            TempoAnalysis::Undetectable => None,
+        };
+        let key = match key {
+            KeyAnalysis::Detected(candidates) => Some(candidates.map(|candidate| candidate.key)),
+            KeyAnalysis::Undetectable => None,
+        };
+        let run = if tempo.is_some() || key.is_some() {
+            KaraokeAnalysisRun::Detected
+        } else {
+            KaraokeAnalysisRun::Undetectable
+        };
+        self.karaoke_runs.insert((track, source), run);
+        self.apply(Command::ApplyKaraokeAnalysis {
+            track,
+            source,
+            tempo,
+            key,
+        });
+    }
+
+    /// 判定の失敗を反映する: 最後に commit した版にその組のカラオケがあるときだけ、`KaraokeAnalysisFailed` を知らせる。
+    pub(crate) fn karaoke_analysis_failed(
+        &mut self,
+        track: TrackId,
+        source: SourceHash,
+        track_name: &str,
+        failure: AnalysisFailure,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let present = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .any(|candidate| candidate.id == track && candidate.source == source);
+        if present {
+            events.push(SessionEvent::KaraokeAnalysisFailed {
+                track_name: track_name.to_string(),
+                failure,
+            });
+        }
+    }
+
     /// 解析のジョブのピッチマークの段の始めに `hook` を呼ぶ (テスト用。 次の解析のジョブから効く)。
     #[cfg(test)]
     pub(crate) fn set_pitch_mark_stage_hook_for_test(
@@ -1002,10 +1152,15 @@ impl Session {
         if found.role != TrackRole::CoverVocal {
             return None;
         }
-        let pcm = self.registry.pcm(&found.source)?;
-        let source = self.registry.get(&found.source)?.clone();
+        self.target_of(found)
+    }
+
+    /// トラック `track` を解析・判定するジョブの入力。 ソースのサンプルを読めなければ (参照切れ) `None`。
+    fn target_of(&self, track: &Track) -> Option<AnalysisTarget> {
+        let pcm = self.registry.pcm(&track.source)?;
+        let source = self.registry.get(&track.source)?.clone();
         Some(AnalysisTarget {
-            name: found.name.clone(),
+            name: track.name.clone(),
             source,
             pcm,
         })
@@ -1961,7 +2116,7 @@ impl Session {
     /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークの保持の場所・プロジェクトのパスを、
     /// まとめて差し替える (開く、新規プロジェクト)。 解析のフレームの値とピッチマークを手放すのは、ここだけ。
     ///
-    /// 読み込み・再リンク・解析のジョブはキャンセルし (書き出しは続ける)、トランザクションと保留したコマンドは捨てる。
+    /// 読み込み・再リンク・解析・判定のジョブはキャンセルし (書き出しは続ける)、トランザクションと保留したコマンドは捨てる。
     /// 再生は止めて位置を 0 に戻し、全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
     #[allow(clippy::too_many_arguments)]
     fn install(
@@ -1974,10 +2129,14 @@ impl Session {
         pitch_marks: PitchMarkStore,
         project_path: Option<PathBuf>,
     ) {
-        // 読み込み・再リンク・解析のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
-        // 解析結果を入れたりしない)。 書き出しは、始めた時点の内容を持つので続ける
+        // 読み込み・再リンク・解析・判定のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
+        // 解析結果や判定値を入れたりしない)。 書き出しは、始めた時点の内容を持つので続ける
         self.host.cancel_matching(|kind| match kind {
-            JobKind::Load | JobKind::Relink | JobKind::Analyze | JobKind::PitchMarks => true,
+            JobKind::Load
+            | JobKind::Relink
+            | JobKind::Analyze
+            | JobKind::AnalyzeKaraoke
+            | JobKind::PitchMarks => true,
             JobKind::OpenProject | JobKind::Export => false,
         });
         self.transaction = None;
@@ -2003,6 +2162,8 @@ impl Session {
         self.pitch_marks = pitch_marks;
         // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
         self.pitch_marks_failed.clear();
+        // 判定が最後まで動いたことは、開き直したら忘れる
+        self.karaoke_runs.clear();
         self.project_path = project_path;
         self.last_saved = self.history.current_id();
         // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする

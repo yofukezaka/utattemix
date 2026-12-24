@@ -31,7 +31,8 @@ use crate::project_tests::{
     Rig, RigOptions, history_header, newer_than_default_migrations, read_json, rewrite_json,
 };
 use crate::test_support::{
-    Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, panicking_hook, wait_idle,
+    Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, load_and_wait,
+    panicking_hook, wait_idle,
 };
 use crate::{
     Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,
@@ -301,6 +302,47 @@ pub(crate) fn app_with_leftover() -> App {
     let mut writer = Writer::new();
     writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
     App::start(base, vec![writer])
+}
+
+#[test]
+fn karaoke_analysis_j11_recovery_does_not_start_it_but_it_can_be_started_by_hand() {
+    let base = TempDir::new("karaoke-recovery");
+    let mut rig = AutosaveRig::new();
+    let path = rig.rig.tmp.write("karaoke.wav", &l1_wav());
+    load_and_wait(&mut rig.rig.session, TrackRole::Karaoke, &path);
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let mut writer = Writer { rig };
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    let gate = crate::test_estimator::GatedKaraokeAnalyzer::new(
+        crate::TempoAnalysis::Undetectable,
+        crate::KeyAnalysis::Undetectable,
+    );
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            auto_analyze: true,
+            karaoke_analyzer: Some(gate.clone()),
+            ..RigOptions::default()
+        },
+    );
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert_eq!(app.track_count(), 1);
+    assert_eq!(
+        app.session()
+            .started_job_count_for_test(JobKind::AnalyzeKaraoke),
+        0
+    );
+    assert!(app.session().can_start_karaoke_analysis());
+    assert!(app.session().start_karaoke_analysis().is_some());
+    gate.release();
 }
 
 /// 復旧に関する出来事だけ。

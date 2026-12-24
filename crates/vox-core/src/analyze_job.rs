@@ -16,7 +16,7 @@ use vox_model::{SourceFrame, SourceHash, TrackId};
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
 use crate::session::{Session, SessionEvent};
 
-/// `analyze_vocal` が受け付けるサンプルレートの範囲 (Hz)。
+/// `analyze_vocal` と、カラオケの `analyze_tempo`・`analyze_key` が受け付けるサンプルレートの範囲 (Hz)。
 pub(crate) const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
 
 /// 解析が失敗した原因。

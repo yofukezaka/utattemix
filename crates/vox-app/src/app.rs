@@ -948,7 +948,7 @@ impl VoxApp {
                 self.vocal_editor.edit_onsets = false;
                 let cover = guide::cover_vocal_step(&self.session, self.selection.track);
                 // ①-1・①-3 の済みも、①-2 と同じく最後に commit した版から求める
-                let karaoke_done = guide::karaoke_step_done(self.session.committed_document());
+                let karaoke = guide::karaoke_step(&self.session);
                 let correction_done =
                     guide::correction_step_done(self.session.committed_document());
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
@@ -962,7 +962,7 @@ impl VoxApp {
                     &mut self.guide_stage,
                     guide::GuideView {
                         cover,
-                        karaoke_done,
+                        karaoke,
                         correction_done,
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
@@ -983,6 +983,10 @@ impl VoxApp {
                 }
                 if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
                     self.run_correction(request);
+                }
+                // 終了の途中は `draw` が画面全体を無効にする (`ui.disable()`) ため、`判定する` は押せない
+                if output.karaoke_analysis_requested {
+                    self.session.start_karaoke_analysis();
                 }
                 // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
                 // ボタンが同じフレームに押されたら、手順 1 (カラオケ音源) を優先する

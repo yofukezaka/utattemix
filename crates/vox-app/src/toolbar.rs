@@ -50,7 +50,7 @@ const PLAY_BUTTON_FILL_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";
 /// キーがないときの表示と、キーの選択の読み上げの名前。
-const NO_KEY: &str = "キーなし";
+pub(crate) const NO_KEY: &str = "キーなし";
 const KEY_NAME: &str = "キー";
 /// 判定値を使っているキーの表示に付ける文字で、一覧の候補の見出し。
 const ESTIMATED: &str = "推定";

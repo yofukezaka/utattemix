@@ -47,6 +47,15 @@ const KARAOKE_OPTIONAL: &str = "カラオケ音源がなくても、次の手順
 /// 案内の文があるときに、①-2 から下の行が下がる量 (px)。 2 行の文の高さ 30 px と、下の余白 8 px の和。
 const KARAOKE_OPTIONAL_SHIFT: f32 = 38.0;
 
+/// 判定していないカラオケを読み込むと、案内の文が `テンポとキーは、まだ判定していません` と `判定する` に替わり、①-2 から
+/// 下の行が下がる量 (px)。 文 1 行 15 px、間 6 px、ボタン 27 px、下の余白 8 px の和 (56 px) から、案内の文の 38 px を引く。
+const NOT_ANALYZED_EXTRA: f32 = 18.0;
+/// 右ペインが最小の幅のときの同じ量 (px)。 未判定の文が 2 行になる。
+const NARROW_NOT_ANALYZED_EXTRA: f32 = 33.0;
+/// ①-1 の未判定の文と、ボタン。
+const NOT_ANALYZED: &str = "テンポとキーは、まだ判定していません";
+const ANALYZE: &str = "判定する";
+
 /// ① の手順 4 の中身のラベル (説明の文、「揺れ」スライダーの名前と、値の `0%`〜`200%` の整数の形)。
 fn is_manual_step_text(text: &str) -> bool {
     let is_percent = text.strip_suffix('%').is_some_and(|digits| {
@@ -539,9 +548,12 @@ impl Fixture {
         })
     }
 
-    /// ガイドの手順 2 の結果の文 (手順の題と `任意` と ①-1 の案内の文のほかのラベル。 ① の手順 3 の題の行より下は数えない)。 なければ
+    /// ガイドの手順 2 の結果の文 (手順 2 の題の行から手順 3 の題の行の手前までの、手順の題と `任意` のほかのラベル)。 なければ
     /// `None`。 2 つ以上あれば失敗する。
     fn guide_result_text(&self) -> Option<String> {
+        let step_2_top = self
+            .guide_part(Role::Label, STAGES[0].1[1])
+            .map_or(f32::NEG_INFINITY, |(rect, _)| rect.center().y - 14.0);
         let step_3_top = self
             .guide_part(Role::Label, STAGES[0].1[2])
             .map_or(f32::INFINITY, |(rect, _)| rect.center().y - 14.0);
@@ -550,9 +562,9 @@ impl Fixture {
             .into_iter()
             .filter(|(role, text, _, rect)| {
                 *role == Role::Label
+                    && rect.center().y >= step_2_top
                     && rect.center().y < step_3_top
                     && text != "任意"
-                    && text != KARAOKE_OPTIONAL
                     && !STAGES[0].1.contains(&text.as_str())
                     && !is_manual_step_text(text)
             })
@@ -617,7 +629,7 @@ impl Fixture {
     }
 
     /// ガイドの領域の中の、緑 (`#5FD38D`) で塗った半径 9 px の丸の中心。
-    fn done_marks(&self) -> Vec<egui::Pos2> {
+    pub(super) fn done_marks(&self) -> Vec<egui::Pos2> {
         let area = self.guide_area();
         self.shapes()
             .into_iter()
@@ -1122,7 +1134,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                     &mut stage,
                     crate::guide::GuideView {
                         cover: crate::guide::CoverVocalStep::NoVocal,
-                        karaoke_done: false,
+                        karaoke: crate::guide::KaraokeStep::NoKaraoke,
                         correction_done: false,
                         load_enabled,
                         snap_to_semitone: &mut snap,
@@ -1333,7 +1345,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                     &mut stage,
                     crate::guide::GuideView {
                         cover: crate::guide::CoverVocalStep::Analyzing { percent },
-                        karaoke_done: false,
+                        karaoke: crate::guide::KaraokeStep::NoKaraoke,
                         correction_done: false,
                         load_enabled: true,
                         snap_to_semitone: &mut snap,
@@ -1424,7 +1436,7 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.roles(), vec![TrackRole::Karaoke]);
 
-    // 読み込んだ後は、案内の文が消える (テンポとキーの結果は出ない)
+    // 読み込んだ後は、案内の文が、未判定の文と `判定する` に替わる (このテストは自動で判定しない)
     let nodes = fixture.guide_step_nodes(0);
     let described: Vec<(Role, &str)> = nodes
         .iter()
@@ -1434,20 +1446,22 @@ fn gc2_karaoke_step_has_only_the_load_button() {
         described,
         vec![
             (Role::Label, "カラオケ音源を読み込む"),
-            (Role::Button, "読み込む…")
+            (Role::Button, "読み込む…"),
+            (Role::Label, NOT_ANALYZED),
+            (Role::Button, ANALYZE)
         ]
     );
     // f073: カラオケ音源のトラックができたので、番号の代わりに済みの印 (番号の丸と同じ中心)。 番号の丸は ①-2・①-3・①-4 の 3 つ。
-    // 案内の文が消えた分だけ上がる
+    // 案内の文より、未判定の文とボタンの分だけ下がる
     assert_eq!(fixture.done_marks(), vec![circles[0].0]);
-    let up = egui::vec2(0.0, -KARAOKE_OPTIONAL_SHIFT);
+    let down = egui::vec2(0.0, NOT_ANALYZED_EXTRA);
     let after: Vec<(egui::Pos2, egui::Color32)> = fixture.guide_circles();
     assert_eq!(
         after,
         vec![
-            (circles[1].0 + up, theme::TEXT),
-            (circles[2].0 + up, theme::TEXT),
-            (circles[3].0 + up, theme::TEXT)
+            (circles[1].0 + down, theme::TEXT),
+            (circles[2].0 + down, theme::TEXT),
+            (circles[3].0 + down, theme::TEXT)
         ]
     );
 
@@ -1518,7 +1532,7 @@ impl Fixture {
     }
 
     /// 描いた文字 `number` (手順の番号) がガイドの領域の中にいくつあるか。
-    fn number_text_count(&self, number: u8) -> usize {
+    pub(super) fn number_text_count(&self, number: u8) -> usize {
         let text = number.to_string();
         self.painted_texts_in(self.guide_area())
             .into_iter()
@@ -1562,17 +1576,18 @@ fn g1_karaoke_track_shows_the_done_mark_on_step_1() {
     assert_eq!(fixture.step_markers(), before);
     assert_eq!(fixture.number_text_count(1), 1);
 
-    // 読み込みが終わると、①-1 だけが済みの印 (番号の丸と同じ中心)。 案内の文が消えた分だけ、下の 3 つは上がる
+    // 読み込みが終わると、①-1 だけが済みの印 (番号の丸と同じ中心)。 案内の文が未判定の文と `判定する` に替わった分だけ、
+    // 下の 3 つは下がる
     fixture.stop(0).release();
     fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.roles(), vec![TrackRole::Karaoke]);
     let centers: Vec<egui::Pos2> = before.iter().map(|(center, _)| *center).collect();
-    let up = egui::vec2(0.0, -KARAOKE_OPTIONAL_SHIFT);
+    let down = egui::vec2(0.0, NOT_ANALYZED_EXTRA);
     let marked = vec![
         (centers[0], true),
-        (centers[1] + up, false),
-        (centers[2] + up, false),
-        (centers[3] + up, false),
+        (centers[1] + down, false),
+        (centers[2] + down, false),
+        (centers[3] + down, false),
     ];
     assert_eq!(fixture.step_markers(), marked);
     assert_eq!(fixture.done_marks(), vec![centers[0]]);
@@ -1857,21 +1872,28 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
                 .map(|index| must_part(fixture.guide_part(Role::Label, STAGES[0].1[index])).0)
                 .collect()
         };
-        // ①-1 の部品は案内の文を除く (カラオケ音源を読み込むと消える)
+        // ①-1 の部品は、案内の文と、未判定の文と `判定する` を除く (カラオケ音源を読み込むと、案内の文が後の 2 つに替わる)
         let karaoke_parts = |fixture: &Fixture| -> Vec<(Role, String, bool, egui::Rect)> {
             fixture
                 .parts_without_result(0)
                 .into_iter()
-                .filter(|(_, text, _, _)| text != KARAOKE_OPTIONAL)
+                .filter(|(_, text, _, _)| {
+                    ![KARAOKE_OPTIONAL, NOT_ANALYZED, ANALYZE].contains(&text.as_str())
+                })
                 .collect()
         };
-        let up = egui::vec2(0.0, -KARAOKE_OPTIONAL_SHIFT);
+        let extra = if narrow {
+            NARROW_NOT_ANALYZED_EXTRA
+        } else {
+            NOT_ANALYZED_EXTRA
+        };
+        let down = egui::vec2(0.0, extra);
         let title_rects = titles(&fixture);
         let step_1 = karaoke_parts(&fixture);
         let step_3: Vec<(Role, String, bool, egui::Rect)> = fixture
             .parts_without_result(2)
             .into_iter()
-            .map(|(role, text, disabled, rect)| (role, text, disabled, rect.translate(up)))
+            .map(|(role, text, disabled, rect)| (role, text, disabled, rect.translate(down)))
             .collect();
         assert_eq!(fixture.done_marks().len(), 1);
         assert_eq!(fixture.white_check_segments().len(), 2);
@@ -1882,7 +1904,7 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
         fixture.wait_jobs_and_reopen();
         fixture.press_step(APPLY);
         assert_eq!(fixture.step_done_flags(), vec![true, true, true, false]);
-        let centers: Vec<egui::Pos2> = vec![numbers[0].0, numbers[1].0 + up, numbers[2].0 + up];
+        let centers: Vec<egui::Pos2> = vec![numbers[0].0, numbers[1].0 + down, numbers[2].0 + down];
         assert_eq!(fixture.done_marks(), centers, "番号の丸と同じ中心");
         assert_eq!(
             fixture.white_check_segments().len(),
@@ -1892,11 +1914,11 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
         // 印の丸は半径 9・色 #5FD38D (`done_marks` の条件)、番号の丸は ①-4 だけ
         assert_eq!(fixture.guide_circles().len(), 1);
 
-        // 題と題の下の部品の位置と有効・無効は、印がなくても同じ (①-3 は案内の文の分だけ上がる)。 題の左端も同じ
+        // 題と題の下の部品の位置と有効・無効は、印がなくても同じ (①-3 は ①-1 の中身が替わった分だけ下がる)。 題の左端も同じ
         // (省略記号で切れる位置が変わらない)
         assert_eq!(
             titles(&fixture),
-            vec![title_rects[0], title_rects[1].translate(up)],
+            vec![title_rects[0], title_rects[1].translate(down)],
             "narrow = {narrow}"
         );
         assert_eq!(karaoke_parts(&fixture), step_1, "narrow = {narrow}");
