@@ -214,8 +214,9 @@ pub struct NoteSelectTool {
     pressed_edge: bool,
     /// 押した時点で「発音位置を直す」が効いていたか。
     onset_mode: bool,
-    /// 押した位置にあった始まりの線の音符 (`onset_mode` のときだけ)。 本体の外の線もあるので、`pressed_on` と別に持つ。
-    pressed_line: Option<NoteId>,
+    /// 押した位置にあった始まりの線の音符と、押した時点の表示対象 (`onset_mode` のときだけ)。 本体の外の線もあるので、
+    /// `pressed_on` と別に持つ。 音符の識別子はトラックごとなので、トラックも覚える。
+    pressed_line: Option<(TrackId, NoteId)>,
     /// 音符を動かすドラッグと、始まりの線のドラッグ。 始めたときだけ持つ。 横に決まっても動かせるものがないとき
     /// (解析のフレームの値がない、計画が作れない) は `None` で、離すまで何もしない。
     drag: Option<BodyDrag>,
@@ -410,6 +411,7 @@ fn timing_step(
 
 /// 始まりの線のドラッグの 1 歩。 押した点と今の点の x の差をフレーム数にし、計画が許す範囲に収めた位置を、押した
 /// 時点の版に当てる。 もとの位置なら、仮の版を押した時点の版に戻す。 選択は変えない。
+/// 表示対象が動かしているトラックでない間は、値を変えない (換算は表示対象の音源のもの)。
 fn onset_step(
     session: &mut Session,
     env: &NoteSelectEnv<'_>,
@@ -418,7 +420,7 @@ fn onset_step(
     now: Pos2,
 ) {
     drag.pointer = now;
-    let Some(timing) = env.timing else {
+    let Some(timing) = env.timing.filter(|_| env.target == Some(drag.track)) else {
         return;
     };
     let desired = offset_delta_samples(
@@ -553,7 +555,7 @@ impl EditTool for NoteSelectTool {
         self.onset_mode = env.edit_onsets;
         self.pressed_line = self
             .onset_mode
-            .then(|| onset_line_at(env.notes, press))
+            .then(|| env.target.zip(onset_line_at(env.notes, press)))
             .flatten();
         // 右端が働くのは、「カーブを描く」と「発音位置を直す」が OFF で、解析のフレームの値があるときだけ。 つながった
         // 境目の線の上は、前面の音符でなく前の音符の右端になる
@@ -592,17 +594,23 @@ impl EditTool for NoteSelectTool {
         }
     }
 
-    /// 音符の本体を押したドラッグを始める値 (動かす音符の押した時点の有効値と、動かせる量の範囲) を取る。
-    /// 動かす音符が見つからなければ始めない。 空いた場所からのドラッグは、いつでも始められる。
+    /// ドラッグを始める値を取る。
+    ///
+    /// - 「発音位置を直す」の間: 始まりの線なら計画を作る。 表示対象が押した時点と違うか、換算か計画が作れなければ
+    ///   始めない。 線でない音符の本体からは始めない。 空いた場所からは始められる。
+    /// - 「カーブを描く」の間: 描く音符があれば軌跡を用意する。 なければ、空いた場所からだけ始められる。
+    /// - ほかは、音符の本体なら、動かす音符の押した時点の有効値と動かせる量の範囲を取る (動かす音符が見つからなければ
+    ///   始めない)。 空いた場所からのドラッグは、いつでも始められる。
     fn can_begin(&mut self, session: &Session, env: &NoteSelectEnv<'_>) -> bool {
         if self.onset_mode {
             // 線は、仮の版を作る前に計画を作る。 線でない本体からは何もしない。 空いた場所からは範囲の選択
-            let Some(note) = self.pressed_line else {
+            let Some((track, note)) = self.pressed_line else {
                 return self.pressed_on.is_none();
             };
-            let Some(track) = env.target.filter(|_| env.timing.is_some()) else {
+            // 押した後に表示対象が替わっていたら始めない (替えた先の同じ番号の音符を動かさない)
+            if env.target != Some(track) || env.timing.is_none() {
                 return false;
-            };
+            }
             let Some(plan) = session.plan_onset(track, note) else {
                 return false;
             };

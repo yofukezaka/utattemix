@@ -42,10 +42,6 @@ pub fn onset_line_at(notes: &[(NoteId, Rect)], pos: Pos2) -> Option<NoteId> {
 /// 線のドラッグの間に持つ値。
 pub struct OnsetDrag {
     /// 動かしているトラック。
-    #[expect(
-        dead_code,
-        reason = "計画のコマンドがトラックを持つので、今は読む所がない"
-    )]
     pub track: TrackId,
     /// 押した時点の版から 1 回作り、ドラッグが終わるまで使う計画。
     pub plan: OnsetPlan,

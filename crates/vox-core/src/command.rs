@@ -4895,11 +4895,28 @@ mod tests {
             4,
         );
         let (reg, doc) = sm_setup("o13phrases", analysis);
-        let new = applied(&move_onset(2, 2400), &doc, &reg);
-        assert_note_bounds(&sm_note_of(&new, 1), 1000, 2400, true);
-        assert_note_bounds(&sm_note_of(&new, 2), 2400, 3000, true);
-        assert_eq!(sm_layout(&new), [vec![1], vec![2], vec![3]]);
-        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&new)[2]));
+        // 後ろへも前へも、前のフレーズの音符の終わりが一緒に動く
+        for at in [2400, 1700] {
+            let new = applied(&move_onset(2, at), &doc, &reg);
+            assert_note_bounds(&sm_note_of(&new, 1), 1000, at, true);
+            assert_note_bounds(&sm_note_of(&new, 2), at, 3000, true);
+            assert_eq!(sm_layout(&new), [vec![1], vec![2], vec![3]]);
+            assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&new)[2]));
+        }
+        // 前のフレーズの音符に渡した値も書く
+        let both = applied(
+            &move_onset_with(2, 2400, &[(1, 500, 700), (2, 1200, 800)]),
+            &doc,
+            &reg,
+        );
+        assert_eq!(
+            sm_note_of(&both, 1).timing.manual,
+            Some(timing_span(500, 700))
+        );
+        assert_eq!(
+            sm_note_of(&both, 2).timing.manual,
+            Some(timing_span(1200, 800))
+        );
     }
 
     #[test]

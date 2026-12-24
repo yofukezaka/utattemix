@@ -92,7 +92,8 @@ pub struct Note {
     /// 手で描いたピッチカーブ。 なければ `None`。 点の相対値は有効な中心音高からで、`CurveOverride::new` にこの音符の `src` を
     /// 渡して作った値 (すべての点が `src` の中にある)。
     pub curve_override: Option<CurveOverride>,
-    /// 分割・結合でできた音符と、発音位置の修正で始まりか終わりが動いた音符なら真。 `has_manual_edit` を真にして、解析し直しで音符の識別子と境界を残す印。
+    /// 分割・結合でできた音符と、発音位置の修正で始まりか終わりが動いた音符なら真。 `has_manual_edit` を真にして、
+    /// 解析し直しで音符の識別子と境界を残す印。
     pub boundaries_edited: bool,
     /// 補正の保留の印。 お手本なしのピッチ補正が `center.auto` を書いた、手で直した音符 (`center.manual` を持たないもの) に付き、
     /// 印がある間は `center.auto` を有効な中心音高に使わない (`effective_center`)。 補正のコマンドだけが付ける。

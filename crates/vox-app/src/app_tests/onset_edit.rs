@@ -926,6 +926,94 @@ fn replacing_the_document_during_a_line_drag_does_not_commit_it() {
     assert_eq!(fixture.history(), history);
 }
 
+// ---- 線を押している間の、表示対象の切り替え ----
+
+/// 2 つの歌ってみたボーカルが、どちらも音符 A (識別子 1。 1000〜2000 ms、x 100〜200) を持つ場面。 表示対象は 1 つ目。
+fn two_lines(label: &str) -> Fixture {
+    let mut fixture = super::other_vocal_overlay::two_covers_with_first_selected(label);
+    fixture.install_analysis_on(0, vec![note_a()], Some(voiced_at(&[(200, 400)])));
+    fixture.install_analysis_on(1, vec![note_a()], Some(voiced_at(&[(200, 400)])));
+    fixture.turn_onsets_on();
+    fixture
+}
+
+/// `index` 番目のトラックの先頭の音符の始まり (元音源のフレーム)。
+#[track_caller]
+fn first_start(fixture: &Fixture, index: usize) -> u64 {
+    let analysis = fixture.session().document().tracks()[index]
+        .analysis
+        .as_ref();
+    assert!(analysis.is_some(), "解析結果がある");
+    analysis.map_or(0, |analysis| analysis.phrases[0].notes()[0].src.start.0)
+}
+
+impl Fixture {
+    /// 左ボタンを押したまま、表示対象を `index` 番目のトラックにする。
+    #[track_caller]
+    fn switch_target(&mut self, index: usize) {
+        let id = self.track_id(index);
+        self.harness.state_mut().select_track_for_test(id);
+        self.harness.run();
+        assert_eq!(self.app().selected_track(), Some(id), "前提: 切り替わった");
+    }
+}
+
+#[test]
+fn switching_the_target_before_the_drag_starts_moves_nothing() {
+    let mut fixture = two_lines("o-switch-press");
+    let history = fixture.history();
+    let document = Arc::clone(fixture.session().document());
+    let press = at(&fixture, 100.0, BODY_Y);
+    fixture.press_with(press, NONE);
+    fixture.switch_target(1);
+    let to = at(&fixture, 110.0, BODY_Y);
+    fixture.move_to(to);
+    assert!(!fixture.session().in_transaction(), "始めない");
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(
+        first_start(&fixture, 1),
+        48_000,
+        "切り替え先の同じ番号の音符"
+    );
+    assert_eq!(first_start(&fixture, 0), 48_000, "押した音符");
+    assert!(Arc::ptr_eq(&document, fixture.session().document()));
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn switching_the_target_during_the_drag_keeps_the_value() {
+    let mut fixture = two_lines("o-switch-drag");
+    let history = fixture.history();
+    fixture.press_and_move((100.0, BODY_Y), (110.0, BODY_Y));
+    assert_eq!(first_start(&fixture, 0), 52_800, "前提");
+    fixture.switch_target(1);
+    let to = at(&fixture, 120.0, BODY_Y);
+    fixture.move_to(to);
+    assert_eq!(first_start(&fixture, 0), 52_800, "動かしても値を変えない");
+    assert_eq!(first_start(&fixture, 1), 48_000);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(first_start(&fixture, 0), 52_800, "切り替え前の値で確定する");
+    assert_eq!(first_start(&fixture, 1), 48_000);
+    assert_eq!(fixture.history(), history + 1);
+}
+
+// ---- 境目の線のクリック ----
+
+#[test]
+fn a_click_on_the_boundary_line_selects_the_later_note_while_on_and_the_earlier_while_off() {
+    // 接する 2 つの境目は x 130。 ON は右端を探さないので前面の (後ろの) 音符、OFF は前の音符の右端
+    let mut fixture = joined("o-boundary-click");
+    fixture.turn_onsets_on();
+    fixture.click_note(130.0, NONE);
+    assert_eq!(fixture.selected_note_ids(), ids(&[2]), "ON");
+
+    fixture.click_check(ONSET_LABEL);
+    fixture.click_note(130.0, NONE);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]), "OFF");
+}
+
 // ---- ON の間のほかの操作 ----
 
 #[test]

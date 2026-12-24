@@ -1707,6 +1707,12 @@ impl VoxApp {
         self.selection.track
     }
 
+    /// テストが、ポインターを使わずに (左ボタンを押したまま) 選んでいるトラックを替える。
+    #[cfg(test)]
+    pub fn select_track_for_test(&mut self, id: TrackId) {
+        self.selection.track = Some(id);
+    }
+
     /// 選んでいるトラック、時間の範囲、選んでいる音符。
     #[cfg(test)]
     pub fn selection_state(&self) -> &SelectionState {
