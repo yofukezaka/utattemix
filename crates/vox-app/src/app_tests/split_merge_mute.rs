@@ -1372,7 +1372,7 @@ fn m7_a_merge_that_would_push_a_note_behind_off_its_value_is_not_offered() {
 
 #[test]
 fn m7_a_merge_is_not_offered_when_the_leaving_note_is_selected_too() {
-    // R (3 つ目) を選んでいても、結合できない。 (R に音符がくっつくか, 選ぶ音符, R に値がないときの結合の後の識別子)。
+    // R (3 つ目) を選んでいても、結合できない。 (R に音符がくっつくか, 選ぶ音符)。
     // 前の場面の R はどの列にも入らず、後ろの場面の R は 4 つ目との列の先頭である
     let cases: [(bool, &[u64]); 2] = [(false, &[1, 2, 3]), (true, &[1, 2, 3, 4])];
     for (attached, selected) in cases {
