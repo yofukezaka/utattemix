@@ -374,8 +374,8 @@ impl ShortcutTable {
     /// が届くと、表の順で最初に当たった 1 つだけを行い、残りは消費せずに入力に残す。 残ったキーは、そのフレームの
     /// 部品 (フォーカスのあるボタンなど) に届き、次のフレームには持ち越されない。 人の操作では、1 フレーム (16 ms ほど)
     /// に 2 つのキーが押されることは、ほとんどない。
-    /// ただし、時間のかかる処理の後は、押し続けたキーの押下が 1 フレームにたまる。 音符の開始位置を動かす行に当たったときは、
-    /// 残りの ← / → (Shift つきを含む) もすべて消費する (`consume_vocal_editor`。 残すとフォーカスのあるスライダーが動く)。
+    /// ただし、音符の開始位置を動かす行が効く場面の ← / → (Shift つきを含む) は、呼ぶ側が `discard_note_start_presses` で
+    /// 取り除くので、入力に残らない。
     pub fn consume(
         input: &mut egui::InputState,
         text_edit_focused: bool,
@@ -410,6 +410,26 @@ impl ShortcutTable {
         )
     }
 
+    /// このフレームの入力に残る、音符の開始位置を動かす行の押下 (← / → とその Shift つき) を、すべて取り除く。
+    /// 残すと、フォーカスのある補正率などのスライダーが動くため (時間のかかる処理の後は、押し続けたキーの押下が
+    /// 1 フレームにたまる。 ほかの操作のキーと同じフレームに届くこともある)。 取り除いた押下では何もしない。
+    /// 呼ぶ側は、ボーカル編集のキーが効くときに、そのフレームの操作を `consume`・`consume_vocal_editor` で
+    /// 取り出した後で呼ぶ。 `popup_open` か `notes_selected` のために行が効かない場面では、何も取り除かない。
+    pub fn discard_note_start_presses(
+        input: &mut egui::InputState,
+        popup_open: bool,
+        notes_selected: bool,
+    ) {
+        for row in Self::ROWS
+            .iter()
+            .filter(|row| row.action.moves_note_starts())
+            .filter(|row| !(row.yields_to_popup && popup_open))
+            .filter(|row| notes_selected || !row.action.needs_note_selection())
+        {
+            while consume_exact(input, row.modifiers, row.key).is_some() {}
+        }
+    }
+
     /// `scope` の行だけを見て、`consume` と同じ規則で取り出す。
     fn consume_scope(
         input: &mut egui::InputState,
@@ -427,15 +447,6 @@ impl ShortcutTable {
             .find_map(|row| Some((row, consume_exact(input, row.modifiers, row.key)?)))?;
         if repeated && !matched.repeat {
             return None;
-        }
-        // 同じフレームに残る ← / → は、フォーカスのあるスライダーに届かないように、すべて取り除く (動かすのは 1 回分)
-        if matched.action.moves_note_starts() {
-            for arrow in Self::ROWS
-                .iter()
-                .filter(|row| row.action.moves_note_starts())
-            {
-                while consume_exact(input, arrow.modifiers, arrow.key).is_some() {}
-            }
         }
         if matched.action == ShortcutAction::Undo {
             for redo in Self::ROWS
@@ -692,26 +703,31 @@ mod tests {
     }
 
     #[test]
-    fn a_note_start_move_drops_every_left_and_right_press_and_nothing_else() {
-        let mut input = input_with(vec![
+    fn discarding_note_start_presses_drops_left_and_right_only_where_the_rows_work() {
+        let events = vec![
             key_press(Key::ArrowRight, Modifiers::NONE),
             key_press(Key::ArrowUp, Modifiers::NONE),
             key_press(Key::ArrowRight, SHIFT),
             key_press(Key::ArrowRight, CTRL),
             key_press(Key::ArrowLeft, SHIFT),
+            key_press(Key::ArrowLeft, Modifiers::NONE),
             key_press(Key::ArrowRight, Modifiers::NONE),
-        ]);
-        // ↑ の行は表で ← / → より前にあるので、先に ↑ を取り出す
+        ];
+        // ポップアップが開いている、音符を選んでいない: 部品に残す
+        for (popup_open, notes_selected) in [(true, true), (false, false)] {
+            let mut input = input_with(events.clone());
+            ShortcutTable::discard_note_start_presses(&mut input, popup_open, notes_selected);
+            assert_eq!(input.events, events, "{popup_open} {notes_selected}");
+        }
+        let mut input = input_with(events);
+        ShortcutTable::discard_note_start_presses(&mut input, false, true);
         assert_eq!(
-            ShortcutTable::consume_vocal_editor(&mut input, false, false, true),
-            Some(ShortcutAction::RaisePitch)
+            input.events,
+            vec![
+                key_press(Key::ArrowUp, Modifiers::NONE),
+                key_press(Key::ArrowRight, CTRL),
+            ]
         );
-        assert_eq!(input.events.len(), 5, "↑ の操作では ← / → を残す");
-        assert_eq!(
-            ShortcutTable::consume_vocal_editor(&mut input, false, false, true),
-            Some(ShortcutAction::MoveNotesLater)
-        );
-        assert_eq!(input.events, vec![key_press(Key::ArrowRight, CTRL)]);
     }
 
     #[test]

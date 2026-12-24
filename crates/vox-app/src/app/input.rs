@@ -697,8 +697,9 @@ impl VoxApp {
     /// トランザクションの最中は実行する側で何もしない。
     ///
     /// 部品を描く前に動くので、消費したキーはフォーカスのある部品に届かない (音符を選んでいる間の ← / → は、
-    /// 補正率などのスライダーを動かさない)。 1 フレームに ← / → の押下が 2 つ以上届いても、動かすのは 1 回分で、
-    /// 残りもすべて消費する (`ShortcutTable`)。
+    /// 補正率などのスライダーを動かさない)。 ← / → の行が効く場面 (ボーカル編集のキーが効き、音符を選んでいて、
+    /// ポップアップが開いていない) では、そのフレームにどの操作が当たっても、残りの ← / → をすべて取り除く。
+    /// 場面は、操作を行う前の状態で決める。
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // 確認のダイアログの表示中は、ショートカットを受け付けない
         if self.modal_open() {
@@ -712,7 +713,7 @@ impl VoxApp {
         // 矢印キーは、音符を選んでいるときだけ消費する (f051 のキーと同じく、効かないキーは消費しない)
         let notes_selected = !self.selection.notes.ids().is_empty();
         let action = ctx.input_mut(|input| {
-            ShortcutTable::consume(input, text_edit_focused).or_else(|| {
+            let action = ShortcutTable::consume(input, text_edit_focused).or_else(|| {
                 // 条件を満たさないときは呼ばない (ボーカル編集のキーを消費せずに残す)
                 vocal_editor_keys
                     .then(|| {
@@ -724,7 +725,12 @@ impl VoxApp {
                         )
                     })
                     .flatten()
-            })
+            });
+            // 選択がなくなる操作 (Esc など) が当たったフレームでも、残りの ← / → は部品に届かせない
+            if vocal_editor_keys {
+                ShortcutTable::discard_note_start_presses(input, popup_open, notes_selected);
+            }
+            action
         });
         match action {
             Some(ShortcutAction::SaveProject) => {

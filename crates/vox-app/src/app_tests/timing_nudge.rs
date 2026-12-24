@@ -14,7 +14,7 @@ use super::note_selection::{at, ids};
 use super::time_map_view::{moved, scene};
 use super::timing_drag::{
     BODY_Y, R1, R2, R3, R4, R5, R6, R8, R9, R10, R13_AFTER, R13_BEFORE, frames_of_ms, gapped, hand,
-    hand_third, lone, resolved, span, timed, timing_of, voiced,
+    hand_third, lone, note_of, resolved, span, timed, timing_of, voiced,
 };
 use super::vocal_editor::{RATE, note};
 use super::*;
@@ -76,7 +76,8 @@ impl Fixture {
                 })
                 .collect(),
         );
-        self.harness.run();
+        // 再生が始まると描き直しが続くので、`run` でなく決まった回数だけ描く
+        self.harness.run_steps(3);
     }
 
     /// `key` を `times` 回、1 回ごとに理由の行が出ていないことを確かめながら押す。
@@ -314,6 +315,36 @@ fn k3_arrows_piled_up_in_one_frame_move_once_and_never_reach_the_rate_slider() {
         assert_eq!(timing_of(&fixture, 1), expected, "{label}");
         assert_eq!(fixture.history(), history + 1, "{label}");
     }
+}
+
+#[test]
+fn k3_an_arrow_in_the_same_frame_as_a_pitch_key_is_dropped() {
+    let mut fixture = selected(lone("k3-with-up"), &[1]);
+    fixture.show_detail();
+    fixture.press_key_on_rate_slider(RIGHT, 0);
+    let history = fixture.history();
+    fixture.tap_in_one_frame(&[(NONE, Key::ArrowUp), (NONE, RIGHT)]);
+    assert_eq!(fixture.rate_slider_value(), Some(80.0));
+    assert_eq!(timing_of(&fixture, 1), None, "開始位置は動かさない");
+    assert_eq!(
+        note_of(&fixture, 1).center.manual,
+        Some(Cents(6100.0)),
+        "↑ は行う"
+    );
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn k3_an_arrow_in_the_same_frame_as_space_is_dropped() {
+    let mut fixture = selected(lone("k3-with-space"), &[1]);
+    fixture.show_detail();
+    fixture.press_key_on_rate_slider(RIGHT, 0);
+    assert!(!fixture.session().is_playing(), "前提");
+    let before = snapshot(&fixture);
+    fixture.tap_in_one_frame(&[(NONE, Key::Space), (NONE, RIGHT)]);
+    assert_eq!(fixture.rate_slider_value(), Some(80.0));
+    assert!(fixture.session().is_playing(), "Space は行う");
+    assert_unchanged(&fixture, &before, "Space と →");
 }
 
 #[test]
