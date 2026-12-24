@@ -48,6 +48,7 @@ mod side_pane;
 mod split_point;
 mod startup;
 mod status;
+mod tempo_window;
 mod theme;
 mod time_axis;
 mod timeline;

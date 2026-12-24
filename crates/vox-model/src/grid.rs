@@ -888,6 +888,14 @@ mod tests {
     }
 
     #[test]
+    fn w2_a_section_is_labelled_with_its_first_bar_in_three_four() {
+        let list = [section(None, 120.0, 0.0), section(Some(9.0), 60.0, 0.0)];
+        let grid = grid_with(&list, 0.0, TimeSignature::ThreeFour);
+        // 3/4 の 1 小節は 120 BPM で 1.5 秒なので、9 秒の小節の頭は 1 + 9 / 1.5 = 小節 7
+        assert_eq!(grid.section_first_bar(1), 7);
+    }
+
+    #[test]
     fn w2_a_section_starting_inside_a_bar_uses_the_next_bar_head() {
         let grid = grid(&[section(None, 120.0, 0.0), section(Some(8.0), 60.0, 10.0)]);
         // 前の区切りの小節の頭は 0, 2, 4, 6 秒の小節 1〜4 なので、次の区切りの最初の小節の頭 10 秒は小節 5

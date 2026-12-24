@@ -52,6 +52,7 @@ use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::status;
+use crate::tempo_window::TempoWindow;
 use crate::theme;
 use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
@@ -78,6 +79,9 @@ const SIDE_PANE_MAX_WIDTH: f32 = 480.0;
 const ZOOM_BUTTON_WIDTH: f32 = ZOOM_BUTTONS_WIDTH as f32 / 3.0;
 /// 拡大・縮小のボタンの記号の文字の大きさ。
 const ZOOM_BUTTON_FONT_SIZE: f32 = 11.0;
+
+/// 「テンポと拍子」の画面を最初に開く位置の、時間ルーラーの下の間 (px)。
+const TEMPO_WINDOW_GAP: f32 = 8.0;
 
 /// ジョブの実行中に画面を更新する間隔の上限。
 const JOB_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
@@ -251,6 +255,7 @@ pub struct VoxApp {
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
     cache_settings: CacheSettingsWindow,
+    tempo_window: TempoWindow,
     license_window: LicenseWindow,
     layout: Layout,
     repaint_after: Option<Duration>,
@@ -357,6 +362,7 @@ impl VoxApp {
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
             cache_settings: CacheSettingsWindow::default(),
+            tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
             layout: Layout::default(),
             repaint_after: None,
@@ -506,8 +512,10 @@ impl VoxApp {
         // ツールバーは常に表示する。 押されたボタンは、パネルを描いた後に実行する
         let toolbar_state = self.toolbar_state();
         let response = egui::Panel::top("toolbar").show(ui, |ui| toolbar::show(ui, &toolbar_state));
-        self.layout.toolbar = Some(response.response.rect);
-        if let Some(command) = response.inner {
+        let toolbar_rect = response.response.rect;
+        self.layout.toolbar = Some(toolbar_rect);
+        let bpm_left = response.inner.bpm_left;
+        if let Some(command) = response.inner.command {
             self.run_toolbar_command(command);
         }
 
@@ -542,7 +550,15 @@ impl VoxApp {
 
         // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
         let guide_role = self.guide_load_requested.take();
-        self.show_dialogs(env, menu.pending_role().or(guide_role), closing);
+        // 「テンポと拍子」の画面は、BPM のボタンの下で、開いたまま線を見られるように時間ルーラーの下に開く
+        let above = self.layout.ruler.unwrap_or(toolbar_rect);
+        let tempo_window_pos = Pos2::new(bpm_left, above.bottom() + TEMPO_WINDOW_GAP);
+        self.show_dialogs(
+            env,
+            menu.pending_role().or(guide_role),
+            closing,
+            tempo_window_pos,
+        );
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
@@ -572,6 +588,7 @@ impl VoxApp {
                 tempo.layers.is_estimated(),
             ),
             time_signature: tempo.time_signature.name(),
+            tempo_window_open: self.tempo_window.is_open(),
             key: self.session.document().key(),
             compare_target: self.session.compare_target(),
             split_compare: self.session.split_compare(),
@@ -599,6 +616,8 @@ impl VoxApp {
             // 比較の設定は UI の状態で、ドキュメントにも履歴にも入れない
             ToolbarCommand::SetCompareTarget(target) => self.session.set_compare_target(target),
             ToolbarCommand::SetSplitCompare(split) => self.session.set_split_compare(split),
+            // 閉じるときは、画面の入力中の欄を確定する
+            ToolbarCommand::ToggleTempoWindow => self.tempo_window.toggle(&mut self.session),
             // 入力中の欄があれば先に確定して、欄の値とキーの変更を別々の履歴にする
             ToolbarCommand::SetKey(key) => {
                 self.commit_pending_input();
@@ -1455,6 +1474,7 @@ impl VoxApp {
     /// 入力中の欄があれば、フォーカスを得たときに選んでいたトラックに確定する。
     fn commit_pending_input(&mut self) {
         self.inspector.commit_pending(&mut self.session);
+        self.tempo_window.commit_pending(&mut self.session);
     }
 
     /// トラック `id` を選ぶ。 トラック一覧の行のクリックと、レーンのクリック (`select_track_from_lane`) の手順。

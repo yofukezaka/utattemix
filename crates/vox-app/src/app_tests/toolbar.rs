@@ -23,7 +23,7 @@ impl Fixture {
     }
 
     /// 名前が `label` の部品の領域。 なければ失敗する。
-    fn label_rect(&self, label: &str) -> egui::Rect {
+    pub(super) fn label_rect(&self, label: &str) -> egui::Rect {
         let node = self.harness.query_by_label(label);
         assert!(node.is_some(), "「{label}」が表示されている");
         node.map_or(egui::Rect::NOTHING, |node| node.rect())
@@ -436,7 +436,7 @@ fn b5_readouts_show_placeholders() {
         assert_eq!(fixture.label_count("— BPM"), 1, "{when}: BPM");
         // テンポがないので、小節は `—`、拍子は `4/4`。 キーは `—` ではなく、有効な選択で `キーなし` を選んでいる
         assert_eq!(fixture.painted_label_count("—"), 1, "{when}: 小節");
-        assert_eq!(fixture.painted_label_count("4/4"), 1, "{when}: 拍子");
+        assert_eq!(fixture.label_count("4/4"), 1, "{when}: 拍子");
         assert!(
             fixture.combo_with_value("—").is_none(),
             "{when}: `—` を選んでいる選択はない"
@@ -571,11 +571,14 @@ fn b12_only_the_expected_toolbar_parts_are_enabled() {
     fixture.harness.run_steps(3);
     // キーの選択は選んでいる文言 (キーがないときは `キーなし`) を名前とする
     // 比較の部品 (比較対象の選択と「左右で比較」) も有効 (f078)
+    // BPM と拍子は「テンポと拍子」の画面を開くボタン (f132)
     let base = [
         "先頭へ",
         "停止",
         "再生",
         "ループ再生",
+        "— BPM",
+        "4/4",
         "キーなし",
         "比較なし",
         "左右で比較",
@@ -608,30 +611,37 @@ fn b12_only_the_expected_toolbar_parts_are_enabled() {
 const OUTPUT_FRAME: f64 = 1.0 / 48000.0;
 
 impl Fixture {
-    /// ツールバーの (小節と拍, BPM, 拍子) の欄の文字。 再生位置の欄の右の 3 つのラベル。
-    fn tempo_readouts(&self) -> [String; 3] {
+    /// ツールバーの (小節と拍, BPM, 拍子) の文字。 再生位置の欄の右の、欄 (ラベル) 1 つとボタン 2 つ。
+    pub(super) fn tempo_readouts(&self) -> [String; 3] {
         let toolbar = must(self.app().layout().toolbar, "toolbar").expand(1.0);
-        let mut labels: Vec<(f32, String)> = self
+        // (左端, ラベルか, 文字)。 ラベルは文字を値に、ボタンは名前に持つ
+        let mut parts: Vec<(f32, bool, String)> = self
             .harness
             .root()
             .children_recursive()
             .filter(|node| {
-                node.accesskit_node().role() == Role::Label
+                matches!(node.accesskit_node().role(), Role::Label | Role::Button)
                     && node.accesskit_node().bounding_box().is_some()
                     && toolbar.contains_rect(node.rect())
             })
             .map(|node| {
-                (
-                    node.rect().left(),
-                    node.accesskit_node().value().unwrap_or_default(),
-                )
+                let access = node.accesskit_node();
+                let is_label = access.role() == Role::Label;
+                let text = if is_label {
+                    access.value()
+                } else {
+                    access.label()
+                };
+                (node.rect().left(), is_label, text.unwrap_or_default())
             })
             .collect();
-        labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // 左の履歴と再生のボタンを除くため、最初の欄 (再生位置) から数える
+        let position = parts.iter().position(|(_, is_label, _)| *is_label);
         let text = |index: usize| {
-            labels
-                .get(index)
-                .map(|(_, text)| text.clone())
+            position
+                .and_then(|position| parts.get(position + index))
+                .map(|(_, _, text)| text.clone())
                 .unwrap_or_default()
         };
         [text(1), text(2), text(3)]
@@ -643,14 +653,14 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn apply_tempo(&mut self, command: Command) {
+    pub(super) fn apply_tempo(&mut self, command: Command) {
         assert!(self.session_mut().apply(command), "テンポの操作が効く");
         self.harness.run();
     }
 
     /// 出力時刻 `at` の区切りの BPM を手の値にする。
     #[track_caller]
-    fn set_bpm(&mut self, at: f64, bpm: f64) {
+    pub(super) fn set_bpm(&mut self, at: f64, bpm: f64) {
         self.apply_tempo(Command::SetTempoBpm {
             at: Seconds(at),
             bpm,
@@ -658,13 +668,13 @@ impl Fixture {
         });
     }
 
-    fn seek_to(&mut self, seconds: f64) {
+    pub(super) fn seek_to(&mut self, seconds: f64) {
         self.session_mut().seek(Seconds(seconds));
         self.harness.run();
     }
 
     /// 長さ `seconds` 秒の無音のカラオケ音源を読み込む。
-    fn load_silent_karaoke(&mut self, seconds: u32) {
+    pub(super) fn load_silent_karaoke(&mut self, seconds: u32) {
         let path = self.tmp.write("karaoke.wav", &silent_wav(seconds, &[]));
         self.start_load("カラオケ音源", &path);
         self.wait_jobs_and_reopen();
@@ -672,7 +682,7 @@ impl Fixture {
 
     /// (始まり, BPM) の区切りの列を、カラオケの判定値にする。 小節の頭は区切りの始まり (最初は 0 秒)。
     #[track_caller]
-    fn detect_tempo(&mut self, list: &[(Option<f64>, f64)]) {
+    pub(super) fn detect_tempo(&mut self, list: &[(Option<f64>, f64)]) {
         let sections = list
             .iter()
             .map(|&(start, bpm)| TempoSection {

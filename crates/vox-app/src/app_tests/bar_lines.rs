@@ -69,7 +69,7 @@ impl Fixture {
     }
 
     /// 線の色の図形の (2 点, 太さ, 小節の頭か)。 描いた順。
-    fn grid_segments(&self) -> Vec<([Pos2; 2], f32, bool)> {
+    pub(super) fn grid_segments(&self) -> Vec<([Pos2; 2], f32, bool)> {
         self.shapes()
             .into_iter()
             .filter_map(|shape| match shape {
@@ -133,7 +133,7 @@ impl Fixture {
     }
 
     /// 下の段 (上端から 25 px) の小節番号。
-    fn bar_numbers(&self) -> Vec<(f32, String)> {
+    pub(super) fn bar_numbers(&self) -> Vec<(f32, String)> {
         self.ruler_texts_at(25.0)
     }
 
