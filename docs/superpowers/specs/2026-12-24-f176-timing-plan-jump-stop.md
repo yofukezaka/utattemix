@@ -102,6 +102,7 @@ J1〜J6 は、f119 の P1〜P9 と同じく、小さい曲の総当たりと乱�
 ## 実装計画で決めること
 
 - 跳ばない条件を速く調べる手順。 J1 の結果と一致すれば方法は問わない。 式が同じまま進める幅の中では跳ばないので、幅の境目だけを調べればよい見込みである ([判断の記録](../../thoughts/2026-12-24-timing-plan-jump-and-right-edge-order.md) の 1)
+- 跳ばない条件を、総当たりの素朴な計算のどこ (`holds` か `range`) に足すか。 `holds` を直接呼ぶ `p4_the_range_does_not_jump_over_a_break_right_next_to_zero` は、期待値を変えない。 `p4_the_range_ends_at_the_first_break_even_if_a_far_delta_holds` と `p4_the_range_ends_before_a_break_that_doubling_steps_would_skip` も期待値を変えず、「すべての条件をまた満たす」というコメントが正確でなくなるときだけ、コメントを直す
 - 長い曲でも、ドラッグの始まりが今より目立って遅くならないことの確かめ方と、速さの測り方
 - 右端の順の持ち方 (`TimingStop` の優先の数との分け方)
 - 跳ぶ配置の例の選び方。 2 つの判断の記録 ([跳びと右端の順](../../thoughts/2026-12-24-timing-plan-jump-and-right-edge-order.md) の 1、[f119 の実装で決めたこと](../../thoughts/2026-12-24-f119-timing-plan-rulings.md) の 10) に例がある

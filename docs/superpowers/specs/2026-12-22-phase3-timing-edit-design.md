@@ -333,3 +333,4 @@ M0 は、押した時点の版 (← / → とメニューでは、操作の直�
 - f121: [#248](https://github.com/yofukezaka/utattemix/issues/248)
 - f122: [#249](https://github.com/yofukezaka/utattemix/issues/249)
 - f123: [#250](https://github.com/yofukezaka/utattemix/issues/250)
+- f176: [#356](https://github.com/yofukezaka/utattemix/issues/356)

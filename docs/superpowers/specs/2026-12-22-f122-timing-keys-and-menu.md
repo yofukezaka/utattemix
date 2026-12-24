@@ -65,7 +65,7 @@
 | --- | --- |
 | `shortcut_table.rs` の `pm7_the_arrow_keys_map_to_the_six_pitch_actions_by_exact_modifiers` | ← と Shift+→ を未割り当てとして確かめている所。 上下の 6 つの割り当ては変えない |
 | `shortcut_table.rs` の `all_lists_every_action_once`、`the_vocal_editor_rows_are_select_all_escape_the_pitch_arrows_and_the_note_operations` | 行が 4 つ増える |
-| `app_tests/menu.rs` の `m7_disabled_items_do_nothing` の表 (1120 行) | 「音符を解析値に戻す」が、いつも無効の項目でなくなる |
+| `app_tests/menu.rs` の `m7_disabled_items_do_nothing` の表 (`DISABLED_ITEMS`) | 「音符を解析値に戻す」が、いつも無効の項目でなくなる |
 | `app_tests/split_merge_mute.rs` の `sm_note_menu_lists_the_f053_items_in_the_documented_order` | 項目が 2 つ、区切りの線が 1 本増える |
 | `app_tests/pitch_move.rs` の `NOTE_MENU_LABELS` (`pm8_` で始まるテストが使う項目の一覧) | 項目が 2 つ増える |
 
@@ -74,7 +74,7 @@
 - `docs/spec.md` の `## ボーカル編集`: f121 が置いた開始位置と長さの節に、キー・理由の文・メニューの 2 項目を加える。 音符を選んでいる間は、スライダーにフォーカスがあっても ← / → が音符の操作になることも書く。 「音符を解析値に戻す」の項目に、対象の値と、戻さないもの (発音位置の修正、分割・結合) を書く
 - `docs/tech-spec.md` の `## GUI の実装`: 矢印キー、ボーカル編集のキーの一覧と効く条件、音符のメニュー、「編集」メニュー、選んだ音符 (`NoteSelection`) の操作、補正率のスライダー (音符を選んでいる間は ← / → が届かない)
 - `docs/tech-spec.md` の `## 編集と Undo/Redo`: 「開始位置と長さのコマンド」と「操作の計画」の項目にある、画面からはまだ使わないという記述のうち、← / → とメニューの分 (← / → が使う `SetNoteTimings` と計画、メニューが使う `ResetNoteTimings` と `ResetNotesToAnalysis`)。 使うようになったことに合わせて直す。 ドラッグの分は f121 が直す
-- `docs/glossary.md`: 加えた操作と、音符のメニューの行
+- `docs/glossary.md`: 加えた操作と、音符のメニューの行。 「操作の種類」(`TimingEdit`) と「音符の開始位置と長さを書くコマンド」(`SetNoteTimings`) の行の、画面からはまだ使わないという記述のうち、← / → の分 (ドラッグの分は f121 が直す)。 `ResetNoteTimings` と `ResetNotesToAnalysis` の行の「f122 で加える」という記述
 
 ## 検証項目
 
