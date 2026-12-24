@@ -1718,6 +1718,29 @@ fn c12_a_note_that_cannot_move_before_a_fixed_song_end_reports_the_song_end() {
 }
 
 #[test]
+fn c12_the_fixed_song_end_is_reported_before_a_displaced_note() {
+    // A と D を選んで前へ動かす。 D は、前の c が最短の 20 まで縮み、c の開始はもとの 21 より前へ動かないので、41 より
+    // 前へ行けない。 D の長さ 12 は値の 13 に届いていないが、後ろは 0 フレームの曲の終わりである。 B の値の開始 9 は
+    // M0 の 11 と違い、A を前へ動かすと値の位置の方へ動く (13 の原因の音符) が、曲の終わりを先に理由にする。
+    // 後ろへは、D が M0 の 11 より短くなれず、A に押される B は 11 より後ろへ行けない。
+    let song = Song::new(
+        SMALL_RATE,
+        53,
+        &[
+            (1, 9, Some((3, 8))),
+            (9, 17, Some((9, 8))),
+            (21, 42, None),
+            (42, 53, Some((42, 13))),
+        ],
+    );
+    assert_eq!(song.spans(), [(3, 8), (11, 8), (21, 21), (42, 11)]);
+    assert_eq!(
+        song.stops(&[1, 4], TimingEdit::Move),
+        stopped((-1, 0), TimingStop::TailGap, TimingStop::NextFixedByHand)
+    );
+}
+
+#[test]
 fn c12_a_base_that_the_written_value_of_the_selected_note_changes_reports_no_reason() {
     // B の M0 は [10, 78)。 M0 の開始と値の長さを書くと、後ろの音符の動く量の限りが変わり、基準の版が M0 と違う。
     // 値を書かない手で決めた音符がないので、13 の原因の音符もない。
@@ -2500,6 +2523,10 @@ struct Tally {
     mismatched: AtomicU64,
     resolved: AtomicU64,
     round_trips: AtomicU64,
+    /// 別の列の長さが値の方へ戻ったために戻れず、往復の確認から除いた数。
+    round_trips_blocked: AtomicU64,
+    /// 手順 4 による 10 で、文に従う照合から除いた行き止まりの数。
+    excused: AtomicU64,
     /// 範囲の端の 1 フレーム先で返った原因の数。 添字は優先の数 - 1。
     stops: [AtomicU64; 14],
     /// 跳ぶことだけで止まった向きの数。
@@ -2605,7 +2632,8 @@ fn check_case(
     assert_eq!(plan.step(i64::MAX).delta, expected.hi, "{}", context());
     assert_eq!(plan.step(i64::MIN).delta, expected.lo, "{}", context());
     check_stops(&naive, &plan, &expected, &ids, gaps, tally, &context);
-    check_advice(scene, mask, edit, &plan, plans, &context);
+    let excused = check_advice(scene, mask, edit, &plan, plans, &context);
+    tally.excused.fetch_add(excused, Ordering::Relaxed);
     plans.insert(mask, plan.clone());
     // P2: δ = 0 はコマンドなし。 書く値は、端と 0 の隣で確かめる。
     assert_eq!(plan.step(0).command, None, "{}", context());
@@ -2693,6 +2721,15 @@ fn check_stops(
             );
             let holds = if same_base {
                 let beyond = naive.song_at(edge + direction).spans();
+                // 曲の終わりの 10 (手順 4 によるものも) は、13 より先。
+                if naive.edit == TimingEdit::Move && direction < 0 {
+                    assert!(
+                        !matches!(stop, TimingStop::DisplacedNoteMove(_))
+                            || naive.held_at_fixed_end(&at_edge, &beyond).is_empty(),
+                        "曲の終わりより 13 が先: {}",
+                        context()
+                    );
+                }
                 cause_fact(naive, gaps, (&at_edge, &beyond), direction, stop)
             } else {
                 displaced_fact(naive, &expected.base, naive.m0, stop)
@@ -2734,6 +2771,8 @@ fn check_stops(
 ///
 /// 本体の操作では、止まった向きの範囲が広がる。 選んだまとまりが複数あると文は複数の音符を指せるので、1 つずつ
 /// 足して、どれかの足し方で広がればよい。 どの足し方でも広がらないのは、どの音符を足しても広がらない場合だけである。
+/// ただし、前へ動かして、文に従った先の理由が手順 4 による 10 になる配置は、行き止まってよい。 返すのは、そうして
+/// 除いた数。
 ///
 /// 右端の操作では、足していった先のどれも、範囲が広がらないまま 11・12 で終わらない。 11・12 はほかの理由より先に
 /// 返るので、1・4 を返すのは列の先頭が伸び縮みできるときだけで、後ろの音符を足しても列の先頭は増えない。 足しても
@@ -2745,8 +2784,10 @@ fn check_advice(
     plan: &TimingPlan,
     plans: &mut HashMap<u32, TimingPlan>,
     context: &dyn Fn() -> String,
-) {
+) -> u64 {
     let count = scene.song.notes.len();
+    // 手順 4 による 10 で除いた行き止まりの数。
+    let mut excused = 0;
     // `plans` は、この曲と操作で作った計画。 同じ選び方の計画は作り直さない。
     let mut plan_for = |chosen: u32| {
         if let Some(cached) = plans.get(&chosen) {
@@ -2781,8 +2822,8 @@ fn check_advice(
         let mut visited = HashSet::from([mask]);
         let mut open = vec![(mask, plan.clone())];
         let mut widened = false;
-        // 前へ動かすとき、文に従った先が曲の終わりの理由になれば、行き止まりと数えない。
-        let mut reached_song_end = false;
+        // 前へ動かすとき、文に従った先が手順 4 による 10 になった。
+        let mut reached_fixed_end = false;
         while let Some((chosen, current)) = open.pop() {
             if limit(&current) > limit(plan) {
                 widened = true;
@@ -2799,7 +2840,23 @@ fn check_advice(
                     context()
                 );
             }
-            reached_song_end |= direction < 0 && stop_of(&current) == Some(TimingStop::TailGap);
+            if edit == TimingEdit::Move
+                && direction < 0
+                && stop_of(&current) == Some(TimingStop::TailGap)
+            {
+                let selected: Vec<bool> = (0..count).map(|i| chosen & (1 << i) != 0).collect();
+                let naive = Naive {
+                    song: &scene.song,
+                    limits: &scene.notes,
+                    m0: &scene.m0,
+                    selected: &selected,
+                    edit,
+                };
+                let edge = -limit(&current);
+                let at_edge = naive.song_at(edge).spans();
+                let beyond = naive.song_at(edge - 1).spans();
+                reached_fixed_end |= naive.is_held_only_by_the_fixed_end(&at_edge, &beyond);
+            }
             let Some(advice) = stop_of(&current).filter(advises) else {
                 continue;
             };
@@ -2822,11 +2879,15 @@ fn check_advice(
                 }
             }
         }
-        if !widened && !reached_song_end && edit == TimingEdit::Move {
-            // 行き止まり。 どう足しても広がらないのでなければ誤り。
+        if !widened && edit == TimingEdit::Move {
+            // 行き止まり。 どう足しても広がらないのでなければ、手順 4 による 10 の配置に限る。
             let widening = (0..(1u32 << count))
                 .filter(|&more| more & mask == mask)
                 .find(|&more| limit(&plan_for(more)) > limit(plan));
+            if widening.is_some() && reached_fixed_end {
+                excused += 1;
+                continue;
+            }
             assert!(
                 widening.is_none(),
                 "文に従うと行き止まる {first:?} ({direction})、広がる選択 {widening:?}: {}",
@@ -2834,6 +2895,7 @@ fn check_advice(
             );
         }
     }
+    excused
 }
 
 /// 止まった原因 `stop` の文に従って、1 回で足す音符の候補。 `limit` は止まった向きの範囲の大きさ。
@@ -3012,6 +3074,47 @@ impl Naive<'_> {
             .collect()
     }
 
+    /// 本体を前へ動かすとき、1 フレーム先の版で δ のとおりに動けず、後ろが 0 フレームの曲の終わりまで、手で決めて
+    /// おらず値も書かない伸ばせない音符だけ (0 個を含む) のまとまりの、最後の音符。
+    fn held_at_fixed_end(&self, at_edge: &Spans, beyond: &Spans) -> Vec<usize> {
+        let count = self.song.notes.len();
+        if self.song.notes[count - 1].src.end.0 != self.song.source_len {
+            return Vec::new();
+        }
+        self.unit_ends()
+            .into_iter()
+            .filter(|&b| {
+                let mut a = b;
+                while self.joins(a) {
+                    a -= 1;
+                }
+                let only_rigid_autos_follow = (b + 1..count).all(|i| {
+                    self.continues(i)
+                        && !self.selected[i]
+                        && !self.hand(i)
+                        && !self.limits[i].stretchable
+                });
+                only_rigid_autos_follow && (a..=b).any(|i| beyond[i].0 != at_edge[i].0 - 1)
+            })
+            .collect()
+    }
+
+    /// 本体を前へ動かすとき、選んだ音符 `b` の長さが M0 と書く長さの長い方に届いていて、もう後ろへ伸びられない
+    /// (伸ばせない音符を含む)。
+    fn is_fully_grown(&self, at_edge: &Spans, b: usize) -> bool {
+        let written = self.song.notes[b]
+            .timing
+            .manual
+            .map_or(self.m0[b].1, |manual| manual.len.0);
+        !self.limits[b].stretchable || at_edge[b].1 >= self.m0[b].1.max(written)
+    }
+
+    /// 前へ動かして止まった理由の 10 が、通常の 10 ではなく、手順 4 による 10 の条件に当たる。
+    fn is_held_only_by_the_fixed_end(&self, at_edge: &Spans, beyond: &Spans) -> bool {
+        let held = self.held_at_fixed_end(at_edge, beyond);
+        !held.is_empty() && !held.iter().any(|&b| self.is_fully_grown(at_edge, b))
+    }
+
     /// 鎖に入る音符か。 選んでおらず、手で決めておらず、伸ばせないか、押されて (`pressed`) 最短になっているもの。
     /// `spans` は範囲の端の版。
     fn in_chain(&self, spans: &Spans, i: usize, pressed: bool) -> bool {
@@ -3059,15 +3162,7 @@ fn cause_fact(
     let rigid = |i: usize| !notes[i].stretchable;
     let moving = naive.edit == TimingEdit::Move;
     let (earlier, later) = (direction < 0, direction > 0);
-    // 本体を前へ動かすとき、選んだ音符の長さが M0 と書く長さの長い方に届いていないなら、後ろへ伸びられる。
-    let grown = |b: usize| {
-        let note = &naive.song.notes[b];
-        let written = note
-            .timing
-            .manual
-            .map_or(naive.m0[b].1, |manual| manual.len.0);
-        !(moving && earlier) || rigid(b) || at_edge[b].1 >= naive.m0[b].1.max(written)
-    };
+    let grown = |b: usize| !(moving && earlier) || naive.is_fully_grown(at_edge, b);
     // 手で決めた音符の値の位置が、止めた向きの先にあり、そこから出てもいないので、付いて来られる。
     let may_follow = |i: usize| {
         moving
@@ -3242,25 +3337,11 @@ fn cause_fact(
                 })
         }
         TimingStop::TailGap => {
-            // 本体を前へ動かすとき、まとまりの後ろが 0 フレームの曲の終わりまで手で決めていない伸ばせない音符だけ
-            // (0 個を含む) で、そのまとまりが動けない。
-            let held_at_fixed_end = || {
-                let fixed_end = naive.song.notes[count - 1].src.end.0 == naive.song.source_len;
-                naive.unit_ends().into_iter().any(|b| {
-                    let mut a = b;
-                    while naive.joins(a) {
-                        a -= 1;
-                    }
-                    fixed_end
-                        && (b + 1..count).all(|i| naive.continues(i) && !naive.hand(i) && rigid(i))
-                        && (a..=b).any(|i| beyond[i].0 != at_edge[i].0 - 1)
-                })
-            };
             after(&|b, tip| {
                 tip == count
                     && ((gaps[count].len == 0 && grown(b))
                         || (later && source_len - end(count - 1) == gaps[count].limit_len as i64))
-            }) || (moving && earlier && held_at_fixed_end())
+            }) || (moving && earlier && !naive.held_at_fixed_end(at_edge, beyond).is_empty())
         }
         // 11・12 は、先に `Naive::column_head_reason` で調べる。
         TimingStop::SelectedNotStretchable | TimingStop::SelectedAtMinimum => false,
@@ -3459,7 +3540,8 @@ fn check_inside(
 }
 
 /// P6: B だけを後ろへ押し当てた後、2 回目の操作で同じ量だけ戻すと、もとの配置に戻る (B のすぐ後ろに手で
-/// 決めた音符が続く場合。 1 回目で書かない手で決めた音符が値の位置の方へ戻った場合は除く)。
+/// 決めた音符が続く場合。 1 回目で書かない手で決めた音符の開始が値の位置の方へ戻った場合と、別の列の長さが値の方へ
+/// 戻って、その列の音符が戻れない場合は除く)。
 fn check_round_trip(
     naive: &Naive,
     plan: &TimingPlan,
@@ -3479,23 +3561,35 @@ fn check_round_trip(
     let step = plan.step(range.hi);
     let pushed = naive.song.applied(&step);
     let pushed_spans = pushed.spans();
-    // 書かない手で決めた音符の開始が動くと、戻しても同じ値にならない。 選んだ音符のない続く列の手で決めた音符が
-    // 値の長さの方へ戻ったときは、戻す向きではその変化が値から遠ざかるので、列の音符を動かせず、戻せないことがある。
-    let others_moved = (0..count).any(|j| {
-        j != i
-            && naive.song.notes[j].timing.manual.is_some_and(|value| {
-                let (start, len) = pushed_spans[j];
-                let (start0, len0) = naive.m0[j];
-                let len_returned = len.abs_diff(value.len.0) < len0.abs_diff(value.len.0);
-                start != start0 || (len_returned && !naive.column(j).contains(&i))
-            })
-    });
-    if others_moved {
+    // 書かない手で決めた音符の開始が動くと、戻しても同じ値にならない。
+    let others = || (0..count).filter(|&j| j != i && naive.hand(j));
+    if others().any(|j| pushed_spans[j].0 != naive.m0[j].0) {
         return;
     }
     let back = pushed.plan(ids, TimingEdit::Move);
     let returned = back.step(-range.hi);
-    assert_eq!(returned.delta, -range.hi, "戻せない: {}", context());
+    if returned.delta != -range.hi {
+        // 戻れないのは、選んだ音符のない続く列の手で決めた音符が値の長さの方へ戻った場合だけ。 戻す向きではその変化が
+        // 値から遠ざかるので、除外に当たらない手で決めていない音符が、M0 の位置へ戻れない。
+        let blocked = others().any(|j| {
+            let len0 = naive.m0[j].1;
+            let len_returned = naive.song.notes[j].timing.manual.is_some_and(|value| {
+                pushed_spans[j].1.abs_diff(value.len.0) < len0.abs_diff(value.len.0)
+            });
+            let column = naive.column(j);
+            len_returned
+                && !column.contains(&i)
+                && column.clone().any(|k| {
+                    let behind_hand_note = k > column.start && naive.hand(k - 1);
+                    !naive.hand(k)
+                        && !(behind_hand_note && naive.limits[k].stretchable)
+                        && pushed_spans[k].0 != naive.m0[k].0
+                })
+        });
+        assert!(blocked, "戻せない: {}", context());
+        tally.round_trips_blocked.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     assert_eq!(
         pushed.applied(&returned).spans(),
         *naive.m0,
@@ -3538,12 +3632,15 @@ fn check_scenes(
     });
     eprintln!(
         "{label}: 曲 {scenes}、選び方と操作 {}、動かせる {}、基準の版が M0 と違う {}、範囲の中の δ {}、往復 {}、\
-         原因 (優先 1〜14) {:?}、跳びで止まった {}、理由なし {}、{threads} スレッド、{:?}",
+         戻れずに除いた往復 {}、手順 4 の 10 で除いた行き止まり {}、原因 (優先 1〜14) {:?}、跳びで止まった {}、\
+         理由なし {}、{threads} スレッド、{:?}",
         tally.cases.load(Ordering::Relaxed),
         tally.movable.load(Ordering::Relaxed),
         tally.mismatched.load(Ordering::Relaxed),
         tally.resolved.load(Ordering::Relaxed),
         tally.round_trips.load(Ordering::Relaxed),
+        tally.round_trips_blocked.load(Ordering::Relaxed),
+        tally.excused.load(Ordering::Relaxed),
         tally.stop_counts(),
         tally.jumped.load(Ordering::Relaxed),
         tally.silent.load(Ordering::Relaxed),

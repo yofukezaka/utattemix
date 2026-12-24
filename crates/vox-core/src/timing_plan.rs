@@ -799,7 +799,7 @@ impl Operation {
             gaps[count].len == 0
                 && (last + 1..count).all(|i| {
                     gaps[i].keeps_len()
-                        && self.manuals[i].is_none()
+                        && self.rule(i).is_none()
                         && !self.solver.notes()[i].stretchable
                 })
         };

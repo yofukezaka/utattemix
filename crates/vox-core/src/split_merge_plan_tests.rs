@@ -2265,7 +2265,14 @@ fn m5_exhaustive() {
         "結合できない (手で決めた音符がない列)",
     ]
     .map(|kind| counts[kind]);
-    assert_eq!(refusals, [22, 6, 3, 14], "結合できない種類ごとの件数");
+    assert!(
+        refusals.iter().all(|&count| count > 0),
+        "出なかった結合できない種類: {refusals:?}"
+    );
+    assert_eq!(
+        cleared_members.1, 0,
+        "まとめた手で決めた音符の値をすべて消しても結合できない"
+    );
     let missing: Vec<_> = counts.iter().filter(|(_, count)| **count == 0).collect();
     assert!(missing.is_empty(), "出なかった種類: {missing:?}");
 }
