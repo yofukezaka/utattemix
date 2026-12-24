@@ -118,7 +118,10 @@
 | 開始位置補正（トラック） | `track offset` | トラック全体を前後にずらす量。カラオケとボーカルの頭を合わせるのに使う |
 | 手の印 | `Track::offset_by_hand` | ボーカルのトラックの位置を手で決めたことを示す印。 `SetOffset` で、歌ってみたボーカルの開始位置を変えるとそのトラックに、使うカラオケの開始位置を変えるとすべての歌ってみたボーカルに付く |
 | 発音位置 | `onset`、`Note::src` の始まり | 音が鳴り始める位置。 音符では始まり (`src.start`) そのもので、別の値も信頼度も持たない。 ずれていれば「発音位置を直す」で直す (f123) |
-| 拍・小節 | `beat`、`bar` | カラオケから解析したリズムの単位 |
+| 拍 | `beat`、`GridBeat` | 拍子の分母の音符 1 つ分のリズムの単位。 6/8 では 8 分音符。 `GridBeat` は、出力時刻、小節番号、小節の中の順番 (1 が小節の頭) の組 |
+| 小節 | `bar`、`TempoSection::bar_start` | 拍子の分子の数の拍からなる単位。 区切りごとの小節の頭の時刻 (`bar_start`) から数える |
+| 小節番号 | `GridBeat::bar`、`GridPosition::bar` | 小節の通し番号。 テンポの起点の半拍前以降で最初の小節の頭が 1 で、それより前の小節は番号がない (`None`) |
+| 小節と拍の線 | `GridLine`、`visible_grid_lines`、`visible_bar_numbers`、`paint_lines` (vox-app の `grid_lines.rs`)、`VoxApp::show_grid_lines` | タイムラインとボーカル編集に引く、小節の頭と拍の縦の線。 画面では同じ名前で、「表示」メニューで消せる |
 | テンポマップ | `TempoMap` (`Document::tempo_map`) | 時間とともに変わるテンポの記録。 有効な区切りの列 (`TempoSections`) と起点 (`TempoOrigin`) の組で、有効な値がなければ `None` |
 | 曲のテンポ | `SongTempo` (`Document::tempo`) | テンポの起点、区切りの列の 2 つの層 (`Estimated<TempoSections>`)、拍子をまとめた値 (vox-model)。 区切りの列の全体が 1 つの層で、起点は 2 つの層が共有する |
 | テンポの区切り | `TempoSection`、`TempoSections` | 同じ BPM が続く範囲。 1 つの区切りは、始まり (`start`。 最初の区切りは持たない)、BPM (`bpm`)、小節の頭の時刻 (`bar_start`)、判定のままの印を持つ。 時刻は起点を 0 とする秒。 `TempoSections` は 1 つ以上の区切りを始まりの順に持つ列で、`TempoSections::new` が条件を満たさない列を拒む |
@@ -127,7 +130,7 @@
 | 拍子 | `TimeSignature` | 2/4、3/4、4/4、5/4、6/8 のどれか。 曲全体で 1 つで、判定せず、最初は 4/4 |
 | BPM の入力の範囲 | `TEMPO_BPM_MIN`、`TEMPO_BPM_MAX` | 手で入力できる BPM の下限 20 と上限 400 (vox-core)。 判定値と、保存された値には当てはめない |
 | 使うカラオケ | `Document::used_karaoke` | 今あるカラオケ音源のトラックのうち `TrackId` が最小のもの (最初に読み込んだもの)。 テンポの起点と、テンポとキーの判定 (f134) に使う |
-| グリッド | `Grid` | テンポマップから作る拍の分割位置（4分、8分、16分、3連など） |
+| グリッド | `Grid`、`GridPosition`、`Session::grid` | テンポの区切りの列、起点の出力時刻、拍子から作る小節と拍の格子 (vox-model)。 今の位置は拍と小節の頭だけで、8分、16分、3連などの細かさは Phase 3 の 4 回目が足す。 `GridPosition` は小節番号と拍の番号の組 |
 | 横軸 | `TimeAxis` | 時刻と x 座標の変換を持つ値。 波形のレーンとボーカル編集が共有する |
 | レーンの縦軸 | `LaneAxis` | 波形のレーンの縦方向の座標変換を持つ値 |
 | 音高軸 | `PitchAxis` | ボーカル編集の、セントと y 座標の変換、縦の表示位置 (`scroll_px`)、縦の拡大率 (`px_per_semitone`、1 半音あたりの px) を持つ値。 表示できる音高の範囲は MIDI 21 の段の下端 (2050 セント) から MIDI 108 の段の上端 (10850 セント)。 UI 状態で、保存しない (`vocal_editor.rs`) |
@@ -160,7 +163,7 @@
 | 選んだ音符 | `NoteSelection` | ボーカル編集の表示対象のトラックの識別子 (`target`)、選んだ音符の識別子 (`NoteId`) の集合 (`ids`)、起点の音符 (`anchor`) を持つ値。 表示対象が変わると空になり、ドキュメントの版が変わると表示対象のトラックにない識別子を外す |
 | 起点の音符 | `NoteSelection::anchor` | 最後にクリックまたは Ctrl+クリックした音符。 Shift+クリックで選ぶ範囲の始まりになる。 なければ `None`。 Shift+クリック、範囲のドラッグ、Ctrl+A では変えない |
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
-| 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の、分・秒の目盛り。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
+| 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の 2 段の欄で、上の段が分・秒の目盛り、下の段が小節番号。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
 | 範囲選択 | `TimeSelection` | タイムライン上で選んだ時間の範囲。 補正の部分適用 (`selection`) と、ループ範囲 (`loop_range`) とは別のもの |
 | 波形ピーク | `WaveformPeaks` | 波形を描くための、ブロックごとの最小値と最大値の多段ピラミッド (段 8 以上)。 拡大した描画のために、32 サンプルのブロックの段 (段 5、`ZOOMED_LEVEL`) を別に持つ |

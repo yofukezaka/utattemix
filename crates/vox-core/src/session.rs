@@ -17,7 +17,7 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Document, NoteId, PitchMarks, PitchMarksHash, Seconds,
+    AnalysisFrames, AnalysisHash, Document, Grid, NoteId, PitchMarks, PitchMarksHash, Seconds,
     SourceFrame, SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole,
     TrackTimebase, ViewSettings, VocalAnalysis, track_name_from_file_name,
 };
@@ -55,6 +55,7 @@ use crate::relink::RelinkJob;
 use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
+use crate::tempo_edit::tempo_origin_seconds;
 use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
 use crate::worker_pool::WorkerPool;
@@ -494,6 +495,15 @@ impl Session {
 
     pub fn registry(&self) -> &SourceRegistry {
         &self.registry
+    }
+
+    /// 今の版 (`document`) の小節と拍の格子。 テンポがないか、起点の秒が求められなければ `None`。
+    pub fn grid(&self) -> Option<Grid> {
+        let doc = self.document();
+        let tempo = doc.tempo();
+        let sections = tempo.layers.effective()?;
+        let origin = tempo_origin_seconds(doc, &self.registry)?;
+        Some(Grid::new(sections, origin, tempo.time_signature))
     }
 
     /// 今の版 (`document`。 トランザクションの間は仮の版) のトラック `track` の時間マップ。 トラック、解析結果、音源の登録の

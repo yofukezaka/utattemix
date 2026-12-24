@@ -15,17 +15,17 @@ use crate::theme;
 /// トラックを選んでいないときの、インスペクターの文。
 const NO_TRACK: &str = "トラックを選んでください";
 
-/// `Fixture` の既定の大きさ (表示の高さ 400 px になる大きさ) での、上段の高さ (px)。 時間ルーラー 24 px + 表示の
-/// 高さ 400 px + 横スクロールバー 16 px。 行の高さ (ルーラー 24 px、スクロールバー 16 px) は固定の値で、フォントに
+/// `Fixture` の既定の大きさ (表示の高さ 400 px になる大きさ) での、上段の高さ (px)。 時間ルーラー 40 px + 表示の
+/// 高さ 400 px + 横スクロールバー 16 px。 行の高さ (ルーラー 40 px、スクロールバー 16 px) は固定の値で、フォントに
 /// 依存しない。
-const DEFAULT_UPPER_HEIGHT: f64 = 440.0;
+const DEFAULT_UPPER_HEIGHT: f64 = 456.0;
 /// `Fixture` の既定の大きさでの、下段の高さ (px。 タブの見出しを含む)。 `Fixture` の準備が上段の元の高さを与えて作る値で、
 /// 最初の描画の左の列の高さ (705 px) の 0.6 倍である。 最初の描画の左の列の高さは、ツールバー・ステータス表示の
 /// 行の高さで決まり、その行の高さは egui に組み込みのフォントの metrics で決まる。 システムフォントの選び方には依存しない。
 const DEFAULT_LOWER_HEIGHT: f64 = 423.0;
 /// `Fixture` の既定の大きさでの、左の列と右ペインの高さ (px)。 上段 + 下段。 `DEFAULT_LOWER_HEIGHT` と同じく、
 /// 行の高さは egui に組み込みのフォントの metrics で決まり、システムフォントの選び方には依存しない。
-const DEFAULT_COLUMN_HEIGHT: f64 = 863.0;
+const DEFAULT_COLUMN_HEIGHT: f64 = 879.0;
 
 impl Fixture {
     /// 下段の境界をつかむ場所の中心。
@@ -265,7 +265,7 @@ fn p3_border_drag_changes_the_lower_height() {
     // 既定の高さ (423 px) から、上へ 50 px
     assert_close(fixture.lower_height_px(), 473.0, "上へ 50 px");
     assert_close(f64::from(fixture.app().lower_height()), 473.0, "値");
-    assert_close(fixture.upper_height(), 390.0, "上段は 50 px 低くなる");
+    assert_close(fixture.upper_height(), 406.0, "上段は 50 px 低くなる");
     // 上段と下段は隙間なく、左の列を分ける
     assert_close(
         fixture.upper_height() + fixture.lower_height_px(),
@@ -276,12 +276,12 @@ fn p3_border_drag_changes_the_lower_height() {
 
 #[test]
 fn p3_upper_stops_at_120() {
-    // 既定の上段は 440 px。 上へ 319 px で 121 px、320 px で 120 px、321 px でも 120 px で止まる
+    // 既定の上段は 456 px。 上へ 335 px で 121 px、336 px で 120 px、337 px でも 120 px で止まる
     for (up, expected) in [
-        (319.0_f32, 121.0),
-        (320.0, 120.0),
-        (321.0, 120.0),
-        (380.0, 120.0),
+        (335.0_f32, 121.0),
+        (336.0, 120.0),
+        (337.0, 120.0),
+        (396.0, 120.0),
     ] {
         let mut fixture = Fixture::new("p3b");
         let handle = fixture.lower_handle_center();
@@ -959,7 +959,7 @@ fn h3_window_height_changes_only_the_lower_pane() {
     for (delta, lower) in [(100.0, 523.0), (-302.0, 121.0), (-303.0, 120.0)] {
         let mut fixture = Fixture::new("f173-h3");
         fixture.change_window_height(delta);
-        fixture.assert_pane_heights(440.0, lower, &format!("{delta} px"));
+        fixture.assert_pane_heights(456.0, lower, &format!("{delta} px"));
     }
 }
 
@@ -968,30 +968,30 @@ fn h4_the_upper_pane_shrinks_below_the_lower_minimum_and_returns() {
     let mut fixture = Fixture::new("f173-h4");
     for _ in 0..2 {
         fixture.change_window_height(-304.0);
-        fixture.assert_pane_heights(439.0, 120.0, "縮めた");
-        assert_eq!(fixture.app().preferred_upper_height(), Some(440.0));
+        fixture.assert_pane_heights(455.0, 120.0, "縮めた");
+        assert_eq!(fixture.app().preferred_upper_height(), Some(456.0));
         fixture.change_window_height(304.0);
-        fixture.assert_pane_heights(440.0, 423.0, "広げ直した");
+        fixture.assert_pane_heights(456.0, 423.0, "広げ直した");
     }
 }
 
 #[test]
 fn h5_a_drag_in_a_small_column_keeps_the_preferred_upper_height() {
     let mut fixture = Fixture::new("f173-h5");
-    // 列 203 px。 半分ずつ
+    // 列 219 px。 半分ずつ
     fixture.change_window_height(-660.0);
-    fixture.assert_pane_heights(101.5, 101.5, "半分ずつ");
+    fixture.assert_pane_heights(109.5, 109.5, "半分ずつ");
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 30.0));
-    fixture.assert_pane_heights(101.5, 101.5, "動かせない");
+    fixture.assert_pane_heights(109.5, 109.5, "動かせない");
     fixture.change_window_height(660.0);
-    fixture.assert_pane_heights(440.0, 423.0, "広げ直した");
+    fixture.assert_pane_heights(456.0, 423.0, "広げ直した");
 }
 
 #[test]
 fn h5_a_press_in_a_small_column_does_not_drag_after_the_column_grows() {
     let mut fixture = Fixture::new("f173-h5b");
-    // 列 203 px で境界を押したまま、列を 863 px に広げてから動かす
+    // 列 219 px で境界を押したまま、列を 879 px に広げてから動かす
     fixture.change_window_height(-660.0);
     let from = fixture.lower_handle_center();
     fixture.harness.hover_at(from);
@@ -1001,20 +1001,20 @@ fn h5_a_press_in_a_small_column_does_not_drag_after_the_column_grows() {
     fixture.hover(from - vec2(0.0, 10.0));
     fixture.harness.drop_at(from - vec2(0.0, 10.0));
     fixture.harness.run();
-    assert_eq!(fixture.app().preferred_upper_height(), Some(440.0));
-    fixture.assert_pane_heights(440.0, 423.0, "離した後");
+    assert_eq!(fixture.app().preferred_upper_height(), Some(456.0));
+    fixture.assert_pane_heights(456.0, 423.0, "離した後");
 }
 
 #[test]
 fn h6_dragging_a_shrunk_upper_pane_sets_the_new_preferred_height() {
     let mut fixture = Fixture::new("f173-h6");
     fixture.change_window_height(-400.0);
-    fixture.assert_pane_heights(343.0, 120.0, "縮めた");
+    fixture.assert_pane_heights(359.0, 120.0, "縮めた");
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 50.0));
-    fixture.assert_pane_heights(293.0, 170.0, "上へ 50 px");
+    fixture.assert_pane_heights(309.0, 170.0, "上へ 50 px");
     fixture.change_window_height(400.0);
-    fixture.assert_pane_heights(293.0, 570.0, "広げ直した");
+    fixture.assert_pane_heights(309.0, 570.0, "広げ直した");
 }
 
 #[test]
@@ -1024,9 +1024,9 @@ fn h7_a_press_or_a_3_px_move_keeps_the_preferred_upper_height() {
         fixture.change_window_height(-400.0);
         let handle = fixture.lower_handle_center();
         fixture.drag(handle, handle - vec2(0.0, up));
-        fixture.assert_pane_heights(343.0, 120.0, &format!("{up} px: 縮んだまま"));
+        fixture.assert_pane_heights(359.0, 120.0, &format!("{up} px: 縮んだまま"));
         fixture.change_window_height(400.0);
-        fixture.assert_pane_heights(440.0, 423.0, &format!("{up} px: 広げ直した"));
+        fixture.assert_pane_heights(456.0, 423.0, &format!("{up} px: 広げ直した"));
     }
 }
 
@@ -1037,7 +1037,7 @@ fn h7_a_4_px_move_of_a_shrunk_upper_pane_replaces_the_preferred_height() {
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 4.0));
     fixture.change_window_height(400.0);
-    fixture.assert_pane_heights(339.0, 524.0, "上へ 4 px の後に広げ直した");
+    fixture.assert_pane_heights(355.0, 524.0, "上へ 4 px の後に広げ直した");
 }
 
 #[test]
@@ -1049,11 +1049,11 @@ fn c2_new_and_open_keep_the_preferred_upper_height() {
     fixture.change_window_height(-500.0);
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
-    assert_eq!(fixture.app().preferred_upper_height(), Some(440.0), "新規");
+    assert_eq!(fixture.app().preferred_upper_height(), Some(456.0), "新規");
     fixture.open_dir(&song);
-    assert_eq!(fixture.app().preferred_upper_height(), Some(440.0), "開く");
+    assert_eq!(fixture.app().preferred_upper_height(), Some(456.0), "開く");
     fixture.change_window_height(500.0);
-    assert_close(fixture.upper_height(), 440.0, "広げ直した上段");
+    assert_close(fixture.upper_height(), 456.0, "広げ直した上段");
 }
 
 // ---- 浮動ウィンドウと禁止語の走査 ----
@@ -1112,7 +1112,7 @@ fn p10_ui_states_survive_new_and_open() {
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 50.0));
     // 保つのは上段の元の高さ (下段はステータス表示の行数で変わる)
-    assert_close(fixture.upper_height(), 390.0, "上段の高さを変えた");
+    assert_close(fixture.upper_height(), 406.0, "上段の高さを変えた");
     let song = fixture.save_as("p10");
 
     // 保存した project.json に、UI 状態のキーがない
@@ -1135,7 +1135,7 @@ fn p10_ui_states_survive_new_and_open() {
             "{what}"
         );
         assert_eq!(fixture.app().guide_stage(), GuideStage::Mix, "{what}");
-        assert_close(fixture.upper_height(), 390.0, what);
+        assert_close(fixture.upper_height(), 406.0, what);
     };
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
@@ -1165,7 +1165,7 @@ fn switch_project(fixture: &Fixture) -> PathBuf {
 }
 
 impl Fixture {
-    /// 境界をドラッグして、トラック一覧を 300 px、右ペインを 400 px、上段の高さを 390 px (既定の 440 px より 50 px
+    /// 境界をドラッグして、トラック一覧を 300 px、右ペインを 400 px、上段の高さを 406 px (既定の 456 px より 50 px
     /// 低い) にする。
     #[track_caller]
     pub(super) fn resize_panes(&mut self) {
@@ -1193,7 +1193,7 @@ impl Fixture {
         );
         assert_eq!(
             self.app().preferred_upper_height(),
-            Some(390.0),
+            Some(406.0),
             "{what}: 上段の高さ"
         );
     }

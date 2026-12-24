@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use crate::{Estimated, Seconds, TrackId};
 
+/// 区切りの始まりや小節の頭と、ある時刻を同じとみなす幅 (秒)。 起点の秒を足し引きするときの丸めを吸収する。
+pub const SAME_TIME_SECONDS: f64 = 1e-6;
+
 /// 拍子。 曲全体で 1 つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TimeSignature {
@@ -24,6 +27,28 @@ impl TimeSignature {
         TimeSignature::FiveFour,
         TimeSignature::SixEight,
     ];
+
+    /// 1 小節の拍の数 (拍子の分子)。
+    pub fn beats_per_bar(self) -> u32 {
+        match self {
+            TimeSignature::TwoFour => 2,
+            TimeSignature::ThreeFour => 3,
+            TimeSignature::FourFour => 4,
+            TimeSignature::FiveFour => 5,
+            TimeSignature::SixEight => 6,
+        }
+    }
+
+    /// 1 拍の音符 (拍子の分母)。
+    pub fn beat_note(self) -> u32 {
+        match self {
+            TimeSignature::TwoFour
+            | TimeSignature::ThreeFour
+            | TimeSignature::FourFour
+            | TimeSignature::FiveFour => 4,
+            TimeSignature::SixEight => 8,
+        }
+    }
 
     /// `4/4` の形の表記。
     pub fn name(self) -> &'static str {
@@ -88,6 +113,19 @@ impl TempoSections {
 
     pub fn as_slice(&self) -> &[TempoSection] {
         &self.0
+    }
+
+    /// 起点からの秒 `time` を含む区切りの番号。 始まりの 1 µs 前から含む。
+    pub fn index_at(&self, time: Seconds) -> usize {
+        // 最初の区切りは始まりを持たないので、いつも当てはまる
+        self.0
+            .iter()
+            .rposition(|section| {
+                section
+                    .start
+                    .is_none_or(|start| start.0 <= time.0 + SAME_TIME_SECONDS)
+            })
+            .unwrap_or(0)
     }
 
     /// すべての始まりと小節の頭に `delta` を足した列。 結果が `new` の条件を満たさなければ `None`。

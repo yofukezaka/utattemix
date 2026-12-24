@@ -1921,7 +1921,7 @@ fn p1_recovering_keeps_the_pane_widths_and_the_upper_height() {
     set_switch_view(&folder);
     let app = fixture.harness.state_mut();
     app.set_pane_widths(300.0, 400.0);
-    app.set_preferred_upper_height(390.0);
+    app.set_preferred_upper_height(406.0);
     fixture.harness.run();
     fixture.recover();
     fixture.wait_recovered_and_reopen();

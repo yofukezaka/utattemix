@@ -3,8 +3,8 @@
 //! テンポの操作は、有効な区切りの列を写して変え、手の値に書く。 どの関数も、ドキュメントが変わらなければ `None`。
 
 use vox_model::{
-    Document, MusicalKey, Seconds, SongKey, SourceHash, TempoOrigin, TempoSection, TempoSections,
-    TimeSignature, Track, TrackId, TrackTimebase,
+    Document, MusicalKey, SAME_TIME_SECONDS, Seconds, SongKey, SourceHash, TempoOrigin,
+    TempoSection, TempoSections, TimeSignature, Track, TrackId, TrackTimebase,
 };
 
 use crate::registry::SourceRegistry;
@@ -13,9 +13,6 @@ use crate::registry::SourceRegistry;
 pub const TEMPO_BPM_MIN: f64 = 20.0;
 /// 手で入力できる BPM の上限。
 pub const TEMPO_BPM_MAX: f64 = 400.0;
-
-/// 区切りの始まりや小節の頭と、操作の時刻を同じとみなす幅 (秒)。 起点の秒を引くときの丸めを吸収する。
-const SAME_TIME_SECONDS: f64 = 1e-6;
 
 /// 起点の出力時刻の秒。 起点のトラックかソースがなければ `None`。
 pub fn tempo_origin_seconds(doc: &Document, registry: &SourceRegistry) -> Option<Seconds> {
@@ -48,14 +45,10 @@ fn locate(doc: &Document, registry: &SourceRegistry, at: Seconds) -> Option<Posi
     if !at.0.is_finite() {
         return None;
     }
-    let sections = doc.tempo().layers.effective()?.as_slice().to_vec();
+    let effective = doc.tempo().layers.effective()?;
     let time = at.0 - tempo_origin_seconds(doc, registry)?.0;
-    // 最初の区切りは始まりを持たないので、いつも当てはまる
-    let index = sections.iter().rposition(|section| {
-        section
-            .start
-            .is_none_or(|start| start.0 <= time + SAME_TIME_SECONDS)
-    })?;
+    let index = effective.index_at(Seconds(time));
+    let sections = effective.as_slice().to_vec();
     let time = sections[index]
         .start
         .map_or(time, |start| time.max(start.0));

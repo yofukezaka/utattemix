@@ -14,6 +14,7 @@ use vox_core::{
 };
 
 use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine};
+use crate::grid_lines::{GridLine, paint_lines};
 use crate::interaction::{
     DRAG_THRESHOLD_PX, Gesture, Surface, TimeSelection, TimelineEdit, offset_delta_samples,
     resolve_gesture,
@@ -22,7 +23,8 @@ use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::ruler::visible_ticks;
 use crate::theme;
 use crate::time_axis::{
-    RULER_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, ZOOM_BUTTONS_WIDTH, amplitude_to_y,
+    RULER_HEIGHT, RULER_TIME_ROW_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, ZOOM_BUTTONS_WIDTH,
+    amplitude_to_y,
 };
 use crate::wheel::{WheelAccumulator, WheelDelta, WheelModifiers};
 
@@ -69,7 +71,7 @@ pub struct TimelineRects {
 }
 
 impl TimelineRects {
-    /// タイムライン全体の領域を、上から時間ルーラー (24 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
+    /// タイムライン全体の領域を、上から時間ルーラー (40 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
     /// 行は左から、スクロールバー (幅 S = 幅 − 72 px)、拡大・縮小のボタンの領域 (幅 72 px) に分ける。
     pub fn new(timeline: Rect) -> Self {
         let ruler_bottom = (timeline.top() + RULER_HEIGHT as f32).min(timeline.bottom());
@@ -965,6 +967,7 @@ fn fill_empty_columns(columns: &mut Vec<Column>) {
 
 /// 時間ルーラー・レーン・範囲選択・再生位置・スクロールバーを描く。
 /// `time_selection` は範囲選択 (`SelectionState::time`)。
+/// `grid_lines` は小節と拍の線 (波形の後ろに引く)、`bar_numbers` はルーラーの下の段に出す小節番号の (x, 番号)。
 /// `lane_tops` に、描いた各レーンの上端の y を入れる (表示の外のレーンも含む)。
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
@@ -976,6 +979,8 @@ pub fn paint(
     lanes: &[Option<LaneSource<'_>>],
     notes: &[Option<String>],
     lane_tops: &mut Vec<f32>,
+    grid_lines: &[GridLine],
+    bar_numbers: &[(f64, u32)],
 ) {
     let painter = ui.painter();
     let vp = &state.viewport;
@@ -985,7 +990,9 @@ pub fn paint(
     let lanes_painter = painter.with_clip_rect(rects.lanes);
     lanes_painter.rect_filled(rects.lanes, 0.0, LANE_BACKGROUND);
     let lane_height = LANE_HEIGHT as f32;
-    for (index, lane) in lanes.iter().enumerate() {
+    // 表示の中のレーンの (番号, 矩形)
+    let mut visible_lanes: Vec<(usize, Rect)> = Vec::new();
+    for index in 0..lanes.len() {
         let top = state.lane_axis.lane_top(index, rects.lanes.top());
         lane_tops.push(top);
         let lane_rect = Rect::from_min_size(
@@ -1002,13 +1009,21 @@ pub fn paint(
             [lane_rect.left_bottom(), lane_rect.right_bottom()],
             Stroke::new(1.0, LANE_SEPARATOR),
         );
-        if let Some(lane) = lane {
+        visible_lanes.push((index, lane_rect));
+    }
+    // 小節と拍の線は、すべてのレーンの背景と区切り線の上、波形の下。 レーンのない下の部分にも引く
+    paint_lines(&lanes_painter, rects.lanes, grid_lines);
+    for (index, lane_rect) in visible_lanes {
+        if let Some(Some(lane)) = lanes.get(index) {
             paint_waveform(&lanes_painter, lane_rect, vp, lane);
         }
         // 参照切れのソースのトラックは、波形の代わりに理由の文を出す
         if let Some(Some(note)) = notes.get(index) {
             lanes_painter.text(
-                Pos2::new(left + LANE_NOTE_PADDING, top + LANE_NOTE_PADDING),
+                Pos2::new(
+                    left + LANE_NOTE_PADDING,
+                    lane_rect.top() + LANE_NOTE_PADDING,
+                ),
                 egui::Align2::LEFT_TOP,
                 note,
                 egui::FontId::proportional(13.0),
@@ -1035,12 +1050,13 @@ pub fn paint(
     // 時間ルーラー
     let ruler_painter = painter.with_clip_rect(rects.ruler);
     ruler_painter.rect_filled(rects.ruler, 0.0, RULER_BACKGROUND);
+    let time_row_bottom = rects.ruler.top() + RULER_TIME_ROW_HEIGHT as f32;
     for (x, label) in visible_ticks(vp) {
         let x = left + x as f32;
         ruler_painter.line_segment(
             [
-                Pos2::new(x, rects.ruler.bottom() - TICK_LENGTH),
-                Pos2::new(x, rects.ruler.bottom()),
+                Pos2::new(x, time_row_bottom - TICK_LENGTH),
+                Pos2::new(x, time_row_bottom),
             ],
             Stroke::new(1.0, TICK_COLOR),
         );
@@ -1048,6 +1064,15 @@ pub fn paint(
             Pos2::new(x + 3.0, rects.ruler.top() + 2.0),
             egui::Align2::LEFT_TOP,
             label,
+            egui::FontId::proportional(11.0),
+            TICK_LABEL_COLOR,
+        );
+    }
+    for &(x, number) in bar_numbers {
+        ruler_painter.text(
+            Pos2::new(left + x as f32 + 3.0, time_row_bottom + 1.0),
+            egui::Align2::LEFT_TOP,
+            number.to_string(),
             egui::FontId::proportional(11.0),
             TICK_LABEL_COLOR,
         );

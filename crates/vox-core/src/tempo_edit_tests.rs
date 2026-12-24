@@ -4,7 +4,10 @@
 use vox_model::{Estimated, SongKey, SongTempo};
 use vox_testkit::wav_pcm16;
 
-use crate::test_support::{TempDir, TestRegistry, config, key_of, load_and_wait, registry_with};
+use crate::project_tests::Rig;
+use crate::test_support::{
+    TempDir, TestRegistry, config, key_of, l1_wav, load_and_wait, registry_with,
+};
 use crate::{
     Command, Document, FrameOffset, KeyChoice, KeyMode, MusicalKey, Seconds, Session, SourceHash,
     TempoOrigin, TempoSection, TempoSections, TimeSignature, TrackId, TrackKey, TrackRole,
@@ -1015,4 +1018,92 @@ fn the_new_commands_are_not_setting_targets() {
     for command in new_commands(hash(1)) {
         assert_eq!(command.setting_target(), None, "{command:?}");
     }
+}
+
+// ---- 小節と拍の格子 (#259) ----
+
+/// 範囲 [-1, 2) の拍の (出力時刻の秒, 小節番号, 拍の番号)。 テンポがなければアサーションで落とす。
+#[track_caller]
+fn grid_beats(session: &Session) -> Vec<(f64, Option<u32>, u32)> {
+    let grid = session.grid();
+    assert!(grid.is_some(), "テンポがあれば格子がある");
+    grid.unwrap()
+        .beats_in(Seconds(-1.0)..Seconds(2.0))
+        .iter()
+        .map(|beat| (beat.at.0, beat.bar, beat.beat))
+        .collect()
+}
+
+#[test]
+fn grid_is_none_without_a_tempo_and_follows_the_time_signature() {
+    let mut fixture = Fixture::new("grid-none");
+    fixture.reset(0, |doc| doc.clone());
+    assert!(fixture.session.grid().is_none());
+
+    assert!(fixture.session.apply(bpm(0.0, 120.0)));
+    let bar_seconds = |session: &Session| session.grid().map(|grid| grid.bar_seconds(0));
+    assert_eq!(bar_seconds(&fixture.session), Some(2.0));
+    assert!(fixture.session.apply(signature(TimeSignature::ThreeFour)));
+    assert_eq!(bar_seconds(&fixture.session), Some(1.5));
+}
+
+#[test]
+fn grid_moves_with_the_karaoke_offset_in_the_draft_the_commit_and_undo() {
+    let mut fixture = Fixture::new("grid-tx");
+    let manual = [section(None, 120.0, 0.5, false)];
+    fixture.reset(0, |doc| with_layers(doc, None, Some(&manual)));
+    let before = vec![
+        (-1.0, None, 2),
+        (-0.5, None, 3),
+        (0.0, None, 4),
+        (0.5, Some(1), 1),
+        (1.0, Some(1), 2),
+        (1.5, Some(1), 3),
+    ];
+    // 開始位置補正 24000 フレーム = 0.5 秒
+    let after = vec![
+        (-1.0, None, 1),
+        (-0.5, None, 2),
+        (0.0, None, 3),
+        (0.5, None, 4),
+        (1.0, Some(1), 1),
+        (1.5, Some(1), 2),
+    ];
+    assert_eq!(grid_beats(&fixture.session), before);
+
+    assert!(fixture.session.begin_transaction());
+    fixture.session.update_transaction(Command::SetOffset {
+        track: KARAOKE,
+        samples: FrameOffset(24000),
+    });
+    assert_eq!(grid_beats(&fixture.session), after);
+    assert!(fixture.session.commit_transaction());
+    assert_eq!(grid_beats(&fixture.session), after);
+    assert!(fixture.session.undo());
+    assert_eq!(grid_beats(&fixture.session), before);
+}
+
+#[test]
+fn grid_is_some_while_the_source_of_the_origin_karaoke_is_missing() {
+    let mut writer = Rig::new();
+    let path = writer.tmp.write("k.wav", &l1_wav());
+    load_and_wait(&mut writer.session, TrackRole::Karaoke, &path);
+    let hash = writer.session.document().tracks()[0].source;
+    assert!(writer.session.apply(bpm(0.0, 120.0)));
+    writer.save(&writer.dir("m"));
+    std::fs::remove_file(&path).unwrap();
+
+    let mut rig = Rig::new();
+    rig.open(&writer.dir("m.voxproj"));
+
+    assert!(rig.session.missing_source(&hash).is_some());
+    let karaoke = rig.session.document().tracks()[0].id;
+    assert_eq!(
+        rig.session.document().tempo().origin,
+        TempoOrigin::Track(karaoke)
+    );
+    assert_eq!(
+        grid_beats(&rig.session)[..3],
+        [(-1.0, None, 3), (-0.5, None, 4), (0.0, Some(1), 1)]
+    );
 }
