@@ -14,7 +14,8 @@ use crate::command::TimingRecordChange;
 use crate::pitch_correction_tests::{analysis_of, hash, note_at, some};
 use crate::test_support::{TempDir, TestRegistry, config, load_and_wait, registry_with};
 use crate::timing_record::{
-    current_record, has_timing_off_the_lines, record_after_selected, record_is_off,
+    compared_seconds, current_record, has_timing_off_the_lines, record_after_selected,
+    record_is_off,
 };
 use crate::{
     AutoPitchRecord, BeatResolution, Command, Document, Estimated, FrameCount, FrameOffset,
@@ -378,6 +379,71 @@ fn changes_that_keep_the_lines_do_not_put_the_record_off() {
 }
 
 #[test]
+fn a_line_exactly_half_an_interval_before_the_next_section_is_kept_after_moving_both_tracks() {
+    let reg = registry("timing-record-half");
+    // 16 分の線の間隔は 0.125 秒。 2.0 秒の線は、次の区切りの最初の線 (2.0625 秒) のちょうど半分手前で、残る
+    let two = |second: f64| {
+        [
+            section(None, 120.0, 0.0),
+            section(Some(second), 120.0, second),
+        ]
+    };
+    // カラオケ 0.41 秒、ボーカル 0.44 秒の開始位置補正で補正し、両方を 0.7 秒動かす。 補正した側は、区切りの
+    // 時刻の丸めで、間が半分をわずかに下回る
+    let base = with_offset(&tempo_doc(&two(2.0625)), KARAOKE, 19680);
+    let base = with_offset(&base, VOCAL, 21120);
+    let record = current_record(
+        &base,
+        &reg.registry,
+        track(&base, VOCAL),
+        BeatResolution::Sixteenth,
+    );
+    let record = some(record, "記録");
+    let moved = applied(&reg, &base, set_offset(KARAOKE, 53280));
+    assert!(is_off(&reg, &moved, &record), "カラオケだけ動かした対照");
+    let moved = applied(&reg, &moved, set_offset(VOCAL, 54720));
+    assert!(!is_off(&reg, &moved, &record), "同じ量だけ動かす");
+
+    // 半分より近くなると 2.0 秒の線がなくなり、記録の線の相手がなくなる
+    assert!(
+        differs(&reg, &two(2.0624), &two(2.0625)),
+        "半分の線も比べる"
+    );
+}
+
+#[test]
+fn moving_tracks_of_different_sample_rates_by_the_same_time_keeps_the_lines() {
+    // ハッシュ 1 は 48000 Hz、ハッシュ 2 は 44100 Hz で、どちらも 4.1 秒
+    let reg = registry_with(
+        "timing-record-rates",
+        &[(1, 48000, 196_800), (2, 44100, 180_810)],
+    );
+    // 0.1 秒と 0.3 秒の開始位置補正で補正し、どちらも 0.7 秒後ろへ動かす
+    let cases = [
+        (hash(1), hash(2), [4800, 13230], [38400, 44100]),
+        (hash(2), hash(1), [4410, 14400], [35280, 48000]),
+    ];
+    for (karaoke, vocal, before, after) in cases {
+        let doc = Document::new()
+            .with_track_added(TrackRole::Karaoke, karaoke, "k".to_string())
+            .with_track_added(TrackRole::CoverVocal, vocal, "v".to_string());
+        let doc = with_tempo(&doc, TempoOrigin::Track(KARAOKE), Some(&plain(0.0)));
+        let doc = with_offset(&with_offset(&doc, KARAOKE, before[0]), VOCAL, before[1]);
+        let record = current_record(
+            &doc,
+            &reg.registry,
+            track(&doc, VOCAL),
+            BeatResolution::Sixteenth,
+        );
+        let record = some(record, "記録");
+        let moved = applied(&reg, &doc, set_offset(KARAOKE, after[0]));
+        assert!(is_off(&reg, &moved, &record), "カラオケだけ動かした対照");
+        let moved = applied(&reg, &moved, set_offset(VOCAL, after[1]));
+        assert!(!is_off(&reg, &moved, &record), "{before:?} -> {after:?}");
+    }
+}
+
+#[test]
 fn a_vocal_without_a_registered_source_is_not_off() {
     let reg = registry("timing-record-unregistered");
     let record = sixteenth(&plain(0.0));
@@ -412,21 +478,8 @@ fn huge_values_that_cancel_each_other_are_compared_as_their_sum() {
 
 #[test]
 fn only_the_first_day_of_an_impossibly_long_vocal_is_compared() {
-    // 壊れたプロジェクトファイルの長さでも、線の列が際限なく大きくならない。 90000 秒の、参照切れの音源
-    let mut reg = registry_with("timing-record-huge-length", &[]);
-    let pins = Arc::new(PcmPins::new());
-    let source = Source {
-        hash: hash(1),
-        path: PathBuf::from("missing.wav"),
-        sample_rate: 48000,
-        channels: 1,
-        frames: FrameCount(4_320_000_000),
-    };
-    let kind = MissingKind::NotFound {
-        path: source.path.clone(),
-    };
-    let pin = pins.pin(Path::new("cache"), source.hash);
-    reg.registry.register_missing(source, kind, pin);
+    // 壊れたプロジェクトファイルの長さでも、線の列が際限なく大きくならない。 90000 秒の音源
+    let reg = missing_source_registry("timing-record-huge-length", 4_320_000_000);
     let doc = base_doc();
     let changed_from = |at: f64| {
         let list = [section(None, 120.0, 0.0), section(Some(at), 121.0, at)];
@@ -434,6 +487,123 @@ fn only_the_first_day_of_an_impossibly_long_vocal_is_compared() {
     };
     assert!(is_off(&reg, &doc, &changed_from(86_300.0)));
     assert!(!is_off(&reg, &doc, &changed_from(86_500.0)));
+}
+
+/// ハッシュ 1 を、48000 Hz で `frames` フレームの参照切れの音源として登録した登録簿。
+/// 壊れたプロジェクトファイルの長さを再現する。
+fn missing_source_registry(label: &str, frames: u64) -> TestRegistry {
+    let mut reg = registry_with(label, &[]);
+    let pins = Arc::new(PcmPins::new());
+    let source = Source {
+        hash: hash(1),
+        path: PathBuf::from("missing.wav"),
+        sample_rate: 48000,
+        channels: 1,
+        frames: FrameCount(frames),
+    };
+    let kind = MissingKind::NotFound {
+        path: source.path.clone(),
+    };
+    let pin = pins.pin(Path::new("cache"), source.hash);
+    reg.registry.register_missing(source, kind, pin);
+    reg
+}
+
+/// `bpm` の区切り 1 つ。
+fn at_bpm(bpm: f64) -> Vec<TempoSection> {
+    vec![section(None, bpm, 0.0)]
+}
+
+#[test]
+fn the_compared_length_is_also_limited_by_the_number_of_lines() {
+    use BeatResolution::{Quarter, SixteenthTriplet};
+    // 最後の区切りだけが壊れた BPM
+    let partly_huge = [section(None, 120.0, 0.0), section(Some(9.0), 1e300, 9.0)];
+    let cases = [
+        // ふつうの曲は、ボーカルの長さのまま
+        (at_bpm(120.0), at_bpm(120.0), SixteenthTriplet, 300.0, 300.0),
+        // 300 BPM の 16 分 3 連は 1/30 秒ごとで、100 万本は約 9.3 時間
+        (
+            at_bpm(300.0),
+            at_bpm(300.0),
+            SixteenthTriplet,
+            33_000.0,
+            33_000.0,
+        ),
+        (
+            at_bpm(300.0),
+            at_bpm(300.0),
+            SixteenthTriplet,
+            90_000.0,
+            33_333.333_333,
+        ),
+        // 線の間隔が広ければ 24 時間まで
+        (at_bpm(120.0), at_bpm(120.0), Quarter, 1e14, 86_400.0),
+        (at_bpm(5e-324), at_bpm(5e-324), Quarter, 1e14, 86_400.0),
+        // 4 分音符は 1 ms で下げ止まり、16 分 3 連は 1/6000 秒ごと。 片方の区切りだけでも抑える
+        (
+            at_bpm(1e300),
+            at_bpm(1e300),
+            SixteenthTriplet,
+            1e14,
+            166.666_667,
+        ),
+        (
+            at_bpm(1e300),
+            at_bpm(120.0),
+            SixteenthTriplet,
+            1e14,
+            166.666_667,
+        ),
+        (
+            at_bpm(120.0),
+            at_bpm(1e300),
+            SixteenthTriplet,
+            1e14,
+            166.666_667,
+        ),
+        (
+            partly_huge.to_vec(),
+            at_bpm(120.0),
+            SixteenthTriplet,
+            1e14,
+            166.666_667,
+        ),
+    ];
+    for (recorded, current, resolution, length, expected) in cases {
+        let recorded = timing_record(&recorded, resolution);
+        let current = timing_record(&current, resolution);
+        let found = compared_seconds(&recorded, &current, length);
+        assert!(
+            (found - expected).abs() < 1e-5,
+            "{found} と {expected}: {recorded:?} {current:?} {length}"
+        );
+    }
+}
+
+#[test]
+fn a_difference_is_found_only_within_the_line_limit() {
+    // 300 BPM の 16 分 3 連は、約 33000 秒で 100 万本になる。 90000 秒の音源
+    let reg = missing_source_registry("timing-record-line-limit", 4_320_000_000);
+    let doc = tempo_doc(&at_bpm(300.0));
+    let changed_from = |at: f64| {
+        let list = [section(None, 300.0, 0.0), section(Some(at), 301.0, at)];
+        timing_record(&list, BeatResolution::SixteenthTriplet)
+    };
+    assert!(is_off(&reg, &doc, &changed_from(33_000.0)), "上限の中");
+    assert!(!is_off(&reg, &doc, &changed_from(33_700.0)), "上限の外");
+}
+
+#[test]
+fn huge_bpm_and_length_are_compared_without_running_out_of_memory() {
+    // 抑えないと、線の列が 5 億本を超える
+    let reg = missing_source_registry("timing-record-huge-bpm", u64::MAX);
+    let record = |bpm: f64| timing_record(&at_bpm(bpm), BeatResolution::SixteenthTriplet);
+    let huge = tempo_doc(&at_bpm(1e300));
+    let ordinary = tempo_doc(&at_bpm(120.0));
+    assert!(!is_off(&reg, &huge, &record(1e300)), "両方");
+    assert!(is_off(&reg, &ordinary, &record(1e300)), "記録だけ");
+    assert!(is_off(&reg, &huge, &record(120.0)), "今の区切りだけ");
 }
 
 // ---- 知らせるか ----

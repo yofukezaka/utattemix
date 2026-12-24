@@ -12,8 +12,11 @@ use crate::tempo_edit::{tempo_origin_seconds, track_offset_seconds};
 
 /// 線の差がこれ (秒) 以上ならずれている。 ボーカルの端からこれ以内の線は、出入りを数えない。
 const OFF_SECONDS: f64 = 0.001;
-/// 線を比べる長さの上限 (秒)。 壊れたファイルの長さで、線の列が際限なく大きくならないようにする。
+/// 線を比べる長さの上限 (秒)。
 const COMPARED_SECONDS_LIMIT: f64 = 86_400.0;
+/// 比べる長さに収める線のおよその本数の上限。 秒の上限とあわせて、壊れたファイルの長さと BPM で、線の列が確保できない
+/// 大きさにならないようにする。
+const COMPARED_LINES_LIMIT: f64 = 1_000_000.0;
 
 /// 今の有効なテンポの区切りを、ボーカル `track` の元音源時刻の秒に直した記録。 テンポ、起点の秒、音源の登録の
 /// どれかがないか、直した区切りが `TempoSections` の条件を満たさなければ `None`。
@@ -45,18 +48,44 @@ pub(crate) fn record_is_off(
         return true;
     };
     let length = source.frames.0 as f64 / f64::from(source.sample_rate);
-    let length = length.min(COMPARED_SECONDS_LIMIT);
+    let length = compared_seconds(record, &current, length);
     let recorded = lines_of(record, length);
     let current = lines_of(&current, length);
     !(all_matched(&recorded, &current, length) && all_matched(&current, &recorded, length))
 }
 
+/// 記録の線と今の線を比べる長さ (秒)。 ボーカルの長さ `length` を、秒の上限と、線の間隔が狭い方でも本数の上限に
+/// 収まる長さで抑える。
+pub(crate) fn compared_seconds(
+    recorded: &TimingRecord,
+    current: &TimingRecord,
+    length: f64,
+) -> f64 {
+    let shortest = shortest_line_seconds(recorded).min(shortest_line_seconds(current));
+    length
+        .min(COMPARED_SECONDS_LIMIT)
+        .min(shortest * COMPARED_LINES_LIMIT)
+}
+
+/// 記録の区切りの中で、最も短い線の間隔 (秒)。
+fn shortest_line_seconds(record: &TimingRecord) -> f64 {
+    let grid = record_grid(record);
+    let per_quarter = f64::from(record.resolution().lines_per_quarter());
+    // 4/4 の 1 拍は 4 分音符で、長さは格子が 1 ms 以上の有限の値に収める
+    (0..grid.section_count())
+        .map(|section| grid.beat_seconds(section) / per_quarter)
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// 記録の区切りの、起点 0 の格子。 細かさの線は拍子によらないので、4/4 にする。
+fn record_grid(record: &TimingRecord) -> Grid {
+    Grid::new(record.sections(), Seconds(0.0), TimeSignature::FourFour)
+}
+
 /// 記録の線のうち、ボーカル (長さ `length` 秒) の範囲と、その外側 1 ms にあるもの。 早い順。
 fn lines_of(record: &TimingRecord, length: f64) -> Vec<ResolutionLine> {
-    // 細かさの線は拍子によらない
-    let grid = Grid::new(record.sections(), Seconds(0.0), TimeSignature::default());
     let range = Seconds(-OFF_SECONDS)..Seconds(length + OFF_SECONDS);
-    grid.lines_in(range, record.resolution())
+    record_grid(record).lines_in(range, record.resolution())
 }
 
 /// `lines` のうちボーカル (長さ `length` 秒) の端から 1 ms より内側の線が、どれも `others` のどれかと 1 ms 未満の
@@ -120,13 +149,12 @@ fn common_resolution(first: BeatResolution, second: BeatResolution) -> BeatResol
     while rest != 0 {
         (divisor, rest) = (rest, divisor % rest);
     }
-    match divisor {
-        1 => BeatResolution::Quarter,
-        2 => BeatResolution::Eighth,
-        3 => BeatResolution::EighthTriplet,
-        4 => BeatResolution::Sixteenth,
-        _ => BeatResolution::SixteenthTriplet,
-    }
+    // `Auto` は 16 分と同じ本数なので除く。 本数の合う細かさがなければ、どの細かさにも線がある 4 分にする
+    BeatResolution::ALL
+        .into_iter()
+        .filter(|&resolution| resolution != BeatResolution::Auto)
+        .find(|resolution| resolution.lines_per_quarter() == divisor)
+        .unwrap_or(BeatResolution::Quarter)
 }
 
 /// `track` のタイミングの記録。
