@@ -973,7 +973,7 @@ fn first_start(fixture: &Fixture, index: usize) -> u64 {
 impl Fixture {
     /// 左ボタンを押したまま、表示対象を `index` 番目のトラックにする。
     #[track_caller]
-    fn switch_target(&mut self, index: usize) {
+    pub(super) fn switch_target(&mut self, index: usize) {
         let id = self.track_id(index);
         self.harness.state_mut().select_track_for_test(id);
         self.harness.run();

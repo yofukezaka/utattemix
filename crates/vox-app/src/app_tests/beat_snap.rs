@@ -11,6 +11,7 @@ use egui::{Color32, Key};
 use vox_core::{Cents, Command, FrameOffset, Seconds, SourceFrame};
 
 use super::note_selection::{at, ids};
+use super::other_vocal_overlay::two_covers_with_first_selected;
 use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
 use super::time_map_view::{assert_bodies, scene};
 use super::timing_drag::{
@@ -396,6 +397,20 @@ fn i6_the_line_is_drawn_with_the_grid_lines_hidden() {
     fixture.move_to_x(132.0);
     assert_eq!(timing_of(&fixture, 1), span(1250, 300));
     fixture.assert_snap_lines(&[125.0], "格子の線を消していても出る");
+}
+
+#[test]
+fn i6_the_line_is_not_drawn_while_another_track_is_the_target() {
+    let mut fixture = two_covers_with_first_selected("bs-i6-switch");
+    fixture.install_analysis_on(0, vec![timed(1, 1000, 1300)], Some(voiced(&[(1000, 1300)])));
+    fixture.set_tempo_120();
+    fixture.press_x(115.0);
+    fixture.move_to_x(132.0);
+    fixture.assert_snap_lines(&[125.0], "前提: 吸い付いた");
+    fixture.switch_target(1);
+    fixture.assert_snap_lines(&[], "動かしていないトラックが表示対象");
+    fixture.switch_target(0);
+    fixture.assert_snap_lines(&[125.0], "戻した");
 }
 
 // ---- I7: 「拍に合わせる」のチェック ----
