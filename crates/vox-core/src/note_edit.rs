@@ -43,10 +43,43 @@ fn quantize_map(
     Some(values)
 }
 
+/// 触らない音符の `timing.quantize` を `settled` の値にする (`None` は自動の値なし)。 長さ 0 の値、同じ識別子の
+/// 重複、`phrases` にない音符、`touched` の音符、自動の値を持たない音符への値があれば `None`。 値を書かない
+/// フレーズは `Arc` を共有したままにする。
+fn settle_untouched(
+    phrases: &mut [Arc<Phrase>],
+    settled: &[(NoteId, Option<OutputSpan>)],
+    touched: &HashSet<NoteId>,
+) -> Option<()> {
+    let mut values = quantize_map(settled)?;
+    if values.keys().any(|id| touched.contains(id)) {
+        return None;
+    }
+    for phrase in phrases {
+        if !phrase
+            .notes()
+            .iter()
+            .any(|note| values.contains_key(&note.id))
+        {
+            continue;
+        }
+        let mut notes = phrase.notes().to_vec();
+        for note in &mut notes {
+            if let Some(value) = values.remove(&note.id) {
+                note.timing.quantize?;
+                note.timing.quantize = value;
+            }
+        }
+        *phrase = Arc::new(Phrase::new(notes)?);
+    }
+    values.is_empty().then_some(())
+}
+
 /// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
 ///
 /// `timings` は、できた 2 つの音符の `timing.manual` に書く値 (前、後ろの順)。
 /// `quantizes` は、できた 2 つの音符の `timing.quantize` に書く値 (前、後ろの順。 内側の `None` は自動の値なし)。
+/// `settled` は、触らない音符の `timing.quantize` に書く値 (`settle_untouched`。 触る音符は `note` と後ろの音符)。
 /// ない音符、`src.start` < `at` < `src.end` でない `at`、長さ 0 の値は `None`。 `timings` を渡さないときは
 /// `timing.manual` を持つ音符も、`quantizes` を渡さないときは `timing.quantize` を持つ音符も `None`。
 /// 前の音符は元の識別子、後ろの音符は `next_note_id` の識別子 (`next_note_id` は 1 進む)。
@@ -56,6 +89,7 @@ pub(crate) fn split_note(
     at: SourceFrame,
     timings: Option<[OutputSpan; 2]>,
     quantizes: Option<[Option<OutputSpan>; 2]>,
+    settled: &[(NoteId, Option<OutputSpan>)],
 ) -> Option<VocalAnalysis> {
     let (phrase_index, note_index) = find_note(analysis, note)?;
     let phrase = &analysis.phrases[phrase_index];
@@ -108,6 +142,8 @@ pub(crate) fn split_note(
     notes.splice(note_index..=note_index, [front, back]);
     let mut phrases = analysis.phrases.clone();
     phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
+    let touched = HashSet::from([note, analysis.next_note_id]);
+    settle_untouched(&mut phrases, settled, &touched)?;
     Some(VocalAnalysis {
         phrases,
         next_note_id: NoteId(analysis.next_note_id.0.checked_add(1)?),
@@ -120,7 +156,7 @@ pub(crate) fn split_note(
 /// 触る音符は、`note` と、つながった前の音符 (トラックの中で、フレーズをまたいですぐ前にあり、`src.end` が `note` の
 /// `src.start` と等しい音符)。 `note` の `src.start` と前の音符の `src.end` を `at` にする。
 /// `timings` は、触る音符の `timing.manual` に書く値。 `quantizes` は、触る音符の `timing.quantize` に書く値
-/// (`None` は自動の値なし)。
+/// (`None` は自動の値なし)。 `settled` は、触らない音符の `timing.quantize` に書く値 (`settle_untouched`)。
 /// ない音符、今の始まりと同じか `note` の `src.end` 以後の `at`、つながった前の音符の `src.start` 以前の `at`、
 /// 間のある前の音符の `src.end` より前の `at`、長さ 0 の値、同じ識別子の重複、触らない音符の値、手の値か
 /// 自動の値を持つ触る音符に、その層の値がないときは `None`。
@@ -131,6 +167,7 @@ pub(crate) fn move_note_start(
     at: SourceFrame,
     timings: &[(NoteId, OutputSpan)],
     quantizes: &[(NoteId, Option<OutputSpan>)],
+    settled: &[(NoteId, Option<OutputSpan>)],
 ) -> Option<VocalAnalysis> {
     let mut values = timing_map(timings)?;
     let mut quantizes = quantize_map(quantizes)?;
@@ -203,6 +240,10 @@ pub(crate) fn move_note_start(
         return None;
     }
     phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
+    let touched = std::iter::once(note)
+        .chain(joined.map(|(_, _, previous)| previous.id))
+        .collect();
+    settle_untouched(&mut phrases, settled, &touched)?;
     Some(VocalAnalysis {
         phrases,
         ..analysis.clone()
@@ -470,6 +511,7 @@ fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<Cur
 /// なし。 範囲のどれかの音符が自動の値を持つのに値がなければ、全体が `None`。
 /// まとめる列がない、長さ 0 の値、同じ識別子の重複、`timings` に列の先頭でない識別子の値があるとき、`quantizes` に
 /// まとめる範囲の先頭でない識別子の値があるときは `None`。
+/// `settled` は、触らない音符の `timing.quantize` に書く値 (`settle_untouched`。 触る音符はまとめる範囲の音符)。
 /// まとめた音符は先頭の音符の識別子と値を持つ (`confidence` は `src` の長さの重みの平均、`tags` は和集合)。
 /// 列が複数のフレーズにまたがるとき、またがったフレーズは 1 つになる。
 pub(crate) fn merge_notes(
@@ -477,6 +519,7 @@ pub(crate) fn merge_notes(
     notes: &HashSet<NoteId>,
     timings: &[(NoteId, OutputSpan)],
     quantizes: &[(NoteId, Option<OutputSpan>)],
+    settled: &[(NoteId, Option<OutputSpan>)],
 ) -> Option<VocalAnalysis> {
     let mut values = timing_map(timings)?;
     let mut quantizes = quantize_map(quantizes)?;
@@ -579,6 +622,12 @@ pub(crate) fn merge_notes(
             phrases.push(Arc::clone(&analysis.phrases[first]));
         }
     }
+    let touched = groups
+        .iter()
+        .flat_map(|(range, _)| &flat[range.clone()])
+        .map(|(_, note)| note.id)
+        .collect();
+    settle_untouched(&mut phrases, settled, &touched)?;
     Some(VocalAnalysis {
         phrases,
         ..analysis.clone()
@@ -769,7 +818,7 @@ mod tests {
         target.curve_override = CurveOverride::new(vec![span.unwrap()], target.src);
         assert!(target.curve_override.is_some());
         let analysis = analysis_of(vec![target], 2);
-        let split = split_note(&analysis, NoteId(1), SourceFrame(2000), None, None);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2000), None, None, &[]);
         assert!(split.is_some());
         let notes = split.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 2);
@@ -798,7 +847,13 @@ mod tests {
         let mut second = note(2, 1000, 4000);
         second.confidence = 0.6;
         let analysis = analysis_of(vec![first, second], 3);
-        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]), &[], &[]);
+        let merged = merge_notes(
+            &analysis,
+            &HashSet::from([NoteId(1), NoteId(2)]),
+            &[],
+            &[],
+            &[],
+        );
         assert!(merged.is_some());
         let notes = merged.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 1);
@@ -832,10 +887,10 @@ mod tests {
     #[test]
     fn splitting_a_quantized_note_without_quantizes_is_refused() {
         let analysis = analysis_of(vec![quantized(1, 0, 4800), quantized(2, 4800, 9600)], 3);
-        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None, None);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None, None, &[]);
         assert_eq!(split, None);
         let given = Some([None, None]);
-        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None, given);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None, given, &[]);
         assert_eq!(
             split.as_ref().map(has_quantize),
             Some(vec![false, false, true])
@@ -854,9 +909,12 @@ mod tests {
             4,
         );
         let at = SourceFrame(6000);
-        assert_eq!(move_note_start(&analysis, NoteId(2), at, &[], &[]), None);
+        assert_eq!(
+            move_note_start(&analysis, NoteId(2), at, &[], &[], &[]),
+            None
+        );
         let given = [(NoteId(1), None), (NoteId(2), None)];
-        let moved = move_note_start(&analysis, NoteId(2), at, &[], &given);
+        let moved = move_note_start(&analysis, NoteId(2), at, &[], &given, &[]);
         assert_eq!(
             moved.as_ref().map(has_quantize),
             Some(vec![false, false, true])
@@ -864,7 +922,7 @@ mod tests {
         // 間のある前の音符は触らない。
         let analysis = analysis_of(vec![quantized(1, 0, 4800), quantized(2, 9600, 14400)], 3);
         let given = [(NoteId(2), None)];
-        let moved = move_note_start(&analysis, NoteId(2), SourceFrame(10000), &[], &given);
+        let moved = move_note_start(&analysis, NoteId(2), SourceFrame(10000), &[], &given, &[]);
         assert_eq!(moved.as_ref().map(has_quantize), Some(vec![true, false]));
     }
 
@@ -879,8 +937,8 @@ mod tests {
             4,
         );
         let selected = HashSet::from([NoteId(1), NoteId(2)]);
-        assert_eq!(merge_notes(&analysis, &selected, &[], &[]), None);
-        let merged = merge_notes(&analysis, &selected, &[], &[(NoteId(1), None)]);
+        assert_eq!(merge_notes(&analysis, &selected, &[], &[], &[]), None);
+        let merged = merge_notes(&analysis, &selected, &[], &[(NoteId(1), None)], &[]);
         assert_eq!(merged.as_ref().map(has_quantize), Some(vec![false, true]));
     }
 

@@ -353,6 +353,7 @@ mod tests {
             at: SourceFrame(21_600),
             timings: None,
             quantizes: None,
+            settled: Vec::new(),
         }));
 
         assert_eq!(

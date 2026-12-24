@@ -164,7 +164,9 @@ fn observed(step: OnsetStep, id: u64) -> Got {
             at: moved_to,
             timings,
             quantizes,
+            settled,
         } => {
+            assert_eq!(settled, Vec::new());
             assert_eq!((track, note, moved_to), (T1, NoteId(id), at));
             assert_eq!(quantizes, Vec::new());
             timings
@@ -198,6 +200,7 @@ fn applied(song: &Song, id: u64, got: &Got) -> Song {
         NoteId(id),
         SourceFrame(*at),
         &timings,
+        &[],
         &[],
     );
     let edited = edited.expect("適用できるコマンド");

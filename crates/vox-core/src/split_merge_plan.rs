@@ -5,6 +5,7 @@
 //! 2 つある。
 //! - 自動の値の段: トラックに自動の値があるときだけ行う。 自動の値だけで決まる配置 (P1) で触った音符の新しい端を
 //!   写し、その値にする。 触った音符の端が写した値と、ほかの音符の端が前の P1 と一致しなければ、操作できない。
+//!   触らない音符の、P1 とずれた自動の値は、操作の前の版で P1 に合わせる (`settled_untouched`)。
 //! - 手の値の段: 自動の値を決めた版に当てる。 基準にするのは、今の版の時間マップ (M0) である。
 //!
 //! 音符の端は、操作を当てた版を `PlacementSolver` で解いて調べ、別の式では求めない。
@@ -13,7 +14,7 @@ use std::collections::HashSet;
 
 use vox_model::{
     FrameCount, NoteId, OutputSpan, PlacementSolver, SourceFrame, SourceRange, TimeMap,
-    TimeMapInput, TrackFrame, TrackId, VocalAnalysis, resolve_quantized_time_map,
+    TimeMapInput, TrackFrame, TrackId, VocalAnalysis, resolve_quantized_time_map, settle_quantizes,
 };
 
 use crate::command::Command;
@@ -32,16 +33,18 @@ pub(crate) fn plan_split(
     note: NoteId,
     at: SourceFrame,
 ) -> Option<Command> {
-    let command = |timings, quantizes| Command::SplitNote {
+    let command = |timings, quantizes, settled| Command::SplitNote {
         track,
         note,
         at,
         timings,
         quantizes,
+        settled,
     };
     let quantized = has_quantize(analysis);
     if !quantized && !has_hand_placed(analysis) {
-        return note_edit::split_note(analysis, note, at, None, None).map(|_| command(None, None));
+        return note_edit::split_note(analysis, note, at, None, None, &[])
+            .map(|_| command(None, None, Vec::new()));
     }
 
     let (input, m0) = input?;
@@ -50,6 +53,7 @@ pub(crate) fn plan_split(
     } else {
         None
     };
+    let settled = settled_untouched(input, &HashSet::from([note]));
     let index = m0.notes().iter().position(|placed| placed.id == note)?;
     // 分けた 2 つの端は、もとの音符の M0 の始まり、`at` を M0 で写して丸めた境、M0 の終わり
     let boundary = m0.output_at(at.0 as f64).round() as i64;
@@ -57,15 +61,15 @@ pub(crate) fn plan_split(
     let mut expected: Vec<OutputSpan> = m0.notes().iter().map(|placed| placed.span).collect();
     expected.splice(index..=index, ends);
     let keeps_ends = |timings| {
-        note_edit::split_note(analysis, note, at, timings, quantizes)
+        note_edit::split_note(analysis, note, at, timings, quantizes, &[])
             .and_then(|edited| solve_spans(input, &edited))
             .is_some_and(|spans| spans == expected)
     };
     // 値を渡さない分割は、手で決めた音符には使えない (`split_note` が拒む)
     if keeps_ends(None) {
-        return Some(command(None, quantizes));
+        return Some(command(None, quantizes, settled));
     }
-    keeps_ends(Some(ends)).then(|| command(Some(ends), quantizes))
+    keeps_ends(Some(ends)).then(|| command(Some(ends), quantizes, settled))
 }
 
 /// 分割の自動の値の段。 分けた 2 つの音符の自動の値。 P1 の端を保てないときと、長さ 0 の端ができるときは `None`。
@@ -110,9 +114,20 @@ fn split_quantizes(
     let mut expected = current.home().to_vec();
     expected.splice(index..=index, ends);
     // P1 は手の値に依らない。 手の値を持つ音符も分けられるように、端を仮の手の値として渡す
-    let edited = note_edit::split_note(analysis, note, at, Some(ends), Some(quantizes))?;
+    let edited = note_edit::split_note(analysis, note, at, Some(ends), Some(quantizes), &[])?;
     let kept = solver_of(input, &edited)?.home() == expected;
     kept.then_some(quantizes)
+}
+
+/// 触らない音符の、P1 とずれた自動の値の直し (`settle_quantizes`)。 操作の前の版で求め、触る音符 `touched` を除く。
+/// 自動の値の段を通る操作は触らない音符の P1 を変えないので、前の版の値でよい。 自動の値がなければ空。
+fn settled_untouched(
+    input: &TimeMapInput,
+    touched: &HashSet<NoteId>,
+) -> Vec<(NoteId, Option<OutputSpan>)> {
+    let mut settled = settle_quantizes(input);
+    settled.retain(|(id, _)| !touched.contains(id));
+    settled
 }
 
 /// 結合の計画の結果。
@@ -155,16 +170,17 @@ pub(crate) fn plan_merge(
         .filter(|id| known.contains(id))
         .collect();
     let selected: HashSet<NoteId> = notes.iter().copied().collect();
-    let command = |timings, quantizes| Command::MergeNotes {
+    let command = |timings, quantizes, settled| Command::MergeNotes {
         track,
         notes,
         timings,
         quantizes,
+        settled,
     };
     let quantized = has_quantize(analysis);
     if !quantized && !has_hand_placed(analysis) {
-        return note_edit::merge_notes(analysis, &selected, &[], &[])
-            .map(|_| MergeDecision::Merge(command(Vec::new(), Vec::new())));
+        return note_edit::merge_notes(analysis, &selected, &[], &[], &[])
+            .map(|_| MergeDecision::Merge(command(Vec::new(), Vec::new(), Vec::new())));
     }
 
     let (input, m0) = input?;
@@ -197,9 +213,11 @@ pub(crate) fn plan_merge(
         timings.extend(timing.map(|timing| (run[0], timing)));
         current = merged;
     }
+    let touched = runs.iter().flatten().copied().collect();
+    let settled = settled_untouched(input, &touched);
     // 版を作るのは 1 回だけ。 作れない値があれば、コマンドを返さない
-    note_edit::merge_notes(analysis, &selected, &timings, &quantizes)?;
-    Some(MergeDecision::Merge(command(timings, quantizes)))
+    note_edit::merge_notes(analysis, &selected, &timings, &quantizes, &settled)?;
+    Some(MergeDecision::Merge(command(timings, quantizes, settled)))
 }
 
 /// 結合の自動の値の段。 列を前から 1 つずつまとめ、(列の先頭の音符の識別子, まとめた音符の自動の値) を返す。

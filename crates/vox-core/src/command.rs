@@ -123,6 +123,9 @@ pub enum Command {
     /// `at` が音符の内側 (`src.start` < `at` < `src.end`) になければ、長さ 0 の値があれば、何も変えない。
     /// `timings` を渡さないときは開始位置・長さを手で変えた音符を、`quantizes` を渡さないときは自動の値を持つ
     /// 音符を分けない (値を黙って落とさないため)。
+    /// `settled` は、触らない音符の `timing.quantize` に書く値 (`None` は自動の値なし)。 補正が書いた値と置かれる
+    /// 位置がずれた音符を直すのに使う。 長さ 0 の値、同じ識別子の重複、ない音符、触る音符、自動の値を持たない音符への
+    /// 値があるときは、何も変えない。 `MoveNoteOnset` と `MergeNotes` の `settled` も同じ。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     SplitNote {
         track: TrackId,
@@ -130,6 +133,7 @@ pub enum Command {
         at: SourceFrame,
         timings: Option<[OutputSpan; 2]>,
         quantizes: Option<[Option<OutputSpan>; 2]>,
+        settled: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// 音符 `note` の始まり (発音位置) を元音源時刻 `at` に動かす。 トラックの中で (フレーズをまたいで) すぐ前にあって
     /// `src.end` が `note` の `src.start` と等しい音符 (つながった前の音符) があれば、その終わりも `at` にする。
@@ -138,6 +142,7 @@ pub enum Command {
     /// `timings` は、触る音符の `timing.manual` に書く値。 渡さない触る音符は手の値がないままにする。
     /// `quantizes` は、触る音符の `timing.quantize` に書く値 (`None` は自動の値なし)。 渡さない触る音符は自動の値が
     /// ないままにする。 自動の値を持つ触る音符の値を渡さないときは、何も変えない。
+    /// `settled` は、触らない音符の `timing.quantize` に書く値 (`SplitNote` の `settled`)。
     /// ない音符、今の始まりと同じ `at`、`note` の `src.end` 以後の `at`、つながった前の音符の `src.start` 以前の `at`、
     /// 間のある前の音符の `src.end` より前の `at`、長さ 0 の値、同じ識別子の重複、触らない音符の値、手の値を持つ
     /// 触る音符に手の値がないときは、何も変えない。 解析のフレームの境かどうかと 1 フレームの長さは見ない (操作の計画が決める)。
@@ -148,12 +153,14 @@ pub enum Command {
         at: SourceFrame,
         timings: Vec<(NoteId, OutputSpan)>,
         quantizes: Vec<(NoteId, Option<OutputSpan>)>,
+        settled: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// `notes` の中の、接して (間が 0 フレームで) 並ぶ音符の列を、先頭の音符の値で 1 つずつにまとめる。
     /// `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。 値を渡した列は丸ごとまとめる。
     /// 値を渡さない列は、開始位置・長さを手で変えた音符で切って、残りの 2 つ以上の列をまとめる。
     /// `quantizes` は (まとめる範囲の先頭の音符の識別子、まとめた音符の `timing.quantize` に書く値。 `None` は自動の
     /// 値なし)。 範囲のどれかの音符が自動の値を持つのに値を渡さないときは、どの列もまとめない。
+    /// `settled` は、触らない音符の `timing.quantize` に書く値 (`SplitNote` の `settled`。 触る音符はまとめる範囲の音符)。
     /// まとめる列がない、ない音符の識別子が 1 つでもある、長さ 0 の値、同じ識別子の重複、`timings` の列の先頭でない
     /// 識別子の値か `quantizes` のまとめる範囲の先頭でない識別子の値があるときは、何も変えない。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
@@ -162,6 +169,7 @@ pub enum Command {
         notes: Vec<NoteId>,
         timings: Vec<(NoteId, OutputSpan)>,
         quantizes: Vec<(NoteId, Option<OutputSpan>)>,
+        settled: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// `notes` の音符の無音を `muted` にする。 どれも変わらない、またはない音符の識別子が 1 つでもあれば、何も変えない。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
@@ -505,11 +513,13 @@ impl Command {
                 at,
                 timings,
                 quantizes,
+                settled,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::split_note(analysis, *note, *at, *timings, *quantizes)?;
+                let edited =
+                    note_edit::split_note(analysis, *note, *at, *timings, *quantizes, settled)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::MoveNoteOnset {
@@ -518,11 +528,13 @@ impl Command {
                 at,
                 timings,
                 quantizes,
+                settled,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::move_note_start(analysis, *note, *at, timings, quantizes)?;
+                let edited =
+                    note_edit::move_note_start(analysis, *note, *at, timings, quantizes, settled)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::MergeNotes {
@@ -530,12 +542,13 @@ impl Command {
                 notes,
                 timings,
                 quantizes,
+                settled,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 let notes = selected_note_set(analysis, notes)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::merge_notes(analysis, &notes, timings, quantizes)?;
+                let edited = note_edit::merge_notes(analysis, &notes, timings, quantizes, settled)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::SetNotesMuted {
@@ -1516,6 +1529,7 @@ mod tests {
                 at: SourceFrame(2400),
                 timings: None,
                 quantizes: None,
+                settled: Vec::new(),
             },
             Command::MoveNoteOnset {
                 track: ghost,
@@ -1523,12 +1537,14 @@ mod tests {
                 at: SourceFrame(2400),
                 timings: Vec::new(),
                 quantizes: Vec::new(),
+                settled: Vec::new(),
             },
             Command::MergeNotes {
                 track: ghost,
                 notes: vec![NoteId(1), NoteId(2)],
                 timings: Vec::new(),
                 quantizes: Vec::new(),
+                settled: Vec::new(),
             },
             Command::SetNotesMuted {
                 track: ghost,
@@ -2557,6 +2573,7 @@ mod tests {
                     notes: selected.clone(),
                     timings: Vec::new(),
                     quantizes: Vec::new(),
+                    settled: Vec::new(),
                 },
                 &plain,
                 &reg,
@@ -2689,6 +2706,7 @@ mod tests {
             at: SourceFrame(at),
             timings: None,
             quantizes: None,
+            settled: Vec::new(),
         }
     }
 
@@ -2698,6 +2716,7 @@ mod tests {
             notes: notes.iter().map(|id| NoteId(*id)).collect(),
             timings: Vec::new(),
             quantizes: Vec::new(),
+            settled: Vec::new(),
         }
     }
 
@@ -3203,12 +3222,14 @@ mod tests {
                     at: SourceFrame(2400),
                     timings: None,
                     quantizes: None,
+                    settled: Vec::new(),
                 },
                 Command::MergeNotes {
                     track,
                     notes: vec![NoteId(1), NoteId(2)],
                     timings: Vec::new(),
                     quantizes: Vec::new(),
+                    settled: Vec::new(),
                 },
                 Command::SetNotesMuted {
                     track,
@@ -3371,6 +3392,7 @@ mod tests {
             at: SourceFrame(at),
             timings: Some(timings),
             quantizes: None,
+            settled: Vec::new(),
         }
     }
 
@@ -3383,6 +3405,7 @@ mod tests {
                 .map(|(id, span)| (NoteId(*id), *span))
                 .collect(),
             quantizes: Vec::new(),
+            settled: Vec::new(),
         }
     }
 
@@ -5109,6 +5132,7 @@ mod tests {
             at: SourceFrame(at),
             timings: None,
             quantizes: quantizes.map(|values| values.map(quantize_span)),
+            settled: Vec::new(),
         }
     }
 
@@ -5122,6 +5146,7 @@ mod tests {
                 .iter()
                 .map(|&(id, value)| (NoteId(id), quantize_span(value)))
                 .collect(),
+            settled: Vec::new(),
         }
     }
 
@@ -5134,6 +5159,7 @@ mod tests {
                 .iter()
                 .map(|&(id, value)| (NoteId(id), quantize_span(value)))
                 .collect(),
+            settled: Vec::new(),
         }
     }
 
@@ -5448,6 +5474,96 @@ mod tests {
         assert_eq!(apply(&[(3, value)]), None, "切った列の手の値を持つ音符");
     }
 
+    /// `command` の触らない音符の自動の値 (`settled`) を `values` にする。
+    fn with_settled(mut command: Command, values: &[(u64, Quantize)]) -> Command {
+        let values = values
+            .iter()
+            .map(|&(id, value)| (NoteId(id), quantize_span(value)))
+            .collect();
+        match &mut command {
+            Command::SplitNote { settled, .. }
+            | Command::MoveNoteOnset { settled, .. }
+            | Command::MergeNotes { settled, .. } => *settled = values,
+            other => panic!("違うコマンド: {other:?}"),
+        }
+        command
+    }
+
+    #[test]
+    fn the_edit_writes_the_settled_quantizes_of_untouched_notes() {
+        let (reg, doc) = sm_setup("qsettle", quantize_analysis(&[1, 3, 4, 5], &[]));
+        let value = Some((111, 222));
+        let settled: [(u64, Quantize); 2] = [(4, Some((333, 444))), (5, None)];
+        let cases = [
+            ("分割", split_quantized(1400, Some([value, value]))),
+            (
+                "発音位置",
+                onset_quantized(2, 2400, &[(1, value), (2, value)]),
+            ),
+            ("結合", merge_quantized(&[1, 2, 3], &[(1, value)])),
+        ];
+        for (label, command) in cases {
+            let without = applied(&command, &doc, &reg);
+            let new = applied(&with_settled(command, &settled), &doc, &reg);
+            for (id, expected) in settled {
+                let expected = quantize_span(expected);
+                assert_eq!(quantize_of(&new, id), expected, "{label}、音符 {id}");
+                // 自動の値のほかは変えない
+                let mut note = sm_note_of(&new, id);
+                note.timing.quantize = quantize_of(&doc, id);
+                assert_eq!(note, sm_note_of(&without, id), "{label}、音符 {id}");
+            }
+        }
+
+        // つながっていない前の音符は触らないので、値を渡せる
+        let apart = with_settled(
+            onset_quantized(4, 5100, &[(4, value)]),
+            &[(3, Some((333, 444)))],
+        );
+        let new = applied(&apart, &doc, &reg);
+        assert_eq!(quantize_of(&new, 3), quantize_span(Some((333, 444))));
+        // 手の値で切った列の、まとめない音符にも渡せる
+        let (reg, doc) = sm_setup("qsettlecut", quantize_analysis(&[3], &[3]));
+        let cut = with_settled(merge_quantized(&[1, 2, 3, 4, 5], &[]), &[(3, None)]);
+        assert_eq!(quantize_of(&applied(&cut, &doc, &reg), 3), None);
+    }
+
+    #[test]
+    fn settled_with_a_bad_value_or_note_is_refused() {
+        let (reg, doc) = sm_setup("qsettlebad", quantize_analysis(&[1, 2, 3, 4], &[]));
+        let value = Some((100, 1));
+        let apply = |command: Command| command.apply_to(&doc, &reg.registry);
+        // (操作, 触る音符のコマンド, 触る音符の識別子)
+        let commands = [
+            ("分割", split_quantized(1400, Some([value, value])), vec![1]),
+            (
+                "発音位置",
+                onset_quantized(2, 2400, &[(1, value), (2, value)]),
+                vec![1, 2],
+            ),
+            (
+                "結合",
+                merge_quantized(&[1, 2, 3], &[(1, value)]),
+                vec![1, 2, 3],
+            ),
+        ];
+        for (label, command, touched) in commands {
+            let settled = |values: &[(u64, Quantize)]| apply(with_settled(command.clone(), values));
+            assert!(settled(&[(4, value)]).is_some(), "{label}");
+            assert_eq!(settled(&[(4, Some((100, 0)))]), None, "{label}、長さ 0");
+            assert_eq!(settled(&[(4, value), (4, value)]), None, "{label}、重複");
+            // 6 は、分割でできる後ろの音符の識別子
+            for id in [6, 99] {
+                assert_eq!(settled(&[(id, None)]), None, "{label}、ない音符 {id}");
+            }
+            for id in touched {
+                assert_eq!(settled(&[(id, value)]), None, "{label}、触る音符 {id}");
+            }
+            assert_eq!(settled(&[(5, value)]), None, "{label}、自動の値のない音符");
+            assert_eq!(settled(&[(5, None)]), None, "{label}、自動の値のない音符");
+        }
+    }
+
     // ---- MoveNoteOnset (f123 O5・O6・O10〜O13) ----
 
     fn move_onset(note: u64, at: u64) -> Command {
@@ -5465,6 +5581,7 @@ mod tests {
                 .map(|(id, start, len)| (NoteId(*id), timing_span(*start, *len)))
                 .collect(),
             quantizes: Vec::new(),
+            settled: Vec::new(),
         }
     }
 
@@ -5681,6 +5798,7 @@ mod tests {
                 at: SourceFrame(2400),
                 timings: Vec::new(),
                 quantizes: Vec::new(),
+                settled: Vec::new(),
             }
         });
     }

@@ -215,6 +215,7 @@ impl OnsetPlan {
                 at: SourceFrame(at),
                 timings,
                 quantizes: Vec::new(),
+                settled: Vec::new(),
             });
         OnsetStep {
             at: SourceFrame(at),
