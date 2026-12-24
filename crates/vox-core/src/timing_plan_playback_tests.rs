@@ -105,10 +105,16 @@ struct Scene {
     samples: Vec<f32>,
     marks: Vec<u64>,
     frames: AnalysisFrames,
+    rear: Rear,
 }
 
 impl Scene {
     fn new(front: Front, inner: usize, rear: Rear) -> Scene {
+        Scene::with_breath(front, inner, rear, 0)
+    }
+
+    /// S2 の頭の `breath` フレーム (ホップの倍数) で声が途切れる場面。 そこは雑音・無声で、ピッチマークを置かない。
+    fn with_breath(front: Front, inner: usize, rear: Rear, breath: usize) -> Scene {
         let mut notes = [(0, 0, 0); 5];
         let mut at = 4_800;
         let specs = [
@@ -144,9 +150,14 @@ impl Scene {
                     .map(|cycle| (cycle + run.start) as u64),
             );
         }
+        let second_start = notes[2].1;
+        let silent = second_start..second_start + breath;
+        samples[silent.clone()].copy_from_slice(&noise(2, 0.2, breath));
+        marks.retain(|&mark| !silent.contains(&(mark as usize)));
         let class: Vec<FrameClass> = (0..total / HOP)
             .map(|frame| {
-                if runs.iter().any(|run| run.contains(&(frame * HOP))) {
+                let at = frame * HOP;
+                if !silent.contains(&at) && runs.iter().any(|run| run.contains(&at)) {
                     FrameClass::Voiced
                 } else {
                     FrameClass::Unvoiced
@@ -177,6 +188,7 @@ impl Scene {
             samples,
             marks,
             frames,
+            rear,
         }
     }
 
@@ -320,7 +332,13 @@ fn assert_column(
     );
     let inner = last.start - second.end;
     let begin = first.start + if pitched == Some(P) { PITCH_JOINT } else { 0 };
-    let shrunk = time_map.note(NoteId(SELECTED[2])).expect("S3").span.len.0 < last.len() as u64;
+    // S3 が縮むのは、後ろの間が足りない場面だけ。
+    let shrunk = scene.rear == Rear::Tight;
+    assert_eq!(
+        time_map.note(NoteId(SELECTED[2])).expect("S3").span.len.0 < last.len() as u64,
+        shrunk,
+        "{what}: 前提: S3 が縮むかは、後ろの間で決まる"
+    );
     let end = if shrunk {
         last.start
     } else if pitched == Some(N) {
@@ -332,13 +350,13 @@ fn assert_column(
         assert_shifted(out, &scene.samples, begin..end, delta, 0, what);
         return 0;
     }
-    // 声は、S2 と S3 の間で途切れる (間がなければ、列の終わりまで続く)。
-    let (voice_end, resumed) = if inner == 0 {
+    // S2 と S3 の間があれば、端数は間の後で 0 に戻る (間がなければ、列の終わりまで続く)。
+    let (carried_end, resumed) = if inner == 0 {
         (end, end)
     } else {
         (second.end, second.end + inner.min(JOINT))
     };
-    let r = carried(out, &scene.samples, begin..voice_end, delta, what);
+    let r = carried(out, &scene.samples, begin..carried_end, delta, what);
     if resumed < end {
         assert_shifted(out, &scene.samples, resumed..end, delta, 0, what);
     }
@@ -434,17 +452,50 @@ fn p12_moved_notes_match_outside_the_excluded_ranges() {
                     last.end - PITCH_JOINT..last.end,
                     if inner == 0 { r } else { 0 },
                 ),
-                None => {
-                    let len = time_map.note(NoteId(SELECTED[2])).expect("S3").span.len.0;
-                    assert!(len < last.len() as u64, "{what}: 前提: S3 が縮む");
-                    (last.clone(), if inner == 0 { r } else { 0 })
-                }
+                None => (last.clone(), if inner == 0 { r } else { 0 }),
             };
             assert!(
                 first_mismatch(&out, &scene.samples, excluded, delta, offset).is_some(),
                 "{what}: 前提: 除いた範囲は違う音"
             );
         }
+    }
+}
+
+/// 列の中で声が途切れたら、間がなくても、ずれは δ に戻る (f119 の P12 の表の「途切れた後と間の後は 0」)。
+#[test]
+fn p12_the_shift_returns_to_delta_after_the_voice_stops_inside_the_column() {
+    // S2 の頭の 25 ms で声が途切れる。
+    let scene = Scene::with_breath(Front::Glued, 0, Rear::LongGap, 5 * HOP);
+    let (first, second, last) = (
+        scene.src(SELECTED[0]),
+        scene.src(SELECTED[1]),
+        scene.src(SELECTED[2]),
+    );
+    for delta in DELTAS {
+        let what = format!("δ {delta}");
+        let tmp = TempDir::new("timing-playback");
+        let mut rig = scene.rig(&tmp, &|note| note);
+
+        move_selected(&mut rig, delta);
+
+        let out = play(&mut rig);
+        // 声が途切れるまでは、δ + r。
+        let r = carried(
+            &out,
+            &scene.samples,
+            first.start..second.start,
+            delta,
+            &what,
+        );
+        assert_ne!(r, 0, "{what}: 前提: 端数がある");
+        // 途切れた所からの 5 ms は、端数を戻すつなぎ (除いてよい所)。 その後は列の終わりまで δ ちょうど。
+        let returned = second.start + JOINT;
+        assert!(
+            first_mismatch(&out, &scene.samples, second.start..returned, delta, 0).is_some(),
+            "{what}: 前提: つなぎの所は違う音"
+        );
+        assert_shifted(&out, &scene.samples, returned..last.end, delta, 0, &what);
     }
 }
 
