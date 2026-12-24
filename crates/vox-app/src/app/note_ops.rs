@@ -1,14 +1,19 @@
 //! 音符の分割・結合・無音化 (f053) の操作。 S・J・Delete、「編集」メニュー、音符のメニューが呼ぶ。
 //!
-//! 操作が有効かどうかは、規則をここに書き直さず、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める。
+//! 操作が有効かどうかは、規則をここに書き直さず、分割と結合は計画 (`Session::plan_split`・`plan_merge`) がコマンドを返すか、
+//! 無音化とカーブを消す操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める。 分割と結合の計画は、
+//! 最後に作ったものを覚えて使い回す (`PlanMemo`)。
 //! 3 つの操作は、トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に
 //! 予期しない段が積まれる)。 操作を適用したら、そのまま選択を決める (消えた識別子は、あとの `refresh_note_selection` が外す)。
 
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect};
-use vox_core::{Command, Document, Note, NoteId, SourceFrame, TrackId};
+use vox_core::{Command, Document, Note, NoteId, Session, SourceFrame, TrackId};
 
 use super::VoxApp;
 use crate::note_select_tool::DrawableNote;
@@ -19,12 +24,79 @@ use crate::vocal_editor::vocal_editor_target;
 /// 選んだ音符に適用する操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelectedOperation {
-    /// 結合 (`Command::MergeNotes`)。
-    Merge,
     /// 無音にする (`true`)・無音を解除する (`false`) (`Command::SetNotesMuted`)。
     SetMuted(bool),
     /// 描いたカーブを消す (`Command::ClearNoteCurves`)。
     ClearCurves,
+}
+
+/// 分割か結合の計画のうち、最後に作ったもの 1 つ。 計画は音符が多いと数 ms から 0.1 秒ほどかかるので、メニューを
+/// 開いている間に毎フレーム求め直さない。 分割できない・結合できない (`None`) という結果も覚える。 `R` は、
+/// 何を分けるか・まとめるか。
+pub(super) struct PlanMemo<R> {
+    last: RefCell<Option<(PlanBasis<R>, Option<Command>)>>,
+    /// 計画を作った回数。
+    #[cfg(test)]
+    builds: Cell<usize>,
+}
+
+/// 覚えた計画を使い回せる条件。 どれか 1 つでも変われば、作り直す。
+struct PlanBasis<R> {
+    /// 版。 `Arc::ptr_eq` で比べる (持っている間は、同じ番地に別の版が作られない)。
+    document: Arc<Document>,
+    /// 解析のフレームの値があるか。
+    has_frames: bool,
+    track: TrackId,
+    request: R,
+}
+
+impl<R> Default for PlanMemo<R> {
+    fn default() -> Self {
+        PlanMemo {
+            last: RefCell::new(None),
+            #[cfg(test)]
+            builds: Cell::new(0),
+        }
+    }
+}
+
+impl<R: PartialEq> PlanMemo<R> {
+    /// `session` の今の版のトラック `track` への `request` の計画。 版 (`Arc` の同一性)、解析のフレームの値の有無、
+    /// トラック、`request` が前と同じなら、覚えた結果を返す。 違えば `plan` で作って覚える。
+    fn get(
+        &self,
+        session: &Session,
+        track: TrackId,
+        request: R,
+        plan: impl FnOnce(&R) -> Option<Command>,
+    ) -> Option<Command> {
+        let document = session.document();
+        let has_frames = document
+            .tracks()
+            .iter()
+            .find(|candidate| candidate.id == track)
+            .and_then(|track| track.analysis.as_ref())
+            .is_some_and(|analysis| session.analysis_frames(&analysis.frames).is_some());
+        if let Some((basis, command)) = self.last.borrow().as_ref()
+            && Arc::ptr_eq(&basis.document, document)
+            && basis.has_frames == has_frames
+            && basis.track == track
+            && basis.request == request
+        {
+            return command.clone();
+        }
+        let command = plan(&request);
+        #[cfg(test)]
+        self.builds.set(self.builds.get() + 1);
+        let basis = PlanBasis {
+            document: Arc::clone(document),
+            has_frames,
+            track,
+            request,
+        };
+        *self.last.borrow_mut() = Some((basis, command.clone()));
+        command
+    }
 }
 
 /// カーブを描く操作が使う、表示対象のトラックの音符と換算の値。
@@ -76,9 +148,34 @@ impl VoxApp {
         })
     }
 
+    /// テストが、分割の計画と結合の計画を作った回数 (分割, 結合) を読む。
+    #[cfg(test)]
+    pub(crate) fn plan_builds(&self) -> (usize, usize) {
+        (self.split_plan.builds.get(), self.merge_plan.builds.get())
+    }
+
+    /// `target` の音符 `note` を元音源時刻 `at` で分ける計画 (`Session::plan_split`)。
+    fn planned_split(&self, target: TrackId, note: NoteId, at: SourceFrame) -> Option<Command> {
+        self.split_plan
+            .get(&self.session, target, (note, at), |&(note, at)| {
+                self.session.plan_split(target, note, at)
+            })
+    }
+
+    /// 選んだ音符を結合する計画 (`Session::plan_merge`) と、対象のトラック。 表示対象の音符を選んでいないときと、
+    /// 結合できないときは `None`。
+    fn planned_merge(&self) -> Option<(TrackId, Command)> {
+        let (target, notes) = self.selected_notes_of_target()?;
+        let command = self.merge_plan.get(&self.session, target, notes, |notes| {
+            let notes: Vec<NoteId> = notes.iter().copied().collect();
+            self.session.plan_merge(target, &notes)
+        })?;
+        Some((target, command))
+    }
+
     /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が音符の領域の中 (欄の上を除く) で、音符の本体の上にあり
     /// (重なるときは後に描いた音符)、位置を元音源時刻にして、最も近い解析のフレームの境 (ホップの整数倍。 ちょうど中間は後ろ) に
-    /// 丸めたものが音符の `src` の内側にあり、分割のコマンドが適用できるときだけ `Some`。 解析のフレームを得られないときも `None`。
+    /// 丸めたものが音符の `src` の内側にあり、分割の計画がコマンドを返すときだけ `Some`。 解析のフレームを得られないときも `None`。
     /// S と、音符のメニューの「ここで分割」が使う。
     pub(crate) fn split_target_at(&self, pos: Pos2) -> Option<(TrackId, NoteId, SourceFrame)> {
         let area = self
@@ -112,15 +209,7 @@ impl VoxApp {
         if !(note.src.start < at && at < note.src.end) {
             return None;
         }
-        let command = Command::SplitNote {
-            track: target,
-            note: id,
-            at,
-            timings: None,
-        };
-        command
-            .apply_to(document, self.session.registry())
-            .map(|_| (target, id, at))
+        self.planned_split(target, id, at).map(|_| (target, id, at))
     }
 
     /// 画面の位置 `pos` の下の音符を、`split_target_at` の位置で分割する (S)。 適用して履歴を積んだら真。
@@ -135,17 +224,10 @@ impl VoxApp {
         self.split_note(target, note, at)
     }
 
-    /// `target` の音符 `note` を元音源時刻 `at` で分割できるか (今の版に、コマンドを試しに適用できるか)。 音符のメニューの
+    /// `target` の音符 `note` を元音源時刻 `at` で分割できるか (分割の計画がコマンドを返すか)。 音符のメニューの
     /// 「ここで分割」が、開いたときに決めた分割の位置を、毎フレーム確かめるのに使う。
     pub(crate) fn can_split_note(&self, target: TrackId, note: NoteId, at: SourceFrame) -> bool {
-        Command::SplitNote {
-            track: target,
-            note,
-            at,
-            timings: None,
-        }
-        .apply_to(self.session.document(), self.session.registry())
-        .is_some()
+        self.planned_split(target, note, at).is_some()
     }
 
     /// `target` の音符 `note` を元音源時刻 `at` で分割する。 分けた 2 つの音符を選び、起点を前の音符にする。
@@ -154,12 +236,10 @@ impl VoxApp {
         if self.session.in_transaction() {
             return false;
         }
-        if !self.session.apply(Command::SplitNote {
-            track: target,
-            note,
-            at,
-            timings: None,
-        }) {
+        let Some(command) = self.planned_split(target, note, at) else {
+            return false;
+        };
+        if !self.session.apply(command) {
             return false;
         }
         // 後ろの音符は、`at` から始まる音符 (識別子は、コマンドが振った新しいもの)
@@ -178,14 +258,15 @@ impl VoxApp {
         true
     }
 
-    /// 選んだ音符のうち、接して並ぶ列を 1 つにまとめる (`Command::MergeNotes`)。 まとめた音符を選んだままにし (消えた識別子は
-    /// 外れる)、起点が消えたら、それを含んでいたまとめた音符を起点にする。 適用して履歴を積んだら真。
-    /// トランザクションの最中と、まとめられる列がないときは何もせず偽。
+    /// 選んだ音符のうち、接して並ぶ列を 1 つにまとめる (結合の計画の `Command::MergeNotes`)。 まとめた音符を選んだままにし
+    /// (消えた識別子は外れる)、起点が消えたら、それを含んでいたまとめた音符を起点にする。 適用して履歴を積んだら真。
+    /// トランザクションの最中と、結合できない (まとめられる列がない、端の位置の変化が許される範囲に収まらない) ときは
+    /// 何もせず偽。
     pub(crate) fn merge_selected_notes(&mut self) -> bool {
         if self.session.in_transaction() {
             return false;
         }
-        let Some((target, command)) = self.selected_notes_command(SelectedOperation::Merge) else {
+        let Some((target, command)) = self.planned_merge() else {
             return false;
         };
         let before = Arc::clone(self.session.document());
@@ -234,8 +315,7 @@ impl VoxApp {
 
     /// 選んだ音符を結合できるか (「編集」メニューの「音符を結合」と、音符のメニューの「結合」の有効)。
     pub(crate) fn can_merge_selected_notes(&self) -> bool {
-        self.selected_notes_command(SelectedOperation::Merge)
-            .is_some()
+        self.planned_merge().is_some()
     }
 
     /// 選んだ音符の無音を `muted` にできるか。 `true` は「音符を無音化」「無音にする」(どれかが無音でない)、`false` は
@@ -330,11 +410,6 @@ impl VoxApp {
         }
         let notes: Vec<NoteId> = self.selection.notes.ids().iter().copied().collect();
         let command = match operation {
-            SelectedOperation::Merge => Command::MergeNotes {
-                track,
-                notes,
-                timings: Vec::new(),
-            },
             SelectedOperation::SetMuted(muted) => Command::SetNotesMuted {
                 track,
                 notes,

@@ -1,5 +1,6 @@
 //! f053 (音符の分割・結合・無音化) の画面の操作のテスト (feature doc の `### 分割の操作`・`### 結合の操作`・
-//! `### 無音化の操作`、検証項目 SM2・SM6・SM7・SM11 と、実装計画の Review Focus 1・2・5)。
+//! `### 無音化の操作`、検証項目 SM2・SM6・SM7・SM11 と、実装計画の Review Focus 1・2・5)。 開始位置か長さを変えた音符の
+//! 分割・結合 (`docs/superpowers/specs/2026-12-22-f120-timed-split-merge.md` の検証項目 M6〜M9) のテストは、末尾にある。
 //!
 //! 期待値は feature doc の literal。 場面は `app_tests/vocal_editor.rs` の共通の場面 (48000 Hz、拡大率 100 px/秒、
 //! 解析のフレームのホップ 240) に、接する音符を足したもの。 音符は 3 つで、位置は右の領域の左上から測った px で書く。
@@ -8,10 +9,11 @@
 //! - 識別子 3: 元音源 [144000, 168000) (x 300〜350)、中心 6100 セント (y 14.5〜30.5)。 別のフレーズ
 
 use egui::{Event, Key};
-use vox_core::{Command, Note, NoteId};
+use vox_core::{AnalysisFrames, Cents, Command, FrameClass, Note, NoteId, VocalAnalysis};
 
 use super::note_selection::{at, ids};
-use super::vocal_editor::note;
+use super::time_map_view::{bodies, moved, voiced_at};
+use super::vocal_editor::{RATE, SCROLL_NOTCHES, note, note_fill};
 use super::*;
 
 /// 縦軸の半音 1 つの高さ (px)。
@@ -366,16 +368,19 @@ fn sm2_a_repeated_s_press_does_nothing() {
 }
 
 #[test]
-fn sm2_s_cannot_split_a_note_with_a_manual_timing() {
-    // 開始位置・長さを手で変えた音符 (`timing.manual`) は分割できない (Command が拒む。 アプリは同じ判定を使う)
+fn sm2_s_splits_a_note_with_a_manual_timing_where_the_edges_are_kept() {
+    // 開始位置・長さを手で変えた音符 (`timing.manual`) は、端の聞こえる位置を保てる位置なら分割できる。 2 つとも
+    // 手で決めた音符になる。 x 125.4 は最も近い境 60240 で分ける
     let mut manual = n1();
     manual.timing.manual = Some(manual.timing.base);
     let mut fixture = Fixture::scene_with("sm2-manual", vec![vec![manual, n2()], vec![n3()]]);
     let history = fixture.history();
     fixture.hover(at(&fixture, 125.4, BODY_Y));
     fixture.press_key_in_one_frame(NONE, Key::S);
-    assert_eq!(fixture.note_ids(), [1, 2, 3]);
-    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.note_ids(), [1, 100, 2, 3]);
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.manual_timing_of(1), Some((48000, 12240)));
+    assert_eq!(fixture.manual_timing_of(100), Some((60240, 11760)));
 }
 
 // ---- SM6: J で結合する ----
@@ -1044,4 +1049,415 @@ fn sm7_a_disabled_mute_item_does_nothing() {
     fixture.press_note_menu_item(MUTE_LABEL);
     assert!(**fixture.session().document() == *before);
     assert_eq!(fixture.history(), history);
+}
+
+// ---- f120 (M6〜M9): 開始位置か長さを変えた音符の分割・結合 ----
+//
+// 場面は、音符の範囲がすべて有声の解析のフレームを使う。 識別子 1 は元音源 [48000, 72000) を +4800 (10 px) 動かして
+// x 110〜160 に置く (`timing.manual` = (52800, 24000))。 画面の位置 x の出力時刻は 480x で、識別子 1 の中の元音源時刻は
+// 480x − 4800。
+
+fn moved_n1() -> Note {
+    moved(n1(), 52800, 24000)
+}
+
+/// 音符 1・2・3 の範囲が有声の解析のフレーム (ホップ 240 のフレーム 200〜400 と 600〜700)。
+fn timed_frames() -> AnalysisFrames {
+    voiced_at(&[(200, 400), (600, 700)])
+}
+
+/// `phrases` と `timed_frames` の場面。
+fn timed_scene(label: &str, phrases: Vec<Vec<Note>>) -> Fixture {
+    let mut fixture = Fixture::vocal_fixture_without_analysis(label);
+    let notes = phrases.iter().flatten().cloned().collect();
+    fixture.install_analysis(notes, Some(timed_frames()));
+    fixture.install_phrases(phrases);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture
+}
+
+impl Fixture {
+    /// 音符 `id` の手で決めた値 (開始, 長さ)。
+    fn manual_timing_of(&self, id: u64) -> Option<(i64, u64)> {
+        self.note(id)
+            .timing
+            .manual
+            .map(|span| (span.start.0, span.len.0))
+    }
+
+    /// 表示対象の時間マップが置いた音符の (開始, 長さ)。 聞こえる位置。
+    fn placed(&self) -> Vec<(i64, u64)> {
+        let map = self.session().time_map(self.track_id(0));
+        assert!(map.is_some(), "時間マップがある");
+        map.map(|map| {
+            map.notes()
+                .iter()
+                .map(|note| (note.span.start.0, note.span.len.0))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// 音符の本体の (左端, 右端) の列 (右の領域の左端からの px。 左から)。
+    fn body_spans(&self) -> Vec<(i32, i32)> {
+        bodies(self, note_fill())
+            .iter()
+            .map(|rect| (rect.left().round() as i32, rect.right().round() as i32))
+            .collect()
+    }
+}
+
+#[test]
+fn m6_s_splits_a_moved_note_where_it_is_seen() {
+    // x 135 = 出力時刻 64800 = 識別子 1 の中の元音源時刻 60000
+    let split_by_s: fn(&mut Fixture) = |fixture| {
+        fixture.hover(at(fixture, 135.0, BODY_Y));
+        fixture.press_key_in_one_frame(NONE, Key::S);
+    };
+    let split_here: fn(&mut Fixture) = |fixture| {
+        fixture.open_note_menu_at(at(fixture, 135.0, BODY_Y));
+        assert!(!fixture.item_disabled(SPLIT_LABEL));
+        fixture.press_note_menu_item(SPLIT_LABEL);
+    };
+    for (name, split) in [("s", split_by_s), ("menu", split_here)] {
+        let mut fixture = timed_scene("m6-moved", vec![vec![moved_n1()], vec![n3()]]);
+        assert_eq!(fixture.body_spans(), [(110, 160), (300, 350)], "{name}");
+        let history = fixture.history();
+        split(&mut fixture);
+
+        assert_eq!(fixture.note_ids(), [1, 100, 3], "{name}");
+        assert_eq!(fixture.src_of(1), (48000, 60000), "{name}");
+        assert_eq!(fixture.src_of(100), (60000, 72000), "{name}");
+        assert_eq!(fixture.manual_timing_of(1), Some((52800, 12000)), "{name}");
+        assert_eq!(
+            fixture.manual_timing_of(100),
+            Some((64800, 12000)),
+            "{name}"
+        );
+        // もとの音符の始まりと終わり、ほかの音符の端は変わらない
+        assert_eq!(
+            fixture.placed(),
+            [(52800, 12000), (64800, 12000), (144_000, 24000)],
+            "{name}"
+        );
+        assert_eq!(
+            fixture.body_spans(),
+            [(110, 135), (135, 160), (300, 350)],
+            "{name}"
+        );
+        assert_eq!(fixture.history(), history + 1, "{name}");
+        assert_eq!(fixture.selected_note_ids(), ids(&[1, 100]), "{name}");
+        assert_eq!(fixture.anchor(), Some(NoteId(1)), "{name}");
+    }
+}
+
+#[test]
+fn m6_s_does_nothing_where_the_edges_cannot_be_kept() {
+    // 識別子 1 を、長さ 24000 から 13200 に縮めて 52800 に置く (x 110〜137.5)。 出だし 2400 は伸び縮みせず、残りの
+    // 21600 が半分の 10800 になる。 分けてできる音符は、最短の長さ (100 ms = 4800 と、元の長さの小さい方) を持つ。
+    // そのため、分割できる位置 (識別子 1 の始まりからの長さ) は、出だしの中 (2400 まで) と、7200〜14400 である
+    let phrases = || vec![vec![moved(n1(), 52800, 13200)], vec![n3()]];
+    // 範囲の 1 つ外の境。 x 115.25 = 2640、x 119.75 = 6960、x 127.75 = 14640
+    for x in [115.25, 119.75, 127.75] {
+        let mut fixture = timed_scene("m6-outside", phrases());
+        let before = Arc::clone(fixture.session().document());
+        let history = fixture.history();
+        fixture.hover(at(&fixture, x, BODY_Y));
+        fixture.press_key_in_one_frame(NONE, Key::S);
+        assert!(**fixture.session().document() == *before, "x {x}");
+        assert_eq!(fixture.history(), history, "x {x}");
+
+        fixture.open_note_menu_at(at(&fixture, x, BODY_Y));
+        assert!(fixture.item_disabled(SPLIT_LABEL), "x {x}");
+        fixture.press_note_menu_item(SPLIT_LABEL);
+        assert!(**fixture.session().document() == *before, "x {x}");
+        assert_eq!(fixture.history(), history, "x {x}");
+    }
+    // 範囲の端。 (x, 分ける元音源時刻, 前の音符の聞こえる長さ)
+    for (x, boundary, front) in [
+        (115.0, 50400, 2400),
+        (120.0, 55200, 4800),
+        (127.5, 62400, 8400),
+    ] {
+        let mut fixture = timed_scene("m6-end", phrases());
+        fixture.hover(at(&fixture, x, BODY_Y));
+        fixture.press_key_in_one_frame(NONE, Key::S);
+        assert_eq!(fixture.note_ids(), [1, 100, 3], "x {x}");
+        assert_eq!(fixture.src_of(1), (48000, boundary), "x {x}");
+        assert_eq!(
+            fixture.placed(),
+            [
+                (52800, front),
+                (52800 + front as i64, 13200 - front),
+                (144_000, 24000)
+            ],
+            "x {x}"
+        );
+    }
+}
+
+/// J、「編集」メニューの「音符を結合」、音符のメニューの「結合」の 3 つの結合の操作。 音符のメニューは `x` を
+/// 右クリックして開く。
+const MERGE_OPERATIONS: [&str; 3] = ["J", "音符を結合", "結合"];
+
+impl Fixture {
+    /// 結合の操作 `name` (`MERGE_OPERATIONS` の 1 つ) を行う。
+    fn merge_by(&mut self, name: &str, x: f32) {
+        match name {
+            "J" => {
+                self.press_key_in_one_frame(NONE, Key::J);
+            }
+            "音符を結合" => self.edit_menu("音符を結合"),
+            _ => {
+                self.open_note_menu_at(at(self, x, BODY_Y));
+                self.press_note_menu_item(MERGE_LABEL);
+            }
+        }
+    }
+}
+
+#[test]
+fn m7_j_and_both_menus_merge_a_run_with_a_moved_note() {
+    // 識別子 1 を動かすと、接する識別子 2 の始まりが 76800 に付いてくる。 まとめた音符は、聞こえる位置の
+    // 52800〜96000 を値として持つ
+    for name in MERGE_OPERATIONS {
+        let mut fixture = timed_scene("m7-merge", vec![vec![moved_n1(), n2()], vec![n3()]]);
+        assert_eq!(
+            fixture.placed(),
+            [(52800, 24000), (76800, 19200), (144_000, 24000)]
+        );
+        fixture.select(&[1, 2]);
+        let history = fixture.history();
+        fixture.merge_by(name, 135.0);
+        assert_eq!(fixture.note_ids(), [1, 3], "{name}");
+        assert_eq!(fixture.src_of(1), (48000, 96000), "{name}");
+        assert_eq!(fixture.manual_timing_of(1), Some((52800, 43200)), "{name}");
+        assert_eq!(
+            fixture.placed(),
+            [(52800, 43200), (144_000, 24000)],
+            "{name}"
+        );
+        assert_eq!(fixture.history(), history + 1, "{name}");
+        assert_eq!(fixture.selected_note_ids(), ids(&[1]), "{name}");
+        assert_eq!(fixture.anchor(), Some(NoteId(1)), "{name}");
+    }
+}
+
+/// 仕様の「結合できない配置」の例 (1000 Hz、曲の長さ 530) を、48000 Hz の 48 倍の値にした場面。 時間マップの数値は
+/// ミリ秒で決まるので、位置は 48 倍になる。 音符は (12480, 17280)、(17280, 19200、値 (`middle`, 1920))、
+/// (19200, 25440、値 (23040, 4800)) で、3 つ目は終わりの間が 0 の最後の音符。 解析のフレームはホップ 48 で、
+/// 12480〜25440 が有声。
+fn unmergeable_scene(label: &str, middle: i64) -> Fixture {
+    let class: Vec<FrameClass> = (0..530)
+        .map(|frame| {
+            if frame < 260 {
+                FrameClass::Silence
+            } else {
+                FrameClass::Voiced
+            }
+        })
+        .collect();
+    let voiced = |class: &FrameClass| *class == FrameClass::Voiced;
+    let frames = AnalysisFrames::new(
+        RATE,
+        48,
+        1,
+        class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(6000.0)))
+            .collect(),
+        vec![None; class.len()],
+        vec![0.5; class.len()],
+        class
+            .iter()
+            .map(|class| if voiced(class) { -20.0 } else { -60.0 })
+            .collect(),
+        class,
+    )
+    .expect("列の長さがそろっている");
+    let notes = vec![
+        note(1, 12480, 4800, 6000.0, 1.0),
+        moved(note(2, 17280, 1920, 6000.0, 1.0), middle, 1920),
+        moved(note(3, 19200, 6240, 6000.0, 1.0), 23040, 4800),
+    ];
+    let mut fixture = Fixture::new(label);
+    fixture.load_wav("cover.wav", RATE, 25440);
+    fixture.set_lower_height_for_scene();
+    fixture.calibrate_default(Some(1000.0));
+    fixture.install_analysis(notes.clone(), Some(frames));
+    fixture.install_phrases(vec![notes]);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture
+}
+
+#[test]
+fn m7_a_merge_that_would_push_a_note_behind_off_its_value_is_not_offered() {
+    // 3 つ目は値の 23040 に置けず、もとの開始 19200 に近い位置にいる。 結合で場所が空くと 19200 まで戻り、値から
+    // 遠ざかるので、結合できない。 2 つ目の値の開始が 36480 (仕様の例) のときは大きく、17281 のときは 1 フレーム
+    // 遠ざかる
+    for middle in [36480, 17281] {
+        for name in MERGE_OPERATIONS {
+            let mut fixture = unmergeable_scene("m7-unmergeable", middle);
+            fixture.select(&[1, 2]);
+            let before = Arc::clone(fixture.session().document());
+            let history = fixture.history();
+            match name {
+                "J" => {
+                    fixture.press_key_in_one_frame(NONE, Key::J);
+                }
+                "音符を結合" => assert!(fixture.edit_item_is_disabled(name), "{middle}"),
+                _ => {
+                    fixture.open_note_menu_at(at(&fixture, 30.0, BODY_Y));
+                    assert!(fixture.item_disabled(MERGE_LABEL), "{middle}");
+                    fixture.press_note_menu_item(MERGE_LABEL);
+                }
+            }
+            assert!(**fixture.session().document() == *before, "{middle} {name}");
+            assert_eq!(fixture.history(), history, "{middle} {name}");
+        }
+    }
+    // 2 つ目の値の開始が 17280 なら 3 つ目は動かない (遠ざかる量が 0) ので、3 つの操作のどれでも結合できる
+    for name in MERGE_OPERATIONS {
+        let mut fixture = unmergeable_scene("m7-mergeable", 17280);
+        assert_eq!(
+            fixture.placed(),
+            [(12480, 4800), (17280, 1920), (19200, 6240)]
+        );
+        fixture.select(&[1, 2]);
+        fixture.merge_by(name, 30.0);
+        assert_eq!(fixture.note_ids(), [1, 3], "{name}");
+        assert_eq!(fixture.placed(), [(12480, 6720), (19200, 6240)], "{name}");
+    }
+}
+
+#[test]
+fn m8_undo_and_redo_restore_the_values_of_a_split_and_a_merge() {
+    type Operation = fn(&mut Fixture);
+    let split: Operation = |fixture| {
+        fixture.hover(at(fixture, 135.0, BODY_Y));
+        fixture.press_key_in_one_frame(NONE, Key::S);
+    };
+    let merge: Operation = |fixture| {
+        fixture.select(&[1, 2]);
+        fixture.press_key_in_one_frame(NONE, Key::J);
+    };
+    for (name, operation) in [("split", split), ("merge", merge)] {
+        let mut fixture = timed_scene("m8-undo", vec![vec![moved_n1(), n2()], vec![n3()]]);
+        let before = Arc::clone(fixture.session().document());
+        let placed_before = fixture.placed();
+        operation(&mut fixture);
+        let after = Arc::clone(fixture.session().document());
+        let placed_after = fixture.placed();
+        assert!(*after != *before, "{name}: 操作で版が変わる");
+
+        assert!(!fixture.press_key_in_one_frame(CTRL, Key::Z));
+        assert!(**fixture.session().document() == *before, "{name}: Undo");
+        assert_eq!(fixture.placed(), placed_before, "{name}: Undo");
+        assert!(!fixture.press_key_in_one_frame(CTRL, Key::Y));
+        assert!(**fixture.session().document() == *after, "{name}: Redo");
+        assert_eq!(fixture.placed(), placed_after, "{name}: Redo");
+    }
+}
+
+#[test]
+fn m9_without_the_analysis_frames_a_track_with_a_moved_note_cannot_split_or_merge() {
+    // 解析のフレームの値を持たないハッシュを指すトラック。 識別子 1・2 は接し、手で決めた値を持つのは識別子 3 だけ
+    let scene = |label: &str, third: Note| {
+        let mut fixture = Fixture::vocal_fixture_without_analysis(label);
+        fixture.install_analysis(vec![n1(), n2(), third.clone()], None);
+        fixture.install_phrases(vec![vec![n1(), n2()], vec![third]]);
+        fixture.scroll_vocal_to(SCROLL_NOTCHES);
+        fixture
+    };
+    let mut fixture = scene("m9-moved", moved(n3(), 148_800, 24000));
+    fixture.select(&[1, 2]);
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    fixture.hover(at(&fixture, 125.4, BODY_Y));
+    fixture.press_key_in_one_frame(NONE, Key::S);
+    fixture.open_note_menu_at(at(&fixture, 125.4, BODY_Y));
+    assert!(fixture.item_disabled(SPLIT_LABEL));
+    assert!(fixture.item_disabled(MERGE_LABEL));
+    assert!(**fixture.session().document() == *before);
+    assert_eq!(fixture.history(), history);
+
+    // 手で決めた音符がなければ、結合は解析のフレームの値がなくても使え、値を書かない
+    let mut fixture = scene("m9-plain", n3());
+    fixture.select(&[1, 2]);
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert_eq!(fixture.note_ids(), [1, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 96000));
+    assert_eq!(fixture.manual_timing_of(1), None);
+}
+
+#[test]
+fn the_plan_is_kept_while_nothing_changes() {
+    let mut fixture = timed_scene("plan-kept", vec![vec![moved_n1(), n2()], vec![n3()]]);
+    fixture.select(&[1, 2]);
+    assert_eq!(fixture.app().plan_builds(), (0, 0));
+    fixture.open_note_menu_at(at(&fixture, 135.0, BODY_Y));
+    fixture.harness.run_steps(5);
+    assert_eq!(
+        fixture.app().plan_builds(),
+        (1, 1),
+        "開いている間は作り直さない"
+    );
+
+    // 版が変わると作り直す
+    fixture.mute_directly(&[3]);
+    fixture.harness.run_steps(5);
+    assert_eq!(fixture.app().plan_builds(), (2, 2));
+    assert!(!fixture.item_disabled(MERGE_LABEL));
+
+    // 元に戻して版が戻っても、覚えていた計画 (直前の版のもの) は使わない
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run_steps(5);
+    assert_eq!(fixture.app().plan_builds(), (3, 3));
+
+    // 選んでいる音符が変わると、結合の計画だけを作り直す
+    fixture.select(&[1, 2, 3]);
+    fixture.harness.run_steps(5);
+    assert_eq!(fixture.app().plan_builds(), (3, 4));
+}
+
+#[test]
+fn a_plan_is_made_again_when_the_analysis_frames_arrive() {
+    // 解析のフレームの値は、内容からハッシュが決まる。 別のセッションでハッシュを求め、値がまだないハッシュを指す版を作る
+    let arriving = || voiced_at(&[(200, 400), (600, 720)]);
+    let hash = Fixture::new("plan-frames-hash")
+        .session_mut()
+        .insert_analysis_frames(arriving());
+    let mut fixture = timed_scene("plan-frames", vec![vec![moved_n1(), n2()], vec![n3()]]);
+    let track = fixture.track_id(0);
+    let analysis = fixture.track_at(0).analysis.clone();
+    let document = fixture.session().document().with_track_analysis(
+        track,
+        analysis.map(|analysis| VocalAnalysis {
+            frames: hash,
+            ..analysis
+        }),
+    );
+    fixture
+        .session_mut()
+        .push_version_for_test(document.expect("トラックがある"));
+    fixture.harness.run();
+    assert!(fixture.session().analysis_frames(&hash).is_none());
+
+    fixture.select(&[1, 2]);
+    fixture.open_note_menu_at(at(&fixture, 135.0, BODY_Y));
+    assert!(
+        fixture.item_disabled(MERGE_LABEL),
+        "値がない間は結合できない"
+    );
+    assert_eq!(fixture.app().plan_builds().1, 1);
+
+    assert_eq!(
+        fixture.session_mut().insert_analysis_frames(arriving()),
+        hash
+    );
+    fixture.harness.run_steps(5);
+    assert!(!fixture.item_disabled(MERGE_LABEL), "値が入ると結合できる");
+    assert_eq!(fixture.app().plan_builds().1, 2);
 }
