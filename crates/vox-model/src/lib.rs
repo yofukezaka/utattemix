@@ -5,6 +5,7 @@ mod auto_pitch;
 mod curve;
 mod document;
 mod estimated;
+mod grid;
 mod key;
 mod pitch_correction;
 mod pitch_marks;
@@ -25,13 +26,16 @@ pub use auto_pitch::AutoPitchRecord;
 pub use curve::{CurveOverride, CurveSpan};
 pub use document::Document;
 pub use estimated::Estimated;
+pub use grid::{Grid, GridBeat, GridPosition};
 pub use key::{KeyMode, MusicalKey};
 pub use pitch_correction::{corrected_center, correction_target};
 pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use pitch_target::pitch_target_centers;
 pub use song_key::{KeyChoice, SongKey, TrackKey};
 pub use source::{Source, SourceHash};
-pub use tempo::{SongTempo, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeSignature};
+pub use tempo::{
+    SAME_TIME_SECONDS, SongTempo, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeSignature,
+};
 pub use time::{
     Cents, FrameCount, FrameOffset, Seconds, SourceFrame, SourceRange, TrackFrame, TrackTimebase,
 };

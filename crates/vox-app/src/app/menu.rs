@@ -440,7 +440,7 @@ impl VoxApp {
     }
 
     /// 「表示」メニューの項目を並べ、選ばれた項目を `outcome` に入れる。 下段のタブと右ペインの表示は、
-    /// メニューを開いた時点の状態にチェックを付ける。 「ピッチカーブ」「声の大きさ」と「パネル」のサブメニューの項目は、
+    /// メニューを開いた時点の状態にチェックを付ける。 「ピッチカーブ」「声の大きさ」「小節と拍の線」と「パネル」のサブメニューの項目は、
     /// 表示を直接切り替える。
     fn view_menu(&mut self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         for tab in [LowerTab::VocalEditor, LowerTab::MixerTab] {
@@ -463,6 +463,10 @@ impl VoxApp {
         // 「声の大きさ」は、ボーカル編集の下端の声の大きさのグラフの欄の出し入れ (UI 状態で、保存しない)
         if menu_items::check_item(ui, "声の大きさ", true, self.vocal_editor.show_loudness) {
             self.vocal_editor.show_loudness = !self.vocal_editor.show_loudness;
+        }
+        // 「小節と拍の線」は、タイムラインとボーカル編集の線と、ルーラーの小節番号の出し入れ (UI 状態で、保存しない)
+        if menu_items::check_item(ui, "小節と拍の線", true, self.show_grid_lines) {
+            self.show_grid_lines = !self.show_grid_lines;
         }
         ui.separator();
         for (label, action) in [

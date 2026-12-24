@@ -12,8 +12,10 @@ pub const MIN_PIXELS_PER_SECOND: f64 = 0.5;
 pub const MAX_PIXELS_PER_SECOND: f64 = 65536.0;
 /// 拡大率の既定値 (1 秒あたりの px)。
 pub const DEFAULT_PIXELS_PER_SECOND: f64 = 100.0;
-/// 時間ルーラーの高さ (px)。
-pub const RULER_HEIGHT: f64 = 24.0;
+/// 時間ルーラーの高さ (px)。 上の段が時刻の目盛り、下の段が小節番号。
+pub const RULER_HEIGHT: f64 = 40.0;
+/// 時間ルーラーの上の段 (時刻の目盛り) の高さ (px)。
+pub const RULER_TIME_ROW_HEIGHT: f64 = 24.0;
 /// 横スクロールバーの高さ (px)。
 pub const SCROLLBAR_HEIGHT: f64 = 16.0;
 /// スクロールバーのつまみの最小の長さ (px)。

@@ -8,6 +8,7 @@
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Shape};
+use vox_core::{Command, TempoSection, TempoSections, TimeSignature};
 
 use super::audio::{read_left, speakers};
 use super::project::{edit_project, make_project, set_value};
@@ -139,14 +140,15 @@ fn b1_toolbar_has_the_parts_in_order() {
         .map(|node| node.rect())
         .collect();
     dashes.sort_by(|a, b| a.left().total_cmp(&b.left()));
-    assert_eq!(dashes.len(), 2, "小節と拍子の `—`");
+    assert_eq!(dashes.len(), 1, "小節の `—`");
+    let signature = fixture.label_rect("4/4");
     // キーの選択は有効で、キーがないときは `キーなし` を選んでいる
     let key = fixture.combo_with_value("キーなし").map(|node| node.rect());
     let key = must(key, "キーの選択");
     assert!(position.right() < dashes[0].left(), "小節は再生位置の右");
     assert!(dashes[0].right() < bpm.left(), "BPM は小節の右");
-    assert!(bpm.right() < dashes[1].left(), "拍子は BPM の右");
-    assert!(dashes[1].right() < key.left(), "キーは拍子の右");
+    assert!(bpm.right() < signature.left(), "拍子は BPM の右");
+    assert!(signature.right() < key.left(), "キーは拍子の右");
     // 右端の比較の部品は、左から 比較して聴く → 比較対象の選択 → 左右で比較
     let target = fixture.combo_with_value("比較なし").map(|node| node.rect());
     let target = must(target, "比較対象の選択");
@@ -432,8 +434,9 @@ fn b5_readouts_show_placeholders() {
     let check = |fixture: &Fixture, when: &str| {
         assert_eq!(fixture.label_count("0:00.000"), 1, "{when}: 再生位置");
         assert_eq!(fixture.label_count("— BPM"), 1, "{when}: BPM");
-        // 小節と拍子の `—` は 2 つのラベル。 キーは `—` ではなく、有効な選択で `キーなし` を選んでいる
-        assert_eq!(fixture.painted_label_count("—"), 2, "{when}: 小節と拍子");
+        // テンポがないので、小節は `—`、拍子は `4/4`。 キーは `—` ではなく、有効な選択で `キーなし` を選んでいる
+        assert_eq!(fixture.painted_label_count("—"), 1, "{when}: 小節");
+        assert_eq!(fixture.painted_label_count("4/4"), 1, "{when}: 拍子");
         assert!(
             fixture.combo_with_value("—").is_none(),
             "{when}: `—` を選んでいる選択はない"
@@ -597,4 +600,215 @@ fn b12_only_the_expected_toolbar_parts_are_enabled() {
     expected.remove("元に戻す");
     expected.insert("やり直す".to_string());
     assert_eq!(fixture.enabled_toolbar_parts(), expected);
+}
+
+// ---- f131 B8〜B10: 小節と拍、BPM、拍子 ----
+
+/// 48000 Hz の出力の 1 フレーム (秒)。
+const OUTPUT_FRAME: f64 = 1.0 / 48000.0;
+
+impl Fixture {
+    /// ツールバーの (小節と拍, BPM, 拍子) の欄の文字。 再生位置の欄の右の 3 つのラベル。
+    fn tempo_readouts(&self) -> [String; 3] {
+        let toolbar = must(self.app().layout().toolbar, "toolbar").expand(1.0);
+        let mut labels: Vec<(f32, String)> = self
+            .harness
+            .root()
+            .children_recursive()
+            .filter(|node| {
+                node.accesskit_node().role() == Role::Label
+                    && node.accesskit_node().bounding_box().is_some()
+                    && toolbar.contains_rect(node.rect())
+            })
+            .map(|node| {
+                (
+                    node.rect().left(),
+                    node.accesskit_node().value().unwrap_or_default(),
+                )
+            })
+            .collect();
+        labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let text = |index: usize| {
+            labels
+                .get(index)
+                .map(|(_, text)| text.clone())
+                .unwrap_or_default()
+        };
+        [text(1), text(2), text(3)]
+    }
+
+    #[track_caller]
+    fn assert_readouts(&self, expected: [&str; 3], what: &str) {
+        assert_eq!(self.tempo_readouts(), expected, "{what}");
+    }
+
+    #[track_caller]
+    fn apply_tempo(&mut self, command: Command) {
+        assert!(self.session_mut().apply(command), "テンポの操作が効く");
+        self.harness.run();
+    }
+
+    /// 出力時刻 `at` の区切りの BPM を手の値にする。
+    #[track_caller]
+    fn set_bpm(&mut self, at: f64, bpm: f64) {
+        self.apply_tempo(Command::SetTempoBpm {
+            at: Seconds(at),
+            bpm,
+            keep_beats: false,
+        });
+    }
+
+    fn seek_to(&mut self, seconds: f64) {
+        self.session_mut().seek(Seconds(seconds));
+        self.harness.run();
+    }
+
+    /// 長さ `seconds` 秒の無音のカラオケ音源を読み込む。
+    fn load_silent_karaoke(&mut self, seconds: u32) {
+        let path = self.tmp.write("karaoke.wav", &silent_wav(seconds, &[]));
+        self.start_load("カラオケ音源", &path);
+        self.wait_jobs_and_reopen();
+    }
+
+    /// (始まり, BPM) の区切りの列を、カラオケの判定値にする。 小節の頭は区切りの始まり (最初は 0 秒)。
+    #[track_caller]
+    fn detect_tempo(&mut self, list: &[(Option<f64>, f64)]) {
+        let sections = list
+            .iter()
+            .map(|&(start, bpm)| TempoSection {
+                start: start.map(Seconds),
+                bpm,
+                bar_start: Seconds(start.unwrap_or(0.0)),
+                on_detected_beats: false,
+            })
+            .collect();
+        let tempo = TempoSections::new(sections);
+        assert!(tempo.is_some(), "区切りの条件を満たす");
+        let track = self.track_id(0);
+        let source = self.track_at(0).source;
+        self.apply_tempo(Command::ApplyKaraokeAnalysis {
+            track,
+            source,
+            tempo,
+            key: None,
+        });
+    }
+}
+
+#[test]
+fn b8_the_toolbar_shows_the_bar_and_beat_at_the_playhead() {
+    let mut fixture = Fixture::new("tb-grid-b8");
+    fixture.assert_readouts(["—", "— BPM", "4/4"], "テンポなし");
+
+    fixture.set_bpm(0.0, 120.0);
+    fixture.seek_to(2.0);
+    fixture.assert_readouts(["2 小節 1 拍", "120 BPM", "4/4"], "小節の頭");
+    fixture.seek_to(2.0 - OUTPUT_FRAME);
+    fixture.assert_readouts(["1 小節 4 拍", "120 BPM", "4/4"], "小節の頭の直前");
+
+    // 小節の頭を 1 秒に置くと、その前は番号がない
+    fixture.apply_tempo(Command::SetBarStart { at: Seconds(1.0) });
+    fixture.seek_to(1.0 - OUTPUT_FRAME);
+    fixture.assert_readouts(["—", "120 BPM", "4/4"], "番号のない所");
+    fixture.seek_to(1.0);
+    fixture.assert_readouts(["1 小節 1 拍", "120 BPM", "4/4"], "最初の小節");
+
+    // 6/8 は 8 分音符 6 つ
+    fixture.apply_tempo(Command::SetBarStart { at: Seconds(0.0) });
+    fixture.apply_tempo(Command::SetTimeSignature {
+        time_signature: TimeSignature::SixEight,
+    });
+    fixture.seek_to(1.25);
+    fixture.assert_readouts(["1 小節 6 拍", "120 BPM", "6/8"], "6 番目の拍");
+    fixture.seek_to(1.5);
+    fixture.assert_readouts(["2 小節 1 拍", "120 BPM", "6/8"], "次の小節");
+}
+
+#[test]
+fn b8_the_bar_and_beat_follow_the_playhead_while_playing() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("tb-grid-b8-play", &fake, None);
+    fixture.load_silent_karaoke(20);
+    fixture.set_bpm(0.0, 120.0);
+    fixture.press("再生");
+    fixture.settle();
+    assert_eq!(read_left(&fake, 96_000).len(), 96_000);
+    fixture.harness.run_steps(2);
+    assert!(fixture.session().is_playing());
+    fixture.assert_readouts(["2 小節 1 拍", "120 BPM", "4/4"], "2 秒");
+    assert_eq!(read_left(&fake, 24_000).len(), 24_000);
+    fixture.harness.run_steps(2);
+    fixture.assert_readouts(["2 小節 2 拍", "120 BPM", "4/4"], "2.5 秒");
+}
+
+#[test]
+fn b9_the_bpm_is_that_of_the_section_at_the_playhead() {
+    let mut fixture = Fixture::new("tb-grid-b9");
+    fixture.load_silent_karaoke(20);
+    fixture.detect_tempo(&[(None, 114.0), (Some(9.0), 60.0)]);
+    fixture.seek_to(9.0 - OUTPUT_FRAME);
+    assert_eq!(fixture.tempo_readouts()[1], "114 BPM 推定", "境の直前");
+    fixture.seek_to(9.0);
+    assert_eq!(fixture.tempo_readouts()[1], "60 BPM 推定", "境");
+
+    // 手の値があれば `推定` を付けない
+    fixture.set_bpm(9.0, 90.0);
+    assert_eq!(fixture.tempo_readouts()[1], "90 BPM", "手の値");
+    fixture.seek_to(0.0);
+    assert_eq!(
+        fixture.tempo_readouts()[1],
+        "114 BPM",
+        "手の値の列の 1 つ目"
+    );
+}
+
+#[test]
+fn b10_hiding_the_lines_keeps_the_readouts() {
+    let mut fixture = Fixture::new("tb-grid-b10");
+    fixture.set_bpm(0.0, 120.0);
+    fixture.seek_to(2.0);
+    fixture.choose_menu_check("表示", "小節と拍の線");
+    fixture.harness.run();
+    fixture.assert_readouts(["2 小節 1 拍", "120 BPM", "4/4"], "線を消した後");
+}
+
+#[test]
+fn the_bar_and_beat_readout_keeps_the_parts_behind_it_still() {
+    let mut fixture = Fixture::new("tb-grid-width");
+    fixture.load_silent_karaoke(200);
+    fixture.set_bpm(0.0, 120.0);
+    let bpm_left = |fixture: &Fixture| fixture.label_rect("120 BPM").left();
+    fixture.seek_to(16.0);
+    assert_eq!(fixture.tempo_readouts()[0], "9 小節 1 拍");
+    let left = bpm_left(&fixture);
+    for (seconds, text) in [(18.0, "10 小節 1 拍"), (198.0, "100 小節 1 拍")] {
+        fixture.seek_to(seconds);
+        assert_eq!(fixture.tempo_readouts()[0], text);
+        assert_close(f64::from(bpm_left(&fixture)), f64::from(left), text);
+    }
+    // 番号のない所の `—` も同じ幅
+    fixture.apply_tempo(Command::SetBarStart { at: Seconds(1.0) });
+    fixture.seek_to(0.0);
+    assert_eq!(fixture.tempo_readouts()[0], "—");
+    assert_close(f64::from(bpm_left(&fixture)), f64::from(left), "`—`");
+}
+
+#[test]
+fn the_longest_readouts_do_not_reach_the_compare_parts_at_1280_px() {
+    let mut fixture = Fixture::new("tb-grid-1280");
+    fixture.load_silent_karaoke(200);
+    fixture.detect_tempo(&[(None, 120.25)]);
+    fixture.apply_tempo(Command::SetTimeSignature {
+        time_signature: TimeSignature::SixEight,
+    });
+    fixture.resize_keeping_lower_height(egui::vec2(1280.0, 800.0));
+    // 6/8 の 100 小節目の 6 拍目は 149.439 秒から 149.688 秒の前まで
+    fixture.seek_to(149.5);
+    fixture.assert_readouts(["100 小節 6 拍", "120.25 BPM 推定", "6/8"], "最も長い表示");
+    let toolbar = must(fixture.app().layout().toolbar, "toolbar");
+    assert!(toolbar.width() <= 1280.0, "{toolbar:?}");
+    let key = fixture.combo_with_value("キーなし").map(|node| node.rect());
+    let key = must(key, "キーの選択");
+    let compare = fixture.label_rect("比較して聴く");
+    assert!(key.right() < compare.left(), "{key:?} {compare:?}");
 }
