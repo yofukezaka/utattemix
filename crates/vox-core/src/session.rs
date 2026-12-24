@@ -19,7 +19,7 @@ use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver,
 use vox_model::{
     AnalysisFrames, AnalysisHash, Document, NoteId, PitchMarks, PitchMarksHash, Seconds,
     SourceFrame, SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole,
-    TrackTimebase, ViewSettings, track_name_from_file_name,
+    TrackTimebase, ViewSettings, VocalAnalysis, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -53,6 +53,7 @@ use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
+use crate::split_merge_plan::plan_split;
 use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
 use crate::worker_pool::WorkerPool;
@@ -526,6 +527,28 @@ impl Session {
         notes: &[NoteId],
         edit: TimingEdit,
     ) -> Option<TimingPlan> {
+        self.with_plan_materials(track, |_, materials| {
+            let (input, m0) = materials?;
+            plan_timing(track, input, m0, notes, edit)
+        })
+    }
+
+    /// 今の版の歌ってみたボーカルのトラック `track` の音符 `note` を、元音源時刻 `at` で分けるコマンド。 音符の端の
+    /// 聞こえる位置を保てないとき、分けられないとき、手で決めた音符があるのに解析のフレームの値がないときは `None`。
+    pub fn plan_split(&self, track: TrackId, note: NoteId, at: SourceFrame) -> Option<Command> {
+        self.with_plan_materials(track, |analysis, materials| {
+            plan_split(track, analysis, materials, note, at)
+        })
+    }
+
+    /// 操作の計画の材料をそろえて `plan` に渡す。 `track` が解析結果のある歌ってみたボーカルで、音源が登録されて
+    /// いなければ `None`。 2 つ目の引数は時間マップの材料と今の版の時間マップ (M0) で、解析のフレームの値が
+    /// あるときだけ渡す。
+    fn with_plan_materials<T>(
+        &self,
+        track: TrackId,
+        plan: impl FnOnce(&VocalAnalysis, Option<(&TimeMapInput, &TimeMap)>) -> Option<T>,
+    ) -> Option<T> {
         let document = self.document();
         let analysis = cover_vocal_analysis(document, track)?;
         let source = document
@@ -534,16 +557,19 @@ impl Session {
             .find(|candidate| candidate.id == track)?
             .source;
         let source = self.registry.get(&source)?;
-        let frames = self.analysis.get(&analysis.frames)?;
+        let Some(frames) = self.analysis.get(&analysis.frames) else {
+            return plan(analysis, None);
+        };
         let m0 = self.time_map(track)?;
+        let params = TimeMapParams::default();
         let input = TimeMapInput {
             phrases: &analysis.phrases,
             frames: Some(&frames),
             source_len: source.frames,
             sample_rate: source.sample_rate,
-            params: &TimeMapParams::default(),
+            params: &params,
         };
-        plan_timing(track, &input, &m0, notes, edit)
+        plan(analysis, Some((&input, &m0)))
     }
 
     /// `hash` の解析のフレームの値。 保持していなければ `None`。

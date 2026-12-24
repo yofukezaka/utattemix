@@ -110,6 +110,9 @@ mod settings_store;
 mod settings_store_tests;
 mod source_adapter;
 mod source_segments;
+mod split_merge_plan;
+#[cfg(test)]
+mod split_merge_plan_tests;
 mod tempo_edit;
 #[cfg(test)]
 mod tempo_edit_tests;
