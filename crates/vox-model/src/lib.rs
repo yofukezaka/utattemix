@@ -23,7 +23,7 @@ pub use analysis::{
     AnalysisFrames, AnalysisHash, ExpressionTag, FrameClass, Layered, Note, NoteId, OutputSpan,
     Phrase, TimingLayers, VocalAnalysis, group_phrases,
 };
-pub use auto_pitch::AutoPitchRecord;
+pub use auto_pitch::{AutoPitchRecord, TimingRecord, TrackCorrection};
 pub use curve::{CurveOverride, CurveSpan};
 pub use document::Document;
 pub use estimated::Estimated;
@@ -41,8 +41,9 @@ pub use time::{
     Cents, FrameCount, FrameOffset, Seconds, SourceFrame, SourceRange, TrackFrame, TrackTimebase,
 };
 pub use time_map::{
-    GapLimits, Linear, LinearSpan, NoteLimits, PlacementSolver, ResolvedNote, SegmentKind, TimeMap,
-    TimeMapInput, TimeMapParams, TimeSegment, VowelStretch, resolve_time_map,
+    GapLimits, Linear, LinearSpan, NoteLimits, OffsetRange, PlacementSolver, ResolvedNote,
+    SegmentKind, TimeMap, TimeMapInput, TimeMapParams, TimeSegment, VowelStretch, decide_offsets,
+    resolve_quantized_time_map, resolve_time_map, settle_quantizes,
 };
 pub use track::{
     OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Track, TrackId, TrackRole, VOLUME_DB_MAX,

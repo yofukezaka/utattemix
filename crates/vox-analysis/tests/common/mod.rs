@@ -206,6 +206,7 @@ pub fn assert_output_invariants(output: &VocalAnalysisOutput, pcm_len: usize) {
                     start: TrackFrame(note.src.start.0 as i64),
                     len: FrameCount(note.src.end.0 - note.src.start.0),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,

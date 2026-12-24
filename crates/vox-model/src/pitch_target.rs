@@ -259,6 +259,7 @@ mod tests {
                     start: TrackFrame(start as i64),
                     len: FrameCount(len),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,

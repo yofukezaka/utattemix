@@ -92,13 +92,16 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (8) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (9) までの移行関数を持つ。
 ///
 /// 版 6 → 版 7 の移行関数は恒等である。 版 7 は音符の時刻から開始位置補正を外した版で、その読み替えは JSON の移行ではなく、
 /// モデルへの変換 (`project_format` の `track_from_json`) が、ファイルの版が 7 未満のときに行う。 `history.bin` の JSON は
 /// 音源のサンプルレートを持たず、移行関数は、限度で切り詰めた後の `offset` を求められないため。
 ///
 /// 版 7 → 版 8 は、テンポ・曲のキー・手の印・トラックのキー・補正の記録の形を JSON の移行で作る。
+///
+/// 版 8 → 版 9 は、補正の記録のトラックごとの項目に、タイミングの記録 (`timing: null`) を足す。 音符の `timing.quantize` は、
+/// 版 8 でも `null` のキーがあるので変えない。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -118,6 +121,7 @@ impl Default for Migrations {
                 migrate_project_v5_to_v6,
                 migrate_project_v6_to_v7,
                 migrate_project_v7_to_v8,
+                migrate_project_v8_to_v9,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
@@ -127,6 +131,7 @@ impl Default for Migrations {
                 migrate_history_v5_to_v6,
                 migrate_history_v6_to_v7,
                 migrate_history_v7_to_v8,
+                migrate_history_v8_to_v9,
             ],
         }
     }
@@ -413,6 +418,38 @@ pub fn migrate_history_v7_to_v8(mut value: Value) -> Value {
                 .filter_map(|hash| tracks_by_hash.get(hash.as_str()?).copied())
                 .collect();
             migrate_version_v7_to_v8(version, &tracks);
+        }
+    }
+    value
+}
+
+/// 版の項目 (`project.json` の `document` と `history.bin` の `versions[]`) の補正の記録の、トラックごとの項目に、
+/// タイミングの記録なし (`timing: null`) を置く。 オブジェクト以外や型の違うものは変えない (読む側が不正として扱う)。
+fn migrate_version_v8_to_v9(version: &mut Value) {
+    let Some(entries) = version
+        .pointer_mut("/auto_pitch/keys")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
+        entry.insert("timing".to_string(), Value::Null);
+    }
+}
+
+/// `project.json` の版 8 → 版 9。
+pub fn migrate_project_v8_to_v9(mut value: Value) -> Value {
+    if let Some(document) = value.get_mut("document") {
+        migrate_version_v8_to_v9(document);
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 8 → 版 9。 フレーズとトラックの鍵は変えない。
+pub fn migrate_history_v8_to_v9(mut value: Value) -> Value {
+    if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
+        for version in versions {
+            migrate_version_v8_to_v9(version);
         }
     }
     value

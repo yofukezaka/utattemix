@@ -512,6 +512,8 @@ fn moved(song: &Song, id: u64, at: u64, values: &[(u64, Span)]) -> Song {
     let mut song = song.clone();
     let mut bounds = |index: usize, start: u64, end: u64| {
         let note: &mut Note = &mut song.notes[index];
+        // 触る音符の自動の値は消す
+        note.timing.quantize = None;
         note.src = SourceRange {
             start: SourceFrame(start),
             end: SourceFrame(end),
@@ -984,8 +986,20 @@ fn moved_solver_has_the_material_of_the_moved_version() {
     let mut songs = fixed_songs();
     songs.extend(merge_songs());
     songs.extend((0..80).map(|_| random_song(&mut random)));
+    // 音符の半分に自動の値を持たせる
+    for song in &mut songs {
+        for note in &mut song.notes {
+            let offset = random.pick(&[None, None, Some(-60i64), Some(60)]);
+            note.timing.quantize = offset.map(|offset| {
+                let start = note.src.start.0 as i64 + offset;
+                output_span((start, note.src.end.0 - note.src.start.0))
+            });
+        }
+    }
     // (間が 0、10 以下、11 以上) になった位置の数
     let mut gaps = (0, 0, 0);
+    // 自動の値で配置が `src` と違った位置の数
+    let mut moved_homes = 0;
     for (number, song) in songs.iter().enumerate() {
         let solver = song.with_input(PlacementSolver::new).expect("順に並ぶ");
         for (index, note) in song.notes.iter().enumerate() {
@@ -1020,9 +1034,16 @@ fn moved_solver_has_the_material_of_the_moved_version() {
                 assert!(got.is_some(), "曲 {number}、番号 {index}、位置 {at}");
                 let got = got.expect("口");
                 assert_eq!(
-                    (got.notes(), got.gaps()),
-                    (expected.notes(), expected.gaps()),
+                    (got.notes(), got.gaps(), got.home()),
+                    (expected.notes(), expected.gaps(), expected.home()),
                     "曲 {number}、番号 {index}、位置 {at}"
+                );
+                assert_eq!(got.home().len(), got.notes().len());
+                moved_homes += usize::from(
+                    got.home()
+                        .iter()
+                        .zip(got.notes())
+                        .any(|(home, note)| u64::try_from(home.start.0) != Ok(note.src.start.0)),
                 );
                 if index > 0 {
                     match got.gaps()[index].len {
@@ -1038,6 +1059,7 @@ fn moved_solver_has_the_material_of_the_moved_version() {
         gaps.0 > 100 && gaps.1 > 100 && gaps.2 > 100,
         "間の長さが偏っている: {gaps:?}"
     );
+    assert!(moved_homes > 100, "自動の値で動く曲が少ない: {moved_homes}");
 }
 
 #[test]

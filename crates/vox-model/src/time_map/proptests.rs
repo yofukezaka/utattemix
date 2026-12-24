@@ -1,4 +1,4 @@
-//! 時間マップの性質テスト (T14)。 任意の音符の列と任意の `manual` で、panic せず、区分の列が両方の
+//! 時間マップの性質テスト (T14)。 任意の音符の列と任意の `manual`・自動の値で、panic せず、区分の列が両方の
 //! [0, N) を覆い、音符の端が区分の写像で出力の端に写る。
 
 use proptest::prelude::*;
@@ -21,6 +21,8 @@ struct Scene {
     runs: Vec<(u64, u8, f32)>,
     /// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
     notes: Vec<NoteSpec>,
+    /// 音符ごとの自動の値 (開始, 長さ)。 `notes` と同じ順と件数。
+    quantizes: Vec<Option<(i64, u64)>>,
     /// 音符の列を分けるフレーズの境 (その番号の音符から次のフレーズ)。 0 から 2 個で、1〜3 個のフレーズになる。
     cuts: Vec<usize>,
     /// 短い間の上限 (ミリ秒)。 テストのサンプルレートではフレーム数と同じ。
@@ -42,7 +44,7 @@ enum ManualValue<T> {
     Exact(T),
 }
 
-/// 約 7 割は音符の `src` の近く (開始と長さがもとに近いと、有声の子音が 1:1 になる場面を通る)。 残りは広い範囲と両端。
+/// 手の値と自動の値の作り方。 約 7 割は音符の `src` の近く (開始と長さがもとに近いと、有声の子音が 1:1 になる場面を通る)。 残りは広い範囲と両端。
 fn manual_strategy() -> impl Strategy<Value = Option<(ManualValue<i64>, ManualValue<u64>)>> {
     let start = prop_oneof![
         26 => (-200i64..=200).prop_map(ManualValue::Near),
@@ -78,15 +80,17 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
             ),
             0..=200,
         ),
-        // 音符の (前の間, 長さ, manual)。 前の間は 0 (くっつく) と短いものを多くする。
+        // 音符の (前の間, 長さ, manual, 自動の値)。 前の間は 0 (くっつく) と短いものを多くする。
         prop::collection::vec(
             (
                 prop_oneof![3 => Just(0u64), 3 => 1u64..=60, 5 => 0u64..400],
                 1u64..800,
                 manual_strategy(),
+                manual_strategy(),
             ),
             0..=8,
         ),
+        prop::bool::weighted(0.75),
         prop::collection::vec(1usize..8, 0..=2),
         prop_oneof![Just(0u32), 1u32..=400, Just(u32::MAX)],
         // 一定の高さに、3〜16 フレームの下がりを混ぜた F0。
@@ -103,30 +107,32 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
         ],
     )
         .prop_map(
-            |(hop, source_len, runs, specs, cuts, short_gap_max_ms, pitch, limit)| {
+            |(hop, source_len, runs, specs, quantized, cuts, short_gap_max_ms, pitch, limit)| {
                 let (base_cents, dips) = pitch;
                 let mut notes = Vec::new();
+                let mut quantizes = Vec::new();
                 let mut cursor = 0u64;
-                for (gap, len, manual) in specs {
+                for (gap, len, manual, quantize) in specs {
                     let start = cursor + gap;
                     if start >= source_len {
                         break;
                     }
                     let end = (start + len).min(source_len);
-                    let manual = manual.map(|(manual_start, manual_len)| {
-                        let manual_start = match manual_start {
+                    let value = |(value_start, value_len): (ManualValue<i64>, ManualValue<u64>)| {
+                        let value_start = match value_start {
                             ManualValue::Near(offset) => start as i64 + offset,
                             ManualValue::Exact(value) => value,
                         };
-                        let manual_len = match manual_len {
+                        let value_len = match value_len {
                             ManualValue::Near(offset) => {
                                 (end - start).saturating_add_signed(offset)
                             }
                             ManualValue::Exact(value) => value,
                         };
-                        (manual_start, manual_len)
-                    });
-                    notes.push((start, end, manual));
+                        (value_start, value_len)
+                    };
+                    notes.push((start, end, manual.map(value)));
+                    quantizes.push(quantize.filter(|_| quantized).map(value));
                     cursor = end;
                 }
                 Scene {
@@ -134,6 +140,7 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
                     source_len,
                     runs,
                     notes,
+                    quantizes,
                     cuts,
                     short_gap_max_ms,
                     base_cents,
@@ -144,9 +151,29 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
         )
 }
 
+fn output_span((start, len): (i64, u64)) -> OutputSpan {
+    OutputSpan {
+        start: TrackFrame(start),
+        len: FrameCount(len),
+    }
+}
+
+/// 場面の音符の列 (手の値と自動の値を持つ)。
+fn scene_notes(scene: &Scene) -> Vec<Note> {
+    let mut notes = build_notes(&scene.notes);
+    for (note, &quantize) in notes.iter_mut().zip(&scene.quantizes) {
+        note.timing.quantize = quantize.map(output_span);
+    }
+    notes
+}
+
 /// 音符の列を、`cuts` の番号の音符の手前で区切ったフレーズの列にする。 境でくっついた音符も生じる。
 fn build_groups(scene: &Scene) -> Vec<Vec<Note>> {
-    let notes = build_notes(&scene.notes);
+    group_notes(scene, scene_notes(scene))
+}
+
+/// `notes` を `cuts` で区切る。
+fn group_notes(scene: &Scene, notes: Vec<Note>) -> Vec<Vec<Note>> {
     let mut groups: Vec<Vec<Note>> = vec![Vec::new()];
     for (index, note) in notes.into_iter().enumerate() {
         if scene.cuts.contains(&index) {
@@ -222,7 +249,7 @@ fn map_point(map: &TimeMap, at: u64, source_len: u64) -> Option<i128> {
 }
 
 fn check(scene: &Scene) -> Result<(), TestCaseError> {
-    let notes = build_notes(&scene.notes);
+    let notes = scene_notes(scene);
     let analysis = build_frames(scene);
     let params = TimeMapParams {
         short_gap_max_ms: scene.short_gap_max_ms,
@@ -254,9 +281,11 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
         &limit_zero,
     );
     prop_assert_eq!(first.notes(), without.notes());
-    // 手で決めた音符がなければ区分も同じ。 長さがもとのままの音符の範囲の区分も同じ。
+    // 手で決めた音符も自動の値もなければ区分も同じ。 長さがもとのままの音符の範囲の区分も同じ。
     // 上限が長さの下限 (15 ms) より短ければ、有声の子音はないので、区分は常に同じ。
-    if scene.notes.iter().all(|&(_, _, manual)| manual.is_none())
+    if notes
+        .iter()
+        .all(|note| note.timing.manual.is_none() && note.timing.quantize.is_none())
         || scene.voiced_consonant_max_ms < 15
     {
         prop_assert_eq!(first.segments(), without.segments());
@@ -298,6 +327,8 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
     prop_assert_eq!(source_cursor, scene.source_len);
     prop_assert_eq!(output_cursor, i128::from(scene.source_len));
 
+    let home = check_layers(scene, &notes, &analysis, &params, &first)?;
+
     // 音符の端が区分の写像で解決した出力の端に写る。 対応は単調に増える。
     let layout = layout_track(
         &notes.iter().collect::<Vec<_>>(),
@@ -318,6 +349,13 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
         );
         prop_assert_eq!(map_point(&first, src_end, scene.source_len), Some(out_end));
         prop_assert!(out_start >= previous_end, "音符が前の音符と重なる");
+        // 短い間より長い間と曲の頭の間は G 以上。
+        if index == 0 || src_start - scene.notes[index - 1].1 > u64::from(scene.short_gap_max_ms) {
+            prop_assert!(
+                out_start - previous_end >= i128::from(layout.gaps[index].limit_len),
+                "音符 {index} の前の間が G より短い"
+            );
+        }
         previous_end = out_end;
         prop_assert!(out_end <= i128::from(scene.source_len));
         // どの音符も最短の長さを割らない。 独立な下限は、もとの長さと、出だし 50 + 残す母音 50 の小さい方。
@@ -348,22 +386,94 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
             prop_assert_eq!(out_start - before_end, i128::from(gap), "短い間の長さ");
         }
     }
-    check_auto_edges(scene, &layout, &first)
+    // 曲の終わりの間は、G (もとの間より長ければもとの間) 以上。
+    if let (Some(&(_, last_end, _)), Some(gap)) = (scene.notes.last(), layout.gaps.last()) {
+        let limit = gap.limit_len.min(scene.source_len - last_end);
+        prop_assert!(i128::from(scene.source_len) - previous_end >= i128::from(limit));
+    }
+    check_auto_edges(scene, &layout, &home, &first)
+}
+
+/// 2 段の性質。 `manual` を除いた結果は P1 と一致し、収め直しは P1 を変えず、かけ直すと何も直さない。
+/// 戻り値は P1。
+fn check_layers(
+    scene: &Scene,
+    notes: &[Note],
+    analysis: &AnalysisFrames,
+    params: &TimeMapParams,
+    first: &TimeMap,
+) -> Result<Vec<OutputSpan>, TestCaseError> {
+    let solve = |notes: Vec<Note>| {
+        let phrases: Vec<_> = group_notes(scene, notes)
+            .into_iter()
+            .flat_map(phrases)
+            .collect();
+        let input = TimeMapInput {
+            phrases: &phrases,
+            frames: Some(analysis),
+            source_len: FrameCount(scene.source_len),
+            sample_rate: SAMPLE_RATE,
+            params,
+        };
+        let home = PlacementSolver::new(&input).map(|solver| solver.home().to_vec());
+        (
+            home,
+            resolve_time_map(&input),
+            resolve_quantized_time_map(&input),
+            settle_quantizes(&input),
+        )
+    };
+    let (home, resolved, quantized, settled) = solve(notes.to_vec());
+    prop_assert_eq!(&resolved, first);
+    let Some(home) = home else {
+        return Err(TestCaseError::fail("順に並んだ音符の口がない"));
+    };
+    let spans = |map: &TimeMap| -> Vec<OutputSpan> { map.notes().iter().map(|n| n.span).collect() };
+    prop_assert_eq!(&spans(&quantized), &home);
+
+    let mut without_manual = notes.to_vec();
+    for note in &mut without_manual {
+        note.timing.manual = None;
+    }
+    let (_, without, quantized_without, _) = solve(without_manual);
+    prop_assert_eq!(&without, &quantized);
+    prop_assert_eq!(&quantized_without, &quantized);
+
+    let mut rewritten = notes.to_vec();
+    for (id, value) in &settled {
+        if let Some(note) = rewritten.iter_mut().find(|note| note.id == *id) {
+            prop_assert!(note.timing.quantize.is_some(), "値のない音符を直した");
+            note.timing.quantize = *value;
+        }
+    }
+    let (settled_home, _, _, again) = solve(rewritten.clone());
+    prop_assert_eq!(settled_home.as_ref(), Some(&home), "P1 が変わった");
+    prop_assert_eq!(again, Vec::new());
+    for (note, home) in rewritten.iter().zip(&home) {
+        if let Some(value) = note.timing.quantize {
+            prop_assert_eq!(value.start, home.start);
+        }
+    }
+    Ok(home)
 }
 
 /// 手で決めていない音符の端が、design doc `### 時間マップ` の「端が動ける向き」と「動く量の限り」の中にある。
 fn check_auto_edges(
     scene: &Scene,
     layout: &TrackLayout,
+    home: &[OutputSpan],
     map: &TimeMap,
 ) -> Result<(), TestCaseError> {
     let notes = &scene.notes;
+    // もとの位置 (P1) の開始と終わり。
+    let home_start = |i: usize| i128::from(home[i].start.0);
+    let home_end = |i: usize| home_start(i) + i128::from(home[i].len.0);
     let limit = u64::from(scene.short_gap_max_ms);
     // 音符 `i` が直前の音符と同じ続く列にあるか (くっつくか短い間)。
     let joined = |i: usize| i > 0 && i < notes.len() && notes[i].0 - notes[i - 1].1 <= limit;
     let rigid = |from: usize, until: usize| (from..until).all(|i| !layout.notes[i].stretchable());
     for (k, resolved) in map.notes().iter().enumerate() {
-        let (src_start, src_end, manual) = notes[k];
+        let (_, _, manual) = notes[k];
         if manual.is_some() {
             continue;
         }
@@ -386,8 +496,7 @@ fn check_auto_edges(
         }
         let start = i128::from(resolved.span.start.0);
         let end = start + i128::from(resolved.span.len.0);
-        for (is_end, out, src) in [(false, start, src_start), (true, end, src_end)] {
-            let src = i128::from(src);
+        for (is_end, out, src) in [(false, start, home_start(k)), (true, end, home_end(k))] {
             // この端と手で決めた音符の間の音符がすべて伸ばせない、最も近い手で決めた音符。
             let next = after
                 .iter()
@@ -408,7 +517,7 @@ fn check_auto_edges(
                 && !(is_end && d == k + 1)
                 && let Some((wished, _)) = notes[d].2
             {
-                let most = (i128::from(wished) - i128::from(notes[d].0)).max(0);
+                let most = (i128::from(wished) - home_start(d)).max(0);
                 prop_assert!(out <= src + most, "{context}が求められた量より後ろ");
             }
             if let Some(a) = previous
@@ -417,14 +526,14 @@ fn check_auto_edges(
                 && !last_end
                 && let Some((wished, wished_len)) = notes[a].2
             {
-                let src_len = notes[a].1 - notes[a].0;
+                let src_len = home[a].len.0;
                 let desired = if layout.notes[a].stretchable() {
                     wished_len.max(layout.notes[a].min_len)
                 } else {
                     src_len
                 };
                 let hoped_end = i128::from(wished) + i128::from(desired);
-                let most = (i128::from(notes[a].1) - hoped_end).max(0);
+                let most = (home_end(a) - hoped_end).max(0);
                 prop_assert!(out >= src - most, "{context}が求められた量より前");
             }
         }
@@ -460,7 +569,7 @@ fn check_solver(scene: &Scene) -> Result<(), TestCaseError> {
         voiced_consonant_max_ms: scene.voiced_consonant_max_ms,
         ..TimeMapParams::default()
     };
-    let notes = build_notes(&scene.notes);
+    let notes = scene_notes(scene);
     let refs: Vec<&Note> = notes.iter().collect();
     let layout = layout_track(
         &refs,
@@ -783,6 +892,22 @@ fn extreme_manual_values_do_not_panic() {
                 assert_eq!(total, 3000, "start {start} len {len}");
                 assert_eq!(map.notes().len(), 3);
                 assert!(map.notes().iter().all(|n| n.span.len.0 <= 3000));
+                assert!(map.segments().iter().all(|s| s.output.len.0 >= 1));
+            }
+            // 同じ値を自動の値にし、手の値は別の極端な値と組み合わせる。
+            for &manual_start in &starts {
+                let mut quantized = vec![
+                    note(1, 1000, 1300),
+                    with_manual(note(2, 1300, 1600), manual_start, len),
+                    note(3, 1700, 2000),
+                ];
+                for note in &mut quantized {
+                    note.timing.quantize = Some(output_span((start, len)));
+                }
+                let map = resolve_default(quantized, Some(&frames), 3000);
+                let total: u64 = map.segments().iter().map(|s| s.output.len.0).sum();
+                assert_eq!(total, 3000, "start {start} len {len} manual {manual_start}");
+                assert!(map.notes().iter().all(|n| n.span.len.0 >= 100));
                 assert!(map.segments().iter().all(|s| s.output.len.0 >= 1));
             }
         }

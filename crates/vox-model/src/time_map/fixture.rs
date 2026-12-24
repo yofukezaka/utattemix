@@ -190,6 +190,7 @@ pub(crate) fn note(id: u64, start: u64, end: u64) -> Note {
                 start: TrackFrame(i64::try_from(start).unwrap_or(i64::MAX)),
                 len: FrameCount(end.saturating_sub(start)),
             },
+            quantize: None,
             manual: None,
         },
         ..note1()

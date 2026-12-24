@@ -64,6 +64,7 @@ fn note(id: u64, base: f64) -> Note {
                 start: TrackFrame(start as i64),
                 len: FrameCount(end - start),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,
@@ -135,6 +136,12 @@ fn with_timing(mut note: Note) -> Note {
     note
 }
 
+/// 開始位置と長さの自動の値 (`timing.quantize`) を持つ音符。
+fn with_quantize(mut note: Note) -> Note {
+    note.timing.quantize = Some(timing_of(note.id.0));
+    note
+}
+
 /// 音符 `id` に書く開始位置と長さ。
 fn timing_of(id: u64) -> OutputSpan {
     OutputSpan {
@@ -144,7 +151,7 @@ fn timing_of(id: u64) -> OutputSpan {
 }
 
 /// フレーズ 3 つ: [1, 2]・[3, 4]・[5]。 音符 1 は描いたカーブと手動の中心音高付き、音符 2 と 5 は保留の印付き (手で直した)、
-/// 音符 3 は描いたカーブ付き、音符 4 は手動の中心音高と手の開始位置・長さ付き。
+/// 音符 3 は描いたカーブとタイミングの自動の値付き、音符 4 は手動の中心音高と手の開始位置・長さ付き。
 fn standard_doc() -> Document {
     doc_with(vec![
         vec![
@@ -152,7 +159,7 @@ fn standard_doc() -> Document {
             held_muted(note(2, 6130.0)),
         ],
         vec![
-            curved(note(3, 6290.0)),
+            with_quantize(curved(note(3, 6290.0))),
             with_timing(with_manual(note(4, 6410.0), 6400.0)),
         ],
         vec![held_muted(note(5, 6570.0))],
@@ -614,6 +621,7 @@ fn frozen_reset_to_analysis(doc: &Document) -> Option<Document> {
             note.curve_override = None;
             note.muted = false;
             note.timing.manual = None;
+            note.timing.quantize = None;
         }
     })
 }
@@ -717,6 +725,7 @@ fn cases() -> Vec<Case> {
             command: Command::ResetNotesToAnalysis {
                 track: T1,
                 notes: note_ids(&[2, 3]),
+                quantizes: Vec::new(),
             },
             frozen: frozen_reset_to_analysis,
             all: false,

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use vox_model::{
-    AutoPitchRecord, KeyChoice, SourceHash, TempoOrigin, TempoSection, TempoSections, TrackKey,
+    AutoPitchRecord, KeyChoice, SourceHash, TempoOrigin, TempoSection, TempoSections,
+    TrackCorrection, TrackKey,
 };
 use vox_testkit::{AccompanimentSpec, accompaniment, wav_f32, wav_pcm16};
 
@@ -477,7 +478,8 @@ fn j7_the_reflection_changes_no_note_correction_record_or_track_key() {
     let mut same = (*with_vocals.tracks()[2]).clone();
     same.analysis = Some(example_analysis());
     let record = AutoPitchRecord {
-        keys: [(own.id, Some(key_of(4, KeyMode::Minor))), (same.id, None)]
+        tracks: [(own.id, Some(key_of(4, KeyMode::Minor))), (same.id, None)]
+            .map(|(id, key)| (id, TrackCorrection { key, timing: None }))
             .into_iter()
             .collect(),
         reanalyzed: false,

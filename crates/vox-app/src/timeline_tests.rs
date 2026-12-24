@@ -940,6 +940,7 @@ fn timed_note(id: u64, start: u64, len: u64, manual: Option<(i64, u64)>) -> Note
         tags: BTreeSet::new(),
         timing: TimingLayers {
             base: span(start as i64, len),
+            quantize: None,
             manual: manual.map(|(start, len)| span(start, len)),
         },
         muted: false,

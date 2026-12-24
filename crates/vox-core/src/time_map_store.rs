@@ -125,7 +125,7 @@ mod tests {
     use super::TimeMapStore;
     use crate::render_playback_tests::{Rig, analysis_frames_with, phrases_with};
     use crate::test_support::TempDir;
-    use crate::timed_playback_tests::{marked, moved};
+    use crate::timed_playback_tests::{marked, moved, quantized};
     use crate::{Command, Session};
 
     /// 音符を動かさないときの、解決した後の音符の (開始, 長さ)。
@@ -306,6 +306,34 @@ mod tests {
         assert_eq!(rig.loaded.session.insert_analysis_frames(frames), hash);
 
         assert_eq!(has_time_edit(&rig.loaded.session, track), Some(true));
+    }
+
+    #[test]
+    fn the_map_is_recomputed_when_only_a_quantize_changes() {
+        let tmp = TempDir::new("time-map-store");
+        let mut rig = Rig::new(&tmp);
+        let track = rig.loaded.track;
+        rig.show(phrases_with(|note| note));
+        let plain = rig.loaded.session.time_map(track);
+        assert_eq!(spans(&rig.loaded.session, track), Some(AT_SOURCE.to_vec()));
+
+        // `note_4_extended` と同じ値を、自動の値に持つ
+        rig.show(phrases_with(quantized(&[(4, 0, 480)])));
+        let extended = rig.loaded.session.time_map(track);
+
+        assert!(replaced(&plain, &extended));
+        assert_eq!(
+            spans(&rig.loaded.session, track),
+            Some(NOTE_4_EXTENDED.to_vec())
+        );
+
+        // 値を変えると、また作り直す
+        rig.show(phrases_with(quantized(&[(4, 0, 960)])));
+        assert!(replaced(&extended, &rig.loaded.session.time_map(track)));
+        assert_eq!(
+            spans(&rig.loaded.session, track).map(|spans| spans[3]),
+            Some((24_000, 5_760))
+        );
     }
 
     #[test]

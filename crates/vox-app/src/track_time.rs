@@ -140,6 +140,7 @@ mod tests {
             tags: BTreeSet::new(),
             timing: TimingLayers {
                 base: span(start as i64, end - start),
+                quantize: None,
                 manual: manual.map(|(start, len)| span(start, len)),
             },
             muted: false,

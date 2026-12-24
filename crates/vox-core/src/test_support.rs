@@ -280,6 +280,7 @@ fn example_note1() -> Note {
                 start: TrackFrame(4800),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: None,
         },
         muted: false,
@@ -309,6 +310,7 @@ fn example_note2() -> Note {
                 start: TrackFrame(14400),
                 len: FrameCount(4800),
             },
+            quantize: None,
             manual: Some(OutputSpan {
                 start: TrackFrame(14000),
                 len: FrameCount(5000),

@@ -63,6 +63,7 @@ fn note(id: u64, start: u64, end: u64, manual: Option<(i64, u64)>) -> Note {
                 start: TrackFrame(start as i64),
                 len: FrameCount(end - start),
             },
+            quantize: None,
             manual: manual.map(|(start, len)| OutputSpan {
                 start: TrackFrame(start),
                 len: FrameCount(len),
@@ -82,6 +83,9 @@ struct Song {
     source_len: u64,
     notes: Vec<Note>,
     frames: Arc<AnalysisFrames>,
+    /// 自動の値だけで決まる配置 (P1) の開始と長さ。 自動の値がなければ `src` のもの。 素朴な計算の「もとの位置」
+    /// 「もとの長さ」に使う。
+    home: Spans,
 }
 
 impl Song {
@@ -126,12 +130,36 @@ impl Song {
             .enumerate()
             .map(|(index, &(start, end, manual))| note(index as u64 + 1, start, end, manual))
             .collect();
+        let home = specs
+            .iter()
+            .map(|&(start, end, _)| (start as i64, end - start))
+            .collect();
         Song {
             rate,
             source_len,
             notes,
             frames: Arc::new(frames),
+            home,
         }
+    }
+
+    /// 挙げた (識別子, (開始, 長さ)) を自動の値にした曲。
+    fn with_quantizes(&self, values: &[(u64, (i64, u64))]) -> Song {
+        let mut song = self.clone();
+        for &(id, (start, len)) in values {
+            let note = song.notes.iter_mut().find(|note| note.id.0 == id);
+            note.expect("知っている音符").timing.quantize = Some(OutputSpan {
+                start: TrackFrame(start),
+                len: FrameCount(len),
+            });
+        }
+        // 手の値を除いた版の配置が P1。
+        let mut without_manuals = song.clone();
+        for note in &mut without_manuals.notes {
+            note.timing.manual = None;
+        }
+        song.home = without_manuals.spans();
+        song
     }
 
     fn phrases(&self) -> Vec<Arc<Phrase>> {
@@ -3478,11 +3506,8 @@ fn cause_fact(
                 let pinned = if direction < 0 {
                     i == 0 && at_edge[i].0 <= floor(0)
                 } else {
-                    // 手で決めた最後の音符は、もとの長さと値の長さの短い方まで縮む。
-                    let src = naive.song.notes[i].src;
-                    let shortest = (src.end.0 - src.start.0)
-                        .min(manual.len.0)
-                        .max(notes[i].min_len);
+                    // 手で決めた最後の音符は、もとの長さ (P1) と値の長さの短い方まで縮む。
+                    let shortest = naive.song.home[i].1.min(manual.len.0).max(notes[i].min_len);
                     i + 1 == count
                         && end(i) >= naive.song.source_len as i64 - floor(count)
                         && (rigid(i) || at_edge[i].1 <= shortest)
@@ -3792,9 +3817,9 @@ fn check_inside(
             // 延ばした音符は、B が近づけばもとの長さの方へ、離れれば手の値の長さの方へ戻る。
             let returns = |j: usize| {
                 song.notes[j].timing.manual.is_some_and(|manual| {
-                    let src_len = song.notes[j].src.end.0 - song.notes[j].src.start.0;
-                    manual.len.0 > src_len
-                        || naive.m0[j].1 > src_len
+                    let home_len = song.home[j].1;
+                    manual.len.0 > home_len
+                        || naive.m0[j].1 > home_len
                         || naive.m0[j].1 != manual.len.0
                         || naive.m0[j].0 != manual.start.0
                 })
@@ -3818,19 +3843,19 @@ fn check_inside(
                 && spans[i].0 == naive.m0[i].0
                 && spans[i].1 < naive.m0[i].1;
             // 押されていた手で決めていない音符は、場所が空くと、開始も終わりももとの位置の方へ戻る。
-            let src = song.notes[i].src;
-            let back_to_source = !naive.hand(i) && {
+            let (home_start, home_len) = song.home[i];
+            let moves_toward_home = !naive.hand(i) && {
                 let distance = |spans: &Spans| {
                     let (start, len) = spans[i];
                     (
-                        start.abs_diff(src.start.0 as i64),
-                        (start + len as i64).abs_diff(src.end.0 as i64),
+                        start.abs_diff(home_start),
+                        (start + len as i64).abs_diff(home_start + home_len as i64),
                     )
                 };
                 let (now, before) = (distance(spans), distance(naive.m0));
                 now.0 <= before.0 && now.1 <= before.1
             };
-            let explained = back_to_source
+            let explained = moves_toward_home
                 || carried
                 || cut_at_gap
                 || other_column
@@ -4029,6 +4054,24 @@ fn random_case(index: usize) -> (Song, Vec<u32>) {
     (song, masks)
 }
 
+/// `random_case` の曲の半分の音符に、自動の値 (開始のずれ ±60、長さ 1〜90) を足した曲と選び方。
+fn quantized_random_case(index: usize) -> (Song, Vec<u32>) {
+    let (song, masks) = random_case(index);
+    let mut rng = Rng((index as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
+    let values: Vec<(u64, (i64, u64))> = song
+        .notes
+        .iter()
+        .filter_map(|note| {
+            let value = (rng.below(2) == 0).then(|| {
+                let start = note.src.start.0 as i64 + rng.below(121) as i64 - 60;
+                (start, 1 + rng.below(90))
+            });
+            value.map(|value| (note.id.0, value))
+        })
+        .collect();
+    (song.with_quantizes(&values), masks)
+}
+
 /// 値がすべて置けている曲の数。
 const PLACED_RANDOM_SONGS: usize = 3_000;
 
@@ -4124,6 +4167,66 @@ fn p4_ranges_match_the_naive_search_for_random_songs() {
     let tally = check_scenes("乱数", RANDOM_SONGS, random_case);
     assert!(tally.movable.load(Ordering::Relaxed) > 0);
     assert!(tally.jumped.load(Ordering::Relaxed) > 0);
+    assert!(tally.mismatched.load(Ordering::Relaxed) > 0);
+    assert!(tally.round_trips.load(Ordering::Relaxed) > 0);
+}
+
+// ---- 自動の値 (f137 の N6) ----
+
+/// A [1000, 1300) と B [1300, 1600) がつながる曲で、B だけが自動の値 (開始 +50) を持つ。 P1 は A (1000, 350)、B (1350, 300)。
+fn glued_with_a_quantize() -> Song {
+    song(&[(1000, 1300, None), (1300, 1600, None)]).with_quantizes(&[(2, (1350, 300))])
+}
+
+#[test]
+fn n6_the_plan_starts_from_the_quantized_position() {
+    let song = glued_with_a_quantize();
+    assert_eq!(song.spans(), vec![(1000, 350), (1350, 300)]);
+    // 自動の値を持たない A を動かす。 B は P1 の終わり (1650) を保って伸び縮みし、最短 (100) になった後は
+    // 曲の終わりとの間が G (10) になる所まで押される。 前へは曲の頭との間が限界 (5) になる所まで。
+    let plan = song.plan(&[1], TimingEdit::Move);
+    assert_eq!(plan.range(), -995..=1540);
+    let step = plan.step(50);
+    assert_eq!(timings(&step.command), vec![(1, (1050, 350))]);
+    assert_eq!(song.applied(&step).spans(), vec![(1050, 350), (1400, 250)]);
+}
+
+#[test]
+fn n6_the_neighbor_returns_to_p1_when_moved_back() {
+    let song = glued_with_a_quantize();
+    let moved = song.applied(&song.plan(&[1], TimingEdit::Move).step(200));
+    assert_eq!(moved.spans(), vec![(1200, 350), (1550, 100)]);
+    let back = moved.plan(&[1], TimingEdit::Move).step(-200);
+    assert_eq!(moved.applied(&back).spans(), vec![(1000, 350), (1350, 300)]);
+}
+
+#[test]
+fn n6_the_floor_before_the_song_end_is_the_longer_p1_len() {
+    // 解析した長さは 300、P1 の長さは 400。 曲の終わりとの間が G になる所 (+90) で、長さは 400 のまま縮まない。
+    let song = song(&[(2500, 2800, None)]).with_quantizes(&[(1, (2500, 400))]);
+    assert_eq!(song.spans(), vec![(2500, 400)]);
+    assert_eq!(
+        song.stops(&[1], TimingEdit::Move),
+        stopped((-2495, 90), TimingStop::HeadGap, TimingStop::TailGap)
+    );
+}
+
+#[test]
+fn n6_the_floor_before_the_song_end_is_the_shorter_p1_len() {
+    // 解析した長さは 300、P1 の長さは 200。 曲の終わりとの間が G になる所 (+290) まで、長さ 200 のまま進む。
+    let song = song(&[(2500, 2800, None)]).with_quantizes(&[(1, (2500, 200))]);
+    assert_eq!(song.spans(), vec![(2500, 200)]);
+    assert_eq!(
+        song.stops(&[1], TimingEdit::Move),
+        stopped((-2495, 290), TimingStop::HeadGap, TimingStop::TailGap)
+    );
+}
+
+/// N6: 自動の値のある曲でも、範囲と書く値が素朴な計算と一致し、理由の事実が成り立つ。
+#[test]
+fn n6_ranges_match_the_naive_search_for_random_songs_with_quantizes() {
+    let tally = check_scenes("自動の値のある乱数", RANDOM_SONGS, quantized_random_case);
+    assert!(tally.movable.load(Ordering::Relaxed) > 0);
     assert!(tally.mismatched.load(Ordering::Relaxed) > 0);
     assert!(tally.round_trips.load(Ordering::Relaxed) > 0);
 }

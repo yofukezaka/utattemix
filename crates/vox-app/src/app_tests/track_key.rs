@@ -225,11 +225,13 @@ fn a6_the_toolbar_and_the_guide_change_only_the_song_key() {
 
     // 全体の補正の記録のキーが、それぞれのトラックの有効なキー
     fixture.press_step(APPLY);
-    let record = fixture
-        .session()
-        .document()
-        .auto_pitch()
-        .map(|record| record.keys.clone());
+    let record = fixture.session().document().auto_pitch().map(|record| {
+        record
+            .tracks
+            .iter()
+            .map(|(&track, correction)| (track, correction.key))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    });
     let recorded = [
         (fixture.track_id(0), Some(key(2, KeyMode::Major))),
         (fixture.track_id(1), Some(key(1, KeyMode::Major))),

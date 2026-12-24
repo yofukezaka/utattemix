@@ -123,7 +123,7 @@ mod tests {
     use vox_core::{
         AnalysisHash, AutoPitchRecord, CurveOverride, CurveSpan, ExpressionTag, FrameCount,
         KeyMode, Layered, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
-        TrackFrame, TrackRole,
+        TrackCorrection, TrackFrame, TrackRole,
     };
 
     use super::*;
@@ -163,6 +163,7 @@ mod tests {
                     start: TrackFrame(4800),
                     len: FrameCount(4800),
                 },
+                quantize: None,
                 manual: None,
             },
             muted: false,
@@ -395,6 +396,7 @@ mod tests {
         let timing_only = Note {
             timing: TimingLayers {
                 base: base.timing.base,
+                quantize: None,
                 manual: Some(OutputSpan {
                     start: TrackFrame(4900),
                     len: FrameCount(4800),
@@ -439,7 +441,14 @@ mod tests {
         }
         if record {
             document = document.with_auto_pitch(Some(AutoPitchRecord {
-                keys: [(TrackId(1), None)].into(),
+                tracks: [(
+                    TrackId(1),
+                    TrackCorrection {
+                        key: None,
+                        timing: None,
+                    },
+                )]
+                .into(),
                 reanalyzed: false,
             }));
         }

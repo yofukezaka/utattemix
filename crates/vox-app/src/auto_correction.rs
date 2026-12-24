@@ -7,7 +7,8 @@ use vox_core::{Document, PitchCorrectionCounts};
 
 /// `キーが変わりました。かけ直してください` (補正の記録のキーが今の有効なキーと違うときの知らせ)。
 pub const KEY_CHANGED_NOTICE: &str = "キーが変わりました。かけ直してください";
-/// `解析し直しました。補正をかけ直してください` (再解析で補正の値が消えたときの知らせ)。
+/// `解析し直しました。補正をかけ直してください` (再解析で自動の値が消えたときの知らせ。 補正の値 (`center.auto`) が
+/// 残り、タイミングの自動の値 (`timing.quantize`) だけが消えたときも出る)。
 pub const REANALYZED_NOTICE: &str = "解析し直しました。補正をかけ直してください";
 
 /// ①-3 の補正の強さ。 起動時は `Normal` (ふつう)。
@@ -95,9 +96,9 @@ pub fn notices(doc: &Document) -> Vec<&'static str> {
     // 比べる今のキーは、トラックごとの有効なキー。 削除したトラックの記録は見ない
     let key_changed = doc.tracks().iter().any(|track| {
         record
-            .keys
+            .tracks
             .get(&track.id)
-            .is_some_and(|&recorded| recorded != track.key.effective(doc.key()))
+            .is_some_and(|recorded| recorded.key != track.key.effective(doc.key()))
     });
     if key_changed {
         found.push(KEY_CHANGED_NOTICE);
@@ -122,7 +123,8 @@ pub fn can_clear(counts: PitchCorrectionCounts, doc: &Document) -> bool {
 mod tests {
     use super::*;
     use vox_core::{
-        AutoPitchRecord, KeyChoice, KeyMode, MusicalKey, SourceHash, TrackId, TrackKey, TrackRole,
+        AutoPitchRecord, KeyChoice, KeyMode, MusicalKey, SourceHash, TrackCorrection, TrackId,
+        TrackKey, TrackRole,
     };
 
     fn key(tonic: u8, mode: KeyMode) -> Option<MusicalKey> {
@@ -175,7 +177,10 @@ mod tests {
         tracks_of(track_keys)
             .with_key(song_key)
             .with_auto_pitch(Some(AutoPitchRecord {
-                keys: keys.iter().map(|&(id, key)| (TrackId(id), key)).collect(),
+                tracks: keys
+                    .iter()
+                    .map(|&(id, key)| (TrackId(id), TrackCorrection { key, timing: None }))
+                    .collect(),
                 reanalyzed: false,
             }))
     }
@@ -243,7 +248,7 @@ mod tests {
         let d = key(2, KeyMode::Major);
         let record = |key, reanalyzed| {
             Some(AutoPitchRecord {
-                keys: [(TrackId(1), key)].into(),
+                tracks: [(TrackId(1), TrackCorrection { key, timing: None })].into(),
                 reanalyzed,
             })
         };
@@ -276,7 +281,10 @@ mod tests {
         let d = key(2, KeyMode::Major);
         let record = |keys: &[(u64, Option<MusicalKey>)]| {
             Some(AutoPitchRecord {
-                keys: keys.iter().map(|&(id, key)| (TrackId(id), key)).collect(),
+                tracks: keys
+                    .iter()
+                    .map(|&(id, key)| (TrackId(id), TrackCorrection { key, timing: None }))
+                    .collect(),
                 reanalyzed: false,
             })
         };
@@ -364,7 +372,7 @@ mod tests {
         assert!(can_apply(counts(1, 1, 0)));
         // 全体の取り消し: 消せる値が 0 で記録なしは偽、1 で記録なしは真、0 で記録ありは真
         let record = Some(AutoPitchRecord {
-            keys: Default::default(),
+            tracks: Default::default(),
             reanalyzed: false,
         });
         assert!(!can_clear(counts(3, 0, 0), &document(None, None)));
