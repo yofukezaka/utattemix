@@ -20,7 +20,7 @@ mod transport;
 
 pub use cpal_output::CpalOutput;
 pub use engine::{Engine, EngineConfig, EngineHandle, MAX_CALLBACK_FRAMES};
-pub use export::{EXPORT_BLOCK_FRAMES, ExportBlock, ExportMixError, ExportMixer};
+pub use export::{ExportBlock, ExportMixError, ExportMixer};
 pub use fake_output::{FakeOutput, OpenRequest, fake_device};
 pub use mixer::Mixer;
 pub use output::{

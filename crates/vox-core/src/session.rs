@@ -31,6 +31,9 @@ use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::{Command, cover_vocal_analysis};
 use crate::compare::CompareTarget;
 use crate::export_audio::{ExportContent, MissingExportSources};
+use crate::export_job::{ExportFailure, ExportJob, StartExportError};
+use crate::export_request::PreparedExport;
+use crate::files_in_use::FilesInUse;
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::load_job::LoadJob;
@@ -100,6 +103,17 @@ pub enum SessionEvent {
     AnalysisFailed {
         track_name: String,
         failure: AnalysisFailure,
+    },
+    /// 書き出し先 `path` への書き出しが終わった。 `attenuation_tenths_db` は、音が上限を超えるので下げた量
+    /// (0.1 dB 単位)。 下げなければ `None`。
+    ExportCompleted {
+        path: PathBuf,
+        attenuation_tenths_db: Option<u32>,
+    },
+    /// 書き出し先 `path` への書き出しが失敗した。 書き出し先のファイルは変わっていない。 キャンセルでは出ない。
+    ExportFailed {
+        path: PathBuf,
+        failure: ExportFailure,
     },
 }
 
@@ -238,6 +252,11 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     deferred_events: Vec<SessionEvent>,
     registry: SourceRegistry,
+    /// 使用中の音源のファイルの一覧。 ジョブと共有する。
+    files_in_use: FilesInUse,
+    /// 今のプロジェクトで、読み込みと再リンクに成功したファイルの場所。 登録簿は、同じ中身なら最初の場所だけを
+    /// 残すので、使用中の音源を調べるために別に持つ。 `install` で空にする。
+    loaded_paths: Vec<PathBuf>,
     /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
     analysis: AnalysisStore,
     /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
@@ -263,6 +282,9 @@ pub struct Session {
     /// ピッチマークだけを求めるジョブに、PCM を読めない状態を差し込むか (テスト用)。
     #[cfg(test)]
     pitch_mark_pcm_unreadable: bool,
+    /// 書き出しのジョブの段の区切りごとに呼ぶ処理 (テストが、その時点で止める・記録するために差し込む)。
+    #[cfg(test)]
+    export_step_hook: Option<crate::export_job::ExportStepHook>,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -383,6 +405,8 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
+            files_in_use: FilesInUse::default(),
+            loaded_paths: Vec::new(),
             analysis: AnalysisStore::default(),
             pitch_marks: PitchMarkStore::default(),
             time_maps: TimeMapStore::default(),
@@ -395,6 +419,8 @@ impl Session {
             pitch_mark_job_hook: None,
             #[cfg(test)]
             pitch_mark_pcm_unreadable: false,
+            #[cfg(test)]
+            export_step_hook: None,
             project_path: None,
             last_saved,
             saving: None,
@@ -430,7 +456,7 @@ impl Session {
     }
 
     /// 書き出す内容を、最後に確定した版から写し取る。 状態は変えない。 UI スレッドで呼び、レンダリングはしない。
-    pub fn export_content(&self) -> Result<ExportContent, MissingExportSources> {
+    pub(crate) fn export_content(&self) -> Result<ExportContent, MissingExportSources> {
         ExportContent::capture(
             self.committed_document(),
             &self.registry,
@@ -832,10 +858,22 @@ impl Session {
         self.history.commit_hashes_for_test()
     }
 
+    /// 使用中の音源のファイルの一覧 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn files_in_use(&self) -> &FilesInUse {
+        &self.files_in_use
+    }
+
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
     /// 完了すると、`poll` がトラックを加える。
     pub fn start_load(&mut self, role: TrackRole, path: PathBuf) -> JobId {
-        let job = LoadJob::new(role, path, self.config.cache_dir.clone(), self.load_env());
+        let job = LoadJob::new(
+            role,
+            path,
+            self.config.cache_dir.clone(),
+            self.load_env(),
+            &self.files_in_use,
+        );
         self.start_job(job)
     }
 
@@ -1159,7 +1197,8 @@ impl Session {
     ///
     /// 結果の反映は、ジョブの種類ごとの定義 (`JobDefinition::apply`) が行う。 読み込みの完了はソースを登録し、
     /// トラックの追加のコマンドを適用する (`TrackAdded`)。 失敗は `LoadFailed`。 キャンセルを要求したジョブは、
-    /// 何も反映せず、出来事にもしない。 終わったジョブの行は消える。
+    /// 何も反映せず、出来事にもしない (書き出し先を置き換えた後の書き出しは除く。 置き換えは取り消せないので、
+    /// 完了を返す)。 終わったジョブの行は消える。
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
@@ -1221,7 +1260,47 @@ impl Session {
         self.host.has_running()
     }
 
-    /// ジョブのキャンセルを要求する。 ジョブは次の通知の区切りで止まり、トラックを加えない。
+    /// 決めた内容 `prepared` を `dest` に書き出すジョブを始める。 結果は、`poll` が `ExportCompleted`・`ExportFailed`
+    /// で返す (キャンセルではどちらも返さない)。 書き出しが動いている間と、`dest` が使用中の音源のファイルのときは、
+    /// 始めない。 使用中かは、登録している音源、読み込みの途中のファイル、内容を決めた時点の音源で調べる。
+    pub fn start_export(
+        &mut self,
+        prepared: PreparedExport,
+        dest: PathBuf,
+    ) -> Result<JobId, StartExportError> {
+        if self.export_running() {
+            return Err(StartExportError::AlreadyRunning);
+        }
+        // 返るロックは、この文の終わりで手放す
+        let in_use = self
+            .files_in_use
+            .lock_unless_used(&dest, &prepared.sources, &|| false)
+            .is_err();
+        if in_use {
+            return Err(StartExportError::SourceInUse);
+        }
+        let job = ExportJob::new(
+            prepared,
+            dest,
+            Arc::clone(&self.config.fs),
+            self.files_in_use.clone(),
+        );
+        #[cfg(test)]
+        let job = job.with_step_hook(self.export_step_hook.clone());
+        Ok(self.start_job(job))
+    }
+
+    /// 書き出しのジョブの段の区切りごとに `hook` を呼ぶ (テスト用。 次の書き出しから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_export_step_hook_for_test(
+        &mut self,
+        hook: Option<crate::export_job::ExportStepHook>,
+    ) {
+        self.export_step_hook = hook;
+    }
+
+    /// ジョブのキャンセルを要求する。 ジョブは次の通知の区切りで止まり、何も反映しない (書き出し先を置き換えた後の
+    /// 書き出しは除く。 完了を返す)。
     pub fn cancel_job(&mut self, id: JobId) {
         self.host.cancel(id);
     }
@@ -1704,6 +1783,7 @@ impl Session {
             self.config.cache_dir.clone(),
             self.load_env(),
             self.config.migrations.clone(),
+            &self.files_in_use,
         );
         self.start_job(job)
     }
@@ -1773,6 +1853,7 @@ impl Session {
             registry,
             analysis,
             pitch_marks,
+            reading,
         } = *bundle;
         let lost = history.is_none();
         match recovered {
@@ -1805,6 +1886,8 @@ impl Session {
                 events.push(SessionEvent::ProjectOpened { path: dir, view });
             }
         }
+        // `install` が登録の一覧を替えた後なので、読み込みの印を手放せる
+        drop(reading);
         if lost {
             events.push(SessionEvent::ProjectOpenedWithoutHistory);
         }
@@ -1817,8 +1900,8 @@ impl Session {
     /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークの保持の場所・プロジェクトのパスを、
     /// まとめて差し替える (開く、新規プロジェクト)。 解析のフレームの値とピッチマークを手放すのは、ここだけ。
     ///
-    /// 読み込み・再リンク・解析のジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
-    /// 全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
+    /// 読み込み・再リンク・解析のジョブはキャンセルし (書き出しは続ける)、トランザクションと保留したコマンドは捨てる。
+    /// 再生は止めて位置を 0 に戻し、全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
     #[allow(clippy::too_many_arguments)]
     fn install(
         &mut self,
@@ -1831,10 +1914,10 @@ impl Session {
         project_path: Option<PathBuf>,
     ) {
         // 読み込み・再リンク・解析のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
-        // 解析結果を入れたりしない)
+        // 解析結果を入れたりしない)。 書き出しは、始めた時点の内容を持つので続ける
         self.host.cancel_matching(|kind| match kind {
             JobKind::Load | JobKind::Relink | JobKind::Analyze | JobKind::PitchMarks => true,
-            JobKind::OpenProject => false,
+            JobKind::OpenProject | JobKind::Export => false,
         });
         self.transaction = None;
         self.pending_commands.clear();
@@ -1853,6 +1936,8 @@ impl Session {
         };
         self.history.set_sharing(self.phrase_sharing);
         self.registry = registry;
+        self.loaded_paths.clear();
+        self.publish_source_places();
         self.analysis = analysis;
         self.pitch_marks = pitch_marks;
         // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
@@ -2219,8 +2304,19 @@ impl Session {
         if self.registry.missing(&hash).is_none() || self.relink_running(&hash) {
             return None;
         }
-        let job = RelinkJob::new(hash, path, self.config.cache_dir.clone(), self.load_env());
+        let job = RelinkJob::new(
+            hash,
+            path,
+            self.config.cache_dir.clone(),
+            self.load_env(),
+            &self.files_in_use,
+        );
         Some(self.start_job(job))
+    }
+
+    /// 書き出しのジョブがあるか。 キャンセルを要求したジョブも、結果を受け取るまでは数える。
+    pub(crate) fn export_running(&self) -> bool {
+        self.host.has_kind(JobKind::Export)
     }
 
     /// ソース `hash` の再リンクのジョブが実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
@@ -2249,6 +2345,35 @@ impl Session {
         self.start_missing_pitch_marks(Some(hash));
     }
 
+    /// 使用中とする音源の場所: 登録簿のすべての音源の場所と、読み込み・再リンクに成功したファイルの場所。
+    pub(crate) fn source_places(&self) -> Vec<PathBuf> {
+        let mut places: Vec<PathBuf> = self
+            .registry
+            .all_sources()
+            .into_iter()
+            .map(|source| source.path)
+            .collect();
+        for path in &self.loaded_paths {
+            if !places.contains(path) {
+                places.push(path.clone());
+            }
+        }
+        places
+    }
+
+    /// 使用中の音源の一覧に、今の場所を写す。 登録簿か `loaded_paths` を変えた直後に呼ぶ。
+    fn publish_source_places(&self) {
+        self.files_in_use.set_registered(self.source_places());
+    }
+
+    /// 読み込みか再リンクに成功したファイルの場所を覚えて、一覧に写す。
+    fn keep_loaded_path(&mut self, path: PathBuf) {
+        if !self.loaded_paths.contains(&path) {
+            self.loaded_paths.push(path);
+        }
+        self.publish_source_places();
+    }
+
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
 
     /// 読み込みの完了を反映する: ソースを登録し、`role` のトラックを加える。 ドラッグの最中は、ソースの登録だけを
@@ -2264,7 +2389,10 @@ impl Session {
     ) {
         let hash = source.hash;
         // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
-        if self.registry.register_or_relink(source, pcm, peaks) {
+        let path = source.path.clone();
+        let relinked = self.registry.register_or_relink(source, pcm, peaks);
+        self.keep_loaded_path(path);
+        if relinked {
             self.source_relinked(hash);
         }
         let add = Command::AddTrack {
@@ -2294,7 +2422,10 @@ impl Session {
     ) {
         let hash = source.hash;
         let path = source.path.clone();
-        if self.registry.relink(source, pcm, peaks) {
+        let relinked = self.registry.relink(source, pcm, peaks);
+        // 参照切れが先に解けていてパスを変えなくても、読んだファイルは使用中にする
+        self.keep_loaded_path(path.clone());
+        if relinked {
             self.source_relinked(hash);
             events.push(SessionEvent::RelinkCompleted { hash, path });
         }

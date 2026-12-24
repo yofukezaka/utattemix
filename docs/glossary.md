@@ -306,10 +306,18 @@
 | 書き出し | `export` | 音声ファイルとして出力すること。プロジェクトの保存（`save`）と区別する |
 | 音が出るトラック | `audible_in` (vox-core の `audible.rs`) | ソロが 1 つでもあればソロでミュートでないトラック、なければミュートでないトラック。 再生の `rebuild` と書き出しで共有する。 書き出しはこのトラックだけを混ぜる (再生は、ほかのトラックも係数 0 で持つ) |
 | トラックの計画 | `plan_track_elements`、`TrackPlanInput` (vox-core の `track_plan.rs`) | 解析結果を持つ歌ってみたボーカルのトラックの、計画の要素 (`PlanElement`) とキーを作る、状態を持たない関数と、その入力。 再生の `SegmentPlanner` と書き出しで共有し、同じ版の同じ入力からは同じキー・同じ要素になる |
-| 書き出しの内容 | `ExportContent`、`Session::export_content` (vox-core) | 最後に確定した版と音源から写し取った、書き出すもの。 写し取った後の編集やプロジェクトの差し替えで変わらない |
-| 書き出し専用の列 | `ExportAudio` (vox-core の `export_audio.rs`)、`ExportContent::render` | 書き出しの内容の足りない音を作ってそろえた、音が出るトラックの列。 再生中のスナップショット、比較の設定、待ちの間の置き場を使わない。 作れないときは元の音で代えず、`ExportAudioError` を返す |
-| 書き出し用のミックス | `ExportMixer` (vox-engine の `export.rs`)、`ExportMix` (vox-core)、`ExportAudio::mix` | 再生と同じ `Mixer::mix` と `ResamplerBank` をオーディオコールバックの外で動かし、範囲の音を区切り (`ExportBlock`) ごとに作る。 出力は 2 チャンネルの 32 bit float |
-| ディザ | `Quantizer` (vox-dsp) の `dither` | 16・24 bit の整数にするとき、丸める前に足す、整数 1 つ分を単位とする ±1 の三角分布の乱数 (TPDF)。 ちょうど表せるサンプルには足さない。 固定の種と、ファイルの中のフレーム番号、チャンネルだけから決まる ([ADR 0048](adr/0048-export-mix-dither-wav.md))。 書き出しのジョブと画面はまだない |
+| 書き出しの設定 | `ExportSettings`、`ExportFormat` (`Int16`・`Int24`・`Float32`)、`ExportChannels` (`Mono`・`Stereo`)、`RateChoice` | 書き出すファイルのレート、サンプルの形式、チャンネル。 ディザのオン・オフは整数の形式 (`Int16`・`Int24`) だけが持つ。 範囲は設定に含めず、秒で別に渡す (`None` は曲全体) |
+| 書き出しの合わせるレート | `Session::export_match_rate`、`ExportMatchRate`、`ExportRateSource` | 「ボーカル音源に合わせる」のレートと、何に合わせたか。 並びの最初の歌ってみたボーカルの音源 (`CoverVocal`。 ミュートも見ない)、なければ、音が出るトラックの並びの最初の音源 (`FirstAudible`) |
+| 書き出さない理由 | `ExportRefusal`、`Session::export_refusal` | 書き出しを断る理由。 `AlreadyRunning` → `NoAudibleTrack` → `MissingSources` → `TooManyTracks` → `EmptyRange` → `TooLarge` の順に調べ、最初に当たったもの |
+| 書き出しの内容 | `PreparedExport`、`Session::prepare_export`。 中の版の写しは `ExportContent` (vox-core の内部) | 最後に確定した版と音源から写し取った、書き出すものと、書き出すファイルの内容、範囲、内容を決めた時点の音源の場所。 決めた後の編集やプロジェクトの差し替えで変わらない |
+| 解析の途中のトラック | `Session::analyzing_export_tracks` | 音が出るトラックのうち、解析のジョブが動いているもの。 書き出しは断らない |
+| 書き出し専用の列 | `ExportAudio` (vox-core の `export_audio.rs`。 内部)、`ExportContent::render` | 書き出しの内容の足りない音を作ってそろえた、音が出るトラックの列。 再生中のスナップショット、比較の設定、待ちの間の置き場を使わない。 作れないときは元の音で代えず、`ExportAudioError` を返す |
+| 書き出し用のミックス | `ExportMixer` (vox-engine の `export.rs`)、`ExportMix` (vox-core の内部)、`ExportAudio::mix` | 再生と同じ `Mixer::mix` と `ResamplerBank` をオーディオコールバックの外で動かし、範囲の音を区切り (`ExportBlock`) ごとに作る。 出力は 2 チャンネルの 32 bit float |
+| 書き出しのジョブ | `JobKind::Export`、`ExportJob`、`Session::start_export`、`StartExportError` | 足りない音を作る → 最大を測る (16・24 bit だけ) → 一時ファイルに書く → 置き換える、を進めるバックグラウンドのジョブ。 同時に動くのは 1 つだけで、プロジェクトを差し替えても続ける。 始められない理由は、動いている (`AlreadyRunning`) と、書き出し先が使用中の音源 (`SourceInUse`)。 ステータス表示の行は `書き出しています: <ファイル名> <進捗>%` |
+| 書き出しの完了と失敗 | `SessionEvent::ExportCompleted`・`ExportFailed` | 書き出しの結果の出来事。 完了は書き出し先と下げた量 (`attenuation_tenths_db`)、失敗は書き出し先と原因を持つ。 キャンセルではどちらも出ない (置き換えた後のキャンセルは完了になる) |
+| 書き出しの失敗の原因 | `ExportFailure` | `MissingAnalysis`・`RenderFailed`・`SourceInUse`・`Write`・`Replace`・`Other` の 6 つ。 トラックの名前は内容を決めた時点のもの、位置は曲の頭からの時刻 |
+| 使用中の音源のファイルの一覧 | `FilesInUse`、`ReadingGuard`、`FilesInUse::lock_unless_used` (vox-core の `files_in_use.rs`) | 書き出し先に選べない (上書きしない) ファイルの一覧。 登録した音源の場所、読み込み・再リンクに成功した場所、読み込みの途中の場所を持ち、内容を決めた時点の場所も合わせて調べる。 読み込みの途中の印が `ReadingGuard` |
+| ディザ | `Quantizer` (vox-dsp) の `dither` | 16・24 bit の整数にするとき、丸める前に足す、整数 1 つ分を単位とする ±1 の三角分布の乱数 (TPDF)。 ちょうど表せるサンプルには足さない。 固定の種と、ファイルの中のフレーム番号、チャンネルだけから決まる ([ADR 0048](adr/0048-export-mix-dither-wav.md))。 書き出しの画面はまだない |
 | 下げる量 | `Attenuation` (vox-dsp)、`tenths_db` | 書き出す範囲の絶対値の最大が 1.0 より大きいときに、全体にかけて音量を下げる量。 0.1 dB 単位で、最大を 1.0 以下にする最も小さいもの。 1.0 以下なら下げない (`Attenuation::for_peak` が `None`)。 32 bit float の書き出しでは下げない |
 | ちょうど表せる | (`Quantizer::quantize` の中の判定) | サンプルの値の 2^(N−1) 倍 (N は書き出しの整数のビット深度) がちょうど整数であること。 そのサンプルにはディザを足さない。 整数の範囲の中なら、読み直すと同じ値になる (+1.0 は範囲に収めるので、整数 1 つ分だけ小さくなる) |
 | トランスポート | `Transport` | 再生・一時停止・停止・ループの操作と再生位置の表示 |
@@ -407,7 +415,7 @@
 | ワーカープール | `WorkerPool` | vox-core が持つ rayon のスレッドプール 1 つ (`worker_pool.rs`)。 `Session` と `Playback` が `Arc<WorkerPool>` で共有し、解析・ピッチマークだけを求めるジョブ・レンダリング・書き出しの音を作る計算 (`ExportContent::render`) が使う。 ジョブの本体は 1 ジョブ 1 スレッドのまま動き、解析のフレームの計算やレンダリングのような重い計算だけをここに出す。 最初に要るとき (`get` の最初の呼び出し) に 1 回だけ作り、スレッドの数は `max(1, available_parallelism − 1)`、スレッドの名前は `analysis-pool-{index}` |
 | 解析し直す | `reanalyze` | 「補正」>「解析し直す」>「音符」の操作。 手で直した値を持つ音符を含むフレーズは分け直さず、残りの区間だけ新しく音符に分ける |
 | ジョブ | `Job` | バックグラウンドで実行し、進捗の表示とキャンセルができる処理 |
-| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`)、round 2 でピッチマークだけを求めるジョブ (`JobKind::PitchMarks`) を実装した |
+| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`)、round 2 でピッチマークだけを求めるジョブ (`JobKind::PitchMarks`) を実装し、Phase 3 で書き出し (`JobKind::Export`) を加えた。 キャンセルの後も結果を捨てない口 (`keeps_result_when_cancelled`) は、置き換えた後の書き出しだけが使う |
 | ジョブの口 | `JobContext` | ジョブの本体に渡す口。 段階の処理済みの割合の報告、キャンセルが要求されたかの確認、段階の追加を行う |
 | トラック | `Track` | ドキュメントに置く、1 つのソースを参照する再生・編集の単位。 役割・名前などの設定を持つ |
 | 読み込みのエラーの種類 | `NotFound`、`DecodeFailed`、`UnsupportedChannels`、`UnsupportedSampleRate`、`ReadFailed`、`CacheWriteFailed` | vox-io が返す読み込みのエラーの種類。 ユーザー向けの文は vox-app が組み立てる |
@@ -444,7 +452,7 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
-| ヌルテスト | `null test` | 補正率 0%・未編集の区間が、元のサンプルとビット単位で同一に出力されることを確かめるテスト。 ファイルの読み込みからエンジンの出力までを通す (書き出しは、整数化の前のミックスまでを `export_mix_tests.rs` の `m7_unedited_parts_are_the_source` で確かめる。 ミックスから整数化とファイルまでを続けて通すテストは、まだない。 整数化からファイルの往復は `tests/wav_export_roundtrip.rs` にある) |
+| ヌルテスト | `null test` | 補正率 0%・未編集の区間が、元のサンプルとビット単位で同一に出力されることを確かめるテスト。 ファイルの読み込みからエンジンの出力までを通す (書き出しは、ファイルの読み込みから書き出した WAV を読み直すところまでを `export_job_tests.rs` の `x2_an_unedited_source_survives_to_the_file`・`x2_unedited_parts_survive_next_to_an_edit` で通す。 整数化の前のミックスは `export_mix_tests.rs` の `m7_unedited_parts_are_the_source`、整数化からファイルの往復は `tests/wav_export_roundtrip.rs` で確かめる) |
 | 合成信号 | `synthetic signal` | テストとベンチマークのために、コードで生成する音 (正弦波、グライド、ビブラート、パルス列、乱数波形 (`noise`)、無音)。 クレートをまたいで共有する部品は vox-testkit にある |
 | 倍音の音の合成 | `voice` | サンプルごとの音高 (セント) と振幅の関数から、位相を足し合わせて倍音を持つ音を作る vox-testkit の関数。 ビブラートやグライドや立ち上がりの合成に使う |
 | 合成する音符 | `SynthNote` | `note_sequence` に並べる音符 1 つ (始まりと終わり (秒) と音高 (セント))。 vox-testkit にある |

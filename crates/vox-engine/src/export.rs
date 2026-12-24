@@ -11,7 +11,7 @@ use crate::resample::{
 use crate::snapshot::{CompareRoute, StreamLayer, TrackPlayback};
 
 /// 1 回に混ぜるフレーム数の上限。
-pub const EXPORT_BLOCK_FRAMES: usize = 4096;
+pub(crate) const EXPORT_BLOCK_FRAMES: usize = 4096;
 
 /// 書き出しのミックスを作れない理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

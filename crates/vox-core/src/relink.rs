@@ -8,6 +8,7 @@ use vox_io::{
 };
 use vox_model::{Source, SourceHash};
 
+use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome, file_name_of};
 use crate::peaks::WaveformPeaks;
 use crate::session::{Session, SessionEvent};
@@ -37,6 +38,8 @@ pub(crate) struct RelinkJob {
     cache_dir: PathBuf,
     env: LoadEnv,
     file_name: String,
+    /// 読むファイルを使用中にする印。 定義が持つので、結果の反映が済むまで残る。
+    _reading: ReadingGuard,
 }
 
 impl RelinkJob {
@@ -45,14 +48,17 @@ impl RelinkJob {
         path: PathBuf,
         cache_dir: PathBuf,
         env: LoadEnv,
+        files_in_use: &FilesInUse,
     ) -> RelinkJob {
         let file_name = file_name_of(&path);
+        let reading = files_in_use.reading(&path);
         RelinkJob {
             hash,
             path,
             cache_dir,
             env,
             file_name,
+            _reading: reading,
         }
     }
 

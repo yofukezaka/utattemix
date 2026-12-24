@@ -16,6 +16,7 @@ use vox_model::{
 };
 
 use crate::analysis_store::AnalysisStore;
+use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{
     JobContext, JobDefinition, JobId, JobKind, JobOutcome, StageProgress, file_name_of,
 };
@@ -50,6 +51,8 @@ pub(crate) struct OpenedBundle {
     pub(crate) analysis: AnalysisStore,
     /// 読んだピッチマーク (使えたファイルだけ)。
     pub(crate) pitch_marks: PitchMarkStore,
+    /// 開くプロジェクトの音源を使用中にする印。 `install` が登録の一覧を替えるまで持つ。
+    pub(crate) reading: Vec<ReadingGuard>,
 }
 
 // ---- 同じフォルダの排他 ----
@@ -289,6 +292,7 @@ pub(crate) struct OpenJob {
     cache_dir: PathBuf,
     env: LoadEnv,
     migrations: Migrations,
+    files_in_use: FilesInUse,
 }
 
 impl OpenJob {
@@ -298,6 +302,7 @@ impl OpenJob {
         cache_dir: PathBuf,
         env: LoadEnv,
         migrations: Migrations,
+        files_in_use: &FilesInUse,
     ) -> OpenJob {
         OpenJob {
             dir,
@@ -305,6 +310,7 @@ impl OpenJob {
             cache_dir,
             env,
             migrations,
+            files_in_use: files_in_use.clone(),
         }
     }
 
@@ -356,14 +362,21 @@ impl JobDefinition for OpenJob {
         let read = {
             let _guard = lock_folder(&self.dir);
             read_project(&self.dir, self.env.fs.as_ref(), &self.migrations).map(|mut opened| {
+                // 開くプロジェクトの音源は、まだ読み込んでいないものも含めて、ここから使用中にする
+                let reading: Vec<ReadingGuard> = opened
+                    .project
+                    .sources
+                    .iter()
+                    .map(|source| self.files_in_use.reading(&source.path))
+                    .collect();
                 let load = read_project_analysis(&self.dir, &mut opened, self.env.fs.as_ref());
                 // 解析結果のファイルの後に、ピッチマークのファイルを読む (捨てても `opened` は変えない)
                 let pitch_marks =
                     read_project_pitch_marks(&self.dir, &opened, self.env.fs.as_ref());
-                (opened, load, pitch_marks)
+                (opened, load, pitch_marks, reading)
             })
         };
-        let (opened, analysis_load, pitch_marks_load) = match read {
+        let (opened, analysis_load, pitch_marks_load, reading) = match read {
             Ok(read) => read,
             Err(OpenError::CannotOpen) => {
                 return OpenOutput::Failed(ProjectOpenFailure::CannotOpen);
@@ -467,6 +480,7 @@ impl JobDefinition for OpenJob {
             registry,
             analysis: AnalysisStore::from_load(analysis_load),
             pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
+            reading,
         };
         ctx.finish();
         OpenOutput::Opened(Box::new(bundle))
