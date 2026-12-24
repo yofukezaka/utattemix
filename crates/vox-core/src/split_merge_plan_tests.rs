@@ -13,13 +13,14 @@ use vox_model::{
 };
 
 use crate::note_edit::merge_notes;
+use crate::project_tests;
 use crate::render_playback_tests::{Rig, note, phrases_with};
 use crate::split_merge_plan::{plan_merge, plan_split};
-use crate::test_support::TempDir;
+use crate::test_support::{TempDir, wait_idle};
 use crate::timing_plan::TimingEdit;
 use crate::{
     AnalysisFrames, AnalysisHash, Cents, Command, FrameCount, Note, NoteId, OutputSpan, Phrase,
-    Session, SourceFrame, TrackFrame, TrackId, TrackRole, VocalAnalysis,
+    Session, SourceFrame, TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
 };
 
 const T1: TrackId = TrackId(1);
@@ -641,6 +642,49 @@ fn m8_undo_and_redo_restore_values_and_positions() {
     assert_eq!(snapshot(session, track), before);
     assert!(session.redo());
     assert_eq!(snapshot(session, track), after);
+}
+
+#[test]
+fn m8_split_and_merged_values_survive_saving_and_reopening() {
+    let tmp = TempDir::new("split-plan-reopen");
+    let mut rig = Rig::new(&tmp);
+    rig.show(phrases_with(|note| note));
+    let track = rig.loaded.track;
+    let session = &mut rig.loaded.session;
+    // 音符 4 ([24000, 28800)) を 480 後ろへ動かしてから分け、前の半分をくっついた音符 3 とまとめる
+    let plan = session.plan_timing(track, &[NoteId(4)], TimingEdit::Move);
+    let step = plan.expect("計画").step(480);
+    assert!(session.apply(step.command.expect("コマンド")));
+    let moved = snapshot(session, track);
+    let command = session.plan_split(track, NoteId(4), SourceFrame(26_400));
+    assert!(session.apply(command.expect("分割できる")));
+    let split = snapshot(session, track);
+    let command = session.plan_merge(track, &[NoteId(3), NoteId(4)]);
+    assert!(session.apply(command.expect("結合できる")));
+    let merged = snapshot(session, track);
+    assert_eq!(merged[2], (3, Some((19_200, 7_680)), (19_200, 7_680)));
+    assert_eq!(merged[3], (NEW, Some((26_880, 2_400)), (26_880, 2_400)));
+    let analysis = session.document().tracks()[0].analysis.clone();
+
+    let mut writer = project_tests::Rig::new();
+    let dir = writer.dir("saved");
+    let started = session.save_project(
+        dir,
+        ViewSettings::default(),
+        tmp.path().to_path_buf(),
+        false,
+    );
+    assert!(started, "保存を始められる");
+    wait_idle(session);
+    writer.open(&writer.dir("saved.voxproj"));
+    let reopened = &mut writer.session;
+
+    assert_eq!(reopened.document().tracks()[0].analysis, analysis);
+    assert_eq!(snapshot(reopened, track), merged);
+    assert!(reopened.undo());
+    assert_eq!(snapshot(reopened, track), split);
+    assert!(reopened.undo());
+    assert_eq!(snapshot(reopened, track), moved);
 }
 
 #[test]

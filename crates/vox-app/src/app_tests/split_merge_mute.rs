@@ -1243,17 +1243,19 @@ fn m7_j_and_both_menus_merge_a_run_with_a_moved_note() {
     }
 }
 
-/// 仕様の「結合できない配置」の例 (1000 Hz、曲の長さ 530) を、48000 Hz の 48 倍の値にした場面。 時間マップの数値は
-/// ミリ秒で決まるので、位置は 48 倍になる。 音符は (12480, 17280)、(17280, 19200、値 (`middle`, 1920))、
-/// (19200, 25440、値 (23040, 4800)) で、3 つ目は終わりの間が 0 の最後の音符。 解析のフレームはホップ 48 で、
-/// 12480〜25440 が有声。
-fn unmergeable_scene(label: &str, middle: i64) -> Fixture {
-    let class: Vec<FrameClass> = (0..530)
+/// 48000 Hz で、曲の長さが `len` フレームの場面。 `notes` は 1 つのフレーズ。 解析のフレームはホップ 48 で、音符の
+/// 元音源の範囲が有声。
+fn short_scene(label: &str, len: usize, notes: Vec<Note>) -> Fixture {
+    let class: Vec<FrameClass> = (0..len as u64 / 48)
         .map(|frame| {
-            if frame < 260 {
-                FrameClass::Silence
-            } else {
+            let at = frame * 48;
+            let in_note = notes
+                .iter()
+                .any(|note| note.src.start.0 <= at && at < note.src.end.0);
+            if in_note {
                 FrameClass::Voiced
+            } else {
+                FrameClass::Silence
             }
         })
         .collect();
@@ -1275,19 +1277,71 @@ fn unmergeable_scene(label: &str, middle: i64) -> Fixture {
         class,
     )
     .expect("列の長さがそろっている");
-    let notes = vec![
-        note(1, 12480, 4800, 6000.0, 1.0),
-        moved(note(2, 17280, 1920, 6000.0, 1.0), middle, 1920),
-        moved(note(3, 19200, 6240, 6000.0, 1.0), 23040, 4800),
-    ];
     let mut fixture = Fixture::new(label);
-    fixture.load_wav("cover.wav", RATE, 25440);
+    fixture.load_wav("cover.wav", RATE, len);
     fixture.set_lower_height_for_scene();
     fixture.calibrate_default(Some(1000.0));
     fixture.install_analysis(notes.clone(), Some(frames));
     fixture.install_phrases(vec![notes]);
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
     fixture
+}
+
+/// 仕様の「結合できない配置」の例 (1000 Hz、曲の長さ 530) を、48000 Hz の 48 倍の値にした場面。 時間マップの数値は
+/// ミリ秒で決まるので、位置は 48 倍になる。 音符は (12480, 17280)、(17280, 19200、値 (`middle`, 1920))、
+/// (19200, 25440、値 (23040, 4800)) で、3 つ目は終わりの間が 0 の最後の音符。
+fn unmergeable_scene(label: &str, middle: i64) -> Fixture {
+    let notes = vec![
+        note(1, 12480, 4800, 6000.0, 1.0),
+        moved(note(2, 17280, 1920, 6000.0, 1.0), middle, 1920),
+        moved(note(3, 19200, 6240, 6000.0, 1.0), 23040, 4800),
+    ];
+    short_scene(label, 25440, notes)
+}
+
+/// 遠ざかる音符 R (3 つ目) が、まとめる列 (1・2) から離れている場面。 1000 Hz の (310, 510)、(510, 550)、
+/// (610, 711、値 (410, 151)) を 48 倍にしたもの。 `valued` が偽なら R は値を持たない。 `attached` なら、R に伸ばせない
+/// 4 つ目 (711, 751) がくっつき、R は 2 つ目の列の先頭にもなれる。
+fn apart_scene(label: &str, valued: bool, attached: bool) -> Fixture {
+    let third = note(3, 29280, 4848, 6000.0, 1.0);
+    let mut notes = vec![
+        note(1, 14880, 9600, 6000.0, 1.0),
+        note(2, 24480, 1920, 6000.0, 1.0),
+        if valued {
+            moved(third, 19680, 7248)
+        } else {
+            third
+        },
+    ];
+    let mut len = 34128;
+    if attached {
+        notes.push(note(4, 34128, 1920, 6000.0, 1.0));
+        len = 36048;
+    }
+    short_scene(label, len, notes)
+}
+
+impl Fixture {
+    /// 結合の操作 `name` (`MERGE_OPERATIONS` の 1 つ) ができないことを確かめる。 J は何もせず、メニューの項目は
+    /// 選べない。 どれも版と履歴が変わらない。 音符のメニューは `x` を右クリックして開く。
+    #[track_caller]
+    fn assert_merge_is_not_offered(&mut self, name: &str, x: f32, context: &str) {
+        let before = Arc::clone(self.session().document());
+        let history = self.history();
+        match name {
+            "J" => {
+                self.press_key_in_one_frame(NONE, Key::J);
+            }
+            "音符を結合" => assert!(self.edit_item_is_disabled(name), "{context}"),
+            _ => {
+                self.open_note_menu_at(at(self, x, BODY_Y));
+                assert!(self.item_disabled(MERGE_LABEL), "{context}");
+                self.press_note_menu_item(MERGE_LABEL);
+            }
+        }
+        assert!(**self.session().document() == *before, "{context} {name}");
+        assert_eq!(self.history(), history, "{context} {name}");
+    }
 }
 
 #[test]
@@ -1299,21 +1353,7 @@ fn m7_a_merge_that_would_push_a_note_behind_off_its_value_is_not_offered() {
         for name in MERGE_OPERATIONS {
             let mut fixture = unmergeable_scene("m7-unmergeable", middle);
             fixture.select(&[1, 2]);
-            let before = Arc::clone(fixture.session().document());
-            let history = fixture.history();
-            match name {
-                "J" => {
-                    fixture.press_key_in_one_frame(NONE, Key::J);
-                }
-                "音符を結合" => assert!(fixture.edit_item_is_disabled(name), "{middle}"),
-                _ => {
-                    fixture.open_note_menu_at(at(&fixture, 30.0, BODY_Y));
-                    assert!(fixture.item_disabled(MERGE_LABEL), "{middle}");
-                    fixture.press_note_menu_item(MERGE_LABEL);
-                }
-            }
-            assert!(**fixture.session().document() == *before, "{middle} {name}");
-            assert_eq!(fixture.history(), history, "{middle} {name}");
+            fixture.assert_merge_is_not_offered(name, 30.0, &middle.to_string());
         }
     }
     // 2 つ目の値の開始が 17280 なら 3 つ目は動かない (遠ざかる量が 0) ので、3 つの操作のどれでも結合できる
@@ -1327,6 +1367,32 @@ fn m7_a_merge_that_would_push_a_note_behind_off_its_value_is_not_offered() {
         fixture.merge_by(name, 30.0);
         assert_eq!(fixture.note_ids(), [1, 3], "{name}");
         assert_eq!(fixture.placed(), [(12480, 6720), (19200, 6240)], "{name}");
+    }
+}
+
+#[test]
+fn m7_a_merge_is_not_offered_when_the_leaving_note_is_selected_too() {
+    // R (3 つ目) を選んでいても、結合できない。 (R に音符がくっつくか, 選ぶ音符, R に値がないときの結合の後の識別子)。
+    // 前の場面の R はどの列にも入らず、後ろの場面の R は 4 つ目との列の先頭である
+    let cases: [(bool, &[u64]); 2] = [(false, &[1, 2, 3]), (true, &[1, 2, 3, 4])];
+    for (attached, selected) in cases {
+        for name in MERGE_OPERATIONS {
+            let context = format!("{selected:?}");
+            let mut fixture = apart_scene("m7-selected", true, attached);
+            let mut expected = vec![(14880, 9600), (24480, 1920), (26880, 7248)];
+            if attached {
+                expected.push((34128, 1920));
+            }
+            assert_eq!(fixture.placed(), expected, "{context}");
+            fixture.select(selected);
+            fixture.assert_merge_is_not_offered(name, 40.0, &context);
+
+            // 同じ選択で、R の値がなければ結合できる
+            let mut fixture = apart_scene("m7-selected-plain", false, attached);
+            fixture.select(selected);
+            fixture.merge_by(name, 40.0);
+            assert_eq!(fixture.note_ids(), [1, 3], "{context} {name}");
+        }
     }
 }
 
