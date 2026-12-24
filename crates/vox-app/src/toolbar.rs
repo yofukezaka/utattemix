@@ -2,7 +2,7 @@
 //! 表示 (再生位置・小節・BPM・拍子)、キーの選択、右端に比較の部品を並べる。
 //!
 //! ボタンはアイコンだけで、名前の文字は描かない。 名前は読み上げの名前とツールチップで出す (`named_button`)。
-//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子は Phase 1 では値がないため、置き場所だけを作る。
+//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子は、再生位置のものを読み取り専用の欄に出す。
 //! キーの選択は有効で、選んだキーを `SetKey` として返す。 比較の部品 (比較対象の選択と「左右で比較」) も有効で、
 //! 選んだ値を `SetCompareTarget`・`SetSplitCompare` として返す (「オリジナル」は Phase 4 まで選べない無効の項目)。
 //! 押されたボタンは `ToolbarCommand` として返し、
@@ -13,7 +13,7 @@ use eframe::egui::{
     vec2,
 };
 
-use vox_core::{CompareTarget, KeyChoice, MusicalKey, TrackKey};
+use vox_core::{CompareTarget, GridPosition, KeyChoice, MusicalKey, TrackKey};
 
 use crate::named_button;
 use crate::theme;
@@ -27,6 +27,11 @@ const BUTTON_GAP: f32 = 4.0;
 const SECTION_GAP: f32 = 12.0;
 /// 再生位置の表示の最小の幅 (px)。 数字が増減しても、後ろの部品が動かないようにする。
 const POSITION_MIN_WIDTH: f32 = 64.0;
+/// 小節と拍の欄の最小の幅を決める文字の位置 (`999 小節 6 拍`)。
+const WIDEST_BAR_BEAT: GridPosition = GridPosition {
+    bar: Some(999),
+    beat: 6,
+};
 /// 表示の部品の枠の角丸 (px)。
 const READOUT_CORNER_RADIUS: u8 = 4;
 /// 再生のボタンの角丸 (px)。
@@ -35,7 +40,7 @@ const PLAY_BUTTON_CORNER_RADIUS: u8 = 4;
 const PLAY_BUTTON_FILL: Color32 = theme::ACCENT;
 const PLAY_BUTTON_FILL_HOVERED: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x6A);
 const PLAY_BUTTON_FILL_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
-/// 小節・拍子の、値がないときの表示。 BPM は `NO_BPM`。
+/// 小節と拍の、値がないときの表示。 BPM は `NO_BPM`。
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";
 /// キーがないときの表示と、キーの選択の読み上げの名前。
@@ -75,6 +80,12 @@ pub struct ToolbarState {
     pub looping: bool,
     /// 再生位置の表示 (`m:ss.mmm`)。
     pub position: String,
+    /// 再生位置の小節と拍の表示。
+    pub bar_beat: String,
+    /// 再生位置の区切りの BPM の表示。
+    pub bpm: String,
+    /// 拍子の表示。
+    pub time_signature: &'static str,
     /// ドキュメントのキー。 `None` は「キーなし」。
     pub key: Option<MusicalKey>,
     /// 比較対象 (「比較して聴く」)。
@@ -149,9 +160,14 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
 
         // 表示
         readout(ui, &state.position, POSITION_MIN_WIDTH);
-        readout(ui, NO_VALUE, 0.0);
-        readout(ui, NO_BPM, 0.0);
-        readout(ui, NO_VALUE, 0.0);
+        let bar_beat_width = text_width(
+            ui,
+            &format_bar_beat(Some(WIDEST_BAR_BEAT)),
+            egui::TextStyle::Body,
+        );
+        readout(ui, &state.bar_beat, bar_beat_width);
+        readout(ui, &state.bpm, 0.0);
+        readout(ui, state.time_signature, 0.0);
         if let Some(key) = key_select(ui, state.key) {
             command = Some(ToolbarCommand::SetKey(key));
         }
@@ -233,15 +249,9 @@ fn list_select<T: Copy + PartialEq>(
     current: T,
     items: &[(T, &'static str)],
 ) -> (Option<T>, egui::Response) {
-    let font = egui::TextStyle::Button.resolve(ui.style());
     let widest = items
         .iter()
-        .map(|(_, text)| {
-            ui.painter()
-                .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-        })
+        .map(|(_, text)| text_width(ui, text, egui::TextStyle::Button))
         .fold(0.0_f32, f32::max);
     let spacing = ui.spacing();
     let width = widest + spacing.icon_width + spacing.icon_spacing + spacing.button_padding.x * 2.0;
@@ -263,6 +273,15 @@ fn list_select<T: Copy + PartialEq>(
         })
         .response;
     (chosen, response)
+}
+
+/// 今のフォント (`style` の書体) で、`text` を折り返さずに描くときの幅 (px)。
+fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
+    let font = style.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE)
+        .size()
+        .x
 }
 
 /// 名前が `name` のアイコンのボタンを 28 × 24 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、
@@ -402,6 +421,29 @@ fn paint_turn_arrow(painter: &Painter, center: egui::Pos2, stroke: Stroke, direc
     ));
 }
 
+/// 小節と拍の表示 `12 小節 3 拍`。 テンポがない (`None`) ときと、小節番号のない所では `—`。
+pub fn format_bar_beat(position: Option<GridPosition>) -> String {
+    match position {
+        Some(GridPosition {
+            bar: Some(bar),
+            beat,
+        }) => format!("{bar} 小節 {beat} 拍"),
+        _ => NO_VALUE.to_string(),
+    }
+}
+
+/// BPM の表示 `114 BPM`。 四捨五入で小数第 2 位までにし、末尾の 0 は省く。 `estimated` なら `推定` を付ける。
+/// テンポがない (`None`) ときは `— BPM`。
+pub fn format_bpm(bpm: Option<f64>, estimated: bool) -> String {
+    let Some(bpm) = bpm else {
+        return NO_BPM.to_string();
+    };
+    // `{:.2}` は端数がちょうど半分のとき偶数に丸めるので、先に四捨五入する。 `{}` は末尾の 0 を出さない
+    let rounded = (bpm * 100.0).round() / 100.0;
+    let mark = if estimated { " 推定" } else { "" };
+    format!("{rounded} BPM{mark}")
+}
+
 /// 再生位置の表示 `m:ss.mmm`。 フレーム番号 ÷ 出力のサンプルレートの秒を、ミリ秒に四捨五入した整数から作る。
 /// 計算は、フレーム番号 × 1000 を整数で求めてから出力のサンプルレートで割り、その商を四捨五入する
 /// (小数部がちょうど 0.5 のときは 0 から遠い方)。 分は桁数を固定せず、秒は 2 桁、ミリ秒は 3 桁。
@@ -420,6 +462,34 @@ pub fn format_position(frames: u64, rate: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn position(bar: Option<u32>, beat: u32) -> Option<GridPosition> {
+        Some(GridPosition { bar, beat })
+    }
+
+    #[test]
+    fn b8_the_bar_and_beat_text_is_a_dash_without_a_bar_number() {
+        assert_eq!(format_bar_beat(position(Some(12), 3)), "12 小節 3 拍");
+        assert_eq!(format_bar_beat(position(None, 3)), "—");
+        assert_eq!(format_bar_beat(None), "—");
+    }
+
+    #[test]
+    fn b9_the_bpm_text_rounds_to_two_decimals_and_drops_trailing_zeros() {
+        assert_eq!(format_bpm(Some(114.0), false), "114 BPM");
+        assert_eq!(format_bpm(Some(113.5), false), "113.5 BPM");
+        assert_eq!(format_bpm(Some(113.254), false), "113.25 BPM");
+        assert_eq!(format_bpm(Some(120.125), false), "120.13 BPM");
+        assert_eq!(format_bpm(Some(119.996), false), "120 BPM");
+        assert_eq!(format_bpm(Some(100.0), false), "100 BPM");
+    }
+
+    #[test]
+    fn b9_the_bpm_text_marks_an_estimated_value() {
+        assert_eq!(format_bpm(Some(114.0), true), "114 BPM 推定");
+        assert_eq!(format_bpm(None, false), "— BPM");
+        assert_eq!(format_bpm(None, true), "— BPM");
+    }
 
     #[test]
     fn the_position_is_zero_at_the_start() {

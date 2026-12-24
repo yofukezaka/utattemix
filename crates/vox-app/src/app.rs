@@ -551,6 +551,10 @@ impl VoxApp {
 
     /// ツールバーが描くために読む、再生と履歴の状態。 再生位置は、描画のたびに読み直す。
     fn toolbar_state(&self) -> ToolbarState {
+        // 格子は 1 回の描画で 1 回だけ作り、小節と拍と BPM を同じ版の同じ再生位置から読む。 線を消していても出す
+        let grid = self.session.grid();
+        let playhead = self.session.playhead_seconds();
+        let tempo = self.session.document().tempo();
         ToolbarState {
             can_undo: self.session.can_undo(),
             can_redo: self.session.can_redo(),
@@ -560,6 +564,14 @@ impl VoxApp {
                 self.session.playhead_frames(),
                 self.session.output_rate(),
             ),
+            bar_beat: toolbar::format_bar_beat(
+                grid.as_ref().map(|grid| grid.position_at(playhead)),
+            ),
+            bpm: toolbar::format_bpm(
+                grid.as_ref().map(|grid| grid.bpm_at(playhead)),
+                tempo.layers.is_estimated(),
+            ),
+            time_signature: tempo.time_signature.name(),
             key: self.session.document().key(),
             compare_target: self.session.compare_target(),
             split_compare: self.session.split_compare(),
