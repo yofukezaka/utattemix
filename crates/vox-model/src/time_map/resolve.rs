@@ -14,9 +14,11 @@
 //! 解き方は数の型 (`Arith`) だけを差し替えて 2 通りに使う。 値そのもの (`Exact`) と、δ に比例して動く値
 //! (`Tracked`) である。 `Tracked` は、比較のたびに、その結果が変わらない δ の幅を狭めていく。
 
+use std::ops::Range;
+
 use crate::{FrameCount, Note, NoteId, OutputSpan, SourceRange, TrackFrame};
 
-use super::layout::{TrackLayout, layout_track};
+use super::layout::{NoteLayout, TrackLayout, layout_note, layout_track};
 use super::params::lengths;
 use super::{TimeMapInput, notes_are_in_order};
 
@@ -56,6 +58,17 @@ pub struct GapLimits {
     pub len: u64,
     pub limit_len: u64,
     pub is_short: bool,
+}
+
+impl NoteLimits {
+    fn new(id: NoteId, layout: &NoteLayout) -> NoteLimits {
+        NoteLimits {
+            id,
+            src: layout.src,
+            min_len: layout.min_len,
+            stretchable: layout.stretchable(),
+        }
+    }
 }
 
 impl GapLimits {
@@ -402,12 +415,7 @@ impl PlacementSolver {
         let notes: Vec<NoteLimits> = notes
             .iter()
             .zip(&layout.notes)
-            .map(|(note, note_layout)| NoteLimits {
-                id: note.id,
-                src: note_layout.src,
-                min_len: note_layout.min_len,
-                stretchable: note_layout.stretchable(),
-            })
+            .map(|(note, note_layout)| NoteLimits::new(note.id, note_layout))
             .collect();
         let gaps = layout
             .gaps
@@ -424,6 +432,33 @@ impl PlacementSolver {
             gaps,
             source_len,
         }
+    }
+
+    /// `notes()` の `range` の、くっついて続く音符を 1 つにまとめた版の口。 まとめた版から `new` で作ったものと
+    /// 同じ材料になる。 まとめた音符は先頭の識別子を持つ。 まとめた音符の材料だけを求め直し、内側の間 (どれも
+    /// 0 フレーム) を除いて、ほかはこの口のものを使う。
+    ///
+    /// `input` はこの口を作ったものを渡す (`frames`・`params`・`sample_rate` を読み、`phrases` は読まない)。
+    /// 解析のフレームの値がないとき、`range` が空か音符の外、内側の間が 0 フレームでないときは `None`。
+    pub fn join_notes(&self, range: Range<usize>, input: &TimeMapInput) -> Option<PlacementSolver> {
+        let frames = input.frames?;
+        let members = self.notes.get(range.clone())?;
+        let (head, tail) = (members.first()?, members.last()?);
+        // `gaps[i]` は `notes[i]` の前の間
+        let inner = range.start + 1..range.end;
+        if self.gaps.get(inner.clone())?.iter().any(|gap| gap.len != 0) {
+            return None;
+        }
+        let src = SourceRange {
+            start: head.src.start,
+            end: tail.src.end,
+        };
+        let lengths = lengths(input.params, input.sample_rate);
+        let merged = NoteLimits::new(head.id, &layout_note(frames, src, &lengths));
+        let mut joined = self.clone();
+        joined.notes.splice(range, [merged]);
+        joined.gaps.drain(inner);
+        Some(joined)
     }
 
     /// 元音源時刻の順の音符。
@@ -1968,6 +2003,101 @@ mod tests {
             let solved = solver.map(|solver| solver.solve(&manuals_of(&notes)));
             assert_eq!(solved, Some(expected), "round {round}: {:?}", scene.notes);
         }
+    }
+
+    #[test]
+    fn joined_notes_match_the_solver_of_the_joined_version() {
+        let mut rng = Rng(0x0BAD_5EED_1234_5677);
+        let params = TimeMapParams::default();
+        let mut joins = 0;
+        for round in 0..1500 {
+            let mut scene = random_scene(&mut rng);
+            // 続く列ができるように、半分の隣どうしをくっつける。
+            for i in 1..scene.notes.len() {
+                if rng.below(2) == 0 {
+                    scene.notes[i].0 = scene.notes[i - 1].1;
+                }
+            }
+            // 5 回に 1 回は、音源を短くする (後ろの音符は音源の長さで切られる)。
+            let n = match round % 5 {
+                0 => (scene.source_len() * 3 / 4).max(1),
+                _ => scene.source_len(),
+            };
+            let hop = [1, 5][round % 2];
+            let runs: Vec<(u64, FrameClass, f32)> = scene
+                .cells
+                .iter()
+                .step_by(hop as usize)
+                .map(|&(class, db)| (1, class, db))
+                .collect();
+            let analysis = frames(&runs, hop);
+            let notes = build_notes(&scene.notes);
+            let track = phrases(notes.clone());
+            let source = input(&track, Some(&analysis), n, &params);
+            let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
+            for start in 0..notes.len() {
+                for end in start + 2..=notes.len() {
+                    let joined = solver.join_notes(start..end, &source);
+                    let touching =
+                        (start + 1..end).all(|i| scene.notes[i - 1].1 == scene.notes[i].0);
+                    // 音源の外に出た音符どうしは、切った後で接することがある。
+                    let touching_after_cut = (start + 1..end)
+                        .all(|i| scene.notes[i - 1].1.min(n) == scene.notes[i].0.min(n));
+                    if !touching_after_cut {
+                        assert!(joined.is_none(), "round {round} {start}..{end}");
+                        continue;
+                    }
+                    if !touching {
+                        continue;
+                    }
+                    let mut merged = notes.clone();
+                    merged[start].src.end = merged[end - 1].src.end;
+                    merged.drain(start + 1..end);
+                    let track = phrases(merged);
+                    let expected =
+                        PlacementSolver::new(&input(&track, Some(&analysis), n, &params))
+                            .expect("順に並んだ音符");
+                    assert!(joined.is_some(), "round {round} {start}..{end}");
+                    let Some(joined) = joined else { continue };
+                    assert_eq!(
+                        (joined.notes(), joined.gaps()),
+                        (expected.notes(), expected.gaps()),
+                        "round {round} {start}..{end}: {:?}",
+                        scene.notes
+                    );
+                    joins += 1;
+                }
+            }
+        }
+        assert!(joins > 1000, "まとめた回数が少ない: {joins}");
+    }
+
+    #[test]
+    fn join_notes_needs_frames_and_touching_notes() {
+        let params = TimeMapParams::default();
+        let analysis = standard_frames(&[(1000, 1300), (1300, 1600), (1700, 2000)], 3000);
+        let track = phrases(build_notes(&[
+            (1000, 1300, None),
+            (1300, 1600, None),
+            (1700, 2000, None),
+        ]));
+        let source = input(&track, Some(&analysis), 3000, &params);
+        let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
+        let joined = solver.join_notes(0..2, &source);
+        assert!(joined.is_some(), "くっついた 2 つ");
+        let Some(joined) = joined else { return };
+        let ids: Vec<NoteId> = joined.notes().iter().map(|note| note.id).collect();
+        assert_eq!(ids, [NoteId(1), NoteId(3)]);
+        assert_eq!(joined.gaps().len(), 3);
+        // 間のある音符、空の範囲、音符の外。
+        for range in [1..3, 1..1, 2..4] {
+            assert!(
+                solver.join_notes(range.clone(), &source).is_none(),
+                "{range:?}"
+            );
+        }
+        let no_frames = input(&track, None, 3000, &params);
+        assert!(solver.join_notes(0..2, &no_frames).is_none());
     }
 
     #[test]

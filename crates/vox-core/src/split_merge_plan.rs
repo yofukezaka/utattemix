@@ -92,91 +92,95 @@ pub(crate) fn plan_merge(
     if runs.is_empty() {
         return None;
     }
-    // 次の列の M0 は、前の列までをまとめた版の配置
-    let mut current = analysis.clone();
-    let mut placed: Vec<OutputSpan> = m0.notes().iter().map(|note| note.span).collect();
+    let mut current = Joined {
+        solver: PlacementSolver::new(input)?,
+        manuals: analysis
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .map(|note| note.timing.manual)
+            .collect(),
+        spans: m0.notes().iter().map(|note| note.span).collect(),
+    };
     let mut timings = Vec::new();
     for run in runs {
-        let merged = merge_run(input, &current, &placed, &run)?;
-        timings.extend(merged.timing.map(|timing| (run[0], timing)));
-        current = merged.analysis;
-        placed = merged.spans;
+        let (merged, timing) = merge_run(input, &current, &run)?;
+        timings.extend(timing.map(|timing| (run[0], timing)));
+        current = merged;
     }
+    // 版を作るのは 1 回だけ。 作れない値があれば、コマンドを返さない
+    note_edit::merge_notes(analysis, &selected, &timings)?;
     Some(command(timings))
 }
 
-/// 1 つの列をまとめた版。
-struct MergedRun {
-    analysis: VocalAnalysis,
-    /// `analysis` の配置。
+/// 列を前からまとめていく途中の版。 版そのものは作らず、解くのに使うものだけを持つ。
+struct Joined {
+    solver: PlacementSolver,
+    /// 音符ごとの手の値。
+    manuals: Vec<Option<OutputSpan>>,
+    /// 配置。 次にまとめる列の M0 になる。
     spans: Vec<OutputSpan>,
-    /// まとめた音符に書く値。
-    timing: Option<OutputSpan>,
 }
 
-/// `current` (配置は `m0`) の列 `run` をまとめた版。 規則 1〜4 も「結合の例外」も満たせなければ `None`。
+/// `current` の列 `run` をまとめた版と、まとめた音符に書く値。 規則 1〜4 も「結合の例外」も満たせなければ `None`。
 fn merge_run(
     input: &TimeMapInput,
-    current: &VocalAnalysis,
-    m0: &[OutputSpan],
+    current: &Joined,
     run: &[NoteId],
-) -> Option<MergedRun> {
-    let members: HashSet<NoteId> = run.iter().copied().collect();
-    let notes = || current.phrases.iter().flat_map(|phrase| phrase.notes());
-    let index = notes().position(|note| note.id == run[0])?;
-    let last = index + run.len() - 1;
-    let hand_placed = notes()
-        .skip(index)
-        .take(run.len())
-        .any(|note| note.timing.manual.is_some());
+) -> Option<(Joined, Option<OutputSpan>)> {
+    let notes = current.solver.notes();
+    let index = notes.iter().position(|note| note.id == run[0])?;
+    let range = index..index + run.len();
+    let hand_placed = current.manuals[range.clone()].iter().any(Option::is_some);
     // 規則 1: まとめた音符の端は、列の最初の始まりから最後の終わりまで
-    let start = m0[index].start;
-    let end = m0[last].start.0.saturating_add_unsigned(m0[last].len.0);
+    let start = current.spans[index].start;
+    let tail = current.spans[range.end - 1];
+    let end = tail.start.0.saturating_add_unsigned(tail.len.0);
     let value = OutputSpan {
         start,
         len: FrameCount(u64::try_from(end.saturating_sub(start.0)).ok()?),
     };
-    let mut expected = m0.to_vec();
-    expected.splice(index..=last, [value]);
+    let mut expected = current.spans.clone();
+    expected.splice(range.clone(), [value]);
+    let solver = current.solver.join_notes(range.clone(), input)?;
+    let mut manuals = current.manuals.clone();
+    manuals.splice(range, [None]);
 
-    let attempt = |timing: Option<OutputSpan>| {
-        let timings = timing.map(|timing| (run[0], timing));
-        let analysis = note_edit::merge_notes(current, &members, timings.as_slice())?;
-        let spans = solve_spans(input, &analysis)?;
-        let accepted = spans == expected || is_merge_exception(&analysis, &expected, &spans, index);
-        accepted.then_some(MergedRun {
-            analysis,
-            spans,
-            timing,
-        })
-    };
     // 手で決めた音符を含む列は値を書く (規則 2)。 ほかは、書かずに済めば書かない (規則 3)
-    if !hand_placed && let Some(merged) = attempt(None) {
-        return Some(merged);
+    let timings = [(!hand_placed).then_some(None), Some(Some(value))];
+    for timing in timings.into_iter().flatten() {
+        manuals[index] = timing;
+        let spans = solver.solve(&manuals);
+        if spans == expected || is_merge_exception(&manuals, &expected, &spans, index) {
+            let merged = Joined {
+                solver,
+                manuals,
+                spans,
+            };
+            return Some((merged, timing));
+        }
     }
-    attempt(Some(value))
+    None
 }
 
-/// design doc の「結合の例外」。 `merged` はまとめた版、`spans` はその配置、`expected` は規則 1・4 の端で、
+/// design doc の「結合の例外」。 `manuals` はまとめた版の手の値、`spans` はその配置、`expected` は規則 1・4 の端で、
 /// `index` はまとめた音符の番号。
 ///
 /// まとめた音符のほかの手で決めた音符のうち、開始が M0 から動いた最も前のもの (R) が、値の位置へ近づく向きに動いて
 /// 越えず、R がまとめた音符より後ろなら、まとめた音符の開始とそれより前の端が M0 と同じであること。
 fn is_merge_exception(
-    merged: &VocalAnalysis,
+    manuals: &[Option<OutputSpan>],
     expected: &[OutputSpan],
     spans: &[OutputSpan],
     index: usize,
 ) -> bool {
-    let moved = merged
-        .phrases
+    let moved = manuals
         .iter()
-        .flat_map(|phrase| phrase.notes())
         .zip(expected.iter().zip(spans))
         .enumerate()
         .filter(|&(position, _)| position != index)
-        .find_map(|(position, (note, (before, after)))| {
-            let value = note.timing.manual?.start;
+        .find_map(|(position, (manual, (before, after)))| {
+            let value = manual.as_ref()?.start;
             (before.start != after.start).then_some((position, before.start, after.start, value))
         });
     let Some((position, from, to, value)) = moved else {
