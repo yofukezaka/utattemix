@@ -1008,6 +1008,41 @@ fn c13_a_carried_note_is_not_marked_and_comes_back() {
     assert_eq!(manual_line_ranges(&fixture), [], "白い線が消える");
 }
 
+#[test]
+fn c13_a_carried_note_follows_through_later_drags() {
+    let original = [span(1000, 400), span(1400, 40), span(1440, 400)];
+    let places = |fixture: &Fixture| [1, 2, 3].map(|id| resolved(fixture, id));
+    #[track_caller]
+    fn assert_not_written(fixture: &Fixture) {
+        for id in [2, 3] {
+            assert_eq!(timing_of(fixture, id), None, "{id}: 値を書かない");
+            assert!(
+                !note_of(fixture, id).has_manual_edit(),
+                "{id}: 印が付かない"
+            );
+        }
+    }
+    let mut fixture = short_between("c13-again");
+    let history = fixture.history();
+
+    // +100 ms で離し、A の本体をつかみ直して、さらに +50 ms
+    fixture.drag_x(115.0, 125.0);
+    fixture.drag_x(125.0, 130.0);
+    assert_eq!(timing_of(&fixture, 1), span(1150, 400));
+    assert_eq!(
+        places(&fixture),
+        [span(1150, 400), span(1550, 40), span(1590, 250)]
+    );
+    assert_not_written(&fixture);
+
+    // つかみ直して −150 ms 戻す。 A の値は残り、もとの位置と同じ
+    fixture.drag_x(130.0, 115.0);
+    assert_eq!(timing_of(&fixture, 1), span(1000, 400));
+    assert_eq!(places(&fixture), original);
+    assert_not_written(&fixture);
+    assert_eq!(fixture.history(), history + 3);
+}
+
 // ---- D11〜D13: ポインターの近くの文 ----
 
 const STRETCH_WARNING: &str = "伸び縮みが大きいため、不自然に聞こえることがあります。";

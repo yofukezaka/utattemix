@@ -386,6 +386,30 @@ fn c14_the_arrows_pass_a_short_neighbor() {
     assert_eq!(timing_of(&fixture, 2), None);
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(rows_below_name(&fixture), [""; 0]);
+
+    // 続けて押すと、同じだけ続けて動く
+    fixture.tap(NONE, RIGHT);
+    assert_eq!(timing_of(&fixture, 1), span(1020, 400));
+    assert_eq!(resolved(&fixture, 2), span(1420, 40), "c がずれる");
+    assert_eq!(resolved(&fixture, 3), span(1460, 380), "B が縮む");
+    assert_eq!(timing_of(&fixture, 2), None);
+    assert_eq!(timing_of(&fixture, 3), None);
+    assert_eq!(fixture.history(), history + 2);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+#[test]
+fn c14_the_left_arrow_passes_a_short_neighbor_in_front() {
+    let mut fixture = selected(short_between("c14-arrow-front"), &[3]);
+    let history = fixture.history();
+    fixture.tap(NONE, LEFT);
+    assert_eq!(timing_of(&fixture, 3), span(1430, 400));
+    assert_eq!(resolved(&fixture, 2), span(1390, 40), "c がずれる");
+    assert_eq!(resolved(&fixture, 1), span(1000, 390), "A が縮む");
+    assert_eq!(timing_of(&fixture, 1), None);
+    assert_eq!(timing_of(&fixture, 2), None);
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
 }
 
 // ---- K4・K5: 限界と理由 ----
@@ -562,7 +586,8 @@ fn after_unstretchable(label: &str) -> Fixture {
     selected(after_rigid_hand(label), &[2])
 }
 
-/// 1・11・12・14 は右端のドラッグの理由で、キーでは出ない。 4 は右端のドラッグのテスト (d12) で確かめる。
+/// 1・11・12・14 は右端のドラッグの理由で、キーでは出ない。 4 はキーでも起きるが、値の位置に置けずにいる最短の音符が
+/// 要る。 ここでは確かめず、計画の照合 (vox-core) に任せる。
 #[test]
 fn k5_each_reason_is_reported_by_the_key_that_hits_it() {
     // (名前, 場面, キー, 理由が出る前に押す回数, 理由が出る回までに増える履歴の数, 理由)

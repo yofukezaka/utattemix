@@ -1837,6 +1837,56 @@ fn k12_resetting_the_timing_of_the_leaving_note_allows_the_merge() {
     }
 }
 
+/// 仕様の「結合できない配置」の 2 つ目の例 (1000 Hz、曲の長さ 340) を 48 倍にした場面。 音符は 1 (100〜200 ms)、
+/// 2 (200〜300、手の値 (50, 100))、3 (300〜340、手の値 (300, 40)) で、曲の終わりとの間は 0。 聞こえる位置は順に
+/// x 0.5〜10.5、10.5〜30、30〜34。
+fn held_at_song_end_scene(label: &str) -> Fixture {
+    let notes = vec![
+        note(1, 4800, 4800, 6000.0, 1.0),
+        moved(note(2, 9600, 4800, 6000.0, 1.0), 2400, 4800),
+        moved(note(3, 14400, 1920, 6000.0, 1.0), 14400, 1920),
+    ];
+    short_scene(label, 16320, notes)
+}
+
+#[test]
+fn k12_a_merged_note_held_at_the_song_end_is_refused_until_its_values_are_reset() {
+    // 2 と 3 をまとめた音符は曲の終わりで終わるので終わりが動けず、書く値の開始 105 ms に置けない
+    for name in MERGE_OPERATIONS {
+        let mut fixture = held_at_song_end_scene("k12-held-refused");
+        assert_eq!(
+            fixture.placed(),
+            [(240, 4800), (5040, 9360), (14400, 1920)],
+            "前提"
+        );
+        fixture.select(&[2, 3]);
+        fixture.assert_merge_is_not_offered(name, 20.0, name);
+    }
+    for name in MERGE_ITEMS {
+        let mut fixture = held_at_song_end_scene("k12-held-hover");
+        fixture.select(&[2, 3]);
+        assert_eq!(fixture.refusals_around_hover(name, 20.0), (0, 1), "{name}");
+    }
+
+    let mut fixture = held_at_song_end_scene("k12-held-reset");
+    fixture.select(&[2, 3]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED]);
+
+    fixture.open_note_menu_at(at(&fixture, 20.0, BODY_Y));
+    fixture.press_note_menu_item(RESET_TIMING_LABEL);
+    assert_eq!(
+        [2, 3].map(|id| fixture.manual_timing_of(id)),
+        [None, None],
+        "値が消える"
+    );
+    fixture.press_j();
+    assert_eq!(fixture.note_ids(), [1, 2]);
+    assert_eq!(fixture.manual_timing_of(2), None);
+    assert_eq!(fixture.placed(), [(4800, 4800), (9600, 6720)]);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
 /// 離れた 2 つの列の場面 (48000 Hz、曲の長さ 930 ms)。 前の列は、手で決めた音符のない 1 (50〜150 ms) と 2 (150〜250)。
 /// 後ろの列は `unmergeable_scene` の配置を 400 ms 後ろへ置いたもので、3 (660〜760) と 4 (760〜800、手の値の開始 1160)
 /// をまとめると、後ろの 5 (800〜930、手の値 (880, 100)) が値の位置から遠ざかる。
