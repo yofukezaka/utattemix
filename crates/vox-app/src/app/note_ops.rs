@@ -116,6 +116,7 @@ impl VoxApp {
             track: target,
             note: id,
             at,
+            timings: None,
         };
         command
             .apply_to(document, self.session.registry())
@@ -141,6 +142,7 @@ impl VoxApp {
             track: target,
             note,
             at,
+            timings: None,
         }
         .apply_to(self.session.document(), self.session.registry())
         .is_some()
@@ -156,6 +158,7 @@ impl VoxApp {
             track: target,
             note,
             at,
+            timings: None,
         }) {
             return false;
         }
@@ -327,7 +330,11 @@ impl VoxApp {
         }
         let notes: Vec<NoteId> = self.selection.notes.ids().iter().copied().collect();
         let command = match operation {
-            SelectedOperation::Merge => Command::MergeNotes { track, notes },
+            SelectedOperation::Merge => Command::MergeNotes {
+                track,
+                notes,
+                timings: Vec::new(),
+            },
             SelectedOperation::SetMuted(muted) => Command::SetNotesMuted {
                 track,
                 notes,

@@ -323,6 +323,7 @@ mod tests {
             track,
             note: NoteId(3),
             at: SourceFrame(21_600),
+            timings: None,
         }));
 
         assert_eq!(

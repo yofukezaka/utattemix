@@ -107,18 +107,25 @@ pub enum Command {
         notes: Vec<NoteId>,
     },
     /// 音符を元音源時刻 `at` で 2 つに分ける。 前の音符は元の識別子、後ろの音符は新しい識別子を持つ。
-    /// `at` が音符の内側 (`src.start` < `at` < `src.end`) になければ、または開始位置・長さを手で変えた音符なら、何も変えない。
+    /// `timings` は、できた 2 つの音符の開始位置と長さの手の値 (`timing.manual`) に書く値 (前、後ろの順)。
+    /// `at` が音符の内側 (`src.start` < `at` < `src.end`) になければ、長さ 0 の値があれば、何も変えない。
+    /// 値を渡さないときは、開始位置・長さを手で変えた音符も分けない。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     SplitNote {
         track: TrackId,
         note: NoteId,
         at: SourceFrame,
+        timings: Option<[OutputSpan; 2]>,
     },
     /// `notes` の中の、接して (間が 0 フレームで) 並ぶ音符の列を、先頭の音符の値で 1 つずつにまとめる。
-    /// まとめる列がない、またはない音符の識別子が 1 つでもあれば、何も変えない。 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    /// `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。 値を渡した列は丸ごとまとめる。
+    /// 値を渡さない列は、開始位置・長さを手で変えた音符で切って、残りの 2 つ以上の列をまとめる。
+    /// まとめる列がない、ない音符の識別子が 1 つでもある、長さ 0 の値、同じ識別子の重複、列の先頭でない識別子の値が
+    /// あるときは、何も変えない。 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     MergeNotes {
         track: TrackId,
         notes: Vec<NoteId>,
+        timings: Vec<(NoteId, OutputSpan)>,
     },
     /// `notes` の音符の無音を `muted` にする。 どれも変わらない、またはない音符の識別子が 1 つでもあれば、何も変えない。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
@@ -387,19 +394,28 @@ impl Command {
                     }
                 })
             }
-            Command::SplitNote { track, note, at } => {
+            Command::SplitNote {
+                track,
+                note,
+                at,
+                timings,
+            } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                // 値は使わない。 トラックの音源が登録簿になければ、何もしない
+                // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::split_note(analysis, *note, *at)?;
+                let edited = note_edit::split_note(analysis, *note, *at, *timings)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
-            Command::MergeNotes { track, notes } => {
+            Command::MergeNotes {
+                track,
+                notes,
+                timings,
+            } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 let notes = selected_note_set(analysis, notes)?;
-                // 値は使わない。 トラックの音源が登録簿になければ、何もしない
+                // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::merge_notes(analysis, &notes)?;
+                let edited = note_edit::merge_notes(analysis, &notes, timings)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::SetNotesMuted {
@@ -1341,10 +1357,12 @@ mod tests {
                 track: ghost,
                 note: NoteId(1),
                 at: SourceFrame(2400),
+                timings: None,
             },
             Command::MergeNotes {
                 track: ghost,
                 notes: vec![NoteId(1), NoteId(2)],
+                timings: Vec::new(),
             },
             Command::SetNotesMuted {
                 track: ghost,
@@ -2344,6 +2362,7 @@ mod tests {
                 Command::MergeNotes {
                     track: T1,
                     notes: selected.clone(),
+                    timings: Vec::new(),
                 },
                 &plain,
                 &reg,
@@ -2473,6 +2492,7 @@ mod tests {
             track: T1,
             note: NoteId(note),
             at: SourceFrame(at),
+            timings: None,
         }
     }
 
@@ -2480,6 +2500,7 @@ mod tests {
         Command::MergeNotes {
             track: T1,
             notes: notes.iter().map(|id| NoteId(*id)).collect(),
+            timings: Vec::new(),
         }
     }
 
@@ -2983,10 +3004,12 @@ mod tests {
                     track,
                     note: NoteId(1),
                     at: SourceFrame(2400),
+                    timings: None,
                 },
                 Command::MergeNotes {
                     track,
                     notes: vec![NoteId(1), NoteId(2)],
+                    timings: Vec::new(),
                 },
                 Command::SetNotesMuted {
                     track,
@@ -3138,6 +3161,204 @@ mod tests {
         assert_eq!(merge(&[1, 2, 9]).apply_to(&doc, &reg.registry), None);
         // まとめる列が 0 個 (音符 1 と 3 は接していない)
         assert_eq!(merge(&[1, 3]).apply_to(&doc, &reg.registry), None);
+    }
+
+    // ---- 書く値を持つ SplitNote・MergeNotes (f120) ----
+
+    fn split_with(note: u64, at: u64, timings: [vox_model::OutputSpan; 2]) -> Command {
+        Command::SplitNote {
+            track: T1,
+            note: NoteId(note),
+            at: SourceFrame(at),
+            timings: Some(timings),
+        }
+    }
+
+    fn merge_with(notes: &[u64], timings: &[(u64, vox_model::OutputSpan)]) -> Command {
+        Command::MergeNotes {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+            timings: timings
+                .iter()
+                .map(|(id, span)| (NoteId(*id), *span))
+                .collect(),
+        }
+    }
+
+    /// 接して並ぶ音符の列 (識別子、元音源の始まりと終わり、手の値を持つか) を 1 つのフレーズにする。
+    fn timed_phrase(notes: &[(u64, u64, u64, bool)]) -> Vec<Note> {
+        notes
+            .iter()
+            .map(|&(id, start, end, manual)| {
+                let mut note = pm_note(id, start, end, 6000.0);
+                if manual {
+                    note.timing.manual = Some(span_of(start + 1, end - start));
+                }
+                note
+            })
+            .collect()
+    }
+
+    #[test]
+    fn m_split_writes_the_given_timings() {
+        // 値のほかの引き継ぎを確かめるため、手で直した値を持つ音符を分ける
+        let build = |manual: Option<vox_model::OutputSpan>| {
+            let mut analysis = sm_standard();
+            let mut first = analysis.phrases[0].notes()[0].clone();
+            first.center.manual = Some(Cents(6100.0));
+            first.modulation_scale.manual = Some(0.5);
+            first.muted = true;
+            first.timing.manual = manual;
+            first.curve_override = Some(curve_of(&[&[(500, 0.0), (3000, 25.0)]], first.src));
+            let second = analysis.phrases[0].notes()[1].clone();
+            analysis.phrases[0] = Arc::new(Phrase::new(vec![first, second]).unwrap());
+            analysis
+        };
+        let timings = [span_of(100, 150), span_of(250, 250)];
+
+        // 値を渡さない分割の結果 (手の値を持たない音符) に、渡した値だけを足したものと一致する
+        let (reg, plain) = sm_setup("msplitplain", build(None));
+        let mut expected = sm_analysis_of(&applied(&split(2400), &plain, &reg));
+        let mut notes = expected.phrases[0].notes().to_vec();
+        notes[0].timing.manual = Some(timings[0]);
+        notes[1].timing.manual = Some(timings[1]);
+        expected.phrases[0] = Arc::new(Phrase::new(notes).unwrap());
+
+        let (reg, doc) = sm_setup("msplitmanual", build(Some(span_of(100, 400))));
+        let new = applied(&split_with(1, 2400, timings), &doc, &reg);
+        assert_eq!(sm_analysis_of(&new), expected);
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[1], &phrase_arcs(&new)[1]));
+
+        // 手の値を持たない音符にも、渡した値を書く
+        let (reg, doc) = sm_setup("msplitauto", build(None));
+        let new = applied(&split_with(1, 2400, timings), &doc, &reg);
+        assert_eq!(sm_analysis_of(&new), expected);
+    }
+
+    #[test]
+    fn m_split_with_an_empty_timing_changes_nothing() {
+        let (reg, doc) = sm_setup("msplitempty", sm_standard());
+        let empty_front = split_with(1, 2400, [span_of(0, 0), span_of(2400, 2400)]);
+        assert_eq!(empty_front.apply_to(&doc, &reg.registry), None);
+        let empty_back = split_with(1, 2400, [span_of(0, 2400), span_of(2400, 0)]);
+        assert_eq!(empty_back.apply_to(&doc, &reg.registry), None);
+        // 長さ 1 は書ける
+        let shortest = split_with(1, 2400, [span_of(0, 1), span_of(1, 1)]);
+        assert!(shortest.apply_to(&doc, &reg.registry).is_some());
+        // 値を渡しても、分ける位置が音符の内側でなければ分けない
+        let at_the_edge = split_with(1, 4800, [span_of(0, 2400), span_of(2400, 2400)]);
+        assert_eq!(at_the_edge.apply_to(&doc, &reg.registry), None);
+    }
+
+    #[test]
+    fn m_merge_with_a_timing_joins_a_run_across_manual_notes() {
+        let cases = [
+            ("mmergemid", [false, true, false]),
+            ("mmergehead", [true, false, false]),
+        ];
+        for (label, manual) in cases {
+            let analysis = sm_analysis(
+                vec![timed_phrase(&[
+                    (1, 0, 4800, manual[0]),
+                    (2, 4800, 9600, manual[1]),
+                    (3, 9600, 14400, manual[2]),
+                ])],
+                4,
+            );
+            let (reg, doc) = sm_setup(label, analysis);
+            let value = span_of(10, 14000);
+            let new = applied(&merge_with(&[1, 2, 3], &[(1, value)]), &doc, &reg);
+            assert_eq!(sm_layout(&new), vec![vec![1]], "{label}");
+            let merged = sm_note_of(&new, 1);
+            assert_eq!(merged.src, range(0, 14400), "{label}");
+            assert_eq!(merged.timing.base, span_of(0, 14400), "{label}");
+            assert_eq!(merged.timing.manual, Some(value), "{label}");
+        }
+
+        // 値を渡さなければ、手の値を持つ音符で列が切れて、まとめる列が残らない
+        let analysis = sm_analysis(
+            vec![timed_phrase(&[
+                (1, 0, 4800, false),
+                (2, 4800, 9600, true),
+                (3, 9600, 14400, false),
+            ])],
+            4,
+        );
+        let (reg, doc) = sm_setup("mmergenovalue", analysis);
+        assert_eq!(merge(&[1, 2, 3]).apply_to(&doc, &reg.registry), None);
+    }
+
+    #[test]
+    fn m_merge_mixes_runs_with_and_without_timings() {
+        let analysis = sm_analysis(
+            vec![
+                // 値を渡す列は 2 つのフレーズにまたがる
+                timed_phrase(&[(1, 0, 4800, false), (2, 4800, 9600, true)]),
+                timed_phrase(&[(3, 9600, 14400, false)]),
+                // 値を渡さない列
+                timed_phrase(&[(4, 20000, 24000, false), (5, 24000, 28000, false)]),
+                // 値を渡さない列は、手の値を持つ音符 7 の後ろの 2 つだけがまとまる
+                timed_phrase(&[
+                    (6, 30000, 31000, false),
+                    (7, 31000, 32000, true),
+                    (8, 32000, 33000, false),
+                    (9, 33000, 34000, false),
+                ]),
+                timed_phrase(&[(10, 40000, 44000, false)]),
+            ],
+            11,
+        );
+        let (reg, doc) = sm_setup("mmergemix", analysis);
+        let value = span_of(5, 14000);
+        let command = merge_with(&[1, 2, 3, 4, 5, 6, 7, 8, 9], &[(1, value)]);
+        let new = applied(&command, &doc, &reg);
+        assert_eq!(
+            sm_layout(&new),
+            vec![vec![1], vec![4], vec![6, 7, 8], vec![10]]
+        );
+        assert_eq!(sm_note_of(&new, 1).src, range(0, 14400));
+        assert_eq!(sm_note_of(&new, 1).timing.manual, Some(value));
+        assert_eq!(sm_note_of(&new, 4).src, range(20000, 28000));
+        assert_eq!(sm_note_of(&new, 4).timing.manual, None);
+        assert_eq!(
+            sm_note_of(&new, 7).timing.manual,
+            Some(span_of(31001, 1000))
+        );
+        assert_eq!(sm_note_of(&new, 8).src, range(32000, 34000));
+        assert_eq!(sm_note_of(&new, 8).timing.manual, None);
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[4], &phrase_arcs(&new)[3]));
+    }
+
+    #[test]
+    fn m_merge_with_a_timing_for_a_note_that_does_not_head_a_run_changes_nothing() {
+        // 値を無視すればまとまる選択にする
+        let analysis = sm_analysis(
+            vec![timed_phrase(&[
+                (1, 0, 4800, false),
+                (2, 4800, 9600, false),
+                (3, 9600, 14400, false),
+                (4, 20000, 24000, false),
+            ])],
+            5,
+        );
+        let (reg, doc) = sm_setup("mmergebad", analysis);
+        let value = span_of(0, 14400);
+        let cases: [(&str, &[(u64, vox_model::OutputSpan)]); 7] = [
+            ("列の 2 番目", &[(2, value)]),
+            ("列の最後", &[(3, value)]),
+            ("選んでいない音符", &[(4, value)]),
+            ("ない音符", &[(99, value)]),
+            ("長さ 0", &[(1, span_of(0, 0))]),
+            ("同じ識別子の重複", &[(1, value), (1, value)]),
+            ("正しい値と、先頭でない識別子", &[(1, value), (2, value)]),
+        ];
+        for (name, timings) in cases {
+            let command = merge_with(&[1, 2, 3], timings);
+            assert_eq!(command.apply_to(&doc, &reg.registry), None, "{name}");
+        }
+        // 正しい値だけならまとまる
+        let new = applied(&merge_with(&[1, 2, 3], &[(1, value)]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![1, 4]]);
     }
 
     // ---- SetNoteScale (f054 VA1・VA2・VA6) ----

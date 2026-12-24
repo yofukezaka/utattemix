@@ -4,11 +4,13 @@
 //! 共有し、結果が元と変わらないときは `None`。 `reset_to_analysis` は 1 つの音符をその場で変えるだけで、変わったかどうかの
 //! 判定 (と `Arc` の共有) は呼び出し元の `replace_notes` が行う。
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use vox_model::{
-    Cents, CurveOverride, CurveSpan, Note, NoteId, Phrase, SourceFrame, SourceRange, VocalAnalysis,
+    Cents, CurveOverride, CurveSpan, Note, NoteId, OutputSpan, Phrase, SourceFrame, SourceRange,
+    VocalAnalysis,
 };
 
 use crate::analysis_result::base_timing;
@@ -17,17 +19,27 @@ use crate::pitch_correction::clear_correction;
 
 /// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
 ///
-/// ない音符、`src.start` < `at` < `src.end` でない `at`、`timing.manual` を持つ音符は `None`。
+/// `timings` は、できた 2 つの音符の `timing.manual` に書く値 (前、後ろの順)。
+/// ない音符、`src.start` < `at` < `src.end` でない `at`、長さ 0 の値は `None`。 値を渡さないときは、
+/// `timing.manual` を持つ音符も `None`。
 /// 前の音符は元の識別子、後ろの音符は `next_note_id` の識別子 (`next_note_id` は 1 進む)。
 pub(crate) fn split_note(
     analysis: &VocalAnalysis,
     note: NoteId,
     at: SourceFrame,
+    timings: Option<[OutputSpan; 2]>,
 ) -> Option<VocalAnalysis> {
     let (phrase_index, note_index) = find_note(analysis, note)?;
     let phrase = &analysis.phrases[phrase_index];
     let original = &phrase.notes()[note_index];
-    if original.src.start >= at || at >= original.src.end || original.timing.manual.is_some() {
+    if original.src.start >= at || at >= original.src.end {
+        return None;
+    }
+    let refused = match timings {
+        Some(spans) => spans.iter().any(|span| span.len.0 == 0),
+        None => original.timing.manual.is_some(),
+    };
+    if refused {
         return None;
     }
     let (front_curve, back_curve) = split_curve(original.curve_override.as_ref(), at);
@@ -43,6 +55,7 @@ pub(crate) fn split_note(
     let mut front = original.clone();
     front.src = front_src;
     front.timing.base = base_timing(front_src);
+    front.timing.manual = timings.map(|[front, _]| front);
     front.curve_override = rebuild_curve(front_curve, front_src)?;
     front.boundaries_edited = true;
     // どちらも元の音符の印を引き継ぐ。 引き継いだ後に不変条件を満たさなければ外れる (カーブを持たない側など)
@@ -51,6 +64,7 @@ pub(crate) fn split_note(
     back.id = analysis.next_note_id;
     back.src = back_src;
     back.timing.base = base_timing(back_src);
+    back.timing.manual = timings.map(|[_, back]| back);
     back.curve_override = rebuild_curve(back_curve, back_src)?;
     back.boundaries_edited = true;
     back.settle_correction_hold();
@@ -268,47 +282,52 @@ fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<Cur
 
 /// `notes` の中の、接して並ぶ音符の列を 1 つずつにまとめた解析結果。
 ///
-/// 列は、トラックの中で間にほかの音符がなく、前の音符の `src.end` が次の音符の `src.start` と等しい、
-/// すべて `notes` に含まれる音符の続き。 `timing.manual` を持つ音符は列を切る。 まとめる列がなければ `None`。
+/// 列は `merge_runs` のもの。 `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。
+/// 先頭の識別子が `timings` にある列は丸ごとまとめ、ない列は `timing.manual` を持つ音符で切って、残りの 2 つ以上の
+/// 列をまとめる。 まとめる列がない、長さ 0 の値、同じ識別子の重複、列の先頭でない識別子の値があるときは `None`。
 /// まとめた音符は先頭の音符の識別子と値を持つ (`confidence` は `src` の長さの重みの平均、`tags` は和集合)。
 /// 列が複数のフレーズにまたがるとき、またがったフレーズは 1 つになる。
 pub(crate) fn merge_notes(
     analysis: &VocalAnalysis,
     notes: &HashSet<NoteId>,
+    timings: &[(NoteId, OutputSpan)],
 ) -> Option<VocalAnalysis> {
-    // フレーズの番号付きで、全音符を元音源時刻の順に並べる
-    let flat: Vec<(usize, &Note)> = analysis
-        .phrases
-        .iter()
-        .enumerate()
-        .flat_map(|(phrase_index, phrase)| {
-            phrase.notes().iter().map(move |note| (phrase_index, note))
-        })
-        .collect();
-    let selected = |note: &Note| {
-        count_note_id_visit();
-        notes.contains(&note.id) && note.timing.manual.is_none()
-    };
-
-    // 2 つ以上の音符の列を `flat` の範囲で集める
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut start = 0;
-    while start < flat.len() {
-        let mut end = start + 1;
-        if selected(flat[start].1) {
-            while end < flat.len()
-                && selected(flat[end].1)
-                && flat[end - 1].1.src.end == flat[end].1.src.start
-            {
-                end += 1;
-            }
+    let mut values = HashMap::with_capacity(timings.len());
+    for &(id, span) in timings {
+        if span.len.0 == 0 || values.insert(id, span).is_some() {
+            return None;
         }
-        if end - start >= 2 {
-            runs.push((start, end));
-        }
-        start = end;
     }
-    if runs.is_empty() {
+    let flat = flat_notes(analysis);
+
+    // まとめる範囲 (`flat` の範囲) と、書く値
+    let mut groups: Vec<(Range<usize>, Option<OutputSpan>)> = Vec::new();
+    let runs = merge_runs(analysis, notes);
+    let mut next_run = runs.iter().peekable();
+    for (index, (_, note)) in flat.iter().enumerate() {
+        let head = next_run.next_if(|run| {
+            count_note_id_visit();
+            run[0] == note.id
+        });
+        let Some(run) = head else {
+            continue;
+        };
+        let range = index..index + run.len();
+        count_note_id_visit();
+        if let Some(value) = values.remove(&note.id) {
+            groups.push((range, Some(value)));
+            continue;
+        }
+        let mut start = index;
+        for piece in flat[range].split(|(_, member)| member.timing.manual.is_some()) {
+            if piece.len() >= 2 {
+                groups.push((start..start + piece.len(), None));
+            }
+            start += piece.len() + 1;
+        }
+    }
+    // 値が残るのは、列の先頭でない識別子に渡したとき
+    if !values.is_empty() || groups.is_empty() {
         return None;
     }
 
@@ -317,24 +336,24 @@ pub(crate) fn merge_notes(
     let mut changed = vec![false; analysis.phrases.len()];
     // 列が次のフレーズへまたがるフレーズは、次のフレーズと 1 つにする
     let mut joined_with_next = vec![false; analysis.phrases.len()];
-    let mut next_run = runs.iter().peekable();
+    let mut next_group = groups.iter().peekable();
     let mut index = 0;
     while index < flat.len() {
         let (phrase_index, note) = flat[index];
-        if let Some(&&(run_start, run_end)) = next_run.peek()
-            && run_start == index
-        {
-            let members: Vec<&Note> = flat[run_start..run_end].iter().map(|(_, n)| *n).collect();
-            new_notes[phrase_index].push(merged_note(&members));
-            let last_phrase = flat[run_end - 1].0;
+        if let Some((range, value)) = next_group.next_if(|(range, _)| range.start == index) {
+            let members: Vec<&Note> = flat[range.clone()].iter().map(|(_, n)| *n).collect();
+            let mut merged = merged_note(&members);
+            // 値を渡さない範囲の音符は、どれも手の値を持たない
+            merged.timing.manual = *value;
+            new_notes[phrase_index].push(merged);
+            let last_phrase = flat[range.end - 1].0;
             for phrase in phrase_index..=last_phrase {
                 changed[phrase] = true;
                 if phrase < last_phrase {
                     joined_with_next[phrase] = true;
                 }
             }
-            next_run.next();
-            index = run_end;
+            index = range.end;
             continue;
         }
         new_notes[phrase_index].push(note.clone());
@@ -392,6 +411,48 @@ fn merged_note(members: &[&Note]) -> Note {
     merged
 }
 
+/// 結合でまとめる音符の列。 トラックの中で間にほかの音符がなく、前の音符の `src.end` が次の音符の `src.start` と
+/// 等しい、すべて `notes` に含まれる 2 つ以上の音符の続き。 `timing.manual` を持つ音符では切らない。
+/// 列は前から順で、列の中の識別子も前から順。
+pub(crate) fn merge_runs(analysis: &VocalAnalysis, notes: &HashSet<NoteId>) -> Vec<Vec<NoteId>> {
+    let flat = flat_notes(analysis);
+    let selected = |note: &Note| {
+        count_note_id_visit();
+        notes.contains(&note.id)
+    };
+
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < flat.len() {
+        let mut end = start + 1;
+        if selected(flat[start].1) {
+            while end < flat.len()
+                && selected(flat[end].1)
+                && flat[end - 1].1.src.end == flat[end].1.src.start
+            {
+                end += 1;
+            }
+        }
+        if end - start >= 2 {
+            runs.push(flat[start..end].iter().map(|(_, note)| note.id).collect());
+        }
+        start = end;
+    }
+    runs
+}
+
+/// フレーズの番号付きで、全音符を元音源時刻の順に並べる。
+fn flat_notes(analysis: &VocalAnalysis) -> Vec<(usize, &Note)> {
+    analysis
+        .phrases
+        .iter()
+        .enumerate()
+        .flat_map(|(phrase_index, phrase)| {
+            phrase.notes().iter().map(move |note| (phrase_index, note))
+        })
+        .collect()
+}
+
 /// `notes` の音符の `muted` を `muted` にした解析結果。 `notes` にない音符は変えない。
 /// 変わる音符がなければ `None`。 変わらないフレーズは `Arc` を共有する。
 pub(crate) fn set_notes_muted(
@@ -438,7 +499,7 @@ pub(crate) fn set_notes_muted(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use vox_model::{AnalysisHash, FrameCount, Layered, OutputSpan, TimingLayers, TrackFrame};
+    use vox_model::{AnalysisHash, FrameCount, Layered, TimingLayers, TrackFrame};
 
     fn note(id: u64, start: u64, end: u64) -> Note {
         Note {
@@ -505,7 +566,7 @@ mod tests {
         target.curve_override = CurveOverride::new(vec![span.unwrap()], target.src);
         assert!(target.curve_override.is_some());
         let analysis = analysis_of(vec![target], 2);
-        let split = split_note(&analysis, NoteId(1), SourceFrame(2000));
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2000), None);
         assert!(split.is_some());
         let notes = split.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 2);
@@ -534,7 +595,7 @@ mod tests {
         let mut second = note(2, 1000, 4000);
         second.confidence = 0.6;
         let analysis = analysis_of(vec![first, second], 3);
-        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]));
+        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]), &[]);
         assert!(merged.is_some());
         let notes = merged.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 1);
@@ -543,6 +604,31 @@ mod tests {
             (notes[0].confidence - 0.5).abs() <= 1e-12,
             "{}",
             notes[0].confidence
+        );
+    }
+
+    #[test]
+    fn m_merge_runs_are_not_cut_by_manual_notes() {
+        let mut manual = note(2, 100, 200);
+        manual.timing.manual = Some(manual.timing.base);
+        // 1〜4 は 2 つのフレーズにまたがって接する。 5・6 は接する。 7 は選ばない。 8 は 1 つだけ
+        let mut analysis = analysis_of(vec![note(1, 0, 100), manual, note(3, 200, 300)], 9);
+        let other = Phrase::new(vec![
+            note(4, 300, 400),
+            note(5, 500, 600),
+            note(6, 600, 700),
+            note(7, 700, 800),
+            note(8, 800, 900),
+        ]);
+        assert!(other.is_some());
+        analysis.phrases.push(Arc::new(other.unwrap()));
+        let selected = HashSet::from([1, 2, 3, 4, 5, 6, 8, 99].map(NoteId));
+        assert_eq!(
+            merge_runs(&analysis, &selected),
+            vec![
+                vec![NoteId(1), NoteId(2), NoteId(3), NoteId(4)],
+                vec![NoteId(5), NoteId(6)],
+            ]
         );
     }
 
