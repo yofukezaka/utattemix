@@ -356,6 +356,8 @@ impl VoxApp {
                 self.errors
                     .push(analysis_failed_message(&track_name, failure));
             }
+            // 判定の失敗の文は、まだ出さない (ガイドの ①-1 の表示と合わせて加える)
+            SessionEvent::KaraokeAnalysisFailed { .. } => {}
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice

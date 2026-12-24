@@ -40,6 +40,8 @@ pub enum JobKind {
     Relink,
     /// ボーカルの解析。 `file_name` はトラックの名前 (ジョブを始めた時点の名前)。
     Analyze,
+    /// カラオケのテンポとキーの判定。 `file_name` はカラオケのトラックの名前 (ジョブを始めた時点の名前)。
+    AnalyzeKaraoke,
     /// ピッチマークだけを求める (f046)。 ステータス表示に行を出さず (`Session::jobs` が除く)、失敗はログだけ。
     /// `file_name` は音源のファイル名。
     PitchMarks,
@@ -241,6 +243,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::OpenProject => "open_project",
         JobKind::Relink => "relink",
         JobKind::Analyze => "analyze",
+        JobKind::AnalyzeKaraoke => "analyze_karaoke",
         JobKind::PitchMarks => "pitch_marks",
         JobKind::Export => "export",
     }

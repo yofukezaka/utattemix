@@ -1,11 +1,13 @@
-//! 解析のジョブのテストが差し込む、止められる F0 推定器。 機能 `test-hooks` を有効にしたときと、vox-core 自身の
+//! 解析と判定のジョブのテストが差し込む、止められる F0 推定器とカラオケの判定。 機能 `test-hooks` を有効にしたときと、vox-core 自身の
 //! テストでだけ作る (本番のビルドには入らない)。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use vox_analysis::{AnalysisProgress, F0Estimator, F0Track, Pyin};
+use vox_analysis::{AnalysisProgress, F0Estimator, F0Track, KeyAnalysis, Pyin, TempoAnalysis};
+
+use crate::KaraokeAnalyzer;
 
 /// 止まったままのテストを失敗させるための待ちの上限。 同期は条件変数で取る。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -162,5 +164,155 @@ impl F0Estimator for GatedEstimator {
             return None;
         }
         self.inner.estimate(pcm, sample_rate, &recording)
+    }
+}
+
+/// `GatedKaraokeAnalyzer` の状態。
+struct KaraokeGate {
+    released: bool,
+    panic: bool,
+    entered: usize,
+    cancelled: usize,
+    /// 止まっている呼び出しに報告させる割合 (テンポ、キー)。 報告したら `None` に戻す。
+    report: Option<(f64, f64)>,
+    result: (TempoAnalysis, KeyAnalysis),
+}
+
+/// `analyze` に入った後、`release` されるまで止まり、決めた結果を返すカラオケの判定。 止まっている間も、キャンセルの
+/// 旗が立てば止まるのをやめて `None` を返す。 結果は、`analyze` に入った時点で `set_result` に与えてあるもの。
+pub struct GatedKaraokeAnalyzer {
+    gate: Mutex<KaraokeGate>,
+    changed: Condvar,
+}
+
+impl GatedKaraokeAnalyzer {
+    /// 結果が `tempo`・`key` の、まだ止めている判定。 `SessionConfig::karaoke_analyzer` に渡す `Arc` を返す。
+    pub fn new(tempo: TempoAnalysis, key: KeyAnalysis) -> Arc<GatedKaraokeAnalyzer> {
+        Arc::new(GatedKaraokeAnalyzer {
+            gate: Mutex::new(KaraokeGate {
+                released: false,
+                panic: false,
+                entered: 0,
+                cancelled: 0,
+                report: None,
+                result: (tempo, key),
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, KaraokeGate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// これから `analyze` に入る呼び出しの結果を変える。
+    pub fn set_result(&self, tempo: TempoAnalysis, key: KeyAnalysis) {
+        self.lock().result = (tempo, key);
+    }
+
+    /// 止めるのをやめる (`hold` を呼ぶまで)。
+    pub fn release(&self) {
+        self.lock().released = true;
+        self.changed.notify_all();
+    }
+
+    /// もう一度、止めるようにする。
+    pub fn hold(&self) {
+        self.lock().released = false;
+    }
+
+    /// `true` なら、`analyze` に入ったときに panic する。
+    pub fn set_panic(&self, panic: bool) {
+        self.lock().panic = panic;
+    }
+
+    /// `analyze` に入った回数。
+    pub fn entered(&self) -> usize {
+        self.lock().entered
+    }
+
+    /// キャンセルで止まった回数。
+    pub fn cancelled(&self) -> usize {
+        self.lock().cancelled
+    }
+
+    /// 条件が成り立つまで待つ。 上限を過ぎたら panic する。
+    fn wait_for(&self, what: &str, done: impl Fn(&KaraokeGate) -> bool) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut gate = self.lock();
+        while !done(&gate) {
+            assert!(Instant::now() < deadline, "{what}");
+            gate = self
+                .changed
+                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// `analyze` に `count` 回入るまで待つ。
+    pub fn wait_entered(&self, count: usize) {
+        self.wait_for("判定に入らない", |gate| gate.entered >= count);
+    }
+
+    /// キャンセルで `count` 回止まるまで待つ。
+    pub fn wait_cancelled(&self, count: usize) {
+        self.wait_for("判定がキャンセルで止まらない", |gate| {
+            gate.cancelled >= count
+        });
+    }
+
+    /// 止まっている呼び出しに、テンポとキーの段の割合を報告させ、報告し終えるまで待つ。
+    pub fn report(&self, tempo: f64, key: f64) {
+        self.lock().report = Some((tempo, key));
+        self.changed.notify_all();
+        self.wait_for("判定が割合を報告しない", |gate| {
+            gate.report.is_none()
+        });
+    }
+}
+
+impl KaraokeAnalyzer for GatedKaraokeAnalyzer {
+    fn analyze(
+        &self,
+        _pcm: &[f32],
+        _sample_rate: u32,
+        tempo_progress: &dyn AnalysisProgress,
+        key_progress: &dyn AnalysisProgress,
+    ) -> Option<(TempoAnalysis, KeyAnalysis)> {
+        let (result, panic) = {
+            let mut gate = self.lock();
+            gate.entered += 1;
+            self.changed.notify_all();
+            (gate.result.clone(), gate.panic)
+        };
+        assert!(!panic, "判定の計算の panic (テスト)");
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut gate = self.lock();
+        loop {
+            if tempo_progress.is_cancelled() {
+                gate.cancelled += 1;
+                self.changed.notify_all();
+                return None;
+            }
+            if let Some((tempo, key)) = gate.report {
+                tempo_progress.report(tempo);
+                key_progress.report(key);
+                gate.report = None;
+                self.changed.notify_all();
+            }
+            if gate.released {
+                return Some(result);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "止めた判定が放されない (テストの上限)"
+            );
+            gate = self
+                .changed
+                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 }

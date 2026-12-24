@@ -45,6 +45,8 @@ pub(crate) struct RigOptions {
     pub(crate) auto_analyze: bool,
     /// 解析に使う推定器 (`None` は `Pyin`)。
     pub(crate) analysis_estimator: Option<Arc<dyn vox_analysis::F0Estimator + Send + Sync>>,
+    /// カラオケの判定の計算 (`None` は本物の計算)。
+    pub(crate) karaoke_analyzer: Option<Arc<dyn crate::KaraokeAnalyzer + Send + Sync>>,
     /// 設定フォルダのファイル操作 (`None` は実ファイル)。
     pub(crate) settings_fs: Option<Arc<dyn crate::settings_store::SettingsFs>>,
 }
@@ -110,6 +112,7 @@ impl Rig {
         session_config.observer_hook = options.hook;
         session_config.auto_analyze = options.auto_analyze;
         session_config.analysis_estimator = options.analysis_estimator;
+        session_config.karaoke_analyzer = options.karaoke_analyzer;
         if let Some(migrations) = options.migrations {
             session_config.migrations = migrations;
         }
