@@ -31,7 +31,7 @@ use crate::render_playback_tests::{
 use crate::render_work::ElementKey;
 use crate::test_support::{Capture, TempDir, WAIT_LIMIT, l1_wav, load_and_wait};
 use crate::timed_playback_tests::{
-    column_audio, count_calls, expected_timed, marked, moved_b, show_and_wait,
+    column_audio, count_calls, expected_timed, marked, moved_b, quantized, show_and_wait,
 };
 use crate::worker_pool::WorkerPool;
 use crate::{Command, Session};
@@ -387,13 +387,19 @@ pub(crate) const UNKNOWN_ANALYSIS: AnalysisHash = AnalysisHash([9; 32]);
 
 #[test]
 fn m9_an_edit_without_analysis_frames_fails() {
-    let cases: [(&str, Vec<Arc<Phrase>>, i64, f64); 6] = [
+    let cases: [(&str, Vec<Arc<Phrase>>, i64, f64); 7] = [
         ("音高", phrases_with(raise(3, 100.0)), 0, 0.38),
         ("音高、+48000", phrases_with(raise(3, 100.0)), 48_000, 1.38),
         ("音高、-24000", phrases_with(raise(3, 100.0)), -24_000, 0.0),
         ("時間", phrases_with(moved_b(960)), 0, 0.0),
         ("時間、+48000", phrases_with(moved_b(960)), 48_000, 1.0),
         ("時間、-24000", phrases_with(moved_b(960)), -24_000, 0.0),
+        (
+            "自動の値",
+            phrases_with(quantized(&[(3, 960, 0), (4, 960, 0)])),
+            0,
+            0.0,
+        ),
     ];
     for (what, phrases, offset, at) in cases {
         let tmp = TempDir::new("export-audio");

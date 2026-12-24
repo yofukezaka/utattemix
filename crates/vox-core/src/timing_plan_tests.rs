@@ -3844,7 +3844,7 @@ fn check_inside(
                 && spans[i].1 < naive.m0[i].1;
             // 押されていた手で決めていない音符は、場所が空くと、開始も終わりももとの位置の方へ戻る。
             let (home_start, home_len) = song.home[i];
-            let back_to_source = !naive.hand(i) && {
+            let moves_toward_home = !naive.hand(i) && {
                 let distance = |spans: &Spans| {
                     let (start, len) = spans[i];
                     (
@@ -3855,7 +3855,7 @@ fn check_inside(
                 let (now, before) = (distance(spans), distance(naive.m0));
                 now.0 <= before.0 && now.1 <= before.1
             };
-            let explained = back_to_source
+            let explained = moves_toward_home
                 || carried
                 || cut_at_gap
                 || other_column
