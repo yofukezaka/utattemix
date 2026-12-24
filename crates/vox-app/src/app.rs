@@ -31,6 +31,7 @@ use crate::drop_queue::DropQueue;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
+use crate::grid_lines::{GridLine, visible_bar_numbers, visible_grid_lines};
 use crate::guide::{self, GuideStage};
 use crate::inspector::{self, InspectorState, SliderLayout};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
@@ -217,6 +218,8 @@ pub struct VoxApp {
     /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消しを押した後に出す結果の行。 UI 状態で、保存しない。
     /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
     correction_result: Option<CorrectionResult>,
+    /// 小節と拍の線と小節番号を出すか。 UI 状態で、プロジェクトにもアプリの設定にも保存しない。 ドキュメントの差し替えでは変えない。
+    show_grid_lines: bool,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
     lower_tab: LowerTab,
     /// 上段の元の高さ。 下段の高さは、左の列の高さから画面の上段を引いた残り。 UI 状態で、履歴にもプロジェクトにも入れない。
@@ -336,6 +339,7 @@ impl VoxApp {
             correction_strength: CorrectionStrength::default(),
             correction_percent: auto_correction::default_percent(),
             correction_result: None,
+            show_grid_lines: true,
             lower_tab: LowerTab::default(),
             upper_height: UpperPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
@@ -771,6 +775,16 @@ impl VoxApp {
                         })
                     })
                     .collect();
+                // 小節と拍の線は 1 フレームに 1 回だけ求め、タイムラインとボーカル編集で同じ列を使う
+                let grid = self.show_grid_lines.then(|| self.session.grid()).flatten();
+                let grid_lines = grid
+                    .as_ref()
+                    .map(|grid| visible_grid_lines(grid, &self.timeline.viewport))
+                    .unwrap_or_default();
+                let bar_numbers = grid
+                    .as_ref()
+                    .map(|grid| visible_bar_numbers(grid, &self.timeline.viewport))
+                    .unwrap_or_default();
                 timeline::paint(
                     ui,
                     &rects,
@@ -780,6 +794,8 @@ impl VoxApp {
                     &lanes,
                     &notes,
                     &mut self.layout.lane_tops,
+                    &grid_lines,
+                    &bar_numbers,
                 );
                 self.layout.timeline = Some(rects.timeline);
                 self.layout.ruler = Some(rects.ruler);
@@ -787,7 +803,13 @@ impl VoxApp {
                 self.layout.scrollbar = Some(rects.scrollbar);
                 self.layout.zoom_buttons = Some(rects.zoom_buttons);
 
-                self.show_lower_pane(ui, lower_rect, lower_rect_name_only, timeline_rect);
+                self.show_lower_pane(
+                    ui,
+                    lower_rect,
+                    lower_rect_name_only,
+                    timeline_rect,
+                    &grid_lines,
+                );
 
                 self.show_side_pane(ui, side_pane_visible.then_some(side_pane_rect));
             });
@@ -972,6 +994,7 @@ impl VoxApp {
         lower_rect: Rect,
         lower_rect_name_only: Rect,
         timeline_rect: Rect,
+        grid_lines: &[GridLine],
     ) {
         // 見出しの行は、欄の高さによらない
         let tab_rects = LowerRects::new(lower_rect, 0.0);
@@ -1043,6 +1066,7 @@ impl VoxApp {
                     graph_keys: loudness_graph_keys,
                 },
                 centering_height,
+                grid_lines,
             );
         }
         self.layout.lower_tabs = Some(rects.tabs);
@@ -1055,7 +1079,13 @@ impl VoxApp {
     /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
     /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する。 置き直すときは
     /// `centering_height` (ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さ) で合わせる。
-    fn show_vocal_editor(&mut self, ui: &egui::Ui, rects: VocalEditorRects, centering_height: f32) {
+    fn show_vocal_editor(
+        &mut self,
+        ui: &egui::Ui,
+        rects: VocalEditorRects,
+        centering_height: f32,
+        grid_lines: &[GridLine],
+    ) {
         let VocalEditorRects {
             keys,
             area,
@@ -1133,6 +1163,7 @@ impl VoxApp {
                 time: &self.timeline.viewport,
                 playhead: self.timeline.playhead,
                 show_curve: self.vocal_editor.show_curve,
+                grid_lines,
                 analysis: analysis_view,
                 selected: self.selection.notes.ids(),
                 band,

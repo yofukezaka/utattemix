@@ -15,6 +15,7 @@ mod edit_tool;
 mod error_window;
 mod file_dialog;
 mod fonts;
+mod grid_lines;
 mod guide;
 #[cfg(test)]
 mod icon_assets_tests;

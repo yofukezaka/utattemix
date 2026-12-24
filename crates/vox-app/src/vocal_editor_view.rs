@@ -4,7 +4,7 @@
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
 //! 左の列は、段の塗り・線・音名のあとに鍵盤の枠 (音高のドラッグの間だけ) を描く。
-//! 音符の領域の描く順は、段の背景、無声区間、半透明の音符 (表示対象でない歌ってみたボーカルのトラックごと・音符ごとに、塗り、輪郭)、
+//! 音符の領域の描く順は、段の背景、無声区間、小節と拍の線、半透明の音符 (表示対象でない歌ってみたボーカルのトラックごと・音符ごとに、塗り、輪郭)、
 //! (表示対象の音符ごとに) 塗り、手で直した線、輪郭、チェック (補正をかけた後のトラックの、目標の高さに合った音符)、
 //! ピッチカーブ、音符の始まりの縦線 (「発音位置を直す」が効いている間だけ)、再生位置、範囲のドラッグの四角。 欄は、背景、
 //! グラフ、上端の線、再生位置の順。
@@ -22,6 +22,7 @@ use vox_core::{
     target_pitch_curve_window,
 };
 
+use crate::grid_lines::{GridLine, paint_lines};
 use crate::onset_line::{ONSET_LINE_WIDTH_PX, onset_line};
 use crate::theme;
 use crate::time_axis::TimeAxis;
@@ -179,6 +180,8 @@ pub struct VocalEditorView<'a> {
     pub time: &'a TimeAxis,
     pub playhead: Seconds,
     pub show_curve: bool,
+    /// 小節と拍の線。 タイムラインと同じ列 (x は右の領域の左端から)。
+    pub grid_lines: &'a [GridLine],
     /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
     pub analysis: Option<AnalysisView<'a>>,
     /// 選んでいる音符の識別子 (表示対象のトラックのもの)。
@@ -241,6 +244,7 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     if let Some(visible) = &visible {
         paint_unvoiced_bands(&painter, view.area, visible);
     }
+    paint_lines(&painter, view.area, view.grid_lines);
     paint_overlay_notes(&painter, view);
     if let Some(analysis) = &view.analysis {
         paint_notes(&painter, view, analysis);
@@ -2044,6 +2048,7 @@ mod tests {
             time: &axis_time,
             playhead: Seconds(0.0),
             show_curve: true,
+            grid_lines: &[],
             analysis: Some(AnalysisView {
                 time,
                 source_frames: FrameCount(28_800_000),
