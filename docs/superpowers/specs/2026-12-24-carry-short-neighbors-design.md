@@ -217,4 +217,4 @@ f122 (#249。 マージ済み) → f177。 f123 (#250) とは独立で、後に�
 
 ## 登録 Issue
 
-- f177: 未登録
+- f177: [#361](https://github.com/yofukezaka/utattemix/issues/361)
