@@ -566,6 +566,13 @@ fn b11_the_lines_move_with_the_only_karaoke() {
     fixture.load_karaoke("karaoke.wav");
     fixture.calibrate_default(Some(1000.0));
     fixture.set_tempo_120();
+    // 表示対象 (歌ってみたボーカル) がないボーカル編集には引かない。 線はタイムラインの 20 本だけ
+    assert_lines(
+        &fixture.grid_lines_in(fixture.vocal_area()),
+        &[],
+        "表示対象のないボーカル編集",
+    );
+    assert_eq!(fixture.grid_segments().len(), 20);
     assert_lines_follow_the_first_karaoke(&mut fixture);
 }
 

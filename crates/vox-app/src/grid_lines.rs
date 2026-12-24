@@ -75,7 +75,7 @@ pub fn visible_bar_numbers(grid: &Grid, axis: &TimeAxis) -> Vec<(f64, u32)> {
             .section_bars_in(section, range.clone(), every)
             .into_iter()
             .filter_map(|head| head.bar.map(|bar| (head.at, bar)))
-            // 間隔は時刻の差から求める (表示の位置を動かしても、省くかどうかが変わらない)
+            // 間隔は x の差でなく時刻の差から求める (表示の位置による丸めの違いが、省くかどうかに出ない)
             .filter(|&(at, _)| {
                 (next_at - at.0) * axis.pixels_per_second >= MIN_NUMBER_INTERVAL_PX - ROUNDING_PX
             })

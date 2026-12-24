@@ -1,7 +1,10 @@
 //! 小節と拍の格子。
 //!
 //! 拍は「小節の頭の時刻 + 番号 × 拍の長さ」で、区切りごとに番号の範囲として持つ。 範囲の端は二分探索で求めるので、
-//! 作る手間は区切りの数に比例し、問い合わせは返す数だけの手間で済む。 時刻の計算は起点からの秒で行う。
+//! 作る手間は区切りの数に比例し、問い合わせの手間は区切りの数と返す数に比例する。 時刻の計算は起点からの秒で行う。
+//!
+//! 4 分音符の長さは 1 ms 以上 1e12 秒以下に収める。 `quarter_at`・`beat_seconds`・`bar_seconds` は収めた長さを返し、
+//! `bpm_at` は区切りの BPM をそのまま返す。
 
 use std::ops::Range;
 
@@ -114,32 +117,33 @@ impl Grid {
         GridPosition { bar: None, beat: 1 }
     }
 
-    /// 出力時刻 `at` の区切りの、4 分音符の長さ。
+    /// 出力時刻 `at` の区切りの、4 分音符の長さ (収めた長さ)。
     pub fn quarter_at(&self, at: Seconds) -> Seconds {
         Seconds(quarter_seconds(self.bpm_at(at)))
     }
 
-    /// 出力時刻 `at` の区切りの BPM。
+    /// 出力時刻 `at` の区切りの BPM (収める前の値)。
     pub fn bpm_at(&self, at: Seconds) -> f64 {
         let index = self.sections.index_at(Seconds(at.0 - self.origin));
         self.sections.as_slice()[index].bpm
     }
 
+    /// 区切りの数。 `section` を受け取る関数には、この数より小さい値を渡す。
     pub fn section_count(&self) -> usize {
         self.beats.len()
     }
 
-    /// 区切り `section` の 1 拍の長さ (秒)。
+    /// 区切り `section` の 1 拍の長さ (秒。 収めた長さ)。 `section` は `section_count()` 未満。
     pub fn beat_seconds(&self, section: usize) -> f64 {
         self.beats[section].length
     }
 
-    /// 区切り `section` の 1 小節の長さ (秒)。
+    /// 区切り `section` の 1 小節の長さ (秒。 収めた長さ)。 `section` は `section_count()` 未満。
     pub fn bar_seconds(&self, section: usize) -> f64 {
         self.beats[section].length * self.beats_per_bar as f64
     }
 
-    /// 区切り `section` の拍のうち、`range.start <= at < range.end` のもの。
+    /// 区切り `section` の拍のうち、`range.start <= at < range.end` のもの。 `section` は `section_count()` 未満。
     pub fn section_beats_in(&self, section: usize, range: Range<Seconds>) -> Vec<GridBeat> {
         let section = &self.beats[section];
         self.indices_in(section, range)
@@ -148,7 +152,7 @@ impl Grid {
     }
 
     /// 区切り `section` の小節の頭のうち、`range` の中で、小節番号 1 から `every` 小節おきのもの。
-    /// 番号のない側も、小節 1 から同じ間隔で前へ数える。
+    /// 番号のない側も、小節 1 から同じ間隔で前へ数える。 `section` は `section_count()` 未満。
     pub fn section_bars_in(
         &self,
         section: usize,
@@ -922,6 +926,25 @@ mod tests {
         );
         assert!(slow.beat_seconds(0).is_finite() && slow.bar_seconds(0).is_finite());
         assert_eq!(slow.position_at(Seconds(0.0)), position(Some(1), 1));
+    }
+
+    #[test]
+    fn the_quarter_note_is_kept_within_1_ms_and_1e12_seconds() {
+        let quarter = |bpm: f64| grid(&[section(None, bpm, 0.0)]).beat_seconds(0);
+        assert!((quarter(400.0) - 0.15).abs() < 1e-12, "{}", quarter(400.0));
+        assert!((quarter(20.0) - 3.0).abs() < 1e-12, "{}", quarter(20.0));
+        // 下限の 1 ms。 60000 BPM がちょうどで、それより速ければ 1 ms のまま
+        let just_slower = quarter(59999.0);
+        assert!(
+            (just_slower - 0.001_000_016_666_944_449).abs() < 1e-15,
+            "{just_slower}"
+        );
+        assert_eq!(quarter(60000.0), 0.001);
+        assert_eq!(quarter(60001.0), 0.001);
+        // 上限の 1e12 秒
+        let just_faster = quarter(1e-10);
+        assert!((just_faster - 6e11).abs() < 1.0, "{just_faster}");
+        assert_eq!(quarter(5e-11), 1e12);
     }
 
     #[test]
