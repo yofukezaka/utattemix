@@ -3694,3 +3694,101 @@ fn m11_a_v7_project_opens_with_hand_marks_and_can_undo_and_redo() {
     assert!(reader.session.redo());
     assert_eq!(state(&reader), (1, true, manual));
 }
+
+// ---- f137: 版 8 のプロジェクトを開いた後の Undo・Redo ----
+
+#[test]
+fn n11_a_v8_project_with_mixed_records_can_undo_and_redo_through_every_version() {
+    use vox_model::{AutoPitchRecord, KeyMode, MusicalKey, Track, TrackCorrection};
+    let c_major = MusicalKey::new(0, KeyMode::Major).expect("C major");
+    let mut writer = Rig::new();
+    writer.add_track(&[0.25; 4]);
+    let document = (**writer.session.document()).clone();
+    let id = document.tracks()[0].id;
+    let record = |reanalyzed: bool| AutoPitchRecord {
+        tracks: [(
+            id,
+            TrackCorrection {
+                key: Some(c_major),
+                timing: None,
+            },
+        )]
+        .into(),
+        reanalyzed,
+    };
+    // 版ごとの (音量、補正の記録)。 記録のない版と、ある版が交互に並ぶ
+    let expected = [
+        (0.0, None),
+        (1.0, Some(record(false))),
+        (2.0, None),
+        (3.0, Some(record(true))),
+    ];
+    let versions = expected.clone().map(|(volume_db, record)| {
+        let track = Track {
+            volume_db,
+            ..(*document.tracks()[0]).clone()
+        };
+        document
+            .with_track_replaced(track)
+            .expect("トラックがある")
+            .with_auto_pitch(record)
+    });
+    let [first, rest @ ..] = versions;
+    writer.session.reset_for_test(first);
+    for version in rest {
+        writer.session.push_version_for_test(version);
+    }
+    // 現在の版を途中にして保存し、Undo と Redo の両方の向きを残す
+    assert!(writer.session.undo());
+    assert!(writer.session.undo());
+    let dir = writer.dir("v8.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+
+    // 版 8 の形にする (記録の項目の `timing` を除き、版の番号を 8 にする)
+    let strip = |version: &mut Value| {
+        if let Some(entries) = version
+            .pointer_mut("/auto_pitch/keys")
+            .and_then(Value::as_array_mut)
+        {
+            for entry in entries {
+                let removed = entry.as_object_mut().expect("項目").remove("timing");
+                assert_eq!(removed, Some(Value::Null));
+            }
+        }
+    };
+    rewrite_json(&dir, "project.json", |project| {
+        strip(&mut project["document"]);
+    });
+    rewrite_json(&dir, "history.bin", |history| {
+        let versions = history["versions"].as_array_mut().expect("versions");
+        assert_eq!(versions.len(), 4);
+        versions.iter_mut().for_each(strip);
+    });
+    rewrite_version(&dir, 8);
+    let mut reader = Rig::new();
+
+    let events = reader.open(&dir);
+
+    assert_eq!(project_events(&events), vec![opened(&dir)]);
+    assert!(!reader.session.opened_without_history());
+    let state = |rig: &Rig| {
+        let document = rig.session.document();
+        (
+            document.tracks()[0].volume_db,
+            document.auto_pitch().cloned(),
+        )
+    };
+    assert_eq!(state(&reader), expected[1]);
+    assert!(reader.session.undo());
+    assert_eq!(state(&reader), expected[0]);
+    assert!(!reader.session.can_undo());
+    for version in &expected[1..] {
+        assert!(reader.session.redo());
+        assert_eq!(state(&reader), *version);
+    }
+    assert!(!reader.session.can_redo());
+    for version in expected[..3].iter().rev() {
+        assert!(reader.session.undo());
+        assert_eq!(state(&reader), *version);
+    }
+}

@@ -155,7 +155,7 @@ fn effective_key(doc: &Document, track: TrackId) -> Option<MusicalKey> {
 }
 
 /// `doc` の補正の記録 (なければ空で、再解析の印なし) に、`track` の記録がなければ今の有効なキーで足したもの。
-/// `track` の記録があれば、そのキーは変えない。
+/// `track` の記録があれば、そのキーもタイミングの記録も変えない。 足すときのタイミングの記録は `None` にする。
 pub(crate) fn record_including(doc: &Document, track: TrackId) -> AutoPitchRecord {
     let mut record = doc.auto_pitch().cloned().unwrap_or(AutoPitchRecord {
         tracks: BTreeMap::new(),

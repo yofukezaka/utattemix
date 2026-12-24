@@ -1874,7 +1874,7 @@ mod tests {
         analysis.phrases[0] = Arc::new(phrase.unwrap());
         let with_record = doc.with_track_analysis(T1, Some(analysis));
         assert!(with_record.is_some());
-        // 線の記録は、解析し直しで変わらない
+        // タイミングの記録は、解析し直しで変わらない
         let timing = TimingRecord::new(
             TempoSections::new(vec![TempoSection {
                 start: None,

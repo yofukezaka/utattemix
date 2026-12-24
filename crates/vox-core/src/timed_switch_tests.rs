@@ -953,7 +953,7 @@ fn e9_a_saved_project_plays_the_same() {
         false,
     ));
     rig.wait_until("保存", |session| !session.is_saving());
-    // 保存形式の版は、この変更の前と同じ
+    // 切り替えの仕組みは保存する内容を持たないので、保存する版はアプリの今の版
     let json = std::fs::read(dir.join("project.json")).expect("project.json");
     let json: serde_json::Value = serde_json::from_slice(&json).expect("JSON");
     assert_eq!(json["schema_version"], 9);

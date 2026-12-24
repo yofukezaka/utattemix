@@ -10516,7 +10516,7 @@ fn quantized_analysis(quantize: OutputSpan) -> VocalAnalysis {
     )
 }
 
-/// 補正の記録の項目 (キーは C major、線の記録は `timing`)。
+/// 補正の記録の項目 (キーは C major、タイミングの記録は `timing`)。
 fn correction(timing: Option<TimingRecord>) -> TrackCorrection {
     TrackCorrection {
         key: Some(musical_key(0, KeyMode::Major)),
@@ -10524,7 +10524,7 @@ fn correction(timing: Option<TimingRecord>) -> TrackCorrection {
     }
 }
 
-/// 音符 1 の自動の値と、トラック 1 の線の記録を持つドキュメント。
+/// 音符 1 の自動の値と、トラック 1 のタイミングの記録を持つドキュメント。
 fn quantized_document(sections_count: usize, resolution: BeatResolution) -> Document {
     let timing = TimingRecord::new(record_sections(sections_count), resolution);
     doc_with_analysis(Some(quantized_analysis(output_span(5000, 4000)))).with_auto_pitch(Some(
@@ -10755,7 +10755,7 @@ fn n13_a_quantize_of_length_1_is_read() {
     );
 }
 
-/// 版 0 (線の記録を持つ) と現在の版 1 (版 0 と同じ) を保存し、`project.json` と `history.bin` の版 0 の記録の項目を
+/// 版 0 (タイミングの記録を持つ) と現在の版 1 (版 0 と同じ) を保存し、`project.json` と `history.bin` の版 0 の記録の項目を
 /// `edit` で書き換えて開いた結果 (`project.json` を書き換えた結果、`history.bin` を書き換えた結果)。
 fn open_record_edit(
     edit: &dyn Fn(&mut Value),
@@ -11023,4 +11023,52 @@ fn n13_a_quantize_in_a_file_older_than_version_9_is_corrupt() {
     let opened = open_ok(&dir);
     assert_eq!(opened.project, data);
     assert_eq!(opened.history, None, "{HISTORY_CORRUPT}");
+}
+
+/// 読む側が不正とする長さ 0 の範囲は書かない。 解析値・自動の値・手の値のどれでも同じ。 長さ 1 は書ける (対照)。
+#[test]
+fn n13_a_span_of_length_0_is_not_written() {
+    type SpanOfNote = fn(&mut TimingLayers, OutputSpan);
+    let layers: [(&str, SpanOfNote); 3] = [
+        ("base", |timing, span| timing.base = span),
+        ("quantize", |timing, span| timing.quantize = Some(span)),
+        ("manual", |timing, span| timing.manual = Some(span)),
+    ];
+    for (layer, set) in layers {
+        for (len, writable) in [(0, false), (1, true)] {
+            let label = format!("{layer} の長さ {len}");
+            let mut note = note1();
+            set(&mut note.timing, output_span(4800, len));
+            let document = doc_with_analysis(Some(analysis_of(
+                vec![phrase_of(vec![note]), phrase_of(vec![note2()])],
+                3,
+            )));
+            let history = single_version_history(&document);
+            let data = project_with(document);
+
+            assert_eq!(
+                crate::project_format::encode_project(&data, 9).is_some(),
+                writable,
+                "encode_project: {label}"
+            );
+            assert_eq!(
+                crate::project_format::encode_history(&history, 9).is_some(),
+                writable,
+                "encode_history: {label}"
+            );
+            let tmp = TempDir::new("zero-length-span");
+            let dir = tmp.path().join("song.voxproj");
+            let result = write_project(&dir, &data, &history, &RealFileOps, 9);
+            if writable {
+                assert_eq!(result, Ok(()), "write_project: {label}");
+            } else {
+                assert_eq!(
+                    result,
+                    Err(SaveError::WriteFailed),
+                    "write_project: {label}"
+                );
+                assert!(!dir.exists(), "write_project (何も作らない): {label}");
+            }
+        }
+    }
 }

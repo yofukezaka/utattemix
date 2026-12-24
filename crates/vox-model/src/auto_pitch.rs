@@ -22,7 +22,7 @@ pub struct TrackCorrection {
     pub timing: Option<TimingRecord>,
 }
 
-/// タイミングを合わせたときの線の記録。 有効なテンポの区切りと細かさ。
+/// タイミングの記録。 合わせたときに有効だったテンポの区切りと細かさ。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimingRecord {
     sections: TempoSections,

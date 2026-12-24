@@ -97,7 +97,7 @@ pub type MigrationFn = fn(Value) -> Value;
 ///
 /// 版 7 → 版 8 は、テンポ・曲のキー・手の印・トラックのキー・補正の記録の形を JSON の移行で作る。
 ///
-/// 版 8 → 版 9 は、補正の記録のトラックごとの項目に、線の記録 (`timing: null`) を足す。 音符の `timing.quantize` は、
+/// 版 8 → 版 9 は、補正の記録のトラックごとの項目に、タイミングの記録 (`timing: null`) を足す。 音符の `timing.quantize` は、
 /// 版 8 でも `null` のキーがあるので変えない。
 #[derive(Debug, Clone)]
 pub struct Migrations {
@@ -421,7 +421,7 @@ pub fn migrate_history_v7_to_v8(mut value: Value) -> Value {
 }
 
 /// 版の項目 (`project.json` の `document` と `history.bin` の `versions[]`) の補正の記録の、トラックごとの項目に、
-/// 線の記録なし (`timing: null`) を置く。 オブジェクト以外や型の違うものは変えない (読む側が不正として扱う)。
+/// タイミングの記録なし (`timing: null`) を置く。 オブジェクト以外や型の違うものは変えない (読む側が不正として扱う)。
 fn migrate_version_v8_to_v9(version: &mut Value) {
     let Some(entries) = version
         .pointer_mut("/auto_pitch/keys")

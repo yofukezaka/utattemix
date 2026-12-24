@@ -696,7 +696,7 @@ fn full_correction_rebuilds_the_records_of_every_target_track() {
     assert_eq!(new.auto_pitch(), record(&both, false).as_ref());
 }
 
-/// 線の記録を書く補正はまだない (f137)。 全体の補正は線の記録を「なし」にし、選んだ音符だけの補正は今の記録を残す。
+/// タイミングの記録を書く補正はまだない (f137)。 全体の補正はタイミングの記録を「なし」にし、選んだ音符だけの補正は今の記録を残す。
 /// 項目を足すときは「なし」にする。
 #[test]
 fn only_the_full_correction_drops_the_timing_record() {

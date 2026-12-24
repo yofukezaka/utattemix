@@ -254,7 +254,7 @@ struct TempoJson {
     time_signature: String,
 }
 
-/// 線の記録の細かさ (版 9)。 記録は `自動` を 16 分にするので、`auto` はない。
+/// タイミングの記録の細かさ (版 9)。 記録は `自動` を 16 分にするので、`auto` はない。
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ResolutionJson {
@@ -265,7 +265,7 @@ enum ResolutionJson {
     SixteenthTriplet,
 }
 
-/// タイミングを合わせたときの線の記録 (版 9)。
+/// タイミングの記録 (版 9)。
 #[derive(Serialize, Deserialize)]
 struct TimingRecordJson {
     #[serde(deserialize_with = "objects")]
@@ -622,11 +622,11 @@ fn settings_json(document: &Document) -> Option<SettingsJson> {
     })
 }
 
-/// 64 bit 符号付き整数に収まらない長さは書けない (`None`)。
+/// 長さが 0 の範囲 (読む側が不正とする) と、64 bit 符号付き整数に収まらない長さは書けない (`None`)。
 fn span_json(span: OutputSpan) -> Option<SpanJson> {
     Some(SpanJson {
         start: span.start.0,
-        len: i64::try_from(span.len.0).ok()?,
+        len: i64::try_from(span.len.0).ok().filter(|len| *len >= 1)?,
     })
 }
 
@@ -1058,7 +1058,7 @@ fn tempo_from_json(json: &TempoJson) -> Option<SongTempo> {
     })
 }
 
-/// 線の記録を読む。 区切りの列が不正なときは `None`。
+/// タイミングの記録を読む。 区切りの列が不正なときは `None`。
 fn timing_record_from_json(json: &TimingRecordJson) -> Option<TimingRecord> {
     let sections = sections_from_json(Some(&json.sections))??;
     let resolution = match json.resolution {
@@ -1071,7 +1071,7 @@ fn timing_record_from_json(json: &TimingRecordJson) -> Option<TimingRecord> {
     Some(TimingRecord::new(sections, resolution))
 }
 
-/// 補正の記録を読む。 同じトラックが 2 回あるとき、キーか線の記録が不正なときは `None`。 トラックは版になくてもよい。
+/// 補正の記録を読む。 同じトラックが 2 回あるとき、キーかタイミングの記録が不正なときは `None`。 トラックは版になくてもよい。
 fn auto_pitch_from_json(json: &AutoPitchJson) -> Option<AutoPitchRecord> {
     let mut tracks = BTreeMap::new();
     for entry in &json.keys {
