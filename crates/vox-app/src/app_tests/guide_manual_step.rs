@@ -204,6 +204,7 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     let title = fixture.guide_rect_must(Role::Label, STEP_4_TITLE);
     let description = fixture.guide_rect_must(Role::Label, DESCRIPTION);
     let checkbox = fixture.guide_rect_must(Role::CheckBox, SNAP);
+    let beat = fixture.guide_rect_must(Role::CheckBox, ON_BEAT);
     let slider = fixture.guide_rect_must(Role::Slider, MODULATION);
     assert!(
         title.bottom() <= description.top(),
@@ -213,7 +214,8 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
         description.bottom() <= checkbox.top(),
         "{description:?} {checkbox:?}"
     );
-    assert!(checkbox.bottom() <= slider.top(), "{checkbox:?} {slider:?}");
+    assert!(checkbox.bottom() <= beat.top(), "{checkbox:?} {beat:?}");
+    assert!(beat.bottom() <= slider.top(), "{beat:?} {slider:?}");
 
     // 行の高さと間: 説明の文は題の行の下から、項目の間は 6 px、スライダーの下の余白は 8 px
     assert_close(
@@ -227,7 +229,12 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
         "説明の文とチェックボックスの間",
     );
     assert_close(
-        f64::from(slider.top() - checkbox.bottom()),
+        f64::from(beat.top() - checkbox.bottom()),
+        6.0,
+        "2 つのチェックボックスの間",
+    );
+    assert_close(
+        f64::from(slider.top() - beat.bottom()),
         6.0,
         "チェックボックスとスライダーの間",
     );
@@ -265,14 +272,12 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     });
     assert_eq!(color, Some(theme::TEXT), "説明の文の色");
 
-    // 「ふらつき」と「拍に合わせる」は置かない
+    // 「ふらつき」は置かない
     assert!(!fixture.has_label(DRIFT));
-    assert!(!fixture.has_label(ON_BEAT));
     assert!(fixture.guide_rect(Role::Slider, DRIFT).is_none());
-    assert!(fixture.guide_rect(Role::CheckBox, ON_BEAT).is_none());
     assert!(fixture.app().layout().drift_slider.is_none());
-    // 押せる部品は、見出しと `読み込む…` (手順 1 と手順 2)、手順 3 の部品 (f062) のほかに、チェックボックスとスライダーの
-    // 2 つだけ
+    // 押せる部品は、見出しと `読み込む…` (手順 1 と手順 2)、手順 3 の部品 (f062) のほかに、チェックボックス 2 つと
+    // スライダーの 3 つだけ
     assert_eq!(
         fixture.guide_pressables(),
         vec![
@@ -286,6 +291,7 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
             "補正する".to_string(),
             "補正を取り消す".to_string(),
             SNAP.to_string(),
+            ON_BEAT.to_string(),
             MODULATION.to_string(),
             "▸ ② もっと補正".to_string(),
             "▸ ③ MIX".to_string(),

@@ -302,6 +302,7 @@ impl VoxApp {
                 }
             }
         }
+        self.reapply_timing_snap(ctx);
         // 右端の範囲と始まりの線の上は左右の矢印のポインター (境界のカーソルは、これより後に設定して勝たせる)
         if let Some(pos) = pos
             && !ctx.input(|i| i.pointer.any_down())
@@ -339,6 +340,22 @@ impl VoxApp {
         }
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(tracks, self.project_len_sec());
+    }
+
+    /// 左右と右端のドラッグの最中に、吸い付くか (「拍に合わせる」の設定と Alt) が最後に当てたものと違えば、ポインターが
+    /// 動かなくても当て直す (最後のポインターの位置の動きを 1 回届ける)。
+    fn reapply_timing_snap(&mut self, ctx: &egui::Context) {
+        let modifiers = ctx.input(|i| i.modifiers);
+        let snapping = self.vocal_editor.snap_to_beat != modifiers.alt;
+        let pointer = self
+            .note_select
+            .tool()
+            .timing_drag()
+            .filter(|drag| drag.snapping != snapping)
+            .map(|drag| drag.pointer);
+        if let Some(pointer) = pointer {
+            self.send_to_note_select(ToolEvent::Move(pointer), modifiers);
+        }
     }
 
     /// `pos` が、右端のドラッグを始められる音符の右端の上か。 音符の領域の上で、ほかの層 (音符のメニューなど) に
@@ -520,6 +537,8 @@ impl VoxApp {
             modifiers,
             snap_to_semitone: self.vocal_editor.snap_to_semitone,
             alt_held: modifiers.alt,
+            snap_to_beat: self.vocal_editor.snap_to_beat,
+            beat_resolution: self.vocal_editor.beat_resolution,
             cents_per_px,
             draw_curve,
             draw,

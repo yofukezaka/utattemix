@@ -71,7 +71,7 @@ impl Fixture {
     }
 
     /// 右ペインを「詳細」にして、「発音位置を直す」を押して ON にする。
-    fn turn_onsets_on(&mut self) {
+    pub(super) fn turn_onsets_on(&mut self) {
         self.show_detail();
         self.click_check(ONSET_LABEL);
         assert!(self.edit_onsets(), "ON にできた");
@@ -973,7 +973,7 @@ fn first_start(fixture: &Fixture, index: usize) -> u64 {
 impl Fixture {
     /// 左ボタンを押したまま、表示対象を `index` 番目のトラックにする。
     #[track_caller]
-    fn switch_target(&mut self, index: usize) {
+    pub(super) fn switch_target(&mut self, index: usize) {
         let id = self.track_id(index);
         self.harness.state_mut().select_track_for_test(id);
         self.harness.run();
@@ -1077,7 +1077,7 @@ fn o8_no_text_while_the_line_is_inside_the_range() {
 // ---- 欄の高さと配置 ----
 
 #[test]
-fn the_note_section_is_184_px_and_the_onset_checkbox_is_below_draw_curve() {
+fn the_note_section_is_212_px_and_the_onset_checkbox_is_below_draw_curve() {
     let mut fixture = Fixture::vocal_fixture("o-layout");
     fixture.show_detail();
     let content = fixture.inspector_rect();
@@ -1100,10 +1100,10 @@ fn the_note_section_is_184_px_and_the_onset_checkbox_is_below_draw_curve() {
     let (Some(heading), Some(draw), Some(onset)) = (heading, draw, onset) else {
         return;
     };
-    // 「自動補正」の欄は 112 px。 その上の「音符」の欄は 184 px で、見出しは欄の上端から 8 px
+    // 「自動補正」の欄は 112 px。 その上の「音符」の欄は 212 px で、見出しは欄の上端から 8 px
     let section_bottom = content.bottom() - 112.0;
     assert!(
-        near(heading.top(), section_bottom - 184.0 + 8.0),
+        near(heading.top(), section_bottom - 212.0 + 8.0),
         "欄の上端: heading {heading:?}, content {content:?}"
     );
     assert!(draw.bottom() <= onset.top(), "「カーブを描く」の下");

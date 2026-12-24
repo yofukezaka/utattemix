@@ -1,4 +1,4 @@
-//! 「詳細」の「音符」の欄。 選択に結びつかない音符の編集の設定 (半音スナップ) と、選んだ音符の揺れ・ふらつきの
+//! 「詳細」の「音符」の欄。 選択に結びつかない音符の編集の設定 (半音スナップと拍への吸い付き) と、選んだ音符の揺れ・ふらつきの
 //! 量のスライダー (f054)、ピッチカーブの描き直しの切り替え「カーブを描く」(f055)、発音位置の修正の切り替え
 //! 「発音位置を直す」(f123) を置く。
 
@@ -9,9 +9,9 @@ use crate::inspector::SliderLayout;
 use crate::scale_slider::show_scale_slider;
 use crate::theme;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス 3 つ (1 行 22 px と行の間隔 6 px)、スライダー 2 行
+/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス 4 つ (1 行 22 px と行の間隔 6 px)、スライダー 2 行
 /// (同じく 1 行 22 px と行の間隔 6 px) が入る大きさ。
-pub const NOTE_SECTION_HEIGHT: f32 = 184.0;
+pub const NOTE_SECTION_HEIGHT: f32 = 212.0;
 /// 欄の内側の余白 (px)。 インスペクターの余白とそろえる。
 const PADDING: f32 = 8.0;
 
@@ -34,9 +34,9 @@ pub struct ScaleSliders {
 }
 
 /// 「音符」の欄を `rect` に描く。 上端に区切りの線を引き、見出し「音符」と、チェックボックス「半音に合わせる」
-/// (`snap_to_semitone` を読み書きする)、揺れとふらつきのスライダー (`scales` の値を出す)、チェックボックス「カーブを描く」
+/// (`snap_to_semitone` を読み書きする)、チェックボックス「拍に合わせる」(`snap_to_beat` を読み書きする)、揺れとふらつきのスライダー (`scales` の値を出す)、チェックボックス「カーブを描く」
 /// (`draw_curve` を読み書きする。 `draw_curve_enabled` が偽なら無効)、チェックボックス「発音位置を直す」(`edit_onsets` を
-/// 読み書きする。 `edit_onsets_enabled` が偽なら無効) を並べる。 2 つのチェックボックスは、どちらかを押して ON にしたら、
+/// 読み書きする。 `edit_onsets_enabled` が偽なら無効) を並べる。 「カーブを描く」と「発音位置を直す」は、どちらかを押して ON にしたら、
 /// もう一方を OFF にする。
 /// 背景は `rect` の全体に塗る。 スライダーの当たり判定は、欄の外に切れた部分を除いて返す
 /// (低い窓で欄が切れたとき、見えないスライダーを押しても動かさず、下の部品に重ならないようにする)。
@@ -45,6 +45,7 @@ pub fn show(
     ui: &mut Ui,
     rect: Rect,
     snap_to_semitone: &mut bool,
+    snap_to_beat: &mut bool,
     draw_curve: &mut bool,
     draw_curve_enabled: bool,
     edit_onsets: &mut bool,
@@ -67,6 +68,7 @@ pub fn show(
     child.spacing_mut().item_spacing = vec2(6.0, 6.0);
     child.label(RichText::new("音符").strong());
     child.checkbox(snap_to_semitone, "半音に合わせる");
+    child.checkbox(snap_to_beat, "拍に合わせる");
     let width = child.available_width();
     let modulation = show_scale_slider(
         &mut child,

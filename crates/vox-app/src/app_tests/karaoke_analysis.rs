@@ -248,6 +248,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
     ] {
         let mut stage = crate::guide::GuideStage::Basic;
         let mut snap = true;
+        let mut beat = true;
         let mut strength = crate::auto_correction::CorrectionStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
@@ -270,6 +271,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                         correction_done: false,
                         load_enabled: true,
                         snap_to_semitone: &mut snap,
+                        snap_to_beat: &mut beat,
                         scale: &scale,
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),

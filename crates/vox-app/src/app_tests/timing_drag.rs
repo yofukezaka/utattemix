@@ -299,7 +299,7 @@ fn d4_the_left_end_moves_the_start() {
 }
 
 /// 接する 2 つの音符 (x 100〜130 と 130〜160) の場面。
-fn touching(label: &str) -> Fixture {
+pub(super) fn touching(label: &str) -> Fixture {
     scene(
         label,
         vec![timed(1, 1000, 1300), timed(2, 1300, 1600)],
@@ -1083,7 +1083,7 @@ fn drag_text_shapes(fixture: &Fixture) -> Vec<egui::epaint::TextShape> {
         .collect()
 }
 
-fn drag_texts(fixture: &Fixture) -> Vec<String> {
+pub(super) fn drag_texts(fixture: &Fixture) -> Vec<String> {
     drag_text_shapes(fixture)
         .iter()
         .map(|shape| shape.galley.text().to_string())
@@ -1091,7 +1091,7 @@ fn drag_texts(fixture: &Fixture) -> Vec<String> {
 }
 
 /// 量、理由、警告の順に、あるものだけを改行でつないだ文。
-fn lines(amount: &str, reason: Option<&str>, warns: bool) -> String {
+pub(super) fn lines(amount: &str, reason: Option<&str>, warns: bool) -> String {
     [Some(amount), reason, warns.then_some(STRETCH_WARNING)]
         .into_iter()
         .flatten()

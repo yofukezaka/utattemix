@@ -13,6 +13,8 @@
 //!     動きで 1 回だけ作る `TimingPlan` から得て、動きのたびに押した時点の版に当て直す (`update_transaction_from_base`)。
 //!     解析のフレームの値がないトラックでは、何も変えない。 動かす間の量、止まった理由、ポインターの位置は `TimingDrag` に
 //!     覚え、画面が `timing_drag` で読んでポインターの近くに出す。
+//!     「拍に合わせる」が ON (Alt を押している間は逆) で、つかんだ端が押した時点の格子の線の近くにあれば、その線に合わせた
+//!     量を書く (f142。 線の選び方は `beat_snap`)。 止まった理由は、吸い付く前の量で決める。
 //!
 //! - 「カーブを描く」が ON のとき (f055): 押した点の時刻がどれかの音符の解決した後の範囲 (`[start, end)`) にあれば、
 //!   縦の位置を問わず、その音符のカーブを描く操作になる。 距離は縦横の距離で測り、`DRAG_THRESHOLD_PX` 以上でドラッグ
@@ -32,7 +34,8 @@
 //!   (修飾キーに依らない)。 重なるときは前面 (描く順で後) のトラック。 ドラッグになったときは、空いた場所からのドラッグと同じ。
 //!
 //! 選択の規則に使う修飾キー (Ctrl・Shift) は押した時点の状態で見る (`on_press` で `NoteSelectEnv::modifiers` を覚える)。
-//! 音高を動かすときのスナップの反転 (Alt) は押した時点でなく、動きのたびに今の状態を見る (`NoteSelectEnv::alt_held`)。
+//! 音高を動かすときのスナップの反転と、横のドラッグの吸い付きの反転 (どちらも Alt) は押した時点でなく、動きのたびに今の状態を
+//! 見る (`NoteSelectEnv::alt_held`)。
 //! 選ぶだけの操作はドキュメントを変えず、履歴を積まない。 音符を動かす操作、始まりの線を動かす操作、カーブを描く操作が
 //! トランザクションを使う。
 
@@ -40,9 +43,11 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{Modifiers, Pos2, Rect};
 use vox_core::{
-    Cents, Command, Document, NoteId, Session, SourceFrame, SourceRange, TimingEdit, TrackId,
+    BeatResolution, Cents, Command, Document, Grid, NoteId, Session, SourceFrame, SourceRange,
+    TimingEdit, TrackFrame, TrackId, TrackTimebase,
 };
 
+use crate::beat_snap::{SnapEdge, snap};
 use crate::edit_tool::{CancelKind, EditTool, ToolState};
 use crate::interaction::{DRAG_THRESHOLD_PX, offset_delta_samples};
 use crate::onset_line::{OnsetDrag, onset_line_at};
@@ -70,8 +75,13 @@ pub struct NoteSelectEnv<'a> {
     pub modifiers: Modifiers,
     /// 「半音に合わせる」の設定 (`VocalEditorState::snap_to_semitone`)。
     pub snap_to_semitone: bool,
-    /// 今 Alt を押しているか。 動く・離す出来事のたびに、その時点の状態を入れる。 Alt を押している間は、スナップが逆になる。
+    /// 今 Alt を押しているか。 動く・離す出来事のたびに、その時点の状態を入れる。 Alt を押している間は、半音のスナップと
+    /// 拍への吸い付きが逆になる。
     pub alt_held: bool,
+    /// 「拍に合わせる」の設定 (`VocalEditorState::snap_to_beat`)。
+    pub snap_to_beat: bool,
+    /// 拍に合わせる線の細かさ (`VocalEditorState::beat_resolution`)。
+    pub beat_resolution: BeatResolution,
     /// 縦軸の換算 (1 px あたりのセント。 上へ動かす向きが正)。
     pub cents_per_px: f64,
     /// 「カーブを描く」が ON か (`VocalEditorState::draw_curve`)。 押す出来事を届けるときだけ読まれる。
@@ -212,6 +222,8 @@ pub struct NoteSelectTool {
     before: Option<NoteSelection>,
     /// 右端を押したか (`pressed_on` の右端)。
     pressed_edge: bool,
+    /// 音符を押した時点の小節と拍の格子。 横のドラッグが吸い付く線は、離すまでこれから選ぶ。
+    pressed_grid: Option<Grid>,
     /// 押した時点で「発音位置を直す」が効いていたか。
     onset_mode: bool,
     /// 押した位置にあった始まりの線の音符と、押した時点の表示対象 (`onset_mode` のときだけ)。 本体の外の線もあるので、
@@ -281,7 +293,7 @@ impl NoteSelectTool {
         env: &NoteSelectEnv<'_>,
         pitch: &PitchDrag,
     ) -> Option<TimingDrag> {
-        env.timing?;
+        let sample_rate = env.timing?.sample_rate;
         let edit = if self.pressed_edge {
             TimingEdit::RightEdge
         } else {
@@ -289,16 +301,37 @@ impl NoteSelectTool {
         };
         let notes: Vec<NoteId> = pitch.items.iter().map(|(id, _)| *id).collect();
         let plan = session.plan_timing(pitch.track, &notes, edit)?;
+        let base_map = session.time_map(pitch.track)?;
+        let offset = env
+            .document
+            .tracks()
+            .iter()
+            .find(|track| track.id == pitch.track)?
+            .offset;
+        // つかんだ端の、開始位置補正を含む出力時刻。 右端のドラッグでは、選んだどの音符の終わりも量のとおりに動く
+        let span = base_map.note(pitch.grabbed)?.span;
+        let len = match edit {
+            TimingEdit::Move => 0,
+            TimingEdit::RightEdge => i64::try_from(span.len.0).unwrap_or(i64::MAX),
+        };
+        let edge = SnapEdge {
+            timebase: TrackTimebase::new(sample_rate, offset),
+            at: TrackFrame(span.start.0.saturating_add(len).saturating_add(offset.0)),
+        };
         Some(TimingDrag {
             track: pitch.track,
             edit,
             plan,
-            base_map: session.time_map(pitch.track)?,
+            base_map,
             selected: notes,
+            grid: self.pressed_grid.clone(),
+            edge,
             // 続けて呼ぶ `timing_step` が、今の値にする
             pointer: Pos2::ZERO,
             delta: 0,
             stop: None,
+            snapping: false,
+            snap_line: None,
         })
     }
 
@@ -382,8 +415,9 @@ fn pitch_step(
 }
 
 /// 左右のドラッグの 1 歩。 押した点と今の点の x の差をフレーム数にし、計画が範囲に収めた値を、押した時点の版に当てる。
-/// 量が 0 なら、仮の版を押した時点の版に戻す。 拡大率は、動きのたびに今の値を使う。 文に出すポインターの位置、
-/// 収めた量、止まった原因を覚える。
+/// 吸い付くときは、つかんだ端の近くの線に合わせた量を、代わりに当てる。 量が 0 なら、仮の版を押した時点の版に戻す。
+/// 拡大率は、動きのたびに今の値を使う。 文に出すポインターの位置、当てた量、吸い付く前の量の止まった原因、吸い付くか、
+/// 吸い付いた線を覚える。
 fn timing_step(
     session: &mut Session,
     env: &NoteSelectEnv<'_>,
@@ -395,14 +429,28 @@ fn timing_step(
     let Some(timing) = env.timing else {
         return;
     };
-    let desired = offset_delta_samples(
-        f64::from(now.x) - f64::from(press.x),
-        timing.pixels_per_second,
-        timing.sample_rate,
-    );
-    let step = drag.plan.step(desired.0);
+    let dx = f64::from(now.x) - f64::from(press.x);
+    let desired = offset_delta_samples(dx, timing.pixels_per_second, timing.sample_rate);
+    let free = drag.plan.step(desired.0);
+    drag.stop = free.stop;
+    drag.snapping = env.snap_to_beat != env.alt_held;
+    let snapped = drag
+        .grid
+        .as_ref()
+        .filter(|_| drag.snapping)
+        .and_then(|grid| {
+            snap(
+                grid,
+                env.beat_resolution,
+                drag.edge,
+                dx,
+                timing.pixels_per_second,
+                drag.plan.range(),
+            )
+        });
+    drag.snap_line = snapped.map(|found| found.line);
+    let step = snapped.map_or(free, |found| drag.plan.step(found.delta));
     drag.delta = step.delta;
-    drag.stop = step.stop;
     match step.command {
         Some(command) => session.update_transaction_from_base(command),
         None => session.revert_transaction_draft(),
@@ -531,7 +579,7 @@ impl EditTool for NoteSelectTool {
         self.pressed_on.is_some() || self.pressed_line.is_some() || self.draw_target.is_some()
     }
 
-    fn on_press(&mut self, _session: &mut Session, env: &mut NoteSelectEnv<'_>, press: Pos2) {
+    fn on_press(&mut self, session: &mut Session, env: &mut NoteSelectEnv<'_>, press: Pos2) {
         self.band = None;
         self.before = None;
         self.drag = None;
@@ -585,6 +633,8 @@ impl EditTool for NoteSelectTool {
                 .find(|(_, rect)| rect.contains(press))
                 .map(|(track, _)| *track);
         }
+        // 横のドラッグが吸い付く線は、押した時点のテンポで決まる
+        self.pressed_grid = self.pressed_on.and_then(|_| session.grid());
         // 「発音位置を直す」の間は、本体も線もドラッグで選択を変えないので、仮の選択をしない
         if !self.onset_mode
             && let (Some(id), Some(target)) = (self.pressed_on, env.target)
@@ -865,6 +915,8 @@ mod tests {
                 modifiers,
                 snap_to_semitone: true,
                 alt_held: false,
+                snap_to_beat: true,
+                beat_resolution: BeatResolution::Auto,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
@@ -991,6 +1043,8 @@ mod tests {
                 modifiers,
                 snap_to_semitone: true,
                 alt_held: false,
+                snap_to_beat: true,
+                beat_resolution: BeatResolution::Auto,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
@@ -1183,6 +1237,8 @@ mod tests {
                     modifiers: Modifiers::NONE,
                     snap_to_semitone: true,
                     alt_held: false,
+                    snap_to_beat: true,
+                    beat_resolution: BeatResolution::Auto,
                     cents_per_px: 100.0 / 19.0,
                     draw_curve: false,
                     draw: None,
@@ -1250,6 +1306,8 @@ mod tests {
                 modifiers: Modifiers::NONE,
                 snap_to_semitone: true,
                 alt_held: false,
+                snap_to_beat: true,
+                beat_resolution: BeatResolution::Auto,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: true,
                 draw: Some(CurveDrawEnv {
@@ -1277,6 +1335,8 @@ mod tests {
                 modifiers: Modifiers::NONE,
                 snap_to_semitone: true,
                 alt_held: false,
+                snap_to_beat: true,
+                beat_resolution: BeatResolution::Auto,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: true,
                 draw: Some(CurveDrawEnv {
