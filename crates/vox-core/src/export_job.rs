@@ -75,8 +75,7 @@ impl ExportFailure {
     }
 }
 
-/// テストが見分ける、書き出しの段の区切り。
-#[cfg(test)]
+/// 書き出しの段の区切り。 テストが見分けて、処理を差し込む。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExportStep {
     /// 音を作る段の、進み具合の報告。
@@ -113,18 +112,25 @@ enum Halt {
 
 impl From<ExportAudioError> for Halt {
     fn from(error: ExportAudioError) -> Halt {
-        match error {
-            ExportAudioError::MissingAnalysis { name, .. } => {
-                Halt::Failed(ExportFailure::MissingAnalysis { track_name: name })
-            }
-            ExportAudioError::RenderFailed { name, at, .. } => {
-                Halt::Failed(ExportFailure::RenderFailed {
+        let (track, at, failure) = match error {
+            ExportAudioError::MissingAnalysis { track, name, at } => (
+                track,
+                at,
+                ExportFailure::MissingAnalysis { track_name: name },
+            ),
+            ExportAudioError::RenderFailed { track, name, at } => (
+                track,
+                at,
+                ExportFailure::RenderFailed {
                     track_name: name,
                     at,
-                })
-            }
-            ExportAudioError::Cancelled => Halt::Cancelled,
-        }
+                },
+            ),
+            ExportAudioError::Cancelled => return Halt::Cancelled,
+        };
+        // トラックは番号で書く (名前は書かない)。 `at` は曲の頭からの秒
+        tracing::warn!(track = track.0, at = at.0, "export audio not built");
+        Halt::Failed(failure)
     }
 }
 
@@ -197,12 +203,17 @@ impl ExportJob {
         self
     }
 
+    /// 段の区切り。 テストは、差し込んだ処理をここで呼ぶ。
     #[cfg(test)]
     fn step(&self, step: ExportStep, ctx: &JobContext) {
         if let Some(hook) = &self.hook {
             hook(step, ctx);
         }
     }
+
+    /// 段の区切り。 本番では何もしない。
+    #[cfg(not(test))]
+    fn step(&self, _step: ExportStep, _ctx: &JobContext) {}
 
     /// 書く段の番号。 32 bit float では、測る段を置かない。
     fn write_stage(&self) -> usize {
@@ -249,7 +260,6 @@ impl ExportJob {
                 )
             },
             || {
-                #[cfg(test)]
                 self.step(ExportStep::Replace, ctx);
                 let held = self
                     .files_in_use
@@ -259,7 +269,6 @@ impl ExportJob {
                         LockRefusal::Cancelled => Halt::Cancelled,
                     })?;
                 lock = Some(held);
-                #[cfg(test)]
                 self.step(ExportStep::Locked, ctx);
                 // キャンセルを確かめる最後の場所
                 if ctx.is_cancelled() {
@@ -340,10 +349,7 @@ struct RenderProgress<'a> {
 impl AnalysisProgress for RenderProgress<'_> {
     fn report(&self, fraction: f64) {
         self.ctx.report(RENDER_STAGE, fraction);
-        #[cfg(test)]
         self.job.step(ExportStep::Render, self.ctx);
-        #[cfg(not(test))]
-        let _ = self.job;
     }
 
     fn is_cancelled(&self) -> bool {
@@ -388,17 +394,12 @@ impl<'a> Blocks<'a> {
     /// 進み具合だけを進めて、返さない。
     fn next(&mut self) -> Result<Option<(u64, &mut [f32])>, Halt> {
         loop {
-            #[cfg(test)]
-            self.job.step(
-                if self.stage == self.job.write_stage() {
-                    ExportStep::Write
-                } else {
-                    ExportStep::Measure
-                },
-                self.ctx,
-            );
-            #[cfg(not(test))]
-            let _ = self.job;
+            let step = if self.stage == self.job.write_stage() {
+                ExportStep::Write
+            } else {
+                ExportStep::Measure
+            };
+            self.job.step(step, self.ctx);
             if self.ctx.is_cancelled() {
                 return Err(Halt::Cancelled);
             }
@@ -471,7 +472,6 @@ impl JobDefinition for ExportJob {
         match self.export(ctx, prepared) {
             Ok(attenuation) => {
                 ctx.finish();
-                #[cfg(test)]
                 self.step(ExportStep::Done, ctx);
                 ExportOutput::Completed(attenuation)
             }

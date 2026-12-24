@@ -82,7 +82,6 @@ impl FilesInUse {
         list.revision += 1;
     }
 
-    /// `dest` が、使用中のファイルと同じか。
     /// `dest` が、使用中のファイルとも `also` のどれとも違えば、一覧のロックを返す。 場所の正規化はロックの外で
     /// 行い、その間に一覧が変わったら調べ直す。 ネットワークの場所は応答が遅いことがあるので、`cancelled` を
     /// ファイル 1 つを調べるごとに見て、真ならやめる。
@@ -95,7 +94,7 @@ impl FilesInUse {
         self.lock_unless_used_keyed(dest, also, cancelled, file_keys)
     }
 
-    /// `lock_unless_used` の本体。 `key_of` は、比べるための鍵を場所から作る。
+    /// `lock_unless_used` の本体。 `keys_of` は、比べるための鍵を場所から作る。
     fn lock_unless_used_keyed(
         &self,
         dest: &Path,

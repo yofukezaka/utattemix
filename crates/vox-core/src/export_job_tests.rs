@@ -1175,6 +1175,35 @@ fn the_log_does_not_name_the_track() {
     assert_eq!(capture.lines("secret-track"), Vec::<String>::new());
 }
 
+#[test]
+fn the_log_gives_the_track_and_the_position() {
+    let capture = Capture::start();
+
+    // 解析のデータがない
+    let tmp = TempDir::new("export-job");
+    let mut rig = marked(&tmp);
+    let dest = existing_dest(&tmp);
+    without_analysis(&mut rig);
+    export(&mut rig.loaded.session, &float(), None, &dest);
+
+    // 音を作れない
+    let tmp = TempDir::new("export-job");
+    let mut rig = marked(&tmp);
+    let dest = existing_dest(&tmp);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(Arc::new(PanickingRenderer));
+    crate::export_audio_tests::push(&mut rig, phrases_with(raise(3, 100.0)));
+    export(&mut rig.loaded.session, &float(), None, &dest);
+
+    let lines = capture.lines("export audio not built");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert!(line.contains("track=1"), "{line}");
+        assert!(line.contains("at=0.38"), "{line}");
+    }
+}
+
 // ---- X12: キャッシュの掃除と終了 ----
 
 /// 使用量が確定するまで `poll` を繰り返す。
