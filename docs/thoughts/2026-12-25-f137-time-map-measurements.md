@@ -4,6 +4,7 @@
 - 対象: Issue #266 ([f137](../superpowers/specs/2026-12-22-f137-quantize-layer.md) の N14)、[f111 の判断の記録](2026-12-22-f111-time-map-rulings.md) の 5 が求めた測り直し
 - 条件: release ビルド、開発機の 1 台。 ほかのビルドやテストを同時に動かさずに測った
 - 測り方: `cargo test -p vox-model --release measure_solver -- --ignored --nocapture`。 7 回の最小 / 中央値 (ms)
+- データ: 合成データ。 サンプルレート 1000 Hz (1 フレーム = 1 ms)、解析のフレームの間隔 1 ms。 音符の中は有声 -10 dB、間は無音 -60 dB (`time_map/fixture.rs` の `standard_frames`)。 実際の歌声 (48 kHz など) で測った値ではない
 - 場面: 長さ 300 ms の音符を、くっつけて、または 100 ms の間を空けて並べた曲。 自動の値はすべての音符の開始を 30 ms 前へ、手の値は 20 ms 後ろへ動かす
 
 ## 結果

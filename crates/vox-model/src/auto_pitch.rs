@@ -18,7 +18,7 @@ pub struct AutoPitchRecord {
 pub struct TrackCorrection {
     /// 補正したときの有効なキー。 キーなしで補正したなら `None`。
     pub key: Option<MusicalKey>,
-    /// 補正したときの線。 タイミングを合わせていなければ `None`。
+    /// タイミングの記録。 タイミングを合わせていなければ `None`。
     pub timing: Option<TimingRecord>,
 }
 
