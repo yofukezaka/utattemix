@@ -163,8 +163,10 @@ fn observed(step: OnsetStep, id: u64) -> Got {
             note,
             at: moved_to,
             timings,
+            quantizes,
         } => {
             assert_eq!((track, note, moved_to), (T1, NoteId(id), at));
+            assert_eq!(quantizes, Vec::new());
             timings
                 .iter()
                 .map(|(id, span)| (id.0, (span.start.0, span.len.0)))
@@ -191,7 +193,13 @@ fn applied(song: &Song, id: u64, got: &Got) -> Song {
         .iter()
         .map(|&(id, span)| (NoteId(id), output_span(span)))
         .collect();
-    let edited = move_note_start(&song.analysis(), NoteId(id), SourceFrame(*at), &timings);
+    let edited = move_note_start(
+        &song.analysis(),
+        NoteId(id),
+        SourceFrame(*at),
+        &timings,
+        &[],
+    );
     let edited = edited.expect("適用できるコマンド");
     let mut song = song.clone();
     song.notes = edited
@@ -983,6 +991,8 @@ fn o11_a_carried_note_keeps_its_ends_and_the_others() {
 #[test]
 fn moved_solver_has_the_material_of_the_moved_version() {
     let mut random = Random(0x1111_2222_3333_4444);
+    // 口に渡す自動の値は別の乱数で作る (曲の作り方を変えない)
+    let mut value_random = Random(0x5555_6666_7777_8888);
     let mut songs = fixed_songs();
     songs.extend(merge_songs());
     songs.extend((0..80).map(|_| random_song(&mut random)));
@@ -1000,6 +1010,8 @@ fn moved_solver_has_the_material_of_the_moved_version() {
     let mut gaps = (0, 0, 0);
     // 自動の値で配置が `src` と違った位置の数
     let mut moved_homes = 0;
+    // 渡した自動の値で押した音符の配置が `src` と違った位置の数と、間のある前の音符の値を渡した位置の数
+    let (mut given_homes, mut given_apart) = (0, 0);
     for (number, song) in songs.iter().enumerate() {
         let solver = song.with_input(PlacementSolver::new).expect("順に並ぶ");
         for (index, note) in song.notes.iter().enumerate() {
@@ -1026,10 +1038,22 @@ fn moved_solver_has_the_material_of_the_moved_version() {
                 .filter(|&p| lowest <= p && p < end)
                 .collect();
             for at in positions {
+                // 渡す自動の値は、動かした後の `src` から始まりをずらすか、なし
+                let mut given = |start: u64, end: u64| {
+                    let offset = value_random.pick(&[None, Some(-60i64), Some(60)]);
+                    offset.map(|offset| output_span((start as i64 + offset, end - start)))
+                };
+                let front = previous.and_then(|src| given(src.start.0, at));
+                let pressed = given(at, end);
                 let got = song.with_input(|input| {
-                    solver.move_note_start(index, SourceFrame(at), input, [None, None])
+                    solver.move_note_start(index, SourceFrame(at), input, [front, pressed])
                 });
-                let expected = moved(song, note.id.0, at, &[])
+                let mut expected_song = moved(song, note.id.0, at, &[]);
+                expected_song.notes[index].timing.quantize = pressed;
+                if joined {
+                    expected_song.notes[index - 1].timing.quantize = front;
+                }
+                let expected = expected_song
                     .with_input(PlacementSolver::new)
                     .expect("順に並ぶ");
                 assert!(got.is_some(), "曲 {number}、番号 {index}、位置 {at}");
@@ -1040,6 +1064,12 @@ fn moved_solver_has_the_material_of_the_moved_version() {
                     "曲 {number}、番号 {index}、位置 {at}"
                 );
                 assert_eq!(got.home().len(), got.notes().len());
+                given_homes += usize::from(
+                    pressed.is_some()
+                        && u64::try_from(got.home()[index].start.0)
+                            != Ok(got.notes()[index].src.start.0),
+                );
+                given_apart += usize::from(!joined && front.is_some());
                 moved_homes += usize::from(
                     got.home()
                         .iter()
@@ -1061,6 +1091,10 @@ fn moved_solver_has_the_material_of_the_moved_version() {
         "間の長さが偏っている: {gaps:?}"
     );
     assert!(moved_homes > 100, "自動の値で動く曲が少ない: {moved_homes}");
+    assert!(
+        given_homes > 100 && given_apart > 100,
+        "渡した自動の値が偏っている: {given_homes} {given_apart}"
+    );
 }
 
 #[test]

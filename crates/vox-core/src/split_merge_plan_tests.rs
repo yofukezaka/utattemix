@@ -227,8 +227,10 @@ impl Song {
                 note,
                 at: planned,
                 timings,
+                quantizes,
             } => {
                 assert_eq!((track, note, planned), (T1, NoteId(id), SourceFrame(at)));
+                assert_eq!(quantizes, None);
                 Some(timings.map(|spans| spans.map(|span| (span.start.0, span.len.0))))
             }
             other => panic!("違うコマンド: {other:?}"),
@@ -591,6 +593,7 @@ fn m4_split_without_hand_placed_notes_writes_nothing() {
             note: NoteId(1),
             at: SourceFrame(1150),
             timings: None,
+            quantizes: None,
         })
     );
     assert_eq!(
@@ -733,6 +736,7 @@ fn m9_split_needs_frames_only_with_hand_placed_notes() {
         note: NoteId(4),
         at,
         timings: None,
+        quantizes: None,
     };
     // 音符 1 だけ、`src` と同じ値を持つ
     let hand_placed = || {
@@ -841,8 +845,10 @@ impl Song {
                 track,
                 notes,
                 timings,
+                quantizes,
             } => {
                 assert_eq!(track, T1);
+                assert_eq!(quantizes, Vec::new());
                 let timings = timings
                     .iter()
                     .map(|(id, span)| (id.0, (span.start.0, span.len.0)));
@@ -868,7 +874,7 @@ impl Song {
             .iter()
             .map(|&(id, span)| (NoteId(id), output_span(span)))
             .collect();
-        let edited = merge_notes(&self.analysis(), &selected, &timings);
+        let edited = merge_notes(&self.analysis(), &selected, &timings, &[]);
         let edited = edited.expect("適用できるコマンド");
         let mut song = self.clone();
         song.breaks = edited
@@ -2289,6 +2295,7 @@ fn m4_merge_without_hand_placed_notes_writes_nothing() {
         track: T1,
         notes: vec![NoteId(1), NoteId(2)],
         timings: Vec::new(),
+        quantizes: Vec::new(),
     };
     assert_eq!(
         plan_merge(T1, &analysis, None, &[NoteId(1), NoteId(2)]),
@@ -2369,6 +2376,7 @@ fn m9_merge_needs_frames_only_with_hand_placed_notes() {
             .iter()
             .map(|&(id, span)| (NoteId(id), output_span(span)))
             .collect(),
+        quantizes: Vec::new(),
     };
     // 音符 1 だけ、`src` と同じ値を持つ
     let hand_placed = || {

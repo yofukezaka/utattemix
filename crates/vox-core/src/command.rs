@@ -118,39 +118,49 @@ pub enum Command {
     },
     /// 音符を元音源時刻 `at` で 2 つに分ける。 前の音符は元の識別子、後ろの音符は新しい識別子を持つ。
     /// `timings` は、できた 2 つの音符の開始位置と長さの手の値 (`timing.manual`) に書く値 (前、後ろの順)。
+    /// `quantizes` は、できた 2 つの音符のタイミングの自動の値 (`timing.quantize`) に書く値 (前、後ろの順。 内側の
+    /// `None` は自動の値なし)。
     /// `at` が音符の内側 (`src.start` < `at` < `src.end`) になければ、長さ 0 の値があれば、何も変えない。
-    /// 値を渡さないときは、開始位置・長さを手で変えた音符も分けない。
+    /// `timings` を渡さないときは開始位置・長さを手で変えた音符を、`quantizes` を渡さないときは自動の値を持つ
+    /// 音符を分けない (値を黙って落とさないため)。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     SplitNote {
         track: TrackId,
         note: NoteId,
         at: SourceFrame,
         timings: Option<[OutputSpan; 2]>,
+        quantizes: Option<[Option<OutputSpan>; 2]>,
     },
     /// 音符 `note` の始まり (発音位置) を元音源時刻 `at` に動かす。 トラックの中で (フレーズをまたいで) すぐ前にあって
     /// `src.end` が `note` の `src.start` と等しい音符 (つながった前の音符) があれば、その終わりも `at` にする。
     /// 触る音符は `timing.base` を新しい `src` から作り直し、境界の印 (`boundaries_edited`) を真にする。 `src` から
     /// 外れた描いたカーブは分割と同じ規則で切り、広がった側には足さない。
     /// `timings` は、触る音符の `timing.manual` に書く値。 渡さない触る音符は手の値がないままにする。
+    /// `quantizes` は、触る音符の `timing.quantize` に書く値 (`None` は自動の値なし)。 渡さない触る音符は自動の値が
+    /// ないままにする。 自動の値を持つ触る音符の値を渡さないときは、何も変えない。
     /// ない音符、今の始まりと同じ `at`、`note` の `src.end` 以後の `at`、つながった前の音符の `src.start` 以前の `at`、
     /// 間のある前の音符の `src.end` より前の `at`、長さ 0 の値、同じ識別子の重複、触らない音符の値、手の値を持つ
-    /// 触る音符に値がないときは、何も変えない。 解析のフレームの境かどうかと 1 フレームの長さは見ない (操作の計画が決める)。
+    /// 触る音符に手の値がないときは、何も変えない。 解析のフレームの境かどうかと 1 フレームの長さは見ない (操作の計画が決める)。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     MoveNoteOnset {
         track: TrackId,
         note: NoteId,
         at: SourceFrame,
         timings: Vec<(NoteId, OutputSpan)>,
+        quantizes: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// `notes` の中の、接して (間が 0 フレームで) 並ぶ音符の列を、先頭の音符の値で 1 つずつにまとめる。
     /// `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。 値を渡した列は丸ごとまとめる。
     /// 値を渡さない列は、開始位置・長さを手で変えた音符で切って、残りの 2 つ以上の列をまとめる。
-    /// まとめる列がない、ない音符の識別子が 1 つでもある、長さ 0 の値、同じ識別子の重複、列の先頭でない識別子の値が
-    /// あるときは、何も変えない。 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    /// `quantizes` は (まとめる範囲の先頭の音符の識別子、まとめた音符の `timing.quantize` に書く値。 `None` は自動の
+    /// 値なし)。 範囲のどれかの音符が自動の値を持つのに値を渡さないときは、どの列もまとめない。
+    /// まとめる列がない、ない音符の識別子が 1 つでもある、長さ 0 の値、同じ識別子の重複、`timings` の列の先頭でない
+    /// 識別子の値か `quantizes` のまとめる範囲の先頭でない識別子の値があるときは、何も変えない。 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
     MergeNotes {
         track: TrackId,
         notes: Vec<NoteId>,
         timings: Vec<(NoteId, OutputSpan)>,
+        quantizes: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// `notes` の音符の無音を `muted` にする。 どれも変わらない、またはない音符の識別子が 1 つでもあれば、何も変えない。
     /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
@@ -493,11 +503,12 @@ impl Command {
                 note,
                 at,
                 timings,
+                quantizes,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::split_note(analysis, *note, *at, *timings)?;
+                let edited = note_edit::split_note(analysis, *note, *at, *timings, *quantizes)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::MoveNoteOnset {
@@ -505,23 +516,25 @@ impl Command {
                 note,
                 at,
                 timings,
+                quantizes,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::move_note_start(analysis, *note, *at, timings)?;
+                let edited = note_edit::move_note_start(analysis, *note, *at, timings, quantizes)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::MergeNotes {
                 track,
                 notes,
                 timings,
+                quantizes,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 let notes = selected_note_set(analysis, notes)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::merge_notes(analysis, &notes, timings)?;
+                let edited = note_edit::merge_notes(analysis, &notes, timings, quantizes)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::SetNotesMuted {
@@ -1501,17 +1514,20 @@ mod tests {
                 note: NoteId(1),
                 at: SourceFrame(2400),
                 timings: None,
+                quantizes: None,
             },
             Command::MoveNoteOnset {
                 track: ghost,
                 note: NoteId(1),
                 at: SourceFrame(2400),
                 timings: Vec::new(),
+                quantizes: Vec::new(),
             },
             Command::MergeNotes {
                 track: ghost,
                 notes: vec![NoteId(1), NoteId(2)],
                 timings: Vec::new(),
+                quantizes: Vec::new(),
             },
             Command::SetNotesMuted {
                 track: ghost,
@@ -2539,6 +2555,7 @@ mod tests {
                     track: T1,
                     notes: selected.clone(),
                     timings: Vec::new(),
+                    quantizes: Vec::new(),
                 },
                 &plain,
                 &reg,
@@ -2670,6 +2687,7 @@ mod tests {
             note: NoteId(note),
             at: SourceFrame(at),
             timings: None,
+            quantizes: None,
         }
     }
 
@@ -2678,6 +2696,7 @@ mod tests {
             track: T1,
             notes: notes.iter().map(|id| NoteId(*id)).collect(),
             timings: Vec::new(),
+            quantizes: Vec::new(),
         }
     }
 
@@ -3182,11 +3201,13 @@ mod tests {
                     note: NoteId(1),
                     at: SourceFrame(2400),
                     timings: None,
+                    quantizes: None,
                 },
                 Command::MergeNotes {
                     track,
                     notes: vec![NoteId(1), NoteId(2)],
                     timings: Vec::new(),
+                    quantizes: Vec::new(),
                 },
                 Command::SetNotesMuted {
                     track,
@@ -3348,6 +3369,7 @@ mod tests {
             note: NoteId(note),
             at: SourceFrame(at),
             timings: Some(timings),
+            quantizes: None,
         }
     }
 
@@ -3359,6 +3381,7 @@ mod tests {
                 .iter()
                 .map(|(id, span)| (NoteId(*id), *span))
                 .collect(),
+            quantizes: Vec::new(),
         }
     }
 
@@ -5069,6 +5092,352 @@ mod tests {
         );
     }
 
+    // ---- 自動の値を運ぶ SplitNote・MergeNotes・MoveNoteOnset (f138 U7・U8) ----
+
+    /// 自動の値 (開始位置, 長さ)。
+    type Quantize = Option<(i64, u64)>;
+
+    fn quantize_span(value: Quantize) -> Option<vox_model::OutputSpan> {
+        value.map(|(start, len)| timing_span(start, len))
+    }
+
+    fn split_quantized(at: u64, quantizes: Option<[Quantize; 2]>) -> Command {
+        Command::SplitNote {
+            track: T1,
+            note: NoteId(1),
+            at: SourceFrame(at),
+            timings: None,
+            quantizes: quantizes.map(|values| values.map(quantize_span)),
+        }
+    }
+
+    fn onset_quantized(note: u64, at: u64, quantizes: &[(u64, Quantize)]) -> Command {
+        Command::MoveNoteOnset {
+            track: T1,
+            note: NoteId(note),
+            at: SourceFrame(at),
+            timings: Vec::new(),
+            quantizes: quantizes
+                .iter()
+                .map(|&(id, value)| (NoteId(id), quantize_span(value)))
+                .collect(),
+        }
+    }
+
+    fn merge_quantized(notes: &[u64], quantizes: &[(u64, Quantize)]) -> Command {
+        Command::MergeNotes {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+            timings: Vec::new(),
+            quantizes: quantizes
+                .iter()
+                .map(|&(id, value)| (NoteId(id), quantize_span(value)))
+                .collect(),
+        }
+    }
+
+    /// `command` の手の値を `values` (音符の識別子, 開始位置, 長さ) にする。 分割は前、後ろの順の 2 つを使う。
+    fn with_timings(mut command: Command, values: &[(u64, i64, u64)]) -> Command {
+        let spans = values
+            .iter()
+            .map(|&(id, start, len)| (NoteId(id), timing_span(start, len)));
+        match &mut command {
+            Command::SplitNote { timings, .. } => {
+                *timings = Some([
+                    timing_span(values[0].1, values[0].2),
+                    timing_span(values[1].1, values[1].2),
+                ]);
+            }
+            Command::MoveNoteOnset { timings, .. } | Command::MergeNotes { timings, .. } => {
+                *timings = spans.collect();
+            }
+            other => panic!("違うコマンド: {other:?}"),
+        }
+        command
+    }
+
+    /// 音符の自動の値の既定の値。
+    fn own_quantize(start: u64, end: u64) -> Quantize {
+        Some((start as i64 + 10, end - start))
+    }
+
+    /// 1 つのフレーズに接して並ぶ音符 1 (1000..2000)・2 (2000..3000)・3 (3000..4000)、次のフレーズに離れた音符 4
+    /// (5000..6000) と 5 (6000..7000)。 `quantized` の音符は自動の値を持ち、`manual` の音符は手の値を持つ。
+    fn quantize_analysis(quantized: &[u64], manual: &[u64]) -> VocalAnalysis {
+        let note = |id: u64, start: u64, end: u64| {
+            let mut note = pm_note(id, start, end, 6000.0);
+            if quantized.contains(&id) {
+                note.timing.quantize = quantize_span(own_quantize(start, end));
+            }
+            if manual.contains(&id) {
+                note.timing.manual = Some(timing_span(start as i64 + 1, end - start));
+            }
+            note
+        };
+        sm_analysis(
+            vec![
+                vec![
+                    note(1, 1000, 2000),
+                    note(2, 2000, 3000),
+                    note(3, 3000, 4000),
+                ],
+                vec![note(4, 5000, 6000), note(5, 6000, 7000)],
+            ],
+            6,
+        )
+    }
+
+    fn quantize_of(doc: &Document, id: u64) -> Option<vox_model::OutputSpan> {
+        sm_note_of(doc, id).timing.quantize
+    }
+
+    #[test]
+    fn u8_the_edit_writes_the_given_quantizes() {
+        let value = Some((111, 222));
+        let other = Some((333, 444));
+        // 自動の値を持つ音符にも、持たない音符にも、渡した値を書く
+        for (label, quantized) in [("u8plain", &[][..]), ("u8quantized", &[1, 2, 3, 4, 5])] {
+            let (reg, doc) = sm_setup(label, quantize_analysis(quantized, &[]));
+
+            for values in [[value, other], [value, None], [None, other], [None, None]] {
+                let new = applied(&split_quantized(1400, Some(values)), &doc, &reg);
+                assert_eq!(
+                    [quantize_of(&new, 1), quantize_of(&new, 6)],
+                    values.map(quantize_span),
+                    "分割 {values:?}"
+                );
+                assert_eq!(quantize_of(&new, 2), quantize_of(&doc, 2));
+                assert_eq!(sm_note_of(&new, 1).timing.manual, None);
+                assert_eq!(sm_note_of(&new, 6).timing.manual, None);
+
+                let command = onset_quantized(2, 2400, &[(1, values[0]), (2, values[1])]);
+                let new = applied(&command, &doc, &reg);
+                assert_eq!(
+                    [quantize_of(&new, 1), quantize_of(&new, 2)],
+                    values.map(quantize_span),
+                    "発音位置 {values:?}"
+                );
+                assert_eq!(quantize_of(&new, 3), quantize_of(&doc, 3));
+                assert_eq!(sm_note_of(&new, 1).timing.manual, None);
+                assert_eq!(sm_note_of(&new, 2).timing.manual, None);
+            }
+
+            for given in [value, None] {
+                let command = merge_quantized(&[1, 2, 3, 4, 5], &[(1, given), (4, other)]);
+                let new = applied(&command, &doc, &reg);
+                assert_eq!(sm_layout(&new), [vec![1], vec![4]]);
+                assert_eq!(quantize_of(&new, 1), quantize_span(given), "結合 {given:?}");
+                assert_eq!(quantize_of(&new, 4), quantize_span(other));
+                assert_eq!(sm_note_of(&new, 1).timing.manual, None);
+                assert_eq!(sm_note_of(&new, 4).timing.manual, None);
+            }
+
+            // 手の値は `timings` だけで決まる
+            let split = with_timings(
+                split_quantized(1400, Some([value, None])),
+                &[(1, 100, 150), (6, 250, 250)],
+            );
+            let new = applied(&split, &doc, &reg);
+            assert_eq!(
+                sm_note_of(&new, 1).timing.manual,
+                Some(timing_span(100, 150))
+            );
+            assert_eq!(
+                sm_note_of(&new, 6).timing.manual,
+                Some(timing_span(250, 250))
+            );
+            assert_eq!(quantize_of(&new, 1), quantize_span(value));
+            assert_eq!(quantize_of(&new, 6), None);
+
+            let onset = with_timings(
+                onset_quantized(2, 2400, &[(1, None), (2, other)]),
+                &[(2, 500, 700)],
+            );
+            let new = applied(&onset, &doc, &reg);
+            assert_eq!(sm_note_of(&new, 1).timing.manual, None);
+            assert_eq!(
+                sm_note_of(&new, 2).timing.manual,
+                Some(timing_span(500, 700))
+            );
+            assert_eq!(quantize_of(&new, 1), None);
+            assert_eq!(quantize_of(&new, 2), quantize_span(other));
+
+            let merge = with_timings(merge_quantized(&[1, 2, 3], &[(1, value)]), &[(1, 500, 700)]);
+            let new = applied(&merge, &doc, &reg);
+            assert_eq!(
+                sm_note_of(&new, 1).timing.manual,
+                Some(timing_span(500, 700))
+            );
+            assert_eq!(quantize_of(&new, 1), quantize_span(value));
+        }
+
+        // 手の値を持つ音符で切った列は、切った後の範囲の先頭の音符に書く
+        let (reg, doc) = sm_setup("u8pieces", quantize_analysis(&[4, 5], &[3]));
+        let command = merge_quantized(&[1, 2, 3, 4, 5], &[(1, value), (4, other)]);
+        let new = applied(&command, &doc, &reg);
+        assert_eq!(sm_layout(&new), [vec![1, 3], vec![4]]);
+        assert_eq!(quantize_of(&new, 1), quantize_span(value));
+        assert_eq!(quantize_of(&new, 4), quantize_span(other));
+    }
+
+    #[test]
+    fn u7_an_edit_without_quantizes_is_refused_on_a_quantized_note() {
+        let value = Some((111, 222));
+        let refused = |label: &str, quantized: &[u64], command: Command| {
+            let (reg, doc) = sm_setup(label, quantize_analysis(quantized, &[]));
+            assert_eq!(
+                command.apply_to(&doc, &reg.registry),
+                None,
+                "{label}: {command:?}"
+            );
+        };
+        let accepted = |label: &str, quantized: &[u64], command: Command| {
+            let (reg, doc) = sm_setup(label, quantize_analysis(quantized, &[]));
+            assert!(
+                command.apply_to(&doc, &reg.registry).is_some(),
+                "{label}: {command:?}"
+            );
+        };
+
+        // 分割。 手の値を渡しても、自動の値は別に要る
+        refused("u7split", &[1], split_quantized(1400, None));
+        refused(
+            "u7splittimed",
+            &[1],
+            with_timings(split_quantized(1400, None), &[(1, 100, 150), (6, 250, 250)]),
+        );
+        accepted(
+            "u7splitgiven",
+            &[1],
+            split_quantized(1400, Some([None, None])),
+        );
+
+        // 発音位置。 押した音符と、つながった前の音符のどちらも要る
+        let onset = |values: &[(u64, Quantize)]| onset_quantized(2, 2400, values);
+        refused("u7pressed", &[2], onset(&[]));
+        refused("u7pressedfrontonly", &[2], onset(&[(1, value)]));
+        refused("u7front", &[1], onset(&[]));
+        refused("u7frontpressedonly", &[1], onset(&[(2, value)]));
+        refused("u7bothfront", &[1, 2], onset(&[(1, value)]));
+        refused("u7bothpressed", &[1, 2], onset(&[(2, value)]));
+        refused(
+            "u7onsettimed",
+            &[2],
+            with_timings(onset(&[]), &[(2, 500, 700)]),
+        );
+        accepted("u7pressedgiven", &[2], onset(&[(2, None)]));
+        accepted("u7frontgiven", &[1], onset(&[(1, None)]));
+        accepted("u7bothgiven", &[1, 2], onset(&[(1, None), (2, value)]));
+
+        // 結合。 まとめる範囲のどの音符の自動の値でも、値が要る
+        for (label, id) in [("u7mergehead", 1), ("u7mergemid", 2), ("u7mergetail", 3)] {
+            refused(label, &[id], merge_quantized(&[1, 2, 3], &[]));
+            accepted(label, &[id], merge_quantized(&[1, 2, 3], &[(1, None)]));
+        }
+        refused(
+            "u7mergetimed",
+            &[2],
+            with_timings(merge_quantized(&[1, 2, 3], &[]), &[(1, 500, 700)]),
+        );
+        // 2 つの列の片方の値だけでは、全体を拒む
+        let both = |values: &[(u64, Quantize)]| merge_quantized(&[1, 2, 3, 4, 5], values);
+        refused("u7firstrun", &[1, 4], both(&[(1, value)]));
+        refused("u7secondrun", &[1, 4], both(&[(4, value)]));
+        refused("u7secondtail", &[2, 5], both(&[(1, value)]));
+        accepted("u7bothruns", &[1, 4], both(&[(1, value), (4, None)]));
+    }
+
+    #[test]
+    fn an_edit_away_from_quantized_notes_needs_no_quantizes() {
+        // (ラベル, 自動の値を持つ、触らない音符, 手の値を持つ音符, コマンド)
+        let cases: [(&str, u64, &[u64], Command); 5] = [
+            ("awaysplit", 2, &[], split_quantized(1400, None)),
+            ("awayonset", 3, &[], onset_quantized(2, 2400, &[])),
+            // 間のある前の音符は触らない
+            ("awayapart", 3, &[], onset_quantized(4, 5100, &[])),
+            ("awaymerge", 4, &[], merge_quantized(&[1, 2, 3], &[])),
+            // 手の値を持つ音符で切った列の、まとめない音符
+            ("awaycut", 3, &[3], merge_quantized(&[1, 2, 3, 4, 5], &[])),
+        ];
+        for (label, quantized, manual, command) in cases {
+            let (reg, plain) = sm_setup(label, quantize_analysis(&[], manual));
+            let plain_new = applied(&command, &plain, &reg);
+            let (reg, doc) = sm_setup(label, quantize_analysis(&[quantized], manual));
+            let new = applied(&command, &doc, &reg);
+
+            let kept = quantize_of(&doc, quantized);
+            assert!(kept.is_some(), "{label}");
+            assert_eq!(quantize_of(&new, quantized), kept, "{label}");
+            // ほかは、自動の値がないドキュメントに当てた結果と同じ
+            let mut expected = sm_analysis_of(&plain_new);
+            for phrase in &mut expected.phrases {
+                let mut notes = phrase.notes().to_vec();
+                for note in notes.iter_mut().filter(|note| note.id.0 == quantized) {
+                    note.timing.quantize = kept;
+                }
+                *phrase = Arc::new(Phrase::new(notes).unwrap());
+            }
+            assert_eq!(sm_analysis_of(&new), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn quantizes_with_a_bad_value_or_note_are_refused() {
+        let (reg, doc) = sm_setup("qbad", quantize_analysis(&[], &[]));
+        let value = Some((100, 1));
+        let empty = Some((100, 0));
+        let apply = |command: Command| command.apply_to(&doc, &reg.registry);
+        // 長さ 1 は書ける
+        assert!(apply(split_quantized(1400, Some([value, value]))).is_some());
+        assert!(apply(onset_quantized(2, 2400, &[(1, value), (2, value)])).is_some());
+        assert!(apply(merge_quantized(&[1, 2, 3, 4, 5], &[(1, value), (4, value)])).is_some());
+
+        let cases = [
+            (
+                "分割の前の長さ 0",
+                split_quantized(1400, Some([empty, None])),
+            ),
+            (
+                "分割の後ろの長さ 0",
+                split_quantized(1400, Some([None, empty])),
+            ),
+            ("発音位置の長さ 0", onset_quantized(2, 2400, &[(2, empty)])),
+            (
+                "発音位置の同じ識別子",
+                onset_quantized(2, 2400, &[(2, value), (2, value)]),
+            ),
+            (
+                "発音位置の触らない音符",
+                onset_quantized(2, 2400, &[(3, None)]),
+            ),
+            (
+                "発音位置のない音符",
+                onset_quantized(2, 2400, &[(99, None)]),
+            ),
+            (
+                "発音位置の間のある前の音符",
+                onset_quantized(4, 5100, &[(3, None)]),
+            ),
+            ("結合の長さ 0", merge_quantized(&[1, 2, 3], &[(1, empty)])),
+            (
+                "結合の同じ識別子",
+                merge_quantized(&[1, 2, 3], &[(1, value), (1, value)]),
+            ),
+            (
+                "結合の先頭でない音符",
+                merge_quantized(&[1, 2, 3], &[(2, None)]),
+            ),
+            (
+                "結合の触らない音符",
+                merge_quantized(&[1, 2, 3], &[(4, None)]),
+            ),
+            ("結合のない音符", merge_quantized(&[1, 2, 3], &[(99, None)])),
+        ];
+        for (label, command) in cases {
+            assert_eq!(apply(command), None, "{label}");
+        }
+    }
+
     // ---- MoveNoteOnset (f123 O5・O6・O10〜O13) ----
 
     fn move_onset(note: u64, at: u64) -> Command {
@@ -5085,6 +5454,7 @@ mod tests {
                 .iter()
                 .map(|(id, start, len)| (NoteId(*id), timing_span(*start, *len)))
                 .collect(),
+            quantizes: Vec::new(),
         }
     }
 
@@ -5300,6 +5670,7 @@ mod tests {
                 note: NoteId(2),
                 at: SourceFrame(2400),
                 timings: Vec::new(),
+                quantizes: Vec::new(),
             }
         });
     }

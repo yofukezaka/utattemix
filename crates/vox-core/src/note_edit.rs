@@ -18,17 +18,44 @@ use crate::analysis_result::base_timing;
 use crate::command::{NOTE_CENTER_RANGE_CENTS, count_note_id_visit};
 use crate::pitch_correction::clear_correction;
 
+/// 書く手の値を識別子で引けるようにする。 長さ 0 の値か同じ識別子の重複があれば `None`。
+fn timing_map(timings: &[(NoteId, OutputSpan)]) -> Option<HashMap<NoteId, OutputSpan>> {
+    let mut values = HashMap::with_capacity(timings.len());
+    for &(id, span) in timings {
+        if span.len.0 == 0 || values.insert(id, span).is_some() {
+            return None;
+        }
+    }
+    Some(values)
+}
+
+/// 書く自動の値を識別子で引けるようにする。 長さ 0 の値か同じ識別子の重複があれば `None`。
+fn quantize_map(
+    quantizes: &[(NoteId, Option<OutputSpan>)],
+) -> Option<HashMap<NoteId, Option<OutputSpan>>> {
+    let mut values = HashMap::with_capacity(quantizes.len());
+    for &(id, span) in quantizes {
+        let empty = span.is_some_and(|span| span.len.0 == 0);
+        if empty || values.insert(id, span).is_some() {
+            return None;
+        }
+    }
+    Some(values)
+}
+
 /// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
 ///
 /// `timings` は、できた 2 つの音符の `timing.manual` に書く値 (前、後ろの順)。
-/// ない音符、`src.start` < `at` < `src.end` でない `at`、長さ 0 の値は `None`。 値を渡さないときは、
-/// `timing.manual` を持つ音符も `None`。
+/// `quantizes` は、できた 2 つの音符の `timing.quantize` に書く値 (前、後ろの順。 内側の `None` は自動の値なし)。
+/// ない音符、`src.start` < `at` < `src.end` でない `at`、長さ 0 の値は `None`。 `timings` を渡さないときは
+/// `timing.manual` を持つ音符も、`quantizes` を渡さないときは `timing.quantize` を持つ音符も `None`。
 /// 前の音符は元の識別子、後ろの音符は `next_note_id` の識別子 (`next_note_id` は 1 進む)。
 pub(crate) fn split_note(
     analysis: &VocalAnalysis,
     note: NoteId,
     at: SourceFrame,
     timings: Option<[OutputSpan; 2]>,
+    quantizes: Option<[Option<OutputSpan>; 2]>,
 ) -> Option<VocalAnalysis> {
     let (phrase_index, note_index) = find_note(analysis, note)?;
     let phrase = &analysis.phrases[phrase_index];
@@ -40,9 +67,14 @@ pub(crate) fn split_note(
         Some(spans) => spans.iter().any(|span| span.len.0 == 0),
         None => original.timing.manual.is_some(),
     };
-    if refused {
+    let refused_quantizes = match quantizes {
+        Some(spans) => spans.iter().flatten().any(|span| span.len.0 == 0),
+        None => original.timing.quantize.is_some(),
+    };
+    if refused || refused_quantizes {
         return None;
     }
+    let [front_quantize, back_quantize] = quantizes.unwrap_or_default();
     let (front_curve, back_curve) = split_curve(original.curve_override.as_ref(), at);
 
     let front_src = SourceRange {
@@ -57,8 +89,7 @@ pub(crate) fn split_note(
     front.src = front_src;
     front.timing.base = base_timing(front_src);
     front.timing.manual = timings.map(|[front, _]| front);
-    // 触る音符の自動の値は引き継がない。 引き継ぎは f138
-    front.timing.quantize = None;
+    front.timing.quantize = front_quantize;
     front.curve_override = rebuild_curve(front_curve, front_src)?;
     front.boundaries_edited = true;
     // どちらも元の音符の印を引き継ぐ。 引き継いだ後に不変条件を満たさなければ外れる (カーブを持たない側など)
@@ -68,7 +99,7 @@ pub(crate) fn split_note(
     back.src = back_src;
     back.timing.base = base_timing(back_src);
     back.timing.manual = timings.map(|[_, back]| back);
-    back.timing.quantize = None;
+    back.timing.quantize = back_quantize;
     back.curve_override = rebuild_curve(back_curve, back_src)?;
     back.boundaries_edited = true;
     back.settle_correction_hold();
@@ -88,23 +119,21 @@ pub(crate) fn split_note(
 ///
 /// 触る音符は、`note` と、つながった前の音符 (トラックの中で、フレーズをまたいですぐ前にあり、`src.end` が `note` の
 /// `src.start` と等しい音符)。 `note` の `src.start` と前の音符の `src.end` を `at` にする。
-/// `timings` は、触る音符の `timing.manual` に書く値。
+/// `timings` は、触る音符の `timing.manual` に書く値。 `quantizes` は、触る音符の `timing.quantize` に書く値
+/// (`None` は自動の値なし)。
 /// ない音符、今の始まりと同じか `note` の `src.end` 以後の `at`、つながった前の音符の `src.start` 以前の `at`、
-/// 間のある前の音符の `src.end` より前の `at`、長さ 0 の値、同じ識別子の重複、触らない音符の値、手の値を持つ
-/// 触る音符に値がないときは `None`。
+/// 間のある前の音符の `src.end` より前の `at`、長さ 0 の値、同じ識別子の重複、触らない音符の値、手の値か
+/// 自動の値を持つ触る音符に、その層の値がないときは `None`。
 /// 変わらないフレーズは `Arc` を共有し、フレーズは分け直さない。
 pub(crate) fn move_note_start(
     analysis: &VocalAnalysis,
     note: NoteId,
     at: SourceFrame,
     timings: &[(NoteId, OutputSpan)],
+    quantizes: &[(NoteId, Option<OutputSpan>)],
 ) -> Option<VocalAnalysis> {
-    let mut values = HashMap::with_capacity(timings.len());
-    for &(id, span) in timings {
-        if span.len.0 == 0 || values.insert(id, span).is_some() {
-            return None;
-        }
-    }
+    let mut values = timing_map(timings)?;
+    let mut quantizes = quantize_map(quantizes)?;
     let (phrase_index, note_index) = find_note(analysis, note)?;
     let target = &analysis.phrases[phrase_index].notes()[note_index];
     if at == target.src.start || at >= target.src.end {
@@ -140,7 +169,13 @@ pub(crate) fn move_note_start(
     let curve = split_curve(target.curve_override.as_ref(), at).1;
     // 同じフレーズの 2 つの音符は、重なる途中の状態を作らないように、両方を置き換えてから組み直す
     let mut notes = analysis.phrases[phrase_index].notes().to_vec();
-    notes[note_index] = with_new_bounds(target, src, curve, values.remove(&target.id))?;
+    notes[note_index] = with_new_bounds(
+        target,
+        src,
+        curve,
+        values.remove(&target.id),
+        quantizes.remove(&target.id),
+    )?;
     let mut phrases = analysis.phrases.clone();
     if let Some((previous_phrase, previous_note, previous)) = joined {
         let src = SourceRange {
@@ -148,7 +183,13 @@ pub(crate) fn move_note_start(
             end: at,
         };
         let curve = split_curve(previous.curve_override.as_ref(), at).0;
-        let shortened = with_new_bounds(previous, src, curve, values.remove(&previous.id))?;
+        let shortened = with_new_bounds(
+            previous,
+            src,
+            curve,
+            values.remove(&previous.id),
+            quantizes.remove(&previous.id),
+        )?;
         if previous_phrase == phrase_index {
             notes[previous_note] = shortened;
         } else {
@@ -158,7 +199,7 @@ pub(crate) fn move_note_start(
         }
     }
     // 値が残るのは、触らない音符に渡したとき
-    if !values.is_empty() {
+    if !values.is_empty() || !quantizes.is_empty() {
         return None;
     }
     phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
@@ -169,22 +210,26 @@ pub(crate) fn move_note_start(
 }
 
 /// `note` の元音源の範囲を `src` にした音符。 `curve` は `src` の中に残る描いたカーブの区間、`manual` は
-/// `timing.manual` に書く値。 手の値を持つ音符に値がなければ `None`。
+/// `timing.manual` に書く値、`quantize` は `timing.quantize` に書く値 (外側の `None` は決めていない、内側の `None`
+/// は自動の値なし)。 手の値か自動の値を持つ音符に、その層の値がなければ `None`。
 fn with_new_bounds(
     note: &Note,
     src: SourceRange,
     curve: Vec<CurvePoints>,
     manual: Option<OutputSpan>,
+    quantize: Option<Option<OutputSpan>>,
 ) -> Option<Note> {
     if manual.is_none() && note.timing.manual.is_some() {
+        return None;
+    }
+    if quantize.is_none() && note.timing.quantize.is_some() {
         return None;
     }
     let mut note = note.clone();
     note.src = src;
     note.timing.base = base_timing(src);
     note.timing.manual = manual;
-    // 触る音符の自動の値は引き継がない。 引き継ぎは f138
-    note.timing.quantize = None;
+    note.timing.quantize = quantize.flatten();
     note.curve_override = rebuild_curve(curve, src)?;
     note.boundaries_edited = true;
     // カーブがすべて消えて手で直した値がなくなったら、補正の保留の印を外す
@@ -420,20 +465,21 @@ fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<Cur
 ///
 /// 列は `merge_runs` のもの。 `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。
 /// 先頭の識別子が `timings` にある列は丸ごとまとめ、ない列は `timing.manual` を持つ音符で切って、残りの 2 つ以上の
-/// 列をまとめる。 まとめる列がない、長さ 0 の値、同じ識別子の重複、列の先頭でない識別子の値があるときは `None`。
+/// 列をまとめる。
+/// `quantizes` は (まとめる範囲の先頭の音符の識別子、まとめた音符の `timing.quantize` に書く値)。 `None` は自動の値
+/// なし。 範囲のどれかの音符が自動の値を持つのに値がなければ、全体が `None`。
+/// まとめる列がない、長さ 0 の値、同じ識別子の重複、`timings` に列の先頭でない識別子の値があるとき、`quantizes` に
+/// まとめる範囲の先頭でない識別子の値があるときは `None`。
 /// まとめた音符は先頭の音符の識別子と値を持つ (`confidence` は `src` の長さの重みの平均、`tags` は和集合)。
 /// 列が複数のフレーズにまたがるとき、またがったフレーズは 1 つになる。
 pub(crate) fn merge_notes(
     analysis: &VocalAnalysis,
     notes: &HashSet<NoteId>,
     timings: &[(NoteId, OutputSpan)],
+    quantizes: &[(NoteId, Option<OutputSpan>)],
 ) -> Option<VocalAnalysis> {
-    let mut values = HashMap::with_capacity(timings.len());
-    for &(id, span) in timings {
-        if span.len.0 == 0 || values.insert(id, span).is_some() {
-            return None;
-        }
-    }
+    let mut values = timing_map(timings)?;
+    let mut quantizes = quantize_map(quantizes)?;
     let flat = flat_notes(analysis);
 
     // まとめる範囲 (`flat` の範囲) と、書く値
@@ -466,21 +512,40 @@ pub(crate) fn merge_notes(
     if !values.is_empty() || groups.is_empty() {
         return None;
     }
+    // まとめる範囲ごとの、まとめた音符の自動の値
+    let mut group_quantizes = Vec::with_capacity(groups.len());
+    for (range, _) in &groups {
+        let members = &flat[range.clone()];
+        let quantize = quantizes.remove(&members[0].1.id);
+        if quantize.is_none()
+            && members
+                .iter()
+                .any(|(_, note)| note.timing.quantize.is_some())
+        {
+            return None;
+        }
+        group_quantizes.push(quantize.flatten());
+    }
+    if !quantizes.is_empty() {
+        return None;
+    }
 
     // フレーズごとの新しい音符の列。 まとめた音符は列の先頭の音符の位置に置く
     let mut new_notes: Vec<Vec<Note>> = vec![Vec::new(); analysis.phrases.len()];
     let mut changed = vec![false; analysis.phrases.len()];
     // 列が次のフレーズへまたがるフレーズは、次のフレーズと 1 つにする
     let mut joined_with_next = vec![false; analysis.phrases.len()];
-    let mut next_group = groups.iter().peekable();
+    let mut next_group = groups.iter().zip(group_quantizes).peekable();
     let mut index = 0;
     while index < flat.len() {
         let (phrase_index, note) = flat[index];
-        if let Some((range, value)) = next_group.next_if(|(range, _)| range.start == index) {
+        let group = next_group.next_if(|((range, _), _)| range.start == index);
+        if let Some(((range, value), quantize)) = group {
             let members: Vec<&Note> = flat[range.clone()].iter().map(|(_, n)| *n).collect();
             let mut merged = merged_note(&members);
             // 値を渡さない範囲の音符は、どれも手の値を持たない
             merged.timing.manual = *value;
+            merged.timing.quantize = quantize;
             new_notes[phrase_index].push(merged);
             let last_phrase = flat[range.end - 1].0;
             for phrase in phrase_index..=last_phrase {
@@ -520,7 +585,8 @@ pub(crate) fn merge_notes(
     })
 }
 
-/// 接して並ぶ音符の列 (2 つ以上) を 1 つにまとめた音符。 先頭の音符の識別子と値を持つ。
+/// 接して並ぶ音符の列 (2 つ以上) を 1 つにまとめた音符。 先頭の音符の識別子と値を持つ。 `timing.manual` と
+/// `timing.quantize` は呼び出し元が書く。
 fn merged_note(members: &[&Note]) -> Note {
     let head = members[0];
     let src = SourceRange {
@@ -539,8 +605,6 @@ fn merged_note(members: &[&Note]) -> Note {
     let mut merged = head.clone();
     merged.src = src;
     merged.timing.base = base_timing(src);
-    // 触る音符の自動の値は引き継がない。 引き継ぎは f138
-    merged.timing.quantize = None;
     merged.confidence = weighted / total_len;
     merged.tags = tags;
     merged.boundaries_edited = true;
@@ -705,7 +769,7 @@ mod tests {
         target.curve_override = CurveOverride::new(vec![span.unwrap()], target.src);
         assert!(target.curve_override.is_some());
         let analysis = analysis_of(vec![target], 2);
-        let split = split_note(&analysis, NoteId(1), SourceFrame(2000), None);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2000), None, None);
         assert!(split.is_some());
         let notes = split.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 2);
@@ -734,7 +798,7 @@ mod tests {
         let mut second = note(2, 1000, 4000);
         second.confidence = 0.6;
         let analysis = analysis_of(vec![first, second], 3);
-        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]), &[]);
+        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]), &[], &[]);
         assert!(merged.is_some());
         let notes = merged.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 1);
@@ -766,9 +830,12 @@ mod tests {
     }
 
     #[test]
-    fn splitting_clears_the_quantize_of_both_pieces() {
+    fn splitting_a_quantized_note_without_quantizes_is_refused() {
         let analysis = analysis_of(vec![quantized(1, 0, 4800), quantized(2, 4800, 9600)], 3);
-        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None, None);
+        assert_eq!(split, None);
+        let given = Some([None, None]);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2400), None, given);
         assert_eq!(
             split.as_ref().map(has_quantize),
             Some(vec![false, false, true])
@@ -776,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_start_clears_the_quantize_of_the_touched_notes() {
+    fn moving_a_start_of_a_quantized_note_needs_the_quantizes_of_the_touched_notes() {
         // つながった前の音符も触る。
         let analysis = analysis_of(
             vec![
@@ -786,19 +853,23 @@ mod tests {
             ],
             4,
         );
-        let moved = move_note_start(&analysis, NoteId(2), SourceFrame(6000), &[]);
+        let at = SourceFrame(6000);
+        assert_eq!(move_note_start(&analysis, NoteId(2), at, &[], &[]), None);
+        let given = [(NoteId(1), None), (NoteId(2), None)];
+        let moved = move_note_start(&analysis, NoteId(2), at, &[], &given);
         assert_eq!(
             moved.as_ref().map(has_quantize),
             Some(vec![false, false, true])
         );
         // 間のある前の音符は触らない。
         let analysis = analysis_of(vec![quantized(1, 0, 4800), quantized(2, 9600, 14400)], 3);
-        let moved = move_note_start(&analysis, NoteId(2), SourceFrame(10000), &[]);
+        let given = [(NoteId(2), None)];
+        let moved = move_note_start(&analysis, NoteId(2), SourceFrame(10000), &[], &given);
         assert_eq!(moved.as_ref().map(has_quantize), Some(vec![true, false]));
     }
 
     #[test]
-    fn merging_clears_the_quantize_of_the_merged_note() {
+    fn merging_quantized_notes_without_quantizes_is_refused() {
         let analysis = analysis_of(
             vec![
                 quantized(1, 0, 4800),
@@ -807,7 +878,9 @@ mod tests {
             ],
             4,
         );
-        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]), &[]);
+        let selected = HashSet::from([NoteId(1), NoteId(2)]);
+        assert_eq!(merge_notes(&analysis, &selected, &[], &[]), None);
+        let merged = merge_notes(&analysis, &selected, &[], &[(NoteId(1), None)]);
         assert_eq!(merged.as_ref().map(has_quantize), Some(vec![false, true]));
     }
 

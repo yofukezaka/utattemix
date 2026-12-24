@@ -726,12 +726,13 @@ mod tests {
         for phrase in &before.phrases {
             assert!(phrase.notes().iter().all(|note| !note.has_manual_edit()));
         }
-        let split = split_note(&before, NoteId(1), SourceFrame(15000), None);
+        let split = split_note(&before, NoteId(1), SourceFrame(15000), None, None);
         assert!(split.is_some());
         let split = split.unwrap();
         let current = merge_notes(
             &split,
             &std::collections::HashSet::from([NoteId(2), NoteId(3)]),
+            &[],
             &[],
         );
         assert!(current.is_some());
@@ -798,7 +799,7 @@ mod tests {
         for mut phrases in layouts {
             phrases.push(phrase(vec![plain_note(3, 50000, 51000)]));
             let before = analysis(phrases, 4);
-            let moved = move_note_start(&before, NoteId(2), SourceFrame(24000), &[]);
+            let moved = move_note_start(&before, NoteId(2), SourceFrame(24000), &[], &[]);
             assert!(moved.is_some());
             let current = moved.unwrap();
 

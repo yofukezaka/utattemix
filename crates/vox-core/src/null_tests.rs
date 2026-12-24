@@ -635,6 +635,7 @@ fn sm12_playback_of_a_split_note_is_bit_identical_to_the_source() {
         note: note.id,
         at,
         timings: None,
+        quantizes: None,
     }));
     let split = loaded.session.document().tracks()[0]
         .analysis
@@ -759,6 +760,7 @@ fn sm12_playback_of_merged_notes_is_the_source_without_rendering() {
         track: loaded.track,
         notes: ids,
         timings: Vec::new(),
+        quantizes: Vec::new(),
     }));
     let merged = loaded.session.document().tracks()[0]
         .analysis

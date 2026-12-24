@@ -2818,6 +2818,7 @@ pub(crate) mod f030 {
             note: NoteId(2),
             at: SourceFrame(12000),
             timings: Vec::new(),
+            quantizes: Vec::new(),
         }));
         let moved = vec![
             (4800, 12000, 4800, 7200, true),

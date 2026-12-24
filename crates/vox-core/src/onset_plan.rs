@@ -214,6 +214,7 @@ impl OnsetPlan {
                 note: self.note,
                 at: SourceFrame(at),
                 timings,
+                quantizes: Vec::new(),
             });
         OnsetStep {
             at: SourceFrame(at),

@@ -30,9 +30,10 @@ pub(crate) fn plan_split(
         note,
         at,
         timings,
+        quantizes: None,
     };
     if !has_hand_placed(analysis) {
-        return note_edit::split_note(analysis, note, at, None).map(|_| command(None));
+        return note_edit::split_note(analysis, note, at, None, None).map(|_| command(None));
     }
 
     let (input, m0) = input?;
@@ -43,7 +44,7 @@ pub(crate) fn plan_split(
     let mut expected: Vec<OutputSpan> = m0.notes().iter().map(|placed| placed.span).collect();
     expected.splice(index..=index, ends);
     let keeps_ends = |timings| {
-        note_edit::split_note(analysis, note, at, timings)
+        note_edit::split_note(analysis, note, at, timings, None)
             .and_then(|edited| solve_spans(input, &edited))
             .is_some_and(|spans| spans == expected)
     };
@@ -93,9 +94,10 @@ pub(crate) fn plan_merge(
         track,
         notes,
         timings,
+        quantizes: Vec::new(),
     };
     if !has_hand_placed(analysis) {
-        return note_edit::merge_notes(analysis, &selected, &[])
+        return note_edit::merge_notes(analysis, &selected, &[], &[])
             .map(|_| MergeDecision::Merge(command(Vec::new())));
     }
 
@@ -123,7 +125,7 @@ pub(crate) fn plan_merge(
         current = merged;
     }
     // 版を作るのは 1 回だけ。 作れない値があれば、コマンドを返さない
-    note_edit::merge_notes(analysis, &selected, &timings)?;
+    note_edit::merge_notes(analysis, &selected, &timings, &[])?;
     Some(MergeDecision::Merge(command(timings)))
 }
 

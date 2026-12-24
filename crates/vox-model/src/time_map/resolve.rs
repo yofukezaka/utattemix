@@ -2949,6 +2949,8 @@ mod tests {
         let mut joins = 0;
         // まとめた版の自動の値で、配置が `src` と違った回数。
         let mut moved_homes = 0;
+        // 口に渡した自動の値で、まとめた音符の配置が `src` と違った回数と、値を渡さなかった回数。
+        let (mut given_homes, mut not_given) = (0, 0);
         for round in 0..1500 {
             let mut scene = random_scene(&mut rng);
             // 続く列ができるように、半分の隣どうしをくっつける。
@@ -2982,7 +2984,13 @@ mod tests {
             let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
             for start in 0..notes.len() {
                 for end in start + 2..=notes.len() {
-                    let joined = solver.join_notes(start..end, &source, None);
+                    // 渡す自動の値は、まとめた音符の `src` から始まりをずらすか、なし。
+                    let value = (value_rng.below(2) == 0).then(|| {
+                        let from = notes[start].src.start.0;
+                        let len = notes[end - 1].src.end.0.saturating_sub(from);
+                        output_span(from as i64 + value_rng.below(201) as i64 - 100, len)
+                    });
+                    let joined = solver.join_notes(start..end, &source, value);
                     let touching =
                         (start + 1..end).all(|i| scene.notes[i - 1].1 == scene.notes[i].0);
                     // 音源の外に出た音符どうしは、切った後で接することがある。
@@ -2997,8 +3005,8 @@ mod tests {
                     }
                     let mut merged = notes.clone();
                     merged[start].src.end = merged[end - 1].src.end;
-                    // 口に `None` を渡すので、版の側もまとめた音符の自動の値をなくす。
-                    merged[start].timing.quantize = None;
+                    // 版の側のまとめた音符の自動の値も、口に渡した値にする。
+                    merged[start].timing.quantize = value;
                     merged.drain(start + 1..end);
                     let track = phrases(merged);
                     let expected =
@@ -3017,11 +3025,24 @@ mod tests {
                         usize::from(joined.home().iter().zip(joined.notes()).any(
                             |(home, note)| u64::try_from(home.start.0) != Ok(note.src.start.0),
                         ));
+                    match value {
+                        Some(_) => {
+                            let src = joined.notes()[start].src;
+                            given_homes += usize::from(
+                                u64::try_from(joined.home()[start].start.0) != Ok(src.start.0),
+                            );
+                        }
+                        None => not_given += 1,
+                    }
                     joins += 1;
                 }
             }
         }
         assert!(joins > 1000, "まとめた回数が少ない: {joins}");
+        assert!(
+            given_homes > 100 && not_given > 100,
+            "渡した自動の値が偏っている: {given_homes} {not_given}"
+        );
         assert!(moved_homes > 100, "自動の値で動く曲が少ない: {moved_homes}");
     }
 
