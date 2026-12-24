@@ -186,7 +186,7 @@
   - `pub struct TimingRecord` (フィールドは非公開): `pub fn new(sections: TempoSections, resolution: BeatResolution) -> TimingRecord` は `Auto` を `Sixteenth` にし、`on_detected_beats` を偽にそろえる。 `sections()`・`resolution()` で読む。 時刻はボーカルの元音源時刻の秒
 - JSON: 音符の `timing.quantize` は `null` か `{"start", "len"}`。 `auto_pitch.keys[]` の各項目に `"timing"`: `null` か `{"sections": [...], "resolution": "quarter" | "eighth" | "eighth_triplet" | "sixteenth" | "sixteenth_triplet"}`。 区切りは今のテンポの区切りの JSON と読み書きの関数を使う。 `keys` のキーの名前は変えない
 
-決まり: 本 feature で `timing` を書く処理はなく、補正は `None` を入れる (かけ直しで前の記録があっても、音高だけの補正では今の記録を保つ)。 誤りにする値: 長さ 0、BPM が有限の正の数でない、区切りがない、始まりが増える順でない、知らない細かさ (`auto` を含む)、`original` が `null` でない。 重なりと限界の外は誤りにしない。 版 8 → 9 の移行は、`auto_pitch.keys[]` に `"timing": null` を足す (`project.json` の `document` と `history.bin` の `versions[]`)。 `timing.quantize` は `null` のまま。 移行はトラックとフレーズの鍵を変えない。
+決まり: 本 feature で `timing` に値を書く処理はない。 全体の補正は `None` を入れ、選んだ音符だけの補正と解析し直しは、今の記録があれば変えず、項目を足すときは `None` にする。 誤りにする値: 長さ 0、BPM が有限の正の数でない、区切りがない、始まりが増える順でない、知らない細かさ (`auto` を含む)、`original` が `null` でない。 重なりと限界の外は誤りにしない。 版 8 → 9 の移行は、`auto_pitch.keys[]` に `"timing": null` を足す (`project.json` の `document` と `history.bin` の `versions[]`)。 `timing.quantize` は `null` のまま。 移行はトラックとフレーズの鍵を変えない。
 
 - [ ] **Step 1:** 失敗するテストを書く
   - N11: 版 8 の `project.json` と `history.bin` (補正の記録あり・なし) を開くと、自動の値と記録が「なし」になり、履歴の前後の移動ができ、移行の前後で時間マップが同じ。 保存し直すと版 9
