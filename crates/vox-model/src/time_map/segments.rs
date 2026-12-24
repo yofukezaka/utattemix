@@ -105,10 +105,7 @@ impl Builder {
 
 /// 母音の伸ばし部分の、もとの合計と、解決した長さのときの新しい合計。
 fn vowel_totals(note: &NoteLayout, placement: &Placement) -> (u64, u64) {
-    let old_total = note
-        .voiced_parts
-        .iter()
-        .fold(0u64, |total, part| total.saturating_add(len_of(*part)));
+    let old_total = note.vowel_len();
     // 伸ばし部分以外 (出だしと有声でない部分) は長さが変わらない。
     let fixed = len_of(note.src).saturating_sub(old_total);
     (old_total, placement.len.saturating_sub(fixed))

@@ -28,6 +28,13 @@ impl NoteLayout {
     pub(crate) fn stretchable(&self) -> bool {
         !self.voiced_parts.is_empty()
     }
+
+    /// 母音の伸ばし部分の、もとの長さの合計 (有声の子音を含む)。
+    pub(crate) fn vowel_len(&self) -> u64 {
+        self.voiced_parts
+            .iter()
+            .fold(0u64, |total, part| total.saturating_add(len_of(*part)))
+    }
 }
 
 /// 間の配置の材料。
