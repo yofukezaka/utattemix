@@ -958,11 +958,8 @@ impl VoxApp {
                 let (can_apply, can_clear) = self.correction_enabled();
                 let notices = auto_correction::notices(self.session.committed_document());
                 // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
-                let alignment_target =
-                    vocal_editor_target(self.selection.track, self.session.document());
                 let alignment = guide::alignment_row(&self.session, self.selection.track);
-                let alignment_searching = alignment_target
-                    .is_some_and(|track| self.session.vocal_alignment_percent(track).is_some());
+                let alignment_target = alignment.as_ref().and_then(|row| row.target);
                 let output = guide::show(
                     ui,
                     rects.content,
@@ -971,7 +968,6 @@ impl VoxApp {
                         cover,
                         karaoke,
                         alignment,
-                        alignment_searching,
                         correction_done,
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,

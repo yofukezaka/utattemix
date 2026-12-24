@@ -378,6 +378,10 @@ pub struct AlignmentRow {
     pub button: Option<AlignmentButton>,
     /// 候補のボタンに出す位置 (元の位置、最良、ほかの順)。
     pub positions: Vec<VocalPosition>,
+    /// ボタンと候補が操作するトラック (表示対象)。 歌ってみたボーカルがなければ `None`。
+    pub target: Option<TrackId>,
+    /// 表示対象の歌い出しの探索が動いているか。 動いている間は、手順 2 に済みの印を出さない。
+    pub searching: bool,
 }
 
 impl AlignmentRow {
@@ -387,6 +391,8 @@ impl AlignmentRow {
             text: text.into(),
             button: None,
             positions: Vec::new(),
+            target: None,
+            searching: false,
         }
     }
 }
@@ -394,12 +400,23 @@ impl AlignmentRow {
 /// ①-2 の歌い出しの行を、表示対象 (`vocal_editor_target`) と今の版から、上の行から順に決める (design doc の
 /// `### 文言` の ①-2 の表)。 `None` は行を出さない。 文は、試した結果と今の位置から毎回決め、覚えない。
 pub fn alignment_row(session: &Session, selected: Option<TrackId>) -> Option<AlignmentRow> {
-    // 候補の位置 (`Session::vocal_positions`) と同じ版を読む (ドラッグの最中は仮の版)
+    // 表示対象と文は、候補の位置 (`Session::vocal_positions`) と同じ版で決める (ドラッグの最中は仮の版)
+    let target = vocal_editor_target(selected, session.document());
+    let row = alignment_row_contents(session, target)?;
+    Some(AlignmentRow {
+        target,
+        searching: target.is_some_and(|track| session.vocal_alignment_percent(track).is_some()),
+        ..row
+    })
+}
+
+/// `alignment_row` の文、ボタン、候補を決める。 `target` と `searching` は埋めない。
+fn alignment_row_contents(session: &Session, target: Option<TrackId>) -> Option<AlignmentRow> {
     let document = session.document();
     let Some(karaoke) = document.used_karaoke() else {
         return Some(AlignmentRow::sentence(ALIGNMENT_NO_KARAOKE));
     };
-    let Some(target) = vocal_editor_target(selected, document) else {
+    let Some(target) = target else {
         return Some(AlignmentRow::sentence(ALIGNMENT_NO_VOCAL));
     };
     let vocal = document.tracks().iter().find(|track| track.id == target)?;
@@ -434,16 +451,14 @@ pub fn alignment_row(session: &Session, selected: Option<TrackId>) -> Option<Ali
             return Some(AlignmentRow::sentence(ALIGNMENT_UNREADABLE));
         }
         return Some(AlignmentRow {
-            text: not_moved.to_string(),
             button: button(AlignmentAction::Align),
-            positions: Vec::new(),
+            ..AlignmentRow::sentence(not_moved)
         });
     };
     if result.outcome == AlignmentOutcome::NotFound {
         return Some(AlignmentRow {
-            text: ALIGNMENT_NOT_FOUND.to_string(),
             button: button(AlignmentAction::Retry),
-            positions: Vec::new(),
+            ..AlignmentRow::sentence(ALIGNMENT_NOT_FOUND)
         });
     }
     let positions = session.vocal_positions(target);
@@ -464,9 +479,9 @@ pub fn alignment_row(session: &Session, selected: Option<TrackId>) -> Option<Ali
         None => (not_moved.to_string(), button(AlignmentAction::Align)),
     };
     Some(AlignmentRow {
-        text,
         button,
         positions,
+        ..AlignmentRow::sentence(text)
     })
 }
 
@@ -499,8 +514,6 @@ pub struct GuideView<'a> {
     pub karaoke: KaraokeStep,
     /// ① の手順 2 の歌い出しの行。
     pub alignment: Option<AlignmentRow>,
-    /// 表示対象の歌い出しの探索が動いているか。
-    pub alignment_searching: bool,
     /// ① の手順 3 が済みか (`correction_step_done`)。
     pub correction_done: bool,
     /// 読み込みのボタン (① の手順 1 と手順 2) を押せるか。 `false` なら無効にする。
@@ -536,7 +549,7 @@ pub struct CorrectionView<'a> {
 /// 押されたら `karaoke_analysis_requested` が真になる。 ① の手順 2 は `view.cover` の状態で描く。 `読み込む…` か
 /// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 その下に `view.alignment` の行を描き、
 /// その行のボタンが押されたら `alignment_requested` が真、今の位置でない候補が押されたら `position_choice` がその位置になる。
-/// `view.alignment_searching` が真の間は、手順 2 に済みの印を出さない。 ① の手順 1・3 は、
+/// `view.alignment` の `searching` が真の間は、手順 2 に済みの印を出さない。 ① の手順 1・3 は、
 /// `view.karaoke` がカラオケ音源があって判定が動いていない状態、`view.correction_done` が真なら、番号の代わりに済みの印を
 /// 同じ位置に描く (手順 3 は題の下の部品を変えない)。
 /// ① の手順 4 は、
@@ -554,7 +567,6 @@ pub fn show(
         cover,
         karaoke,
         alignment,
-        alignment_searching,
         correction_done,
         load_enabled,
         snap_to_semitone,
@@ -608,7 +620,6 @@ pub fn show(
                                     step,
                                     cover,
                                     alignment.as_ref(),
-                                    alignment_searching,
                                     load_enabled,
                                 );
                                 load_pressed |= load;
@@ -735,7 +746,7 @@ fn title_left(center: Pos2) -> f32 {
 
 /// ① の手順 2 の行と、その下の結果の行と、歌い出しの行を描く。 手順 2 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
 /// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。 ただし、
-/// 歌い出しの探索が動いている (`searching`) 間は番号にする。
+/// 歌い出しの探索が動いている (`alignment` の `searching`) 間は番号にする。
 /// 結果の行は高さ 28 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
 /// ボタンは `読み込む…`、それ以外は `＋ 追加`。 `load_enabled` が `false` なら、このボタンは無効。 その下に `alignment` の行
 /// (`show_alignment_row`) を出す。 (読み込みのボタンが押されたか, 歌い出しの行のボタンが押されたか, 押された候補の位置) を返す。
@@ -744,11 +755,11 @@ fn show_cover_vocal_step(
     step: &GuideStep,
     cover: CoverVocalStep,
     alignment: Option<&AlignmentRow>,
-    searching: bool,
     load_enabled: bool,
 ) -> (bool, bool, Option<FrameOffset>) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
+    let searching = alignment.is_some_and(|row| row.searching);
     let done = matches!(cover, CoverVocalStep::Analyzed { .. }) && !searching;
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);

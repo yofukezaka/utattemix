@@ -11,6 +11,7 @@ use vox_core::{
     MusicalKey, NoAlignment, Pyin, TempoAnalysis, TempoSection, TempoSections, TrackId,
 };
 
+use super::autosave::aligned_recovery_scene;
 use super::guide::{must_part, two_note_wav};
 use super::project::CONFIRM;
 use super::*;
@@ -520,6 +521,23 @@ fn r12_the_search_shows_its_percent_and_the_step_number() {
 }
 
 #[test]
+fn r12_the_step_number_stays_while_searching_after_the_karaoke_is_removed() {
+    let (mut fixture, gates) = Fixture::with_alignment("va-searching-removed", true);
+    let karaoke = fixture.add_judged_backing(100);
+    let vocal = fixture.add_voice("vocal.wav");
+    gates.aligner.wait_entered(1);
+
+    fixture.edit(Command::RemoveTrack { track: karaoke });
+
+    assert!(fixture.session().vocal_alignment_percent(vocal).is_some());
+    fixture.assert_row(Some(NO_KARAOKE), None, &[], "カラオケを消した");
+    fixture.assert_cover_marker(false, "探索は動いている");
+
+    fixture.finish_search(&gates, 0);
+    fixture.assert_cover_marker(true, "探索が終わった");
+}
+
+#[test]
 fn r12_a_waiting_vocal_is_told_during_the_judgement() {
     let (mut fixture, gates) = Fixture::with_alignment("va-wait-judge", true);
     gates.judge.hold();
@@ -567,6 +585,21 @@ fn r12_a_shift_under_30_ms_says_the_position_fits() {
     fixture.finish_search(&gates, 0);
 
     fixture.assert_row(Some(IN_PLACE), None, &[(ORIGINAL, true)], "30 ms 未満");
+    assert_eq!(fixture.vocal_offset_of(vocal), 0);
+
+    // 最良が 30 ms 未満でも、30 ms 以上のほかの候補は並ぶ
+    let (mut fixture, gates) = Fixture::with_alignment("va-in-place-other", true);
+    gates.aligner.set_result(found(0.02, &[0.09]));
+    fixture.add_judged_backing(100);
+    let vocal = fixture.add_voice("vocal.wav");
+    fixture.finish_search(&gates, 0);
+
+    fixture.assert_row(
+        Some(IN_PLACE),
+        None,
+        &[(ORIGINAL, true), (LATER, false)],
+        "ほかの候補がある",
+    );
     assert_eq!(fixture.vocal_offset_of(vocal), 0);
 }
 
@@ -844,6 +877,25 @@ fn r13_the_same_row_is_shown_after_saving_and_opening_and_nothing_moves() {
     assert_eq!(gates.aligner.calls().len(), 1);
 }
 
+#[test]
+fn r13_the_same_row_is_shown_after_recovering_the_autosave_and_nothing_moves() {
+    let mut fixture = aligned_recovery_scene("va-recover");
+
+    fixture.recover();
+    fixture.wait_recovered_and_reopen();
+    fixture.harness.run();
+
+    fixture.assert_row(
+        Some(MOVED_EARLIER),
+        None,
+        &candidates(Some(EARLIER)),
+        "復旧",
+    );
+    let tracks = fixture.session().document().tracks();
+    assert_eq!(tracks[1].offset.0, -5760);
+    assert!(fixture.session().jobs().is_empty(), "探索は始まらない");
+}
+
 // ---- R10: 「解析し直す → 歌い出しの位置」 ----
 
 #[test]
@@ -956,6 +1008,61 @@ fn r15_every_result_is_a_row_above_the_job_rows_until_the_next_edit() {
     fixture.set_volume(-3.0);
     fixture.harness.run();
     assert_eq!(fixture.report_texts(), Vec::<String>::new());
+}
+
+#[test]
+fn r15_all_five_sentences_are_rows_just_above_the_job_rows() {
+    let (mut fixture, gates) = Fixture::with_alignment("va-five-rows", true);
+    // 手で決めた位置のボーカル: カラオケの読み込みで始めた判定が終わると、動かさなかった行が出る
+    let kept = fixture.add_voice("kept.wav");
+    fixture.move_vocal(kept, 4800);
+    fixture.add_judged_backing(100);
+    for (index, (name, result)) in [
+        ("moved.wav", found(-0.12, &[])),
+        ("fits.wav", found(0.02, &[])),
+        ("unmatched.wav", not_found()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        gates.aligner.set_result(result);
+        fixture.add_voice(name);
+        fixture.finish_search(&gates, index);
+    }
+    gates.aligner.set_panic(true);
+    fixture.add_voice("broken.wav");
+    fixture.wait_jobs();
+    gates.aligner.set_panic(false);
+    // 止めた探索を 1 つ動かして、ジョブの行を出す
+    assert!(fixture.session_mut().start_vocal_alignment(kept).is_some());
+    gates.aligner.wait_entered(5);
+    fixture.harness.run();
+
+    assert_eq!(
+        fixture.report_texts(),
+        [
+            "「kept」は、位置を手で決めているため、自動では動かしていません",
+            "「moved」の歌い出しを 120 ms 前へ動かしました",
+            "「fits」の歌い出しの位置は合っています",
+            "「unmatched」の歌い出しを自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください",
+            "「broken」の歌い出しの位置を探せませんでした",
+        ]
+    );
+    let rows = fixture.report_rows();
+    for pair in rows.windows(2) {
+        let gap = pair[1].1.top() - pair[0].1.bottom();
+        assert!((0.0..12.0).contains(&gap), "続けて並ぶ: {rows:?}");
+    }
+    let job = fixture
+        .harness
+        .get_by_label("歌い出しの位置を探しています: kept 0%")
+        .rect();
+    let gap = job.top() - rows[4].1.bottom();
+    assert!(
+        (0.0..12.0).contains(&gap),
+        "ジョブの行のすぐ上: {rows:?} {job:?}"
+    );
+    fixture.finish_search(&gates, 4);
 }
 
 #[test]
