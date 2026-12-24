@@ -40,8 +40,9 @@ pub use time::{
     Cents, FrameCount, FrameOffset, Seconds, SourceFrame, SourceRange, TrackFrame, TrackTimebase,
 };
 pub use time_map::{
-    GapLimits, Linear, LinearSpan, NoteLimits, PlacementSolver, ResolvedNote, SegmentKind, TimeMap,
-    TimeMapInput, TimeMapParams, TimeSegment, VowelStretch, resolve_time_map,
+    GapLimits, Linear, LinearSpan, NoteLimits, OffsetRange, PlacementSolver, ResolvedNote,
+    SegmentKind, TimeMap, TimeMapInput, TimeMapParams, TimeSegment, VowelStretch, decide_offsets,
+    resolve_time_map,
 };
 pub use track::{
     OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Track, TrackId, TrackRole, VOLUME_DB_MAX,

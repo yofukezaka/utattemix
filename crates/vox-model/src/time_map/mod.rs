@@ -10,7 +10,9 @@ use crate::{
 };
 
 mod layout;
+mod offsets;
 mod params;
+mod quantized;
 mod resolve;
 mod segments;
 mod voiced_consonant;
@@ -24,6 +26,7 @@ mod previous_rules;
 #[cfg(test)]
 mod proptests;
 
+pub use offsets::{OffsetRange, decide_offsets};
 pub use params::TimeMapParams;
 pub use resolve::{GapLimits, Linear, LinearSpan, NoteLimits, PlacementSolver};
 

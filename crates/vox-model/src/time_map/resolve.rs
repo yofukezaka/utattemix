@@ -1164,7 +1164,7 @@ fn end_range_with_start_at<A: Arith>(
     Some(range)
 }
 
-fn to_u64(value: i128) -> u64 {
+pub(super) fn to_u64(value: i128) -> u64 {
     u64::try_from(value.max(0)).unwrap_or(u64::MAX)
 }
 
