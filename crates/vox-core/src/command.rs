@@ -3255,6 +3255,7 @@ mod tests {
         let cases = [
             ("mmergemid", [false, true, false]),
             ("mmergehead", [true, false, false]),
+            ("mmergetail", [false, false, true]),
         ];
         for (label, manual) in cases {
             let analysis = sm_analysis(

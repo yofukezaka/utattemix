@@ -53,7 +53,7 @@ use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
-use crate::split_merge_plan::plan_split;
+use crate::split_merge_plan::{plan_merge, plan_split};
 use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
 use crate::worker_pool::WorkerPool;
@@ -538,6 +538,15 @@ impl Session {
     pub fn plan_split(&self, track: TrackId, note: NoteId, at: SourceFrame) -> Option<Command> {
         self.with_plan_materials(track, |analysis, materials| {
             plan_split(track, analysis, materials, note, at)
+        })
+    }
+
+    /// 今の版の歌ってみたボーカルのトラック `track` の音符 `notes` のうち、接して並ぶ列を 1 つずつにまとめるコマンド。
+    /// まとめる列がないとき、音符の端の聞こえる位置の変化が許される範囲に収まらないとき、手で決めた音符があるのに
+    /// 解析のフレームの値がないときは `None`。
+    pub fn plan_merge(&self, track: TrackId, notes: &[NoteId]) -> Option<Command> {
+        self.with_plan_materials(track, |analysis, materials| {
+            plan_merge(track, analysis, materials, notes)
         })
     }
 
