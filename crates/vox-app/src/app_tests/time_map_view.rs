@@ -58,7 +58,7 @@ fn frames_of(cell: impl Fn(usize) -> (FrameClass, f32, f64)) -> AnalysisFrames {
 }
 
 /// `voiced` (始まり, 終わり) のフレームの範囲が有声 (−20 dBFS、6000 セント)、ほかは無音 (−60 dBFS) の解析のフレーム。
-fn voiced_at(voiced: &[(usize, usize)]) -> AnalysisFrames {
+pub(super) fn voiced_at(voiced: &[(usize, usize)]) -> AnalysisFrames {
     frames_of(|i| {
         if voiced.iter().any(|&(start, end)| (start..end).contains(&i)) {
             (FrameClass::Voiced, -20.0, 6000.0)
@@ -69,7 +69,7 @@ fn voiced_at(voiced: &[(usize, usize)]) -> AnalysisFrames {
 }
 
 /// 開始位置と長さを手で決めた (`timing.manual`) 音符。
-fn moved(mut made: Note, start: i64, len: u64) -> Note {
+pub(super) fn moved(mut made: Note, start: i64, len: u64) -> Note {
     made.timing.manual = Some(OutputSpan {
         start: TrackFrame(start),
         len: FrameCount(len),
@@ -101,7 +101,7 @@ fn attached_scene(label: &str) -> Fixture {
 }
 
 /// 音符の本体 (塗りが `fill` の四角) の、右の領域の左上から測った四角を、左から順に返す。
-fn bodies(fixture: &Fixture, fill: Color32) -> Vec<Rect> {
+pub(super) fn bodies(fixture: &Fixture, fill: Color32) -> Vec<Rect> {
     let origin = fixture.vocal_area().min.to_vec2();
     let mut rects: Vec<Rect> = note_rects(fixture, fill)
         .iter()

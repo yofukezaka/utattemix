@@ -1,5 +1,6 @@
 //! アプリのルート。 画面の骨組み (メニュー、ツールバー、トラック一覧、タイムライン、ステータス表示) を組み立てる。
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -224,6 +225,9 @@ pub struct VoxApp {
     note_select: ToolMachine<NoteSelectTool>,
     /// 開いている音符の右クリックのメニュー。 UI 状態で、保存しない。 閉じていれば `None`。
     note_menu: Option<NoteMenuOpen>,
+    /// 最後に作った分割の計画と結合の計画。 メニューを開いている間、毎フレーム作り直さないために覚える。
+    split_plan: note_ops::PlanMemo<(NoteId, SourceFrame)>,
+    merge_plan: note_ops::PlanMemo<BTreeSet<NoteId>>,
     /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
     selection: SelectionState,
     /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
@@ -332,6 +336,8 @@ impl VoxApp {
             lower_border: ToolMachine::new(LowerBorderTool::default()),
             note_select: ToolMachine::new(NoteSelectTool::default()),
             note_menu: None,
+            split_plan: Default::default(),
+            merge_plan: Default::default(),
             selection: SelectionState::default(),
             note_selection_document: None,
             text_edit_was_focused: false,
@@ -1259,7 +1265,7 @@ impl VoxApp {
         let state = NoteMenuState {
             can_reset_pitch: notes.iter().any(|note| note.has_manual),
             can_clear_curves: self.can_clear_selected_curves(),
-            // 「ここで分割」は、開いたときに決めた分割を、今の版に試しに適用できるときだけ有効 (表示が動いても変わらない。
+            // 「ここで分割」は、開いたときに決めた分割の計画が、今の版でコマンドを返すときだけ有効 (表示が動いても変わらない。
             // Undo などで文書が変わると無効になる)
             can_split: open
                 .split

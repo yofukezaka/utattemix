@@ -634,6 +634,7 @@ fn sm12_playback_of_a_split_note_is_bit_identical_to_the_source() {
         track: loaded.track,
         note: note.id,
         at,
+        timings: None,
     }));
     let split = loaded.session.document().tracks()[0]
         .analysis
@@ -757,6 +758,7 @@ fn sm12_playback_of_merged_notes_is_the_source_without_rendering() {
     assert!(loaded.session.apply(Command::MergeNotes {
         track: loaded.track,
         notes: ids,
+        timings: Vec::new(),
     }));
     let merged = loaded.session.document().tracks()[0]
         .analysis

@@ -3615,11 +3615,13 @@ fn n5_reused_keys_equal_fresh_keys_after_split_merge_and_phrase_boundary_changes
         track,
         note: NoteId(4),
         at: SourceFrame(26_400),
+        timings: None,
     }));
     rig.assert_keys_fresh("音符の分割");
     assert!(rig.loaded.session.apply(Command::MergeNotes {
         track,
         notes: vec![NoteId(4), NoteId(100)],
+        timings: Vec::new(),
     }));
     rig.assert_keys_fresh("音符の結合");
     // フレーズの境が変わる: B を 2 つのフレーズに分ける (A と C は同じ `Arc`)

@@ -667,12 +667,13 @@ mod tests {
         for phrase in &before.phrases {
             assert!(phrase.notes().iter().all(|note| !note.has_manual_edit()));
         }
-        let split = split_note(&before, NoteId(1), SourceFrame(15000));
+        let split = split_note(&before, NoteId(1), SourceFrame(15000), None);
         assert!(split.is_some());
         let split = split.unwrap();
         let current = merge_notes(
             &split,
             &std::collections::HashSet::from([NoteId(2), NoteId(3)]),
+            &[],
         );
         assert!(current.is_some());
         let current = current.unwrap();
