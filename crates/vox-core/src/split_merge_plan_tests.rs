@@ -1172,6 +1172,18 @@ fn hindering_note_heads_another_run() -> Song {
     )
 }
 
+/// A と、手の値を持つ B・C。 B と C をまとめた音符は、終わりの間が 0 の最後の音符になる。
+fn merged_note_held_at_song_end() -> Song {
+    Song::new(
+        340,
+        &[
+            (100, 200, None),
+            (200, 300, Some((50, 100))),
+            (300, 340, Some((300, 40))),
+        ],
+    )
+}
+
 /// 上の、結合の曲のすべて。
 pub(crate) fn merge_songs() -> Vec<Song> {
     vec![
@@ -1696,6 +1708,21 @@ fn m5_a_note_in_another_run_can_hinder_the_merge() {
     assert_eq!(song.merge_plan(&[1, 2, 3, 4]), merge_of(&[1, 2, 3, 4], &[]));
 }
 
+#[test]
+fn m5_a_merged_note_held_behind_at_a_fixed_song_end_is_refused() {
+    let song = merged_note_held_at_song_end();
+    assert_eq!(
+        song.placed(),
+        vec![(1, (5, 100)), (2, (105, 195)), (3, (300, 40))]
+    );
+    // まとめた値の開始は 105 だが、曲の終わりに固定された音符は、前の A のもとの終わり 200 より前に置けない
+    assert_eq!(
+        song.joined(1, 2, Some((105, 235))).placed(),
+        vec![(1, (100, 100)), (2, (200, 140))]
+    );
+    assert_eq!(song.merge_plan(&[2, 3]), MOVES_HAND_PLACED_NOTE);
+}
+
 /// 結合の総当たりの、乱数の曲 (3〜5 音符)。
 fn random_merge_song(random: &mut Random) -> Song {
     let count = random.pick(&[3, 4, 5]);
@@ -1794,11 +1821,8 @@ struct Refused {
     count: usize,
 }
 
-/// 断る配置の「結合の例外」の R (開始が動いた最も前の手で決めた音符) を調べる。 R が、まとめた音符より後ろの、
-/// 終わりが動けない音符 (その音符から終わりの間が 0 の曲の終わりまで、つながるか短い間を挟む、手で決めていない
-/// 伸ばせない音符だけが続く。 0 個を含む) で、もとの開始位置へ近づき値から遠ざかる、という形でなければ落ちる。 返り値は (R の識別子, 種類)。
-#[track_caller]
-fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
+/// まとめる前の版 `before` の、列の端を書いたまとめた音符の版と、その値。
+fn joined_with_ends(refused: &Refused) -> (Song, Span) {
     let Refused {
         before,
         head,
@@ -1809,9 +1833,98 @@ fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
     let start = old[index].1.0;
     let (last_start, last_len) = old[index + count - 1].1;
     let value = (start, (last_start + last_len as i64 - start) as u64);
-    let merged = before.joined(index, *count, Some(value));
+    (before.joined(index, *count, Some(value)), value)
+}
+
+/// 音符 `index` の出だしより後ろに、有声のフレームがない (伸ばせない)。
+fn has_no_voiced_part(song: &Song, index: usize) -> bool {
+    let src = song.notes[index].src;
+    let hop = u64::from(song.frames.hop());
+    (src.start.0 + 50..src.end.0)
+        .all(|at| song.frames.class()[(at / hop) as usize] != FrameClass::Voiced)
+}
+
+/// 音符 `index` より前の音符を、もとの位置から左へは動かさず、最短以下の長さで詰めたときの、`index` の開始の
+/// 下限。 長い間を 0 とし、長さも短めに見積もるので、design doc の「開始の下限」を超えない。
+fn start_floor(song: &Song, index: usize) -> i64 {
+    let (mut end, mut previous_src_end, mut hand_before) = (0, 0, false);
+    for (position, note) in song.notes[..=index].iter().enumerate() {
+        let gap = note.src.start.0 - previous_src_end;
+        let continues = position > 0 && gap <= 10;
+        hand_before &= continues;
+        let floor = end + if continues { gap as i64 } else { 0 };
+        if position == index {
+            return floor;
+        }
+        let manual = note.timing.manual.is_some();
+        let start = if manual || hand_before {
+            floor
+        } else {
+            floor.max(note.src.start.0 as i64)
+        };
+        let len = note.src.end.0 - note.src.start.0;
+        let shortest = if has_no_voiced_part(song, position) {
+            len
+        } else {
+            len.min(100)
+        };
+        end = start + shortest as i64;
+        previous_src_end = note.src.end.0;
+        hand_before |= manual;
+    }
+    unreachable!("知っている音符")
+}
+
+/// 断る配置が 2 つ目の種類かを調べる。 まとめた音符から 0 フレームの曲の終わりまで、手で決めていない伸ばせない
+/// 音符だけが続き (0 個を含む)、書く開始位置が開始の下限より前で置けない。
+fn merged_note_is_held_behind(refused: &Refused) -> bool {
+    let index = refused.before.index(refused.head);
+    let (merged, value) = joined_with_ends(refused);
+    let ends_at_song_end = merged
+        .notes
+        .last()
+        .is_some_and(|last| last.src.end.0 == merged.source_len);
+    let only_rigid_autos_follow = (index + 1..merged.notes.len()).all(|next| {
+        merged.notes[next].src.start.0 - merged.notes[next - 1].src.end.0 <= 10
+            && merged.notes[next].timing.manual.is_none()
+            && has_no_voiced_part(&merged, next)
+    });
+    ends_at_song_end
+        && only_rigid_autos_follow
+        && value.0 < start_floor(&merged, index)
+        && value.0 < merged.placed()[index].1.0
+}
+
+/// まとめる列の音符の手の値を消した版で結合できるか。 計画が返すかは、テスト側の判定と一致する。
+#[track_caller]
+fn mergeable_without_member_values(song: &Song, selected: &[u64], context: &str) -> bool {
+    let mut song = song.clone();
+    for (head, count) in runs_of(&song, selected) {
+        let index = song.index(head);
+        for note in &mut song.notes[index..index + count] {
+            note.timing.manual = None;
+        }
+    }
+    let mergeable = judge_merge(&song, selected).is_ok();
+    let plan = song.merge_plan(selected);
+    assert_eq!(
+        matches!(plan, Some(MergePlan::Merge(..))),
+        mergeable,
+        "{context}"
+    );
+    mergeable
+}
+
+/// 断る配置の「結合の例外」の R (開始が動いた最も前の手で決めた音符) を調べる。 R が、まとめた音符より後ろの、
+/// 終わりが動けない音符 (その音符から終わりの間が 0 の曲の終わりまで、つながるか短い間を挟む、手で決めていない
+/// 伸ばせない音符だけが続く。 0 個を含む) で、もとの開始位置へ近づき値から遠ざかる、という形でなければ落ちる。 返り値は (R の識別子, 種類)。
+#[track_caller]
+fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
+    let Refused { before, head, .. } = refused;
+    let index = before.index(*head);
+    let (merged, _) = joined_with_ends(refused);
     let new = merged.placed();
-    let old: HashMap<u64, Span> = old.into_iter().collect();
+    let old: HashMap<u64, Span> = before.placed().into_iter().collect();
     let position = (0..merged.notes.len())
         .find(|&position| {
             let (id, (start, _)) = new[position];
@@ -2055,11 +2168,14 @@ fn m5_exhaustive() {
             "列の音符に無声の部分がある",
             "結合できない (曲の終わり)",
             "結合できない (伸ばせない音符の前)",
+            "結合できない (まとめた音符が曲の終わりに固定)",
             "結合できない (手で決めた音符がない列)",
         ])
         .map(|&kind| (kind, 0))
         .collect();
     let mut count = |kind: &'static str| *counts.get_mut(kind).expect("知っている種類") += 1;
+    // 2 つ目の種類のうち、列の手の値を消すと結合できるもの・できないもの
+    let mut cleared_members = (0, 0);
 
     for (number, song) in songs.iter().enumerate() {
         let m0 = song.time_map();
@@ -2076,20 +2192,29 @@ fn m5_exhaustive() {
                 Ok(judged) => judged,
                 Err(refused) => {
                     assert_eq!(plan, MOVES_HAND_PLACED_NOTE, "{}", context());
-                    let (_, kind) = refused_note(&refused, &context());
-                    count(kind);
                     let index = refused.before.index(refused.head);
                     let members = &refused.before.notes[index..index + refused.count];
                     if members.iter().all(|note| note.timing.manual.is_none()) {
                         count("結合できない (手で決めた音符がない列)");
                     }
-                    // 曲の終わりに届く R は 1 つだけなので、1 つ消せば結合できる
-                    assert_eq!(
-                        clear_until_mergeable(song, &selected, &context()),
-                        1,
-                        "{}",
-                        context()
-                    );
+                    if merged_note_is_held_behind(&refused) {
+                        count("結合できない (まとめた音符が曲の終わりに固定)");
+                        if mergeable_without_member_values(song, &selected, &context()) {
+                            cleared_members.0 += 1;
+                        } else {
+                            cleared_members.1 += 1;
+                        }
+                    } else {
+                        let (_, kind) = refused_note(&refused, &context());
+                        count(kind);
+                        // 曲の終わりに届く R は 1 つだけなので、1 つ消せば結合できる
+                        assert_eq!(
+                            clear_until_mergeable(song, &selected, &context()),
+                            1,
+                            "{}",
+                            context()
+                        );
+                    }
                     continue;
                 }
             };
@@ -2132,6 +2257,15 @@ fn m5_exhaustive() {
         }
     }
     eprintln!("曲 {}、内訳 {counts:#?}", songs.len());
+    eprintln!("曲の終わりに固定で、列の手の値を消すと (できる, できない) = {cleared_members:?}");
+    let refusals = [
+        "結合できない (曲の終わり)",
+        "結合できない (伸ばせない音符の前)",
+        "結合できない (まとめた音符が曲の終わりに固定)",
+        "結合できない (手で決めた音符がない列)",
+    ]
+    .map(|kind| counts[kind]);
+    assert_eq!(refusals, [22, 6, 3, 14], "結合できない種類ごとの件数");
     let missing: Vec<_> = counts.iter().filter(|(_, count)| **count == 0).collect();
     assert!(missing.is_empty(), "出なかった種類: {missing:?}");
 }
