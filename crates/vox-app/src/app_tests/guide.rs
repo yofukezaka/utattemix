@@ -1128,7 +1128,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                         snap_to_semitone: &mut snap,
                         scale: &scale,
                         correction: crate::guide::CorrectionView {
-                            key: None,
+                            key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             can_apply: false,
                             can_clear: false,
@@ -1339,7 +1339,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                         snap_to_semitone: &mut snap,
                         scale: &scale,
                         correction: crate::guide::CorrectionView {
-                            key: None,
+                            key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             can_apply: false,
                             can_clear: false,

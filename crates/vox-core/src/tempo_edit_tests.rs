@@ -392,7 +392,7 @@ fn m2_reset_key_removes_only_the_manual_key() {
 }
 
 #[test]
-fn set_key_to_the_effective_detected_key_is_none() {
+fn set_key_to_the_effective_detected_key_makes_it_manual() {
     let reg = registry("setkey-detected");
     let doc = tracks(0).with_song_key(SongKey {
         detected: Some(candidates(4)),
@@ -401,7 +401,16 @@ fn set_key_to_the_effective_detected_key_is_none() {
     let same = Command::SetKey {
         key: Some(key_of(4, KeyMode::Major)),
     };
-    refused(&same, &doc, &reg);
+    let confirmed = applied(&same, &doc, &reg);
+    assert_eq!(
+        confirmed.song_key(),
+        &SongKey {
+            detected: Some(candidates(4)),
+            manual: Some(KeyChoice::Key(key_of(4, KeyMode::Major))),
+        }
+    );
+    // 手の値と同じキーは、何も変えない
+    refused(&same, &confirmed, &reg);
     let other = Command::SetKey {
         key: Some(key_of(4, KeyMode::Minor)),
     };

@@ -589,7 +589,7 @@ impl VoxApp {
             ),
             time_signature: tempo.time_signature.name(),
             tempo_window_open: self.tempo_window.is_open(),
-            key: self.session.document().key(),
+            key: *self.session.document().song_key(),
             compare_target: self.session.compare_target(),
             split_compare: self.session.split_compare(),
         }
@@ -622,6 +622,10 @@ impl VoxApp {
             ToolbarCommand::SetKey(key) => {
                 self.commit_pending_input();
                 self.session.apply(Command::SetKey { key });
+            }
+            ToolbarCommand::ResetKey => {
+                self.commit_pending_input();
+                self.session.apply(Command::ResetKey);
             }
         }
     }
@@ -964,7 +968,7 @@ impl VoxApp {
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
                         scale: &scales,
                         correction: guide::CorrectionView {
-                            key: self.session.document().key(),
+                            key: *self.session.document().song_key(),
                             strength: &mut self.correction_strength,
                             // 閉じる処理の最中は `draw` が画面全体を無効にする (`ui.disable()`)。 `closing` の項はそれに重ねた防御
                             can_apply: can_apply && !self.flow.closing,
@@ -974,8 +978,8 @@ impl VoxApp {
                         },
                     },
                 );
-                if let Some(key) = output.key_choice {
-                    self.run_toolbar_command(ToolbarCommand::SetKey(key));
+                if let Some(choice) = output.key_choice {
+                    self.run_toolbar_command(choice.into());
                 }
                 if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
                     self.run_correction(request);

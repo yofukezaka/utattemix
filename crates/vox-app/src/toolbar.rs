@@ -4,7 +4,7 @@
 //! ボタンはアイコンだけで、名前の文字は描かない。 名前は読み上げの名前とツールチップで出す (`named_button`)。
 //! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子は、再生位置のものを出す。 小節は読み取り専用の
 //! 欄で、BPM と拍子は「テンポと拍子」の画面を開閉するボタンである。
-//! キーの選択は有効で、選んだキーを `SetKey` として返す。 比較の部品 (比較対象の選択と「左右で比較」) も有効で、
+//! キーの選択は有効で、一覧で選んだものを `SetKey` か `ResetKey` として返す。 比較の部品 (比較対象の選択と「左右で比較」) も有効で、
 //! 選んだ値を `SetCompareTarget`・`SetSplitCompare` として返す (「オリジナル」は Phase 4 まで選べない無効の項目)。
 //! 押されたボタンは `ToolbarCommand` として返し、
 //! 実行はアプリが行う (この部品は `Session` に触れない)。
@@ -14,7 +14,7 @@ use eframe::egui::{
     vec2,
 };
 
-use vox_core::{CompareTarget, GridPosition, KeyChoice, MusicalKey, TrackKey};
+use vox_core::{CompareTarget, GridPosition, KeyChoice, MusicalKey, SongKey, TrackKey};
 
 use crate::named_button;
 use crate::theme;
@@ -52,6 +52,12 @@ const NO_BPM: &str = "— BPM";
 /// キーがないときの表示と、キーの選択の読み上げの名前。
 const NO_KEY: &str = "キーなし";
 const KEY_NAME: &str = "キー";
+/// 判定値を使っているキーの表示に付ける文字で、一覧の候補の見出し。
+const ESTIMATED: &str = "推定";
+/// 曲のキーの一覧の、候補の後ろの見出し。
+const ALL_KEYS: &str = "すべてのキー";
+/// 曲のキーの手の値を消す項目。
+const RESET_KEY: &str = "自動判定の値に戻す";
 /// トラックのキーが曲のキーに従うときの表示。
 const SAME_AS_SONG: &str = "曲のキーと同じ";
 /// 比較対象の選択肢 (上から)。
@@ -78,7 +84,7 @@ pub(crate) fn compare_target_enabled(target: CompareTarget) -> bool {
 const ICON_STROKE_WIDTH: f32 = 1.6;
 
 /// ツールバーが描くために読む状態。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolbarState {
     pub can_undo: bool,
     pub can_redo: bool,
@@ -94,8 +100,8 @@ pub struct ToolbarState {
     pub time_signature: &'static str,
     /// 「テンポと拍子」の画面が開いているか。
     pub tempo_window_open: bool,
-    /// ドキュメントのキー。 `None` は「キーなし」。
-    pub key: Option<MusicalKey>,
+    /// 曲のキーの判定値と手の値。
+    pub key: SongKey,
     /// 比較対象 (「比較して聴く」)。
     pub compare_target: CompareTarget,
     /// 「左右で比較」がオンか。
@@ -114,12 +120,33 @@ pub enum ToolbarCommand {
     SetLoop(bool),
     /// キーを、指定したキー (`None` は「キーなし」) にする。
     SetKey(Option<MusicalKey>),
+    /// キーの手の値を消し、判定値に戻す。
+    ResetKey,
     /// 比較対象を、指定したものにする。
     SetCompareTarget(CompareTarget),
     /// 「左右で比較」を、指定した状態にする。
     SetSplitCompare(bool),
     /// 「テンポと拍子」の画面を開閉する (BPM か拍子のボタン)。
     ToggleTempoWindow,
+}
+
+/// 曲のキーの一覧で選ばれたもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SongKeyChoice {
+    /// このキー (`None` は「キーなし」) にする。
+    Set(Option<MusicalKey>),
+    /// 自動判定の値に戻す。
+    Reset,
+}
+
+/// ツールバーとガイドの選択は、同じコマンドの経路で実行する。
+impl From<SongKeyChoice> for ToolbarCommand {
+    fn from(choice: SongKeyChoice) -> Self {
+        match choice {
+            SongKeyChoice::Set(key) => ToolbarCommand::SetKey(key),
+            SongKeyChoice::Reset => ToolbarCommand::ResetKey,
+        }
+    }
 }
 
 /// ツールバーを描いた結果。
@@ -192,8 +219,8 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
         if bpm.clicked() || time_signature.clicked() {
             command = Some(ToolbarCommand::ToggleTempoWindow);
         }
-        if let Some(key) = key_select(ui, state.key) {
-            command = Some(ToolbarCommand::SetKey(key));
+        if let Some(choice) = key_select(ui, &state.key) {
+            command = Some(choice.into());
         }
 
         // 右端: 比較の部品。 右から左へ置くため、チェック、選択、文字の順に加える
@@ -252,13 +279,66 @@ fn key_items() -> impl Iterator<Item = (Option<MusicalKey>, &'static str)> {
     std::iter::once((None, NO_KEY)).chain(keys)
 }
 
-/// キーの選択を描く。 一覧は「キーなし」と 24 種のキーで、選ばれたキー (`None` は「キーなし」) を返す。
-/// すでに選んでいるキーを選んでも返さない。
-pub(crate) fn key_select(ui: &mut Ui, current: Option<MusicalKey>) -> Option<Option<MusicalKey>> {
-    let items: Vec<_> = key_items().collect();
-    let (chosen, response) = list_select(ui, "key_select", current, &items);
-    response.accessible_name(KEY_NAME);
+/// 曲のキーの選択を描き、一覧で選ばれたものを返す。 閉じているときは有効なキーを出し、判定値を使っていれば
+/// `推定` を付ける。
+///
+/// 一覧は「キーなし」と 24 種のキーである。 判定値があるときは、その前に見出し `推定`、判定値の 3 つのキー (可能性の
+/// 高い順)、`自動判定の値に戻す` (手の値があるときだけ)、見出し `すべてのキー` を置く。 有効なキーは、候補の側と
+/// すべてのキーの側の両方を選択の見た目にする。 すでに選んでいるものを選んでも返す (何も変えないかはコマンドが決める)。
+pub(crate) fn key_select(ui: &mut Ui, song_key: &SongKey) -> Option<SongKeyChoice> {
+    let current = song_key.effective();
+    let name = current.map_or(NO_KEY, MusicalKey::name);
+    let selected = if song_key.is_estimated() {
+        estimated_text(name)
+    } else {
+        name.to_string()
+    };
+    // 判定値の有無で後ろの部品が動かないように、いつも `推定` の付いた最も長い表示の幅にする
+    let marked: Vec<String> = key_items().map(|(_, name)| estimated_text(name)).collect();
+    let width = select_width(ui, marked.iter().map(String::as_str));
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("key_select")
+        .selected_text(selected)
+        .width(width)
+        .show_ui(ui, |ui| {
+            if let Some(candidates) = song_key.detected {
+                list_heading(ui, ESTIMATED);
+                // すべてのキーの側の同じ名前の項目と、部品の識別子と読み上げの名前が重ならないようにする
+                ui.push_id("candidates", |ui| {
+                    for key in candidates {
+                        let response = ui
+                            .selectable_label(current == Some(key), key.name())
+                            .accessible_name(format!("{ESTIMATED} {}", key.name()));
+                        if response.clicked() {
+                            chosen = Some(SongKeyChoice::Set(Some(key)));
+                        }
+                    }
+                });
+                if song_key.manual.is_some() && ui.selectable_label(false, RESET_KEY).clicked() {
+                    chosen = Some(SongKeyChoice::Reset);
+                }
+                list_heading(ui, ALL_KEYS);
+            }
+            for (key, name) in key_items() {
+                if ui.selectable_label(key == current, name).clicked() {
+                    chosen = Some(SongKeyChoice::Set(key));
+                }
+            }
+        })
+        .response
+        .accessible_name(KEY_NAME);
     chosen
+}
+
+/// 判定値を使っているキーの表示 `E major 推定`。
+fn estimated_text(name: &str) -> String {
+    format!("{name} {ESTIMATED}")
+}
+
+/// 一覧の中の、押せない見出し。
+fn list_heading(ui: &mut Ui, text: &str) {
+    let text = egui::RichText::new(text).color(theme::WEAK_TEXT);
+    ui.add(egui::Label::new(text).selectable(false));
 }
 
 /// トラックのキーの選択を描く。 一覧は「曲のキーと同じ」「キーなし」と 24 種のキーで、選ばれたものを返す。
@@ -286,12 +366,7 @@ fn list_select<T: Copy + PartialEq>(
     current: T,
     items: &[(T, &'static str)],
 ) -> (Option<T>, egui::Response) {
-    let widest = items
-        .iter()
-        .map(|(_, text)| text_width(ui, text, egui::TextStyle::Button))
-        .fold(0.0_f32, f32::max);
-    let spacing = ui.spacing();
-    let width = widest + spacing.icon_width + spacing.icon_spacing + spacing.button_padding.x * 2.0;
+    let width = select_width(ui, items.iter().map(|(_, text)| *text));
     let selected = items
         .iter()
         .find(|(value, _)| *value == current)
@@ -310,6 +385,15 @@ fn list_select<T: Copy + PartialEq>(
         })
         .response;
     (chosen, response)
+}
+
+/// 選択の部品で、`texts` のどれを選んでいても切れない幅 (`ComboBox::width` に渡す値)。
+fn select_width<'a>(ui: &Ui, texts: impl Iterator<Item = &'a str>) -> f32 {
+    let widest = texts
+        .map(|text| text_width(ui, text, egui::TextStyle::Button))
+        .fold(0.0_f32, f32::max);
+    let spacing = ui.spacing();
+    widest + spacing.icon_width + spacing.icon_spacing + spacing.button_padding.x * 2.0
 }
 
 /// 今のフォント (`style` の書体) で、`text` を折り返さずに描くときの幅 (px)。

@@ -12,14 +12,14 @@ use eframe::egui::{
     self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, vec2,
 };
 
-use vox_core::{Document, MusicalKey, NoteScaleKind, Session, TrackId, TrackRole};
+use vox_core::{Document, NoteScaleKind, Session, SongKey, TrackId, TrackRole};
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength};
 use crate::note_section::{ScaleView, visible_part};
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
-use crate::toolbar;
+use crate::toolbar::{self, SongKeyChoice};
 use crate::vocal_editor::vocal_editor_target;
 
 /// 段階の見出しの行の高さ (px)。
@@ -242,8 +242,8 @@ pub struct GuideOutput {
     pub karaoke_load_requested: bool,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
-    /// ① の手順 3 のキーの選択で選ばれたキー (`Some(None)` は「キーなし」)。
-    pub key_choice: Option<Option<MusicalKey>>,
+    /// ① の手順 3 のキーの選択で選ばれたもの。
+    pub key_choice: Option<SongKeyChoice>,
     /// ① の手順 3 で押された `補正する` か `補正を取り消す`。
     pub correction: Option<CorrectionRequest>,
 }
@@ -268,8 +268,8 @@ pub struct GuideView<'a> {
 
 /// ① の手順 3 「ボーカルを自動補正」に出す値。
 pub struct CorrectionView<'a> {
-    /// 表示するキー (`None` は「キーなし」)。 ツールバーのキーの選択と同じ値。
-    pub key: Option<MusicalKey>,
+    /// 曲のキーの判定値と手の値。 ツールバーのキーの選択と同じ値。
+    pub key: SongKey,
     /// 補正の強さ。 読み書きする。
     pub strength: &'a mut CorrectionStrength,
     /// `補正する` を押せるか。
@@ -292,7 +292,7 @@ pub struct CorrectionView<'a> {
 /// ① の手順 4 は、
 /// 「半音に合わせる」を `view.snap_to_semitone` に読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
-/// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたキーを `key_choice`、押されたボタンを
+/// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたものを `key_choice`、押されたボタンを
 /// `correction` に返す (強さは `view.correction.strength` に読み書きする)。
 pub fn show(
     ui: &mut egui::Ui,
@@ -600,13 +600,13 @@ fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
 /// - ボタン `補正する` と `補正を取り消す` (`can_apply`・`can_clear` が偽なら無効)
 /// - 結果の行 (あれば) と知らせ。 どれも折り返して全文を出す
 ///
-/// 選ばれたキー (`Some(None)` は「キーなし」) と、押されたボタンを返す。
+/// キーの選択で選ばれたものと、押されたボタンを返す。
 fn show_correction_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
     done: bool,
     view: CorrectionView<'_>,
-) -> (Option<Option<MusicalKey>>, Option<CorrectionRequest>) {
+) -> (Option<SongKeyChoice>, Option<CorrectionRequest>) {
     let CorrectionView {
         key,
         strength,
@@ -641,7 +641,7 @@ fn show_correction_step(
     let mut key_choice = None;
     body.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
-        key_choice = toolbar::key_select(ui, key);
+        key_choice = toolbar::key_select(ui, &key);
     });
     // 折り返す行は、行ごと余白を広げた `Ui` で描く (ボタンごとの `scope` だと、折り返した先の左端がずれる)
     theme::with_roomy_buttons(&mut body, |body| {
