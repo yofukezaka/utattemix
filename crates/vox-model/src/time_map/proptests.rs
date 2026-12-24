@@ -5,11 +5,12 @@ use proptest::prelude::*;
 
 use super::fixture::*;
 use super::full_propagation::resolve_placements_full;
-use super::layout::layout_track;
+use super::layout::{TrackLayout, layout_track};
 use super::params::{TimeMapParams, lengths};
+use super::previous_rules::resolve_placements_previous;
 use super::resolve::resolve_placements;
 use super::*;
-use crate::{FrameClass, Note, TrackFrame};
+use crate::{FrameClass, Note};
 
 /// 音源の長さと、音符の元の範囲 (重ならない) と、各音符の `manual`。
 #[derive(Debug, Clone)]
@@ -346,12 +347,86 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
             let before_end = i128::from(before.start.0) + i128::from(before.len.0);
             prop_assert_eq!(out_start - before_end, i128::from(gap), "短い間の長さ");
         }
-        // 手で決めていない音符のうち、手で決めた音符にくっついているか短い間を挟んで続くものでなければ
-        // 動かない。
-        let follows_manual =
-            previous_gap.is_some_and(|gap| gap <= limit && scene.notes[index - 1].2.is_some());
-        if manual.is_none() && !follows_manual {
-            prop_assert_eq!(span.start, TrackFrame(i64::try_from(src_start).unwrap()));
+    }
+    check_auto_edges(scene, &layout, &first)
+}
+
+/// 手で決めていない音符の端が、design doc `### 時間マップ` の「端が動ける向き」と「動く量の限り」の中にある。
+fn check_auto_edges(
+    scene: &Scene,
+    layout: &TrackLayout,
+    map: &TimeMap,
+) -> Result<(), TestCaseError> {
+    let notes = &scene.notes;
+    let limit = u64::from(scene.short_gap_max_ms);
+    // 音符 `i` が直前の音符と同じ続く列にあるか (くっつくか短い間)。
+    let joined = |i: usize| i > 0 && i < notes.len() && notes[i].0 - notes[i - 1].1 <= limit;
+    let rigid = |from: usize, until: usize| (from..until).all(|i| !layout.notes[i].stretchable());
+    for (k, resolved) in map.notes().iter().enumerate() {
+        let (src_start, src_end, manual) = notes[k];
+        if manual.is_some() {
+            continue;
+        }
+        // 同じ続く列の、手で決めた音符 (近い順)。
+        let mut before = Vec::new();
+        let mut i = k;
+        while joined(i) {
+            i -= 1;
+            if notes[i].2.is_some() {
+                before.push(i);
+            }
+        }
+        let mut after = Vec::new();
+        let mut i = k;
+        while joined(i + 1) {
+            i += 1;
+            if notes[i].2.is_some() {
+                after.push(i);
+            }
+        }
+        let start = i128::from(resolved.span.start.0);
+        let end = start + i128::from(resolved.span.len.0);
+        for (is_end, out, src) in [(false, start, src_start), (true, end, src_end)] {
+            let src = i128::from(src);
+            // この端と手で決めた音符の間の音符がすべて伸ばせない、最も近い手で決めた音符。
+            let next = after
+                .iter()
+                .copied()
+                .find(|&d| rigid(if is_end { k + 1 } else { k }, d));
+            let previous = before
+                .iter()
+                .copied()
+                .find(|&a| rigid(a + 1, if is_end { k + 1 } else { k }));
+            let last_end = is_end && !joined(k + 1);
+            let right = !before.is_empty() || next.is_some();
+            let left = !after.is_empty() || previous.is_some() || last_end;
+            let context = format!("音符 {k} の{}", if is_end { "終わり" } else { "開始" });
+            prop_assert!(right || out <= src, "{context}が後ろへ動いた");
+            prop_assert!(left || out >= src, "{context}が前へ動いた");
+            if let Some(d) = next
+                && before.is_empty()
+                && !(is_end && d == k + 1)
+                && let Some((wished, _)) = notes[d].2
+            {
+                let most = (i128::from(wished) - i128::from(notes[d].0)).max(0);
+                prop_assert!(out <= src + most, "{context}が求められた量より後ろ");
+            }
+            if let Some(a) = previous
+                && after.is_empty()
+                && !(!is_end && a + 1 == k)
+                && !last_end
+                && let Some((wished, wished_len)) = notes[a].2
+            {
+                let src_len = notes[a].1 - notes[a].0;
+                let desired = if layout.notes[a].stretchable() {
+                    wished_len.max(layout.notes[a].min_len)
+                } else {
+                    src_len
+                };
+                let hoped_end = i128::from(wished) + i128::from(desired);
+                let most = (i128::from(notes[a].1) - hoped_end).max(0);
+                prop_assert!(out >= src - most, "{context}が求められた量より前");
+            }
         }
     }
     Ok(())
@@ -475,26 +550,65 @@ impl Fnv {
     }
 }
 
+/// 手で決めた音符の値を、もとの配置の近くにした場面。 値のとおりに置ける場面を増やす。
+fn with_small_moves(mut scene: RandomScene, rng: &mut super::fixture::Rng) -> RandomScene {
+    for (start, end, manual) in &mut scene.notes {
+        if manual.is_some() {
+            let moved = *start as i64 + rng.below(21) as i64 - 10;
+            let len = (*end - *start + rng.below(3) * 5).saturating_sub(rng.below(3) * 5);
+            *manual = Some((moved, len));
+        }
+    }
+    scene
+}
+
+/// これまでの規則で、手で決めた音符がすべて値のとおりの位置と長さに置けているか。
+fn every_value_is_met(
+    notes: &[Note],
+    frames: &AnalysisFrames,
+    source_len: u64,
+    params: &TimeMapParams,
+) -> bool {
+    let refs: Vec<&Note> = notes.iter().collect();
+    let layout = layout_track(&refs, frames, source_len, &lengths(params, SAMPLE_RATE));
+    let placements = resolve_placements_previous(&refs, &layout, source_len);
+    refs.iter()
+        .zip(&placements)
+        .all(|(note, placement)| !placement.start_differs(note) && !placement.len_differs(note))
+}
+
 #[test]
 fn limit_zero_matches_the_results_before_short_gaps() {
-    // 短い間の規則を入れる前のコードで記録した値。 上限 0 なら、規則を入れた後も同じになる。
+    // 短い間の規則を入れる前から、上限 0 の結果は変えていない。 手で決めた音符がすべて値のとおりに置けている
+    // 場面の結果は、隣を一緒にずらす規則を入れる前後でも同じになる。 値はその規則を入れる前のコードで記録した。
     let params = TimeMapParams {
         short_gap_max_ms: 0,
         ..TimeMapParams::default()
     };
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut value_rng = Rng(0x3C6E_F372_FE94_F82B);
     let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
-    for _ in 0..400 {
+    let (mut compared, mut edited) = (0, 0);
+    for round in 0..400 {
         let scene = random_scene(&mut rng);
-        let map = resolve_with(
-            vec![build_notes(&scene.notes)],
-            Some(&scene.build_frames()),
-            scene.source_len(),
-            &params,
-        );
+        let scene = match round % 2 {
+            0 => scene,
+            _ => with_small_moves(scene, &mut value_rng),
+        };
+        let notes = build_notes(&scene.notes);
+        let analysis = scene.build_frames();
+        if !every_value_is_met(&notes, &analysis, scene.source_len(), &params) {
+            continue;
+        }
+        let map = resolve_with(vec![notes], Some(&analysis), scene.source_len(), &params);
+        compared += 1;
+        edited += usize::from(map.has_time_edit());
         hash.write_map(&map);
     }
-    assert_eq!(hash.0, 8_419_365_854_405_677_351);
+    assert_eq!(
+        (compared, edited, hash.0),
+        (117, 26, 3_467_105_080_272_936_224)
+    );
 }
 
 /// `scene` の有声のフレームの F0 を、5 フレームごとに `rng` の 5800〜6200 セントの値にしたもの。
@@ -509,8 +623,9 @@ fn wavy_frames(scene: &RandomScene, rng: &mut super::fixture::Rng) -> AnalysisFr
 
 #[test]
 fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
-    // 有声の子音の規則を入れる前のコードで記録した値。 上限 0 なら、規則を入れた後も同じになる。
-    // 値を記録したときの短い間の上限は 50 ミリ秒。
+    // 有声の子音の規則を入れる前から、上限 0 の結果は変えていない。 手で決めた音符がすべて値のとおりに
+    // 置けている場面の結果は、隣を一緒にずらす規則を入れる前後でも同じになる。 値はその規則を入れる前のコードで
+    // 記録した。 短い間の上限は 50 ミリ秒で記録した。
     let params = TimeMapParams {
         short_gap_max_ms: 50,
         voiced_consonant_max_ms: 0,
@@ -518,18 +633,29 @@ fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
     };
     let mut rng = Rng(0x6A09_E667_F3BC_C909);
     let mut pitch_rng = Rng(0xBB67_AE85_84CA_A73B);
+    let mut value_rng = Rng(0xA54F_F53A_5F1D_36F1);
     let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
-    for _ in 0..400 {
+    let (mut compared, mut edited) = (0, 0);
+    for round in 0..400 {
         let scene = random_scene(&mut rng);
-        let map = resolve_with(
-            vec![build_notes(&scene.notes)],
-            Some(&wavy_frames(&scene, &mut pitch_rng)),
-            scene.source_len(),
-            &params,
-        );
+        let scene = match round % 2 {
+            0 => scene,
+            _ => with_small_moves(scene, &mut value_rng),
+        };
+        let notes = build_notes(&scene.notes);
+        let analysis = wavy_frames(&scene, &mut pitch_rng);
+        if !every_value_is_met(&notes, &analysis, scene.source_len(), &params) {
+            continue;
+        }
+        let map = resolve_with(vec![notes], Some(&analysis), scene.source_len(), &params);
+        compared += 1;
+        edited += usize::from(map.has_time_edit());
         hash.write_map(&map);
     }
-    assert_eq!(hash.0, 1_640_510_648_419_634_149);
+    assert_eq!(
+        (compared, edited, hash.0),
+        (113, 25, 3_972_321_730_502_466_690)
+    );
 }
 
 /// 短い間 (1〜10) をすべて詰めて 0 フレームにし、後ろの音符と `manual` の開始位置も詰めた分だけ前へ
@@ -599,6 +725,44 @@ fn short_gaps_resolve_like_touching_notes() {
     }
     assert!(with_short_gap >= 100, "{with_short_gap}");
     assert!(with_limit_gap >= 1, "{with_limit_gap}");
+}
+
+#[test]
+fn placements_match_the_previous_rules_when_every_value_is_met() {
+    let params = TimeMapParams::default();
+    let lengths = lengths(&params, SAMPLE_RATE);
+    let mut rng = Rng(0x510E_527F_ADE6_82D1);
+    let mut value_rng = Rng(0x9B05_688C_2B3E_6C1F);
+    // 手で決めた音符がすべて値のとおりに置けている版の数と、そのうち配置がもとと違う版の数。
+    let (mut compared, mut edited) = (0, 0);
+    for round in 0..8000 {
+        let scene = with_small_moves(random_scene(&mut rng), &mut value_rng);
+        let notes = build_notes(&scene.notes);
+        let refs: Vec<&Note> = notes.iter().collect();
+        let n = scene.source_len();
+        let layout = layout_track(&refs, &scene.build_frames(), n, &lengths);
+        let previous = resolve_placements_previous(&refs, &layout, n);
+        let met = refs.iter().zip(&previous).all(|(note, placement)| {
+            !placement.start_differs(note) && !placement.len_differs(note)
+        });
+        if !met {
+            continue;
+        }
+        assert_eq!(
+            resolve_placements(&refs, &layout, n),
+            previous,
+            "round {round}: {:?} n {n}",
+            scene.notes
+        );
+        compared += 1;
+        edited += usize::from(previous.iter().zip(&scene.notes).any(
+            |(placement, &(start, end, _))| {
+                (placement.start, placement.len) != (start, end - start)
+            },
+        ));
+    }
+    assert!(compared >= 1000, "{compared}");
+    assert!(edited >= 500, "{edited}");
 }
 
 #[test]
