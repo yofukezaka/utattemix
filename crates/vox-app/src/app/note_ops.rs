@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect};
-use vox_core::{Command, Document, FrameCount, Note, NoteId, Session, SourceFrame, TrackId};
+use vox_core::{
+    Command, Document, FrameCount, MergeDecision, Note, NoteId, Session, SourceFrame, TrackId,
+};
 
 use super::VoxApp;
 use crate::note_select_tool::DrawableNote;
@@ -183,7 +185,10 @@ impl VoxApp {
         let (target, notes) = self.selected_notes_of_target()?;
         let command = self.merge_plan.get(&self.session, target, notes, |notes| {
             let notes: Vec<NoteId> = notes.iter().copied().collect();
-            self.session.plan_merge(target, &notes)
+            match self.session.plan_merge(target, &notes)? {
+                MergeDecision::Merge(command) => Some(command),
+                MergeDecision::MovesHandPlacedNote => None,
+            }
         })?;
         Some((target, command))
     }

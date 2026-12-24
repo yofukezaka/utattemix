@@ -54,18 +54,28 @@ pub(crate) fn plan_split(
     keeps_ends(Some(ends)).then(|| command(Some(ends)))
 }
 
-/// トラック `track` の音符 `notes` のうち、接して並ぶ列を 1 つずつにまとめるコマンド。 `analysis` と `input` は
+/// 結合の計画の結果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum MergeDecision {
+    /// 結合できる。 適用するコマンド。
+    Merge(Command),
+    /// まとめられる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるため、結合できない。
+    MovesHandPlacedNote,
+}
+
+/// トラック `track` の音符 `notes` のうち、接して並ぶ列を 1 つずつにまとめる計画。 `analysis` と `input` は
 /// `plan_split` と同じ。 `notes` の中の知らない識別子はコマンドに入れない。 まとめる列がなければ `None`。
 ///
 /// 手で決めた音符がないトラックでは、値を書かないコマンドで、`input` は見ない。 あるトラックでは、列を前から 1 つずつ
-/// まとめ、どの列も規則 1〜4 か「結合の例外」を満たすときだけコマンドを返し、`input` がなければ返さない。 手で決めた
-/// 音符を含む列には、必ず値を付ける (付けないと、コマンドはその音符で列を切る)。
+/// まとめ、どの列も規則 1〜4 か「結合の例外」を満たすときだけコマンドを返し、`input` がなければ `None`。 どちらも
+/// 満たせない列があれば、残りの列は調べずに `MergeDecision::MovesHandPlacedNote` を返す。 手で決めた音符を含む列には、
+/// 必ず値を付ける (付けないと、コマンドはその音符で列を切る)。
 pub(crate) fn plan_merge(
     track: TrackId,
     analysis: &VocalAnalysis,
     input: Option<(&TimeMapInput, &TimeMap)>,
     notes: &[NoteId],
-) -> Option<Command> {
+) -> Option<MergeDecision> {
     let known: HashSet<NoteId> = analysis
         .phrases
         .iter()
@@ -84,7 +94,8 @@ pub(crate) fn plan_merge(
         timings,
     };
     if !has_hand_placed(analysis) {
-        return note_edit::merge_notes(analysis, &selected, &[]).map(|_| command(Vec::new()));
+        return note_edit::merge_notes(analysis, &selected, &[])
+            .map(|_| MergeDecision::Merge(command(Vec::new())));
     }
 
     let (input, m0) = input?;
@@ -104,13 +115,15 @@ pub(crate) fn plan_merge(
     };
     let mut timings = Vec::new();
     for run in runs {
-        let (merged, timing) = merge_run(input, &current, &run)?;
+        let Some((merged, timing)) = merge_run(input, &current, &run)? else {
+            return Some(MergeDecision::MovesHandPlacedNote);
+        };
         timings.extend(timing.map(|timing| (run[0], timing)));
         current = merged;
     }
     // 版を作るのは 1 回だけ。 作れない値があれば、コマンドを返さない
     note_edit::merge_notes(analysis, &selected, &timings)?;
-    Some(command(timings))
+    Some(MergeDecision::Merge(command(timings)))
 }
 
 /// 列を前からまとめていく途中の版。 版そのものは作らず、解くのに使うものだけを持つ。
@@ -122,12 +135,13 @@ struct Joined {
     spans: Vec<OutputSpan>,
 }
 
-/// `current` の列 `run` をまとめた版と、まとめた音符に書く値。 規則 1〜4 も「結合の例外」も満たせなければ `None`。
+/// `current` の列 `run` をまとめた版と、まとめた音符に書く値。 版を解く材料を作れなければ `None`。 規則 1〜4 も
+/// 「結合の例外」も満たせなければ、内側が `None`。
 fn merge_run(
     input: &TimeMapInput,
     current: &Joined,
     run: &[NoteId],
-) -> Option<(Joined, Option<OutputSpan>)> {
+) -> Option<Option<(Joined, Option<OutputSpan>)>> {
     let notes = current.solver.notes();
     let index = notes.iter().position(|note| note.id == run[0])?;
     let range = index..index + run.len();
@@ -157,10 +171,10 @@ fn merge_run(
                 manuals,
                 spans,
             };
-            return Some((merged, timing));
+            return Some(Some((merged, timing)));
         }
     }
-    None
+    Some(None)
 }
 
 /// design doc の「結合の例外」。 `manuals` はまとめた版の手の値、`spans` はその配置、`expected` は規則 1・4 の端で、
