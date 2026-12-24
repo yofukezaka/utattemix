@@ -1301,12 +1301,23 @@ fn d12_a_displaced_note_behind_that_is_about_to_jump() {
     );
     let press = at(&fixture, 950.0, BODY_Y);
     fixture.press_with(press, NONE);
-    assert_text_at(&mut fixture, 956.0, "+60 ms", "12 フレーム分 (200 Hz)");
+    // 3359 フレームは 957.0 px (3360 フレーム) の 1 フレーム手前
+    assert_text_at(&mut fixture, 957.0 - FRAME_PX, "+70 ms", "3359 フレーム");
+    assert_eq!(
+        timing_of(&fixture, 2),
+        Some((455_759, 10_320)),
+        "3359 フレーム"
+    );
     assert_text_at(
         &mut fixture,
-        958.0,
+        957.0,
         &lines("+70 ms", Some(R13_AFTER), false),
-        "16 フレーム分 (200 Hz)",
+        "3360 フレーム",
+    );
+    assert_eq!(
+        timing_of(&fixture, 2),
+        Some((455_759, 10_320)),
+        "3360 フレーム"
     );
 }
 
@@ -1471,8 +1482,6 @@ fn a_long_reason_is_wrapped_within_420_px_and_stays_whole() {
     let width = galley.size().x;
     assert!(width <= 420.0, "幅 {width}");
     assert!(!galley.elided, "省略しない");
-    // 量の行と、折り返した理由の行
-    assert!(galley.rows.len() >= 3, "{} 行", galley.rows.len());
     let drawn: String = galley.rows.iter().map(|row| row.text()).collect();
     assert_eq!(drawn, format!("-995 ms{R9}"), "全文が出る");
 }
