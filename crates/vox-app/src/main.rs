@@ -7,6 +7,7 @@ mod app_tests;
 mod audio_settings_window;
 mod auto_correction;
 mod auto_correction_section;
+mod beat_snap;
 mod cache_settings_window;
 mod confirm_dialog;
 mod correction_result;
