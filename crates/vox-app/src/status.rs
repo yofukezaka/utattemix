@@ -1,10 +1,10 @@
 //! ステータス表示。 プロジェクトの名前、操作が望んだ量だけできなかった理由、オーディオ設定の知らせ
-//! (フォールバックなど)、保存の最中の行、実行中のジョブを、それぞれ 1 行ずつ出す。
+//! (フォールバックなど)、保存の最中の行、歌い出しの探索の結果、実行中のジョブを、それぞれ 1 行ずつ出す。
 
 use eframe::egui;
-use vox_core::{JobId, JobKind, JobStatus, Notice};
+use vox_core::{AlignmentReport, JobId, JobKind, JobStatus, Notice};
 
-use crate::messages::{HISTORY_LOST_NOTICE, notice_message, project_line};
+use crate::messages::{HISTORY_LOST_NOTICE, alignment_report_text, notice_message, project_line};
 
 /// ステータス表示に出すプロジェクトの状態。
 pub struct ProjectStatus {
@@ -23,7 +23,7 @@ pub struct ProjectStatus {
 /// ジョブの行の文。 読み込みは `読み込み中: <ファイル名> <進捗>%`、プロジェクトを開くジョブは
 /// `プロジェクトを開いています: <名前> <進捗>%`、再リンクは `再リンクしています: <ファイル名> <進捗>%`、
 /// 解析は `解析しています: <名前> <進捗>%`、カラオケの判定は `テンポとキーを判定しています: <トラック名> <進捗>%`、
-/// 書き出しは `書き出しています: <ファイル名> <進捗>%`。
+/// 歌い出しの探索は `歌い出しの位置を探しています: <トラック名> <進捗>%`、書き出しは `書き出しています: <ファイル名> <進捗>%`。
 /// ピッチマークだけを求めるジョブは行を出さない (`Session::jobs` が除くため到達しない。 到達しても空の文)。
 pub fn job_row_text(job: &JobStatus) -> String {
     let head = match job.kind {
@@ -34,6 +34,7 @@ pub fn job_row_text(job: &JobStatus) -> String {
         JobKind::AnalyzeKaraoke => "テンポとキーを判定しています",
         // ステータス表示に出さないジョブ (`Session::jobs` が除く)。 到達しない
         JobKind::PitchMarks => return String::new(),
+        JobKind::AlignVocal => "歌い出しの位置を探しています",
         JobKind::Export => "書き出しています",
     };
     format!("{head}: {} {}%", job.file_name, job.percent)
@@ -49,13 +50,14 @@ pub struct StatusOutput {
 }
 
 /// プロジェクトの行、操作の理由の行 (`operation_notice` があるとき)、知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下)、
-/// 保存の最中の行 (「キャンセル」はない)、ジョブの行と「キャンセル」ボタンを描く。
+/// 保存の最中の行 (「キャンセル」はない)、歌い出しの探索の結果の行 (`reports` の順)、ジョブの行と「キャンセル」ボタンを描く。
 pub fn show(
     ui: &mut egui::Ui,
     notices: &[Notice],
     jobs: &[JobStatus],
     project: &ProjectStatus,
     operation_notice: Option<&str>,
+    reports: &[AlignmentReport],
 ) -> StatusOutput {
     ui.label(project_line(&project.name, project.dirty));
     // 名前の行だけを置いた時点の中身の高さ (パネルの最小の高さの分を含む)。 後から足す行は、種類によらず
@@ -76,6 +78,9 @@ pub fn show(
     }
     if let Some(message) = &project.autosave {
         ui.label(message);
+    }
+    for report in reports {
+        ui.label(alignment_report_text(report));
     }
     let mut cancelled = Vec::new();
     for job in jobs {
@@ -118,6 +123,14 @@ mod tests {
         assert_eq!(
             job_row_text(&job(JobKind::AnalyzeKaraoke, "karaoke", 42)),
             "テンポとキーを判定しています: karaoke 42%"
+        );
+    }
+
+    #[test]
+    fn the_vocal_alignment_job_row_names_the_track_and_the_percent() {
+        assert_eq!(
+            job_row_text(&job(JobKind::AlignVocal, "vocal", 42)),
+            "歌い出しの位置を探しています: vocal 42%"
         );
     }
 

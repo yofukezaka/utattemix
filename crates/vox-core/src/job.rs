@@ -45,6 +45,8 @@ pub enum JobKind {
     /// ピッチマークだけを求める (f046)。 ステータス表示に行を出さず (`Session::jobs` が除く)、失敗はログだけ。
     /// `file_name` は音源のファイル名。
     PitchMarks,
+    /// 歌い出しの合う位置の探索 (f135)。 `file_name` はボーカルのトラックの名前 (ジョブを始めた時点の名前)。
+    AlignVocal,
     /// WAV の書き出し (f146)。 `file_name` は書き出し先の、拡張子を含むファイル名。 プロジェクトを差し替えても続ける。
     Export,
 }
@@ -245,6 +247,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::Analyze => "analyze",
         JobKind::AnalyzeKaraoke => "analyze_karaoke",
         JobKind::PitchMarks => "pitch_marks",
+        JobKind::AlignVocal => "align_vocal",
         JobKind::Export => "export",
     }
 }

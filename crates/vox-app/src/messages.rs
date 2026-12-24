@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use vox_core::{
-    AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice, DeviceOption,
-    LoadError, MissingKind, NoteSide, Notice, OnsetStop, ProjectOpenFailure, RateChoice,
-    RateFallback, RateOption, SaveError, TimingStop, format_saved_at,
+    AlignmentReport, AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice,
+    DeviceOption, LoadError, MissingKind, NoteSide, Notice, OnsetStop, ProjectOpenFailure,
+    RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds, TimingStop,
+    format_saved_at,
 };
 
 /// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J ではステータス表示に、選べない結合の
@@ -306,6 +307,54 @@ pub fn karaoke_analysis_failed_message(track_name: &str, failure: AnalysisFailur
     }
 }
 
+/// 歌い出しを動かした量の表示 (`120 ms 前`・`90 ms 後ろ`)。 `shift` は元の位置からの差 (後ろへ動かす向きが正) で、
+/// ミリ秒の整数に四捨五入する。
+pub fn shift_text(shift: Seconds) -> String {
+    let millis = (shift.0.abs() * 1000.0).round();
+    let direction = if shift.0 < 0.0 { "前" } else { "後ろ" };
+    format!("{millis} ms {direction}")
+}
+
+/// 歌い出しを `shift` だけ動かしたことの文。 ガイドの ①-2 と、ステータス表示の結果の行が使う。
+pub fn alignment_moved_text(shift: Seconds) -> String {
+    format!("歌い出しを {}へ動かしました", shift_text(shift))
+}
+
+/// ステータス表示の、歌い出しの探索の結果の行。
+pub fn alignment_report_text(report: &AlignmentReport) -> String {
+    let name = &report.track_name;
+    match report.outcome {
+        ReportOutcome::Moved { shift } => {
+            format!("「{name}」の{}", alignment_moved_text(shift))
+        }
+        ReportOutcome::InPlace => format!("「{name}」の歌い出しの位置は合っています"),
+        ReportOutcome::NotFound => format!(
+            "「{name}」の歌い出しを自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください"
+        ),
+        ReportOutcome::KeptManual => {
+            format!("「{name}」は、位置を手で決めているため、自動では動かしていません")
+        }
+        ReportOutcome::Failed => format!("「{name}」の歌い出しの位置を探せませんでした"),
+    }
+}
+
+/// 探索のジョブが失敗したときの、「エラー」ウィンドウの文 (ユーザーが始めた探索だけ)。 `track_name` はジョブを始めた
+/// 時点のボーカルのトラックの名前で、文は原因 `failure` で選ぶ。 音源とサンプルレートは、カラオケのものである。
+pub fn vocal_alignment_failed_message(track_name: &str, failure: AnalysisFailure) -> String {
+    match failure {
+        AnalysisFailure::SourceUnreadable => format!(
+            "「{track_name}」の歌い出しの位置を探せませんでした。カラオケ音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「補正」→「解析し直す」→「歌い出しの位置」でやり直してください。"
+        ),
+        // やり直しても同じ結果になるため、やり直しを案内しない
+        AnalysisFailure::UnsupportedSampleRate { sample_rate } => format!(
+            "「{track_name}」の歌い出しの位置を探せませんでした。カラオケ音源のサンプルレート（{sample_rate} Hz）には対応していません。"
+        ),
+        AnalysisFailure::Internal => format!(
+            "「{track_name}」の歌い出しの位置の探索に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「歌い出しの位置」でやり直してください。"
+        ),
+    }
+}
+
 /// 参照切れのソースを使うトラックのレーンに出す文。
 pub fn missing_lane_text(missing: &MissingKind) -> String {
     match missing {
@@ -365,6 +414,7 @@ pub fn project_line(name: &str, dirty: bool) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use vox_core::TrackId;
 
     const FILE_NAME: &str = "a.wav";
     const PATH: &str = r"C:\t\a.wav";
@@ -472,6 +522,63 @@ mod tests {
             ),
         ] {
             assert_eq!(timing_stop_message(stop), expected, "{stop:?}");
+        }
+    }
+
+    #[test]
+    fn r15_the_alignment_report_rows_name_the_track_and_the_outcome() {
+        let text = |outcome| {
+            alignment_report_text(&AlignmentReport {
+                track: TrackId(1),
+                track_name: "v".to_string(),
+                outcome,
+            })
+        };
+        let moved = |shift| {
+            text(ReportOutcome::Moved {
+                shift: Seconds(shift),
+            })
+        };
+        assert_eq!(moved(-0.12), "「v」の歌い出しを 120 ms 前へ動かしました");
+        assert_eq!(moved(0.09), "「v」の歌い出しを 90 ms 後ろへ動かしました");
+        // ミリ秒の整数に四捨五入する
+        assert_eq!(moved(-0.0304), "「v」の歌い出しを 30 ms 前へ動かしました");
+        assert_eq!(moved(0.1205), "「v」の歌い出しを 121 ms 後ろへ動かしました");
+        assert_eq!(
+            text(ReportOutcome::InPlace),
+            "「v」の歌い出しの位置は合っています"
+        );
+        assert_eq!(
+            text(ReportOutcome::NotFound),
+            "「v」の歌い出しを自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください"
+        );
+        assert_eq!(
+            text(ReportOutcome::KeptManual),
+            "「v」は、位置を手で決めているため、自動では動かしていません"
+        );
+        assert_eq!(
+            text(ReportOutcome::Failed),
+            "「v」の歌い出しの位置を探せませんでした"
+        );
+    }
+
+    #[test]
+    fn r17_the_alignment_failure_sentences_name_the_vocal_and_the_cause() {
+        for (failure, expected) in [
+            (
+                AnalysisFailure::SourceUnreadable,
+                "「v」の歌い出しの位置を探せませんでした。カラオケ音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「補正」→「解析し直す」→「歌い出しの位置」でやり直してください。",
+            ),
+            (
+                AnalysisFailure::UnsupportedSampleRate { sample_rate: 7999 },
+                "「v」の歌い出しの位置を探せませんでした。カラオケ音源のサンプルレート（7999 Hz）には対応していません。",
+            ),
+            (
+                AnalysisFailure::Internal,
+                "「v」の歌い出しの位置の探索に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「歌い出しの位置」でやり直してください。",
+            ),
+        ] {
+            assert_eq!(vocal_alignment_failed_message("v", failure), expected);
         }
     }
 

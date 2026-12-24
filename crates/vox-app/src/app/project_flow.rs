@@ -12,7 +12,7 @@ use crate::edit_tool::{self, CancelKind};
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
     open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
-    save_error_message,
+    save_error_message, vocal_alignment_failed_message,
 };
 use crate::project_menu::FileAction;
 use crate::selection::NoteSelection;
@@ -363,6 +363,13 @@ impl VoxApp {
             } => {
                 self.errors
                     .push(karaoke_analysis_failed_message(&track_name, failure));
+            }
+            SessionEvent::VocalAlignmentFailed {
+                track_name,
+                failure,
+            } => {
+                self.errors
+                    .push(vocal_alignment_failed_message(&track_name, failure));
             }
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)

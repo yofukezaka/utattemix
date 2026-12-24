@@ -533,8 +533,9 @@ impl VoxApp {
         // メニューとツールバーの操作の後に比べて、古くなった理由の文は出さずに捨てる
         self.drop_stale_operation_notice();
         let operation_notice = self.operation_notice.as_ref().map(|notice| notice.text);
+        let reports = self.session.alignment_reports();
         let response = egui::Panel::bottom("status").show(ui, |ui| {
-            status::show(ui, &notices, &jobs, &project, operation_notice)
+            status::show(ui, &notices, &jobs, &project, operation_notice, reports)
         });
         self.layout.status = Some(response.response.rect);
         // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
@@ -959,6 +960,9 @@ impl VoxApp {
                 let scales = self.scale_view();
                 let (can_apply, can_clear) = self.correction_enabled();
                 let notices = auto_correction::notices(self.session.committed_document());
+                // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
+                let alignment = guide::alignment_row(&self.session, self.selection.track);
+                let alignment_target = alignment.as_ref().and_then(|row| row.target);
                 let output = guide::show(
                     ui,
                     rects.content,
@@ -966,6 +970,7 @@ impl VoxApp {
                     guide::GuideView {
                         cover,
                         karaoke,
+                        alignment,
                         correction_done,
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
@@ -990,6 +995,17 @@ impl VoxApp {
                 // 終了の途中は `draw` が画面全体を無効にする (`ui.disable()`) ため、`判定する` は押せない
                 if output.karaoke_analysis_requested {
                     self.session.start_karaoke_analysis();
+                }
+                // 閉じる処理の最中は、探索を始めず、位置も動かさない
+                if let Some(track) = alignment_target.filter(|_| !self.flow.closing) {
+                    if output.alignment_requested {
+                        self.session.start_vocal_alignment(track);
+                    }
+                    if let Some(samples) = output.position_choice {
+                        // 入力中の値は、候補の位置とは別の履歴にして先に確定する
+                        self.commit_pending_input();
+                        self.session.apply(Command::SetOffset { track, samples });
+                    }
                 }
                 // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
                 // ボタンが同じフレームに押されたら、手順 1 (カラオケ音源) を優先する

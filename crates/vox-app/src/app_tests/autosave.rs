@@ -14,13 +14,16 @@ use std::os::windows::fs::OpenOptionsExt;
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, ViewportCommand};
+use vox_core::test_estimator::GatedVocalAligner;
 use vox_core::{
-    AnalysisFrames, AutosaveFs, AutosaveSession, Cents, Clock, Command, FrameClass, JobKind,
-    LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TimeSignature, TrackId, VocalAnalysis,
+    AlignmentPeak, AlignmentSearch, AnalysisFrames, AutosaveFs, AutosaveSession, Cents, Clock,
+    Command, FrameClass, JobKind, LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TimeSignature,
+    TrackId, VocalAnalysis,
 };
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
 use super::calibrate::assert_layout_settled;
+use super::guide::two_note_wav;
 use super::panes::set_switch_view;
 use super::project::{
     CONFIRM, LOST_HISTORY, Op as SrcOp, ScriptFs, StopSignal, UNSAVED, accepts_close, edit_project,
@@ -274,28 +277,9 @@ fn json_path(path: &Path) -> String {
 /// `session.json` は、`project_path` と `saved_at` を `spec` の値にした 1 行の JSON に書き換える。
 /// 残したセッションのフォルダを返す。
 fn make_leftover(tmp: &TempDir, root: &Path, spec: &Spec) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     // 解析のフレームはキャッシュに置かれるので、解析結果を持たせるときは、復旧する側と同じキャッシュを使う
-    let cache_dir = if spec.notes.is_empty() {
-        tmp.path().join(format!("leftover-cache-{n}"))
-    } else {
-        tmp.cache_dir()
-    };
-    let config = SessionConfig {
-        cache_dir,
-        output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
-        settings_dir: tmp.path().join(format!("leftover-settings-{n}")),
-        auto_analyze: false,
-        ..SessionConfig::default()
-    };
-    let mut session = Session::new(config);
-    let clock = FakeClock::new(i128::from(spec.start_ms) * 1_000_000);
-    session.attach_autosave(AutosaveSession::start(
-        root.to_path_buf(),
-        Arc::clone(&clock) as Arc<dyn Clock>,
-        Arc::new(RealAutosaveFs),
-        spec.pid,
-    ));
+    let (mut session, clock) =
+        start_leftover(tmp, root, spec, !spec.notes.is_empty(), |_config| {});
     for name in ["sine.wav", "sine2.wav"].iter().take(spec.tracks) {
         let path = tmp.write(name, &l1_wav());
         session.start_load(TrackRole::CoverVocal, path);
@@ -338,6 +322,46 @@ fn make_leftover(tmp: &TempDir, root: &Path, spec: &Spec) -> PathBuf {
             db,
         });
     }
+    leave_leftover(session, &clock, spec)
+}
+
+/// 残ったセッションを作る側のセッションを、自動保存を組み込んで起動する。 `shares_cache` が真なら、解析のフレームを
+/// 復旧する側と同じキャッシュに置く。 `configure` は、設定を足す。
+fn start_leftover(
+    tmp: &TempDir,
+    root: &Path,
+    spec: &Spec,
+    shares_cache: bool,
+    configure: impl FnOnce(&mut SessionConfig),
+) -> (Session, Arc<FakeClock>) {
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let cache_dir = if shares_cache {
+        tmp.cache_dir()
+    } else {
+        tmp.path().join(format!("leftover-cache-{n}"))
+    };
+    let mut config = SessionConfig {
+        cache_dir,
+        output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
+        settings_dir: tmp.path().join(format!("leftover-settings-{n}")),
+        auto_analyze: false,
+        ..SessionConfig::default()
+    };
+    configure(&mut config);
+    let mut session = Session::new(config);
+    let clock = FakeClock::new(i128::from(spec.start_ms) * 1_000_000);
+    session.attach_autosave(AutosaveSession::start(
+        root.to_path_buf(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::new(RealAutosaveFs),
+        spec.pid,
+    ));
+    (session, clock)
+}
+
+/// 今の内容を自動保存してから、`session.lock` を閉じたまま残し、`session.json` を `spec` の値にする。
+/// 残したセッションのフォルダを返す。
+fn leave_leftover(mut session: Session, clock: &FakeClock, spec: &Spec) -> PathBuf {
     clock.set_both(s(60), i128::from(spec.saved_at) * 1_000_000_000);
     session.autosave_tick();
     poll_until(&mut session, |session| !session.autosave_in_flight());
@@ -1767,6 +1791,48 @@ pub(super) fn recovery_scene(label: &str, notes: Vec<Note>) -> AutoFixture {
                 ..song_spec(tmp, 1000)
             };
             make_leftover(tmp, root, &spec);
+        }),
+    );
+    fixture.harness.run();
+    fixture
+}
+
+/// カラオケと解析済みのボーカルがあり、ボーカルの歌い出しを 120 ms 前へ合わせた (ほかの候補は 90 ms 後ろ) 残った
+/// セッションで起動する (復旧の提案が出る)。
+pub(super) fn aligned_recovery_scene(label: &str) -> AutoFixture {
+    let mut fixture = AutoFixture::start(
+        label,
+        Opts::new().before(|tmp, root| {
+            let spec = Spec::new(1000, 1000);
+            let peak = |shift| AlignmentPeak {
+                shift: Seconds(shift),
+                fit: 10.0,
+            };
+            let aligner = GatedVocalAligner::new(AlignmentSearch::Found {
+                best: peak(-0.12),
+                others: vec![peak(0.09)],
+            });
+            aligner.release();
+            let (mut session, clock) = start_leftover(tmp, root, &spec, true, |config| {
+                config.vocal_aligner = Some(aligner);
+            });
+            for (role, name, wav) in [
+                (
+                    TrackRole::Karaoke,
+                    "karaoke.wav",
+                    wav_pcm16(1, 48000, &[100; 4800]),
+                ),
+                (TrackRole::CoverVocal, "vocal.wav", two_note_wav()),
+            ] {
+                session.start_load(role, tmp.write(name, &wav));
+                poll_until(&mut session, |session| !session.has_running_jobs());
+            }
+            assert!(session.start_analysis(TrackId(2)).is_some());
+            poll_until(&mut session, |session| !session.has_running_jobs());
+            assert!(session.start_vocal_alignment(TrackId(2)).is_some());
+            poll_until(&mut session, |session| !session.has_running_jobs());
+            assert_eq!(session.document().tracks()[1].offset.0, -5760);
+            leave_leftover(session, &clock, &spec);
         }),
     );
     fixture.harness.run();

@@ -13,6 +13,7 @@ use vox_io::{
 };
 use vox_model::{
     AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
+    VocalAlignment,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -24,6 +25,7 @@ use crate::peaks::WaveformPeaks;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::session::{Session, SessionEvent};
+use crate::vocal_alignment_store::VocalAlignmentStore;
 
 /// プロジェクトを開けなかった理由の種類。 ユーザー向けの文は vox-app が組み立てる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,8 @@ pub(crate) struct OpenedBundle {
     pub(crate) analysis: AnalysisStore,
     /// 読んだピッチマーク (使えたファイルだけ)。
     pub(crate) pitch_marks: PitchMarkStore,
+    /// 読んだ歌い出しを試した結果。
+    pub(crate) vocal_alignments: VocalAlignmentStore,
     /// 開くプロジェクトの音源を使用中にする印。 `install` が登録の一覧を替えるまで持つ。
     pub(crate) reading: Vec<ReadingGuard>,
 }
@@ -129,6 +133,8 @@ pub(crate) struct SaveJob {
     /// 編集履歴のどれかの版が参照する組のピッチマーク (保持の場所から `Arc` を複製しただけ。 エンコードはワーカー。
     /// `PitchMarksHash` の昇順)。
     pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
+    /// 編集履歴のどれかの版にある組の、歌い出しを試した結果 (トラックの識別子、音源のハッシュの順)。
+    pub(crate) vocal_alignments: Vec<VocalAlignment>,
     pub(crate) view: ViewSettings,
     /// 相対パスを絶対パスにする基準のフォルダ (保存を始めた時点のカレントディレクトリ)。
     pub(crate) base_dir: PathBuf,
@@ -154,6 +160,7 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
         job.position,
         &job.registry_sources,
         &job.pitch_marks,
+        &job.vocal_alignments,
         job.view,
         &job.base_dir,
     );
@@ -185,11 +192,13 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
 /// 保存・自動保存が書くドキュメントと編集履歴を、編集履歴の版 (古い順) と現在の版の位置から作る。
 /// 保存するソースは、編集履歴のどれかの版のトラックが参照するもの (`registry_sources` の写しから)。
 /// `project.json` の `pitch_marks` には、`pitch_marks` のファイルのハッシュを渡された順に並べる。
+/// `vocal_alignments` には、試した結果を渡されたとおりに書く。
 pub(crate) fn build_project_data(
     versions: &[Arc<Document>],
     position: usize,
     registry_sources: &[Source],
     pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
+    vocal_alignments: &[VocalAlignment],
     view: ViewSettings,
     base_dir: &Path,
 ) -> (ProjectData, HistoryData) {
@@ -206,6 +215,7 @@ pub(crate) fn build_project_data(
         document,
         view,
         pitch_marks: pitch_marks.iter().map(|(_, hash)| *hash).collect(),
+        vocal_alignments: vocal_alignments.to_vec(),
     };
     // `write_project_with_analysis` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
     debug_assert!(history.current < history.versions.len());
@@ -480,6 +490,7 @@ impl JobDefinition for OpenJob {
             registry,
             analysis: AnalysisStore::from_load(analysis_load),
             pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
+            vocal_alignments: VocalAlignmentStore::from_load(opened.project.vocal_alignments),
             reading,
         };
         ctx.finish();

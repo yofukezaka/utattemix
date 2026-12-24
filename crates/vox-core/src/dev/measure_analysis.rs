@@ -22,6 +22,7 @@ use vox_model::{Cents, Seconds};
 
 use super::safe_output::read_input;
 use crate::analyze_job::{SAMPLE_RATE_RANGE, to_mono};
+use crate::vocal_alignment::voiced_run_starts;
 
 /// 使い方の文。
 const USAGE: &str = "使い方: measure_analysis <カラオケ> [<ボーカル> [excerpts]]";
@@ -186,17 +187,9 @@ fn note_starts(notes: &[AnalyzedNote], sample_rate: u32) -> Vec<Seconds> {
 
 /// 有声の区間 (F0 を持つフレームの続き) の、最初のフレームの時刻 (元音源の秒)。
 fn voiced_starts(f0: &[Option<Cents>], hop: u32, sample_rate: u32) -> Vec<Seconds> {
-    let mut previous_voiced = false;
-    let mut starts = Vec::new();
-    for (frame, value) in f0.iter().enumerate() {
-        if value.is_some() && !previous_voiced {
-            starts.push(Seconds(
-                frame as f64 * f64::from(hop) / f64::from(sample_rate),
-            ));
-        }
-        previous_voiced = value.is_some();
-    }
-    starts
+    voiced_run_starts(f0)
+        .map(|frame| Seconds(frame as f64 * f64::from(hop) / f64::from(sample_rate)))
+        .collect()
 }
 
 /// 合う位置の探索の結果の行。
