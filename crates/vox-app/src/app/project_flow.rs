@@ -421,7 +421,7 @@ impl VoxApp {
     /// 保存の後に続ける元の操作を進める。 続きの操作は 1 つだけで、後から選んだ終了を優先する。 保存の最中と、
     /// 別のプロジェクトへの上書きの確認の間は進めない。 新規・開くは、確認のダイアログが閉じるまで待つ (終了は
     /// 待たない。 復旧の提案は待たない)。 進むときは、入力とドラッグの途中を確定してから、未保存の変更があれば確認を
-    /// 出し直す。
+    /// 出し直す。 終了の確認を出し直すときは、その時点で開くのをやめる。
     fn continue_after_save(&mut self, env: Env<'_>) {
         if self.session.is_saving() || self.flow.overwrite.is_some() {
             return;
@@ -435,6 +435,11 @@ impl VoxApp {
         if let Some(operation) = self.flow.after_save.take() {
             // 保存の最中に始めた入力とドラッグも、未保存の変更に数える
             self.commit_work_in_progress();
+            // 出し直す終了の確認で「キャンセル」を選んだ後に差し替わると、残すはずの変更が消える
+            if operation == Operation::Close && self.session.is_dirty() {
+                self.session.abandon_opening();
+                self.flow.recent_open = None;
+            }
             self.request_operation(operation, env);
         }
     }

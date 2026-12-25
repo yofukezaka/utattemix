@@ -37,6 +37,7 @@ mod beat_snap;
 mod border_press;
 mod cache_settings;
 mod calibrate;
+mod close_while_opening;
 mod commit_after_save;
 mod compare;
 mod correction_result;

@@ -134,7 +134,7 @@ impl Fixture {
 
     /// 次の保存を、`project.json.tmp` の `op` の前で止める。 同じ `op` の止める規則は先に加えたものが効くため、
     /// 2 回目の保存は別の操作で止める。
-    pub(super) fn stop_save(&self, fs: &ScriptFs, op: Op) -> Arc<StopHandle> {
+    fn stop_save(&self, fs: &ScriptFs, op: Op) -> Arc<StopHandle> {
         self.guard(fs.stop(op, "project.json.tmp"))
     }
 
