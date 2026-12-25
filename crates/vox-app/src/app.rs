@@ -617,7 +617,13 @@ impl VoxApp {
             }
             ToolbarCommand::Stop => self.session.stop(),
             ToolbarCommand::PlayPause => self.toggle_play_pause(),
-            ToolbarCommand::SetLoop(looping) => self.session.set_loop(looping),
+            // オンにするときは、範囲選択をループ範囲にする (できればオンにもなる)
+            ToolbarCommand::SetLoop(true) => {
+                if !timeline::loop_time_selection(&mut self.session, &mut self.selection.time) {
+                    self.session.set_loop(true);
+                }
+            }
+            ToolbarCommand::SetLoop(false) => self.session.set_loop(false),
             // 範囲選択は画面が持つので、ループ範囲にできたときだけここで外す
             ToolbarCommand::LoopSelection => {
                 if self.session.loop_selection() {

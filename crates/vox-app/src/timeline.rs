@@ -287,8 +287,21 @@ pub fn seek_at_x(session: &mut Session, env: &mut TimelineEnv<'_>, x: f64) {
     apply_timeline_edit(session, env.timeline, env.time_selection, edit);
 }
 
+/// 範囲選択をループ範囲へ反映して (`Session::loop_selection`)、画面とセッションの両方から消す。 ループ範囲に
+/// できないときは、範囲選択を消すだけで `false`。
+pub fn loop_time_selection(
+    session: &mut Session,
+    time_selection: &mut Option<TimeSelection>,
+) -> bool {
+    let looped = session.loop_selection();
+    *time_selection = None;
+    session.set_selection(None);
+    looped
+}
+
 /// 時間ルーラー・レーンの操作の結果を、タイムラインの表示と再生の制御 (セッション) に写す。 クリックは
-/// 再生位置の移動 (範囲選択は消える)、ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる)。
+/// 再生位置の移動 (範囲選択は消える)、ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる。 ループ再生が
+/// オンならループ範囲になる)。
 fn apply_timeline_edit(
     session: &mut Session,
     timeline: &mut TimelineState,
@@ -301,6 +314,9 @@ fn apply_timeline_edit(
         TimelineEdit::Select(selection) => {
             *time_selection = Some(selection);
             session.set_selection(Some((selection.start_sec, selection.end_sec)));
+            if session.loop_requested() {
+                loop_time_selection(session, time_selection);
+            }
         }
         TimelineEdit::ClearSelection => {
             *time_selection = None;
