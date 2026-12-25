@@ -3,7 +3,7 @@
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use eframe::egui;
-use vox_core::{Command, TrackId, TrackRole};
+use vox_core::{Command, TrackId, TrackRole, overwritable_note_count};
 
 use super::VoxApp;
 use super::project_flow::Env;
@@ -58,6 +58,8 @@ pub(super) enum CorrectionAction {
     ApplyAll,
     /// 「ボーカルを自動補正」>「補正を取り消す」と、「補正を取り消す」>「自動補正」。 ①-3 の `補正を取り消す` と同じ操作。
     ClearAll,
+    /// 「手で直した音符も補正する…」。 確認の画面を開く。
+    OverwriteManual,
 }
 
 /// 「トラック」メニューの、読み込みの項目 (上から) と、区切り線の位置。 `true` の項目の前に区切り線を置く。
@@ -176,6 +178,7 @@ impl VoxApp {
             }
             Some(CorrectionAction::ApplyAll) => self.run_correction(CorrectionRequest::Apply),
             Some(CorrectionAction::ClearAll) => self.run_correction(CorrectionRequest::Clear),
+            Some(CorrectionAction::OverwriteManual) => self.open_manual_overwrite(),
             None => {}
         }
         if let Some(command) = outcome.playback {
@@ -199,6 +202,17 @@ impl VoxApp {
         };
         let outcome = MenuOutcome {
             correction_action: Some(action),
+            ..MenuOutcome::default()
+        };
+        self.run_menu_outcome(&outcome, closing, Env { ctx, frame: None });
+    }
+
+    /// 「手で直した音符も補正する…」が選ばれたものとして、`run_menu_outcome` を通して実行する (テスト用)。
+    /// `closing` は、閉じる途中のフレームかどうか。
+    #[cfg(test)]
+    pub(crate) fn run_menu_overwrite_for_test(&mut self, ctx: &egui::Context, closing: bool) {
+        let outcome = MenuOutcome {
+            correction_action: Some(CorrectionAction::OverwriteManual),
             ..MenuOutcome::default()
         };
         self.run_menu_outcome(&outcome, closing, Env { ctx, frame: None });
@@ -364,6 +378,8 @@ impl VoxApp {
     /// (有効・無効は子の項目で示す)。
     /// - 「ボーカルを自動補正」: 子は `全体を補正` と `補正を取り消す`。 ガイドの ①-3 の `補正する` と `補正を取り消す` と
     ///   同じ条件で有効になり、同じ操作 (`run_correction`) を実行する。 補正率とタイミングの強さは ①-3 で選んでいる値
+    /// - 「手で直した音符も補正する…」(サブメニューではない): 手で直した値を持つ音符 (`overwritable_note_count`) がどれかの
+    ///   歌ってみたボーカルに 1 つ以上あり、トランザクションの最中でないときだけ有効。 確認の画面を開く
     /// - 「補正を取り消す」: 子の `自動補正` が `補正を取り消す` と同じ条件で有効。 ほかの 3 つの子は常に無効
     /// - 「解析し直す」: 子の `音符` は、表示対象のトラックを解析できるときだけ有効。 子の `テンポとキー` は、使うカラオケの
     ///   判定を始められる (`Session::can_start_karaoke_analysis`) ときだけ有効。 子の `歌い出しの位置` は、表示対象の
@@ -378,6 +394,11 @@ impl VoxApp {
             Some(0) => action = Some(CorrectionAction::ApplyAll),
             Some(1) => action = Some(CorrectionAction::ClearAll),
             _ => {}
+        }
+        let can_overwrite = !self.session.in_transaction()
+            && overwritable_note_count(self.session.committed_document()) >= 1;
+        if menu_items::item(ui, "手で直した音符も補正する…", can_overwrite, None) {
+            action = Some(CorrectionAction::OverwriteManual);
         }
         menu_items::disabled_item(ui, "もっと補正（オリジナル基準）");
         ui.separator();

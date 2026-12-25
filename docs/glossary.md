@@ -77,6 +77,7 @@
 | 上書き (手で直した値の上書き) | `Command::OverwriteManualEdits`、`OverwriteManualEditsOfNotes`、`note_edit::clear_manual_edits` | 対象の音符の手の値 (中心音高、揺れ・ふらつきの倍率、描いたカーブ、開始位置と長さ) と前の補正の音高の値を消してから、自動で補正し直す操作 (f143)。 無音、発音位置の修正、分割と結合、音量は残る。 1 つの履歴になる |
 | 上書きの計画 | `Session::plan_overwrite`、`plan_overwrite_of_notes`、`OverwritePlan` | 手の値を消した版 (`OverwritePlan::cleared`) で補正の計画を求め、上書きのコマンドにしたもの。 結果の数と文は `cleared` から作る |
 | 上書きで消す手の値を持つ音符 | `Note::has_overwritable_edit`、`overwritable_note_count`、`overwritable_note_count_of` | 中心音高の手の値、描いたカーブ、揺れ・ふらつきの倍率の手の値、開始位置と長さの手の値のどれかを持つ音符と、その数。 `is_hand_edited` (手で直した音符) とは違い、開始位置と長さを数え、無音は数えない |
+| 上書きの確認の画面 (`手で直した音符も補正する…`) | `confirm_dialog::manual_overwrite`、`ManualOverwriteTarget` (`AllNotes`・`SelectedNotes`)、`ManualOverwriteCounts`、`ManualOverwriteChoice`、`CorrectionAction::OverwriteManual`、`Flow::manual_overwrite` (vox-app) | 「補正」メニューから開き、`すべての音符` か `選んだ音符` を選んで `消して補正する` を押すモーダルの確認の画面 (f143)。 別のプロジェクトがある保存先への上書きの確認 (`confirm_dialog::overwrite`) とは別の画面 |
 | 時間マップの写し | `TimeMap::output_at`、`TimeMap::source_at`、`TimeMap::outputs_at_ascending` | 元音源時刻を出力時刻へ (`output_at`)、出力時刻を元音源時刻へ (`source_at`) 写す。 どちらも端数つきのフレームで、開始位置補正を含まず、区分の列の外の時刻はそのまま返す。 `outputs_at_ascending` は、小さい順の元音源時刻の列を 1 回の走査で写し、結果は `output_at` とビット単位で同じ |
 | 時間マップの置き場 | `TimeMapStore` (vox-core) | トラックごとに最後の時間マップを 1 つ持ち、入力が同じなら同じ `Arc` を返す置き場。 再生の計画と `Session::time_map` が共有する |
 | 時間マップを引く口 | `Session::time_map` | 今の版 (トランザクションの間は仮の版) のトラックの時間マップを返す。 トラック、解析結果、音源の登録のどれかがなければ `None` |

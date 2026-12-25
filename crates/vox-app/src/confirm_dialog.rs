@@ -1,4 +1,5 @@
-//! モーダルの確認のダイアログ: 未保存の変更の確認、別のプロジェクトへの上書きの確認、最近使ったプロジェクトが見つからないときの確認。
+//! モーダルの確認のダイアログ: 未保存の変更の確認、別のプロジェクトへの上書きの確認、最近使ったプロジェクトが見つからないときの確認、
+//! 手で直した値の上書きの確認。
 //! 題の横に閉じるボタン (×) は置かない。 Esc キーは「キャンセル」と同じ。 背景のクリックでは閉じない。
 
 use std::path::Path;
@@ -6,7 +7,9 @@ use std::path::Path;
 use eframe::egui::{self, Key, Modifiers};
 
 use crate::messages::{
-    UNSAVED_CHANGES_QUESTION, missing_recent_project_question, overwrite_question,
+    MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION, UNSAVED_CHANGES_QUESTION,
+    manual_overwrite_all_label, manual_overwrite_selected_label, missing_recent_project_question,
+    overwrite_question,
 };
 use crate::theme;
 
@@ -33,6 +36,32 @@ pub enum MissingRecentChoice {
     /// 一覧に残す。
     Keep,
 }
+
+/// 手で直した値の上書きの対象。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualOverwriteTarget {
+    /// すべての歌ってみたボーカルの音符。
+    AllNotes,
+    /// 表示対象のトラックで選んでいる音符。
+    SelectedNotes,
+}
+
+/// 対象ごとの、手で直した値を持つ音符の数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManualOverwriteCounts {
+    pub all: usize,
+    pub selected: usize,
+}
+
+/// 手で直した値の上書きの確認で選んだもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualOverwriteChoice {
+    Overwrite,
+    Cancel,
+}
+
+/// 手で直した値の上書きの確認の、中身の幅の上限 (px)。 説明の文をこの幅で折り返す。
+const MANUAL_OVERWRITE_WIDTH: f32 = 440.0;
 
 /// Esc が押されていれば、そのイベントを取り出して `true` を返す。
 fn escape_pressed(ctx: &egui::Context) -> bool {
@@ -107,6 +136,61 @@ pub fn missing_recent_project(ctx: &egui::Context, path: &Path) -> Option<Missin
     });
     if choice.is_none() && escape_pressed(ctx) {
         choice = Some(MissingRecentChoice::Keep);
+    }
+    choice
+}
+
+/// 題、説明、2 つの対象 (ラジオボタン) と「消して補正する」「キャンセル」のダイアログ。 対象のラジオボタンは `target` を
+/// 書き換える。 数が 0 個の対象は選べない。 選ばれている対象が 0 個のときは、対象を移さず「消して補正する」を押せなくする
+/// (黙って移すと、消す範囲が広がる)。
+pub fn manual_overwrite(
+    ctx: &egui::Context,
+    target: &mut ManualOverwriteTarget,
+    counts: ManualOverwriteCounts,
+) -> Option<ManualOverwriteChoice> {
+    let mut choice = None;
+    egui::Modal::new(egui::Id::unique("manual_overwrite_dialog")).show(ctx, |ui| {
+        ui.set_max_width(MANUAL_OVERWRITE_WIDTH);
+        ui.label(MANUAL_OVERWRITE_QUESTION);
+        ui.add_space(8.0);
+        ui.label(MANUAL_OVERWRITE_EXPLANATION);
+        ui.add_space(8.0);
+        for (value, count, label) in [
+            (
+                ManualOverwriteTarget::AllNotes,
+                counts.all,
+                manual_overwrite_all_label(counts.all),
+            ),
+            (
+                ManualOverwriteTarget::SelectedNotes,
+                counts.selected,
+                manual_overwrite_selected_label(counts.selected),
+            ),
+        ] {
+            let button = egui::RadioButton::new(*target == value, label);
+            if ui.add_enabled(count > 0, button).clicked() {
+                *target = value;
+            }
+        }
+        ui.add_space(8.0);
+        let chosen_count = match *target {
+            ManualOverwriteTarget::AllNotes => counts.all,
+            ManualOverwriteTarget::SelectedNotes => counts.selected,
+        };
+        theme::with_roomy_buttons(ui, |ui| {
+            ui.horizontal(|ui| {
+                let overwrite = egui::Button::new("消して補正する");
+                if ui.add_enabled(chosen_count > 0, overwrite).clicked() {
+                    choice = Some(ManualOverwriteChoice::Overwrite);
+                }
+                if ui.button("キャンセル").clicked() {
+                    choice = Some(ManualOverwriteChoice::Cancel);
+                }
+            });
+        });
+    });
+    if choice.is_none() && escape_pressed(ctx) {
+        choice = Some(ManualOverwriteChoice::Cancel);
     }
     choice
 }

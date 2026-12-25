@@ -222,6 +222,22 @@ pub fn missing_recent_project_question(path: &Path) -> String {
     )
 }
 
+/// 手で直した値の上書きの確認の題。
+pub const MANUAL_OVERWRITE_QUESTION: &str = "手で直した音符も補正しますか？";
+
+/// 手で直した値の上書きの確認の説明。
+pub const MANUAL_OVERWRITE_EXPLANATION: &str = "手で直した音の高さ・カーブ・揺れ・ふらつき・開始位置・長さを消して、自動で補正し直します。無音、発音位置の修正、分割と結合はそのまま残ります。「元に戻す」で戻せます。";
+
+/// 手で直した値の上書きの確認の、`すべての音符` の対象の文。 `count` は手で直した音符の数。
+pub fn manual_overwrite_all_label(count: usize) -> String {
+    format!("すべての音符（手で直した音符 {count} 個）")
+}
+
+/// 手で直した値の上書きの確認の、`選んだ音符` の対象の文。 `count` は手で直した音符の数。
+pub fn manual_overwrite_selected_label(count: usize) -> String {
+    format!("選んだ音符（手で直した音符 {count} 個）")
+}
+
 /// 保存の失敗の、「エラー」ウィンドウの文。 `path` はプロジェクトのフォルダのパス。
 pub fn save_error_message(path: &Path, error: &SaveError) -> String {
     match error {

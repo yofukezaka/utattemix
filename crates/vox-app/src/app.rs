@@ -29,6 +29,7 @@ use crate::auto_correction::{
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
+use crate::confirm_dialog::ManualOverwriteTarget;
 use crate::correction_result::{checked_notes, correction_applied, hover_text};
 use crate::drop_queue::DropQueue;
 use crate::edit_tool::ToolMachine;
@@ -692,11 +693,7 @@ impl VoxApp {
                 if !auto_correction::can_apply(counts) {
                     return;
                 }
-                let timing = TimingSettings {
-                    strength: self.timing_strength.amount(),
-                    resolution: self.correction_resolution,
-                };
-                let amount = self.correction_strength.amount();
+                let (amount, timing) = self.whole_correction_settings();
                 let Some(plan) = self.session.plan_correction(amount, timing) else {
                     return;
                 };
@@ -726,6 +723,59 @@ impl VoxApp {
         self.session.apply(command);
         self.correction_result = Some(result);
         self.set_operation_notice(None);
+    }
+
+    /// 全体の補正に使う (音高の補正率, タイミングのかけ方)。 ①-3 で選んでいる 2 つの強さと、共通の細かさ。
+    fn whole_correction_settings(&self) -> (f64, TimingSettings) {
+        let timing = TimingSettings {
+            strength: self.timing_strength.amount(),
+            resolution: self.correction_resolution,
+        };
+        (self.correction_strength.amount(), timing)
+    }
+
+    /// 手で直した値を消して、`target` の音符を補正し直す。 消すことと補正は 1 つの履歴になる。 結果はふつうの補正と同じ所に
+    /// 出し、数と文は手の値を消した後の版 (`OverwritePlan::cleared`) から作る。 `すべての音符` は ①-3 の強さで補正して
+    /// 結果の行を置き (ステータス表示の文は消す)、`選んだ音符` は「詳細」の値で補正してステータス表示に出す (結果の行は
+    /// 変えない)。 計画を作れないとき (トランザクションの最中、選んだ音符がない) は何もしない。
+    fn overwrite_manual_edits(&mut self, target: ManualOverwriteTarget) {
+        match target {
+            ManualOverwriteTarget::AllNotes => {
+                let (amount, timing) = self.whole_correction_settings();
+                let Some(plan) = self.session.plan_overwrite(amount, timing) else {
+                    return;
+                };
+                let counts = pitch_correction_counts(&plan.cleared);
+                let result = CorrectionResult::Applied {
+                    notes: counts.notes,
+                    hand_edited: counts.hand_edited,
+                    timing: auto_correction::timing_sentences(
+                        &plan.cleared,
+                        &plan.correction.tracks,
+                    ),
+                };
+                self.session.apply(plan.correction.command);
+                self.correction_result = Some(result);
+                self.set_operation_notice(None);
+            }
+            ManualOverwriteTarget::SelectedNotes => {
+                let Some((track, notes)) = self.selected_notes_of_target() else {
+                    return;
+                };
+                let (amount, timing) = self.selected_correction_settings();
+                let Some(plan) = self
+                    .session
+                    .plan_overwrite_of_notes(track, &notes, amount, timing)
+                else {
+                    return;
+                };
+                let sentences =
+                    auto_correction::timing_sentences(&plan.cleared, &plan.correction.tracks);
+                self.session.apply(plan.correction.command);
+                // 適用した後の版といっしょに持つ (この操作自身の版の変化では消えない)
+                self.set_operation_notice((!sentences.is_empty()).then(|| sentences.join("\n")));
+            }
+        }
     }
 
     /// (`補正する` を押せるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。

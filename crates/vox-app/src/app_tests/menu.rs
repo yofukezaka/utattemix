@@ -377,6 +377,7 @@ fn m2_correction_menu_items() {
     fixture.open_menu(&["補正"]);
     let labels = [
         "ボーカルを自動補正",
+        "手で直した音符も補正する…",
         "もっと補正（オリジナル基準）",
         "声の大きさをそろえる",
         "バランスと音圧を整える",
@@ -397,6 +398,7 @@ fn m2_correction_menu_items() {
     assert_eq!(
         fixture.popup_disabled_labels(),
         [
+            "手で直した音符も補正する…",
             "もっと補正（オリジナル基準）",
             "声の大きさをそろえる",
             "バランスと音圧を整える",
