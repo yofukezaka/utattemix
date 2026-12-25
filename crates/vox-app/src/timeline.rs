@@ -313,18 +313,13 @@ fn apply_timeline_edit(
 /// 時間ルーラーを押す操作。 クリックは再生位置の移動、ドラッグは離したときに範囲選択を作る。 ループ範囲の端を
 /// つかんで始めたドラッグは、範囲選択の代わりにその端を動かし、離したときに 1 回だけループ範囲を変える。
 pub struct RulerTool {
-    /// 次の押しで、ループ範囲の端をつかんでよいか。 押す前に `TimelineTools::arm_loop_edge` で渡す。
-    edge_allowed: bool,
     /// つかんでいる端 (押してから離すまで)。 `None` の押しは、再生位置の移動か範囲選択。
     edge: Option<LoopEdgeDrag>,
 }
 
 impl RulerTool {
     pub fn new() -> Self {
-        Self {
-            edge_allowed: false,
-            edge: None,
-        }
+        Self { edge: None }
     }
 }
 
@@ -345,12 +340,9 @@ impl EditTool for RulerTool {
 
     /// 端の上で押したら、その端をつかむ。
     fn on_press(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
-        self.edge = session
-            .loop_range()
-            .filter(|_| self.edge_allowed)
-            .and_then(|range| {
-                LoopEdgeDrag::press(range, &env.timeline.viewport, f64::from(press.x))
-            });
+        self.edge = session.loop_range().and_then(|range| {
+            LoopEdgeDrag::press(range, &env.timeline.viewport, f64::from(press.x))
+        });
     }
 
     /// ドラッグの最中は、つかんでいる端のポインターの位置を覚えるだけ (離したときに反映する)。
@@ -612,11 +604,6 @@ impl TimelineTools {
     pub fn finish_lane_drag(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>) {
         self.lane
             .handle(session, env, ToolEvent::Cancel(CancelKind::Commit));
-    }
-
-    /// 次に押すとき、ループ範囲の端をつかんでよいか。 `press` の前に呼ぶ (`LaneTool::arm` と同じ形)。
-    pub fn arm_loop_edge(&mut self, allowed: bool) {
-        self.ruler.tool_mut().edge_allowed = allowed;
     }
 
     /// 端をつかんでいるか (押してから離すまで)。
