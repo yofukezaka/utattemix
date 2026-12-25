@@ -99,7 +99,13 @@ struct Condition {
     strength: f64,
 }
 
-const CONDITIONS: [Condition; 4] = [
+const CONDITIONS: [Condition; 6] = [
+    Condition {
+        resolution_label: "自動",
+        resolution: BeatResolution::Auto,
+        strength_label: "30",
+        strength: 0.3,
+    },
     Condition {
         resolution_label: "自動",
         resolution: BeatResolution::Auto,
@@ -111,6 +117,12 @@ const CONDITIONS: [Condition; 4] = [
         resolution: BeatResolution::Auto,
         strength_label: "80",
         strength: 0.8,
+    },
+    Condition {
+        resolution_label: "16分",
+        resolution: BeatResolution::Sixteenth,
+        strength_label: "30",
+        strength: 0.3,
     },
     Condition {
         resolution_label: "16分",
@@ -855,7 +867,7 @@ mod tests {
             }),
         };
         assert_eq!(
-            row_line("10", 4, "40+30", &CONDITIONS[1], &value),
+            row_line("10", 4, "40+30", &CONDITIONS[2], &value),
             "10\t4\t40+30\t自動\t80\t24.0\t20.0\t2.2\t33.3\t66.7\t12.3\t0.40/0.10/0.40/0.10\t23.4\t-4.1\t12.3"
         );
         let missing = Trial {
@@ -864,11 +876,11 @@ mod tests {
             ..value
         };
         assert_eq!(
-            row_line("全体", 1, "0", &CONDITIONS[0], &missing),
+            row_line("全体", 1, "0", &CONDITIONS[1], &missing),
             "全体\t1\t0\t自動\t50\t24.0\t20.0\t2.2\t33.3\t66.7\t-\t推定できない\t推定できない\t推定できない\t推定できない"
         );
         assert_eq!(
-            row_line("全体", 1, "30", &CONDITIONS[2], &value),
+            row_line("全体", 1, "30", &CONDITIONS[4], &value),
             "全体\t1\t30\t16分\t50\t24.0\t20.0\t2.2\t33.3\t66.7\t12.3\t-\t-\t-\t-"
         );
     }
@@ -1126,12 +1138,19 @@ mod tests {
         found.into_iter().next().unwrap_or_default()
     }
 
-    /// 行の先頭の 5 欄。 範囲と抜粋の数の組ごとの 16 行。
+    /// 行の先頭の 5 欄。 範囲と抜粋の数の組ごとの 24 行。
     fn keys(ranges: &[(&str, &str)]) -> Vec<String> {
         let mut keys = Vec::new();
         for (range, excerpts) in ranges {
             for shift in ["0", "30", "50", "40+30"] {
-                for condition in ["自動\t50", "自動\t80", "16分\t50", "16分\t80"] {
+                for condition in [
+                    "自動\t30",
+                    "自動\t50",
+                    "自動\t80",
+                    "16分\t30",
+                    "16分\t50",
+                    "16分\t80",
+                ] {
                     keys.push(format!("{range}\t{excerpts}\t{shift}\t{condition}"));
                 }
             }
@@ -1260,7 +1279,7 @@ mod tests {
             keys(&[("全体", "1"), ("10", "4"), ("20", "1")])
         );
         let tail = ["抜粋 40: 取れない", "抜粋 80: 取れない"];
-        assert_eq!(lines.get(4 + 48..), Some(&tail[..]), "{text}");
+        assert_eq!(lines.get(4 + 72..), Some(&tail[..]), "{text}");
         // 抜粋のまとまりは 20 個より少ないが、推定する
         let few = row(&text, ["10", "4", "0", "自動", "50"]);
         assert!(few[12].parse::<f64>().is_ok(), "{few:?}");
@@ -1292,6 +1311,10 @@ mod tests {
         let whole = row(&text, ["全体", "1", "0", "16分", "80"]);
         assert_eq!(whole[6], format!("{after:.1}"), "{text}");
 
+        let whole = row(&text, ["全体", "1", "0", "16分", "30"]);
+        let (_, after) = errors(&truth, &apply(&song, 0.3));
+        assert_eq!(whole[6], format!("{after:.1}"), "{text}");
+
         // ずらした歌は、種 0〜19 の 20 回の平均
         let shifted = |spread: f64, delay: f64, seed: u64| {
             let aims = shift_aims(&song, &Shift { spread, delay }, seed);
@@ -1307,22 +1330,24 @@ mod tests {
             "{text}"
         );
 
-        // 自動・50% の行は、指標と推定の全部の欄が一致する
-        let auto = |song: &SongData| {
-            let timing = TimingSettings {
-                strength: 0.5,
-                resolution: BeatResolution::Auto,
+        // 自動の 30% と 50% の行は、指標と推定の全部の欄が一致する
+        for (label, strength) in [("30", 0.3), ("50", 0.5)] {
+            let auto = |song: &SongData| {
+                let timing = TimingSettings {
+                    strength,
+                    resolution: BeatResolution::Auto,
+                };
+                let result = correct(song, &grid, timing, &EstimateSettings::default());
+                some(result.ok(), "補正")
             };
-            let result = correct(song, &grid, timing, &EstimateSettings::default());
-            some(result.ok(), "補正")
-        };
-        let unshifted = [auto(&song)];
-        let runs: Vec<Corrected> = (0..20)
-            .map(|seed| auto(&shifted(0.040, 0.030, seed)))
-            .collect();
-        for (shift, results) in [("0", &unshifted[..]), ("40+30", &runs[..])] {
-            let found = row(&text, ["全体", "1", shift, "自動", "50"]);
-            assert_eq!(found[5..], direct_fields(&truth, results), "{text}");
+            let unshifted = [auto(&song)];
+            let runs: Vec<Corrected> = (0..20)
+                .map(|seed| auto(&shifted(0.040, 0.030, seed)))
+                .collect();
+            for (shift, results) in [("0", &unshifted[..]), ("40+30", &runs[..])] {
+                let found = row(&text, ["全体", "1", shift, "自動", label]);
+                assert_eq!(found[5..], direct_fields(&truth, results), "{text}");
+            }
         }
 
         // 抜粋は、歌全体をずらした後の歌の、まとまり 10 個ずつ
@@ -1363,7 +1388,7 @@ mod tests {
         assert!(text.contains("\nまとまり: 9\n"), "{text}");
         assert_eq!(keys_in(&text), keys(&[("全体", "1")]));
         assert_eq!(
-            text.lines().skip(4 + 16).collect::<Vec<_>>(),
+            text.lines().skip(4 + 24).collect::<Vec<_>>(),
             [
                 "抜粋 10: 取れない",
                 "抜粋 20: 取れない",

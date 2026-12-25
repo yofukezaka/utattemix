@@ -708,11 +708,15 @@ fn v10_the_head_moves_the_cluster_and_a_short_note_alone_does_not() {
     }
 }
 
-/// 4 分の線 (4096 フレームごと) の 208 フレーム後ろに始まる音符 24 個。 1 つ目の後ろには短い音符がつながる。
-fn estimable_notes() -> Vec<Note> {
-    let mut notes = vec![note(1, 4304, 5904), note(2, 5904, 6544)];
+/// 4 分の線 (4096 フレームごと) の `offset` フレーム後ろに始まる音符 24 個。 1 つ目の後ろには短い音符がつながる。
+fn estimable_notes(offset: i64) -> Vec<Note> {
+    let first = (4096 + offset) as u64;
+    let mut notes = vec![
+        note(1, first, first + 1600),
+        note(2, first + 1600, first + 2240),
+    ];
     for i in 1..24 {
-        let start = 4096 * i + 4304;
+        let start = 4096 * i + first;
         notes.push(note(i + 2, start, start + 1600));
     }
     notes
@@ -720,15 +724,22 @@ fn estimable_notes() -> Vec<Note> {
 
 #[test]
 fn v10_the_auto_lines_of_a_selection_are_the_same_as_of_the_whole_track() {
-    let mut full = Song::new("cp-v10-full", vec![estimable_notes()]);
+    // 409 フレーム (約 50 ms) ずれた列で、まとまり {1, 2} だけは 500 フレーム後ろ。 狙う位置は線の 163.84
+    // フレーム後ろ
+    let notes = || {
+        let mut notes = estimable_notes(409);
+        notes[..2].clone_from_slice(&[note(1, 4596, 6196), note(2, 6196, 6836)]);
+        notes
+    };
+    let mut full = Song::new("cp-v10-full", vec![notes()]);
     let plan = full.correct(1.0, Auto);
     assert_eq!(plan.tracks, [result(VOCAL, Corrected, 25, 0)]);
     let full_values = full.values(VOCAL);
     assert_eq!(
         full_values[..3],
-        [Some((4096, 1600)), Some((5696, 640)), Some((8192, 1600))]
+        [Some((4260, 1600)), Some((5860, 640)), Some((8356, 1600))]
     );
-    let mut selected = Song::new("cp-v10-selected", vec![estimable_notes()]);
+    let mut selected = Song::new("cp-v10-selected", vec![notes()]);
     let plan = selected.correct_notes(VOCAL, &[1], 1.0, Auto);
     assert_eq!(plan.tracks, [result(VOCAL, Corrected, 2, 0)]);
     let values = selected.values(VOCAL);
@@ -783,6 +794,39 @@ fn v10_a_selection_without_a_correction_keeps_the_record() {
             Some(timing_record(0.0, Sixteenth)),
             "{name}"
         );
+    }
+}
+
+// ---- f140 の Y10: `自動` の補正後の開始 ----
+
+#[test]
+fn y10_auto_starts_at_the_formula_position_toward_the_line_plus_the_kept_bias() {
+    for sign in [1, -1] {
+        // 409 フレーム (約 50 ms) ずれた列。 b は ±40 ms の端で、残る偏りは ±20 ms (163.84 フレーム)。
+        // (強さ, 補正後の開始の、線からのずれ)
+        for (strength, shift) in [(1.0, 164), (0.5, 286)] {
+            let mut song = Song::new("cp-y10-end", vec![estimable_notes(sign * 409)]);
+            song.correct(strength, Auto);
+            let head = 4096 + sign * shift;
+            let mut expected = vec![Some((head, 1600)), Some((head + 1600, 640))];
+            expected.extend((2..=24).map(|i| Some((4096 * i + sign * shift, 1600))));
+            assert_eq!(song.values(VOCAL), expected, "{sign} {strength}");
+        }
+        // 128 フレーム (15.625 ms) ずれた列は、b が ±20 ms の内側。 30 番と 32 番の線の、狙う位置から
+        // 前後に 246 フレーム (約 30 ms) の音符を調べる。 (強さ, 1 つ目のずれ, 2 つ目のずれ)
+        for (strength, first, second) in [(1.0, 128, 128), (0.5, 251, 5)] {
+            let mut notes = estimable_notes(sign * 128);
+            for (id, beat, offset) in [(26, 30, 374), (27, 32, -118)] {
+                let start = (4096 * beat + sign * offset) as u64;
+                notes.push(note(id, start, start + 1600));
+            }
+            let mut song = Song::new("cp-y10-inside", vec![notes]);
+            song.correct(strength, Auto);
+            let mut expected = vec![None; 25];
+            expected.push(Some((4096 * 30 + sign * first, 1600)));
+            expected.push(Some((4096 * 32 + sign * second, 1600)));
+            assert_eq!(song.values(VOCAL), expected, "{sign} {strength}");
+        }
     }
 }
 
@@ -853,19 +897,33 @@ fn v11_each_track_is_estimated_on_its_own() {
         note(2, 16601, 18201),
         note(3, 24096, 25696),
     ];
-    let mut song = Song::new("cp-v11-mixed", vec![estimable_notes(), few]);
+    // 1 つ目は 409 フレーム (約 50 ms) 遅れた列、2 つ目は同じだけ前のめりの列
+    let tracks = vec![estimable_notes(409), estimable_notes(-409), few];
+    let mut song = Song::new("cp-v11-mixed", tracks);
     let plan = song.correct(1.0, Auto);
+    let few_track = TrackId(4);
     assert_eq!(
         plan.tracks,
         [
             result(VOCAL, Corrected, 25, 0),
-            result(OTHER, CannotEstimate, 0, 0),
+            result(OTHER, Corrected, 25, 0),
+            result(few_track, CannotEstimate, 0, 0),
         ]
     );
-    assert_eq!(song.values(OTHER), [None, None, None]);
-    assert_eq!(song.pitches(OTHER), [Some(6000.0); 3]);
+    // それぞれの向きの偏りが 163.84 フレーム残る
+    assert_eq!(
+        song.values(VOCAL)[..3],
+        [Some((4260, 1600)), Some((5860, 640)), Some((8356, 1600))]
+    );
+    assert_eq!(
+        song.values(OTHER)[..3],
+        [Some((3932, 1600)), Some((5532, 640)), Some((8028, 1600))]
+    );
+    assert_eq!(song.values(few_track), [None, None, None]);
+    assert_eq!(song.pitches(few_track), [Some(6000.0); 3]);
     assert_eq!(song.record(VOCAL), Some(timing_record(0.0, Sixteenth)));
-    assert_eq!(song.record(OTHER), None);
+    assert_eq!(song.record(OTHER), Some(timing_record(0.0, Sixteenth)));
+    assert_eq!(song.record(few_track), None);
 }
 
 #[test]

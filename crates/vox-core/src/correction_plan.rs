@@ -218,8 +218,8 @@ pub(crate) fn quantize_aim(
     timebase: TrackTimebase,
 ) -> Option<i64> {
     match target {
-        BeatTarget::Line(line) => {
-            let offset = Seconds(strength * (line.0 - at.0));
+        BeatTarget::At(goal) => {
+            let offset = Seconds(strength * (goal.0 - at.0));
             Some(timebase.frame_at(offset).0)
         }
         BeatTarget::Stay => Some(0),

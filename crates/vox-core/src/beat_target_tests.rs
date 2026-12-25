@@ -109,7 +109,7 @@ fn aimed(notes: &[Note], resolution: BeatResolution) -> Vec<BeatTarget> {
 }
 
 pub(crate) fn line(seconds: f64) -> BeatTarget {
-    BeatTarget::Line(Seconds(seconds))
+    BeatTarget::At(Seconds(seconds))
 }
 
 /// 線の時刻は 1e-9 秒の幅で比べる。
@@ -117,7 +117,7 @@ pub(crate) fn line(seconds: f64) -> BeatTarget {
 pub(crate) fn assert_targets(actual: &[BeatTarget], expected: &[BeatTarget]) {
     let same = actual.len() == expected.len()
         && actual.iter().zip(expected).all(|pair| match pair {
-            (BeatTarget::Line(a), BeatTarget::Line(e)) => (a.0 - e.0).abs() < 1e-9,
+            (BeatTarget::At(a), BeatTarget::At(e)) => (a.0 - e.0).abs() < 1e-9,
             (a, e) => a == e,
         });
     assert!(same, "actual   {actual:?}\nexpected {expected:?}");

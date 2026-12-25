@@ -1,4 +1,4 @@
-//! まとまり (一緒に動かす音符の組) と、まとまりごとの合わせる線。 design doc (Phase 3 の 4 回目) の
+//! まとまり (一緒に動かす音符の組) と、まとまりごとの合わせる位置。 design doc (Phase 3 の 4 回目) の
 //! `### 言葉` と `### 線と推定`。
 
 use std::ops::Range;
@@ -12,8 +12,10 @@ use crate::{BeatEstimate, EstimateSettings};
 
 /// 前の音符とまとまる短い音符は、長さがこの分の 1 秒 (100 ms) 未満。
 const SHORT_NOTES_PER_SECOND: u64 = 10;
-/// 狙う線との差がこれ (秒) 未満のまとまりは動かさない。
+/// 狙う位置との差がこれ (秒) 未満のまとまりは動かさない。
 const STAY_BELOW_SECONDS: f64 = 0.02;
+/// `自動` で、推定した歌全体の偏りを残す幅 (秒。 前後とも)。
+const KEPT_BIAS_SECONDS: f64 = 0.02;
 
 /// 一緒に動かす音符の組。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,8 +29,8 @@ pub struct NoteCluster {
 /// まとまりの狙い。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BeatTarget {
-    /// 合わせる線の出力時刻。
-    Line(Seconds),
+    /// 合わせる位置の出力時刻。
+    At(Seconds),
     /// 動かさない。
     Stay,
     /// 狙いなし。 無音の音符のまとまりだけ。
@@ -52,7 +54,7 @@ pub enum TargetStatus {
     CannotEstimate,
 }
 
-/// トラックの狙う線。
+/// トラックの、まとまりごとの狙い。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeatTargets {
     pub status: TargetStatus,
@@ -90,8 +92,10 @@ fn joins(previous: &Note, note: &Note, sample_rate: u32) -> bool {
 /// まとまりの狙いと確信。
 type Aim = (BeatTarget, Option<f64>);
 
-/// まとまりごとの、合わせる線を求める。 `notes` は元音源時刻の順とする。
+/// まとまりごとの、合わせる位置を求める。 `notes` は元音源時刻の順とする。
 ///
+/// 合わせる位置 (狙う位置) は、`自動` では狙う線に、推定した歌全体の偏りを ±20 ms に収めた値を足した時刻、ほかの細かさでは
+/// 狙う線そのもの。 `estimate` の偏りは、収める前の値を返す。
 /// 補正前の位置は、まとまりの先頭の音符の `src` の始まりに開始位置補正を足した出力時刻で、`timing` の値は見ない。
 /// `settings` は `自動` の推定だけが使う。
 pub fn beat_targets(
@@ -162,22 +166,34 @@ fn auto_aims(
     let Some(estimation) = estimate_lines(positions, grid, settings) else {
         return (TargetStatus::CannotEstimate, None, stay_all(positions));
     };
+    let kept_bias = estimation
+        .estimate
+        .bias
+        .clamp(-KEPT_BIAS_SECONDS, KEPT_BIAS_SECONDS);
     let aims = positions
         .iter()
         .zip(estimation.likeliest)
         .map(|(position, found)| {
             position.map_or((BeatTarget::NoAim, None), |at| {
-                likely_aim(at, found, settings.min_confidence)
+                likely_aim(at, found, settings.min_confidence, kept_bias)
             })
         })
         .collect();
     (TargetStatus::Found, Some(estimation.estimate), aims)
 }
 
-/// 補正前の位置 `at` のまとまりの、確信が最も高い線 `found` による狙い。 確信が足りなければ動かさない。
-fn likely_aim(at: Seconds, found: Option<(Seconds, f64)>, min_confidence: f64) -> Aim {
+/// 補正前の位置 `at` のまとまりの、確信が最も高い線 `found` による狙い。 確信が足りなければ動かさず、足りれば
+/// 線から `kept_bias` 秒の位置に合わせる。
+fn likely_aim(
+    at: Seconds,
+    found: Option<(Seconds, f64)>,
+    min_confidence: f64,
+    kept_bias: f64,
+) -> Aim {
     let target = match found {
-        Some((line, confidence)) if confidence >= min_confidence => aim(line, at),
+        Some((line, confidence)) if confidence >= min_confidence => {
+            aim(Seconds(line.0 + kept_bias), at)
+        }
         _ => BeatTarget::Stay,
     };
     (target, found.map(|(_, confidence)| confidence))
@@ -195,12 +211,12 @@ fn nearest_line(lines: &[ResolutionLine], at: Seconds) -> Option<Seconds> {
     })
 }
 
-/// 補正前の位置 `at` のまとまりを `line` に合わせるときの狙い。 差が小さければ動かさない。
-fn aim(line: Seconds, at: Seconds) -> BeatTarget {
+/// 補正前の位置 `at` のまとまりを `goal` に合わせるときの狙い。 差が小さければ動かさない。
+fn aim(goal: Seconds, at: Seconds) -> BeatTarget {
     // ちょうど 20 ms の差は、時刻の丸めで小さく出ても動かす
-    if (line.0 - at.0).abs() < STAY_BELOW_SECONDS - SAME_TIME_SECONDS {
+    if (goal.0 - at.0).abs() < STAY_BELOW_SECONDS - SAME_TIME_SECONDS {
         BeatTarget::Stay
     } else {
-        BeatTarget::Line(line)
+        BeatTarget::At(goal)
     }
 }
