@@ -1743,6 +1743,112 @@ fn discarding_the_pending_replacement_keeps_the_old_document() {
     assert!(!rig.session.is_opening());
 }
 
+// ---- 開くのをやめる: abandon_opening ----
+
+#[test]
+fn abandon_opening_cancels_the_running_open_job() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let p0 = rig.p0();
+    rig.set_volume(5.0);
+    let version = rig.session.current_version_id();
+    let stop = fs.stop(Op::OpenRead, "s4src.wav");
+    rig.start_open(&s4);
+    stop.wait_arrived();
+
+    rig.session.abandon_opening();
+    stop.release();
+    let events = rig.wait_open();
+
+    assert_eq!(events, vec![]);
+    assert_eq!(rig.volume(), 5.0);
+    assert_eq!(rig.session.current_version_id(), version);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(!rig.session.is_opening());
+    // 開くのをやめた後でも、同じプロジェクトを開ける
+    let events = rig.open(&s4);
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(rig.volume(), 3.0);
+}
+
+#[test]
+fn abandon_opening_discards_the_waiting_replacement() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    rig.session.hold_replacement(true);
+    rig.start_open(&s4);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !rig.session.has_pending_replacement() {
+        rig.session.poll();
+        assert!(Instant::now() < deadline, "開くジョブが終わらない");
+        std::thread::yield_now();
+    }
+
+    rig.session.abandon_opening();
+    rig.session.hold_replacement(false);
+    let events = rig.session.poll();
+
+    assert_eq!(events, vec![]);
+    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(!rig.session.is_opening());
+}
+
+#[test]
+fn abandon_opening_ignores_a_failure_of_the_open_job() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    std::fs::write(s4.join("project.json"), b"broken").unwrap();
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    rig.p0();
+    let stop = fs.stop(Op::OpenRead, r"s4.voxproj\project.json");
+    rig.start_open(&s4);
+    stop.wait_arrived();
+
+    rig.session.abandon_opening();
+    stop.release();
+    let events = rig.wait_open();
+
+    assert_eq!(events, vec![]);
+    assert!(!rig.session.is_opening());
+}
+
+#[test]
+fn abandon_opening_does_nothing_when_nothing_is_opening() {
+    let (hook, load_handle) = stop_job_hook(1, Stage::Decode);
+    let mut rig = Rig::with(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    rig.p0();
+    let extra = rig.tmp.write("extra.wav", &wav_f32(1, 48000, &[0.5; 4]));
+    rig.session.start_load(TrackRole::Karaoke, extra);
+    load_handle.wait_arrived();
+
+    rig.session.abandon_opening();
+    load_handle.release();
+    let events = rig.wait_loads();
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::TrackAdded(_))),
+        "読み込みはキャンセルされない: {events:?}"
+    );
+    assert_eq!(rig.track_count(), 2);
+}
+
 #[test]
 fn s46_a_save_waits_for_an_open_job_reading_the_same_folder() {
     let fs = ScriptFs::new();

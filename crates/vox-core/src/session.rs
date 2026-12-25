@@ -353,9 +353,9 @@ pub struct Session {
     saving: Option<Saving>,
     save_sender: Sender<SaveOutcome>,
     save_receiver: Receiver<SaveOutcome>,
-    /// 開くジョブが完了したが、保存の最中か確認のダイアログの表示中のため、まだ差し替えていない中身。
+    /// 開くジョブが完了したが、保存の最中か差し替えの保留中のため、まだ差し替えていない中身。
     pending_replacement: Option<PendingReplacement>,
-    /// 確認のダイアログの表示中 (`hold_replacement(true)`) は、差し替えを保留する。
+    /// 真の間 (`hold_replacement(true)`) は、差し替えを保留する。
     hold: bool,
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。
     history_lost: bool,
@@ -2663,7 +2663,8 @@ impl Session {
         self.pending_replacement.is_some() || self.host.any_of::<OpenJob>(|_| true)
     }
 
-    /// 開くジョブが完了し、差し替えを保留している (保存の最中か、確認のダイアログの表示中) か。
+    /// 開くジョブが完了し、差し替えを保留している (保存の最中、確認のダイアログの表示中、保存に続く操作が
+    /// 残っている間) か。
     pub fn has_pending_replacement(&self) -> bool {
         self.pending_replacement.is_some()
     }
@@ -2687,7 +2688,8 @@ impl Session {
         true
     }
 
-    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 確認のダイアログの表示中に使う。
+    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 確認のダイアログの表示中、
+    /// 保存に続く操作が残っている間、終了を続きの操作にする保存の最中に使う。
     /// 保留をやめると、次の `poll` が (保存の最中でなければ) 差し替える。
     pub fn hold_replacement(&mut self, hold: bool) {
         self.hold = hold;
@@ -2696,6 +2698,19 @@ impl Session {
     /// 保留している差し替えを、適用せずに捨てる (ウィンドウを閉じる操作を続けるとき)。
     pub fn discard_pending_replacement(&mut self) {
         self.pending_replacement = None;
+    }
+
+    /// 開くのをやめる (終了の確認を出し直すときに使う)。 動いている開くジョブはキャンセルを要求し、待っている差し替えは
+    /// 捨てる。 どちらの場合も出来事は出さず、開くジョブが動いても待ってもいなければ何もしない。 復旧で開いている場合は、
+    /// 復旧のジョブの「キャンセル」と同じ扱いにする (元のセッションのフォルダは残る)。 差し替えた後の復旧には触らない。
+    pub fn abandon_opening(&mut self) {
+        // 動いているジョブの復旧の扱いは、結果を捨てたとき (`open_job_discarded`) に行う
+        self.host.cancel_of::<OpenJob>(|_| true);
+        if let Some(pending) = self.pending_replacement.take()
+            && pending.recovered.is_some()
+        {
+            self.recovery_cancelled();
+        }
     }
 
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。 次にプロジェクトの保存に成功したとき、
@@ -3324,7 +3339,7 @@ impl Session {
         }
     }
 
-    /// 開くジョブの完了を反映する: 差し替えを保留する (保存の最中と確認のダイアログの表示中の後に差し替える)。
+    /// 開くジョブの完了を反映する: 差し替えを保留する (保存の最中と差し替えの保留中は、その後に差し替える)。
     /// 復旧のジョブなら、元のプロジェクトのパスを持たせる。
     pub(crate) fn stage_opened_project(
         &mut self,

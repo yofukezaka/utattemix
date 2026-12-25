@@ -23,6 +23,7 @@ use vox_core::{
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
 use super::calibrate::assert_layout_settled;
+use super::edit_during_save::{Entrance, saved_scene};
 use super::guide::two_note_wav;
 use super::panes::set_switch_view;
 use super::project::{
@@ -395,7 +396,7 @@ fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// `session.lock` を排他で開けるか (開けるなら、どのプロセスも開いていない)。
-fn lock_is_free(path: &Path) -> bool {
+pub(super) fn lock_is_free(path: &Path) -> bool {
     std::fs::OpenOptions::new()
         .write(true)
         .share_mode(0)
@@ -542,6 +543,11 @@ impl AutoFixture {
 
     fn new(label: &str) -> AutoFixture {
         AutoFixture::start(label, Opts::new())
+    }
+
+    /// 同じ自動保存の場所で、もう 1 つの画面を起動する (この画面は残したまま)。
+    pub(super) fn restart(&self, label: &str) -> AutoFixture {
+        AutoFixture::start(label, Opts::new().root(self.root.clone()))
     }
 
     /// 時刻を `ns` にして 1 回描画する (判定は描画のたびに行う)。 書き込みの完了は待たない。
@@ -2206,13 +2212,44 @@ fn a12_a_broken_project_json_shows_only_the_corrupt_autosave_sentence() {
 
 /// A16: 復旧するセッションのソースの読み取りを止めて、「復旧する」を押す。
 fn a16_start(label: &str) -> (AutoFixture, PathBuf, Arc<StopHandle>) {
+    let (fixture, folder, _source_fs, stop) = recovering_scene(label);
+    (fixture, folder, stop)
+}
+
+/// `a16_start` の場面に、保存などを止めるための、セッションに差した `ScriptFs` を添える。
+pub(super) fn recovering_scene(
+    label: &str,
+) -> (AutoFixture, PathBuf, Arc<ScriptFs>, Arc<StopHandle>) {
     let source_fs = ScriptFs::new();
     let (mut fixture, folder) = a8_start(label, Opts::new().source_fs(&source_fs));
     let stop = fixture.guard(source_fs.stop(SrcOp::OpenRead, "sine.wav"));
     fixture.recover();
     stop.wait_arrived();
     fixture.harness.run();
-    (fixture, folder, stop)
+    (fixture, folder, source_fs, stop)
+}
+
+/// f187: 保存に続く新規は、保存の最中に復旧の提案の画面が出ていても、それを待たずに進む。 起動の後の画面の操作では
+/// 提案の画面を出したまま新規を選べないので、保存を止めた後に、残ったセッションのある自動保存を組み込む。
+#[test]
+fn f187_a_new_project_after_a_save_does_not_wait_for_the_proposal() {
+    let (mut fixture, fs) = saved_scene("a-f187-proposal");
+    let stop = fixture.save_then(&fs, Entrance::New);
+    let root = fixture.tmp.path().join("autosave");
+    make_leftover(&fixture.tmp, &root, &Spec::new(1000, 1000));
+    startup::start_autosave(
+        fixture.session_mut(),
+        root,
+        FakeClock::new(0),
+        Arc::new(RealAutosaveFs),
+        PID,
+    );
+    fixture.harness.run();
+    assert!(fixture.has_label(QUESTION), "前提: 提案の画面");
+
+    fixture.finish_save(&stop);
+
+    assert_eq!(fixture.track_count(), 0, "新規に進む");
 }
 
 #[test]

@@ -13,8 +13,9 @@ use eframe::egui::Pos2;
 use vox_core::Session;
 
 /// どの状態機械も始めていないトランザクションが最中なら、確定する。 ウィンドウを閉じる要求のとき、
-/// 状態機械の取り消し (`CancelKind::Commit`) のあとに呼ぶ。 トランザクションを始めるのは `ToolMachine`
-/// だけなので、本番では何も確定しない (いずれかの状態機械の外で始まったトランザクションを残さない保険)。
+/// 保存に続く操作を確かめるとき、`書き出す…` を押したときに、状態機械の取り消し (`CancelKind::Commit`)
+/// のあとに呼ぶ。 トランザクションを始めるのは `ToolMachine` だけなので、本番では何も確定しない
+/// (いずれかの状態機械の外で始まったトランザクションを残さない保険)。
 pub fn commit_open_transaction(session: &mut Session) {
     session.commit_transaction();
 }
@@ -33,7 +34,8 @@ pub enum ToolState {
 /// 取り消しの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelKind {
-    /// その時点の値で確定する (フォーカスを失った、次の押下、閉じる要求)。
+    /// その時点の値で確定する (フォーカスを失った、次の押下、閉じる要求、保存に続く操作を確かめるとき、
+    /// `書き出す…` を押したとき)。
     Commit,
     /// 確定せずに捨てる (ドキュメントの差し替え。 vox-core がトランザクションを捨てる)。
     Discard,

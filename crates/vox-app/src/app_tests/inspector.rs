@@ -249,7 +249,7 @@ fn must_slider(
 }
 
 /// 音量 `db` のスライダー上の割合 (feature doc の式: 音量 = -60.0 + 66.0 × r)。
-fn volume_ratio(db: f32) -> f32 {
+pub(super) fn volume_ratio(db: f32) -> f32 {
     (db + 60.0) / 66.0
 }
 

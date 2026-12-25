@@ -181,7 +181,12 @@ impl Fixture {
 
     /// `vocal_fixture_without_analysis` の、音源の長さを `seconds` 秒にしたもの。 10 秒より後ろに音符を置く場面が使う。
     pub(super) fn vocal_fixture_of_seconds(label: &str, seconds: usize) -> Fixture {
-        let mut fixture = Fixture::new(label);
+        Fixture::new(label).into_vocal_scene(seconds)
+    }
+
+    /// 起動した画面を `vocal_fixture_of_seconds` の場面にする。 偽の部品を差して起動した画面にも使う。
+    pub(super) fn into_vocal_scene(self, seconds: usize) -> Fixture {
+        let mut fixture = self;
         fixture.load_wav("cover.wav", RATE, RATE as usize * seconds);
         // 読み込むとステータス表示の行が変わり、下段の高さも変わるので、読み込みの後に合わせる
         fixture.set_lower_height_for_scene();

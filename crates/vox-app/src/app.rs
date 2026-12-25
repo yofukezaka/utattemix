@@ -34,7 +34,7 @@ use crate::cache_settings_window::CacheSettingsWindow;
 use crate::confirm_dialog::ManualOverwriteTarget;
 use crate::correction_result::{checked_notes, correction_applied, hover_text};
 use crate::drop_queue::DropQueue;
-use crate::edit_tool::ToolMachine;
+use crate::edit_tool::{self, CancelKind, ToolMachine};
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
 use crate::grid_lines::{GridLine, visible_bar_numbers, visible_grid_lines};
@@ -1696,6 +1696,15 @@ impl VoxApp {
     fn commit_pending_input(&mut self) {
         self.inspector.commit_pending(&mut self.session);
         self.tempo_window.commit_pending(&mut self.session);
+    }
+
+    /// 入力の途中の値とドラッグの途中の操作を、その時点の値で確定し、押している操作を終える。 曲の内容を変えない
+    /// ドラッグのうち、範囲選択、ループ範囲の端、音符を囲む四角は、取りやめて元のままにする。 ドラッグの間に反映を
+    /// 待っていた結果も、ここで反映される。
+    fn commit_work_in_progress(&mut self) {
+        self.commit_pending_input();
+        self.cancel_tools(CancelKind::Commit);
+        edit_tool::commit_open_transaction(&mut self.session);
     }
 
     /// トラック `id` を選ぶ。 トラック一覧の行のクリックと、レーンのクリック (`select_track_from_lane`) の手順。
