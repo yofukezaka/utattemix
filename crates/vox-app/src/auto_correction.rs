@@ -147,7 +147,7 @@ pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<St
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CorrectionResult {
     /// 補正した。 `notes` は `center.auto` を書いた音符の数 (N。 範囲のすべての音符)、`hand_edited` はそのうち補正を
-    /// かける時点で手で直した音符の数 (M。 画面と音を保った音符)。
+    /// かける時点で手で直した音符の数 (M。 音の高さを保った音符)。
     Applied {
         notes: usize,
         hand_edited: usize,
@@ -155,12 +155,12 @@ pub enum CorrectionResult {
         timing: Vec<String>,
     },
     /// 取り消した。 `cleared` は `center.auto` か `timing.quantize` を消した音符の数 (N)、`kept` はそのうち適用する前の版で補正の保留の印か
-    /// `center.manual` を持っていた音符の数 (M。 取り消しで画面と音が変わらない音符)。
+    /// `center.manual` を持っていた音符の数 (M。 取り消しで音の高さが変わらない音符)。
     Cleared { cleared: usize, kept: usize },
 }
 
 impl CorrectionResult {
-    /// 結果の行の文 (上から順)。 1 行目は音の高さの結果で、M (手で直した音符として画面と音を保った音符) が 0 個なら
+    /// 結果の行の文 (上から順)。 1 行目は音の高さの結果で、M (手で直した音符として音の高さを保った音符) が 0 個なら
     /// 1 文目だけ。 補正したときは、その下にタイミングの結果の文が続く。
     pub fn lines(&self) -> Vec<String> {
         let (sentence, kept, timing) = match self {
