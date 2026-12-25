@@ -706,6 +706,7 @@ fn s5_a_note_on_the_line_follows_a_bias_of_10_ms_or_more() {
     ];
     for (bias_limit, amounts) in cases {
         for sign in [1_i64, -1] {
+            // 列を 45 ms (2160 フレーム) ずらして、偏りを `bias_limit` ちょうどに収める
             let mut notes = shifted_column(sign * 2160);
             // 100 秒の線ちょうど
             notes.push(long_note(4_800_000));
@@ -715,6 +716,7 @@ fn s5_a_note_on_the_line_follows_a_bias_of_10_ms_or_more() {
                 ..EstimateSettings::default()
             };
             let result = run(&notes, &grid(120.0), &settings);
+            assert_eq!(estimate_of(&result).bias, sign as f64 * bias_limit);
             for (strength, amount) in [0.3, 0.5, 0.8, 1.0].into_iter().zip(amounts) {
                 assert_eq!(
                     aims(&notes, &result, strength)[30],
