@@ -31,6 +31,9 @@ mod command;
 mod compare;
 #[cfg(test)]
 mod compare_tests;
+mod correction_plan;
+#[cfg(test)]
+mod correction_plan_tests;
 #[doc(hidden)]
 pub mod dev;
 mod export_audio;
@@ -183,6 +186,7 @@ pub use cache_limit::{
 pub use clock::{Clock, SystemClock};
 pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind, TimingCorrection, TimingRecordChange};
 pub use compare::CompareTarget;
+pub use correction_plan::{CorrectionPlan, TimingSettings, TimingStatus, TrackTimingResult};
 pub use export_job::{ExportFailure, StartExportError};
 pub use export_request::{
     ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,

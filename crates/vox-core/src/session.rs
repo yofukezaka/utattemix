@@ -1,6 +1,6 @@
 //! 編集セッション。 ドキュメント、ソースの登録簿、読み込みのジョブを持つ。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,6 +34,7 @@ use crate::cache_cleaner::{CacheCleaner, CacheUsage};
 use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::{Command, cover_vocal_analysis};
 use crate::compare::CompareTarget;
+use crate::correction_plan::{self, CorrectionPlan, TimingSettings};
 use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::export_job::{ExportFailure, ExportJob, StartExportError};
 use crate::export_request::PreparedExport;
@@ -699,6 +700,61 @@ impl Session {
             params: &params,
         };
         plan(analysis, Some((&input, &m0)))
+    }
+
+    /// 最後に確定した版の、全体の補正の計画 (音高の補正率 `amount` と、タイミングのかけ方 `timing`)。 版は変えず、
+    /// 返したコマンドを `apply` すると 1 つの履歴になる。 トランザクションの最中と、補正するものがないときは `None`。
+    pub fn plan_correction(&self, amount: f64, timing: TimingSettings) -> Option<CorrectionPlan> {
+        if self.transaction.is_some() {
+            return None;
+        }
+        correction_plan::plan_correction(
+            self.committed_document(),
+            &self.registry,
+            &self.analysis,
+            amount,
+            timing,
+        )
+    }
+
+    /// 最後に確定した版の、選んだ音符の補正の計画 (`plan_correction` と同じ)。
+    pub fn plan_correction_of_notes(
+        &self,
+        track: TrackId,
+        notes: &BTreeSet<NoteId>,
+        amount: f64,
+        timing: TimingSettings,
+    ) -> Option<CorrectionPlan> {
+        if self.transaction.is_some() {
+            return None;
+        }
+        correction_plan::plan_correction_of_notes(
+            self.committed_document(),
+            &self.registry,
+            &self.analysis,
+            track,
+            notes,
+            amount,
+            timing,
+        )
+    }
+
+    /// 最後に確定した版の、選んだ音符の補正を消すコマンド。 トランザクションの最中は `None`。
+    pub fn plan_clear_correction_of_notes(
+        &self,
+        track: TrackId,
+        notes: &BTreeSet<NoteId>,
+    ) -> Option<Command> {
+        if self.transaction.is_some() {
+            return None;
+        }
+        correction_plan::plan_clear_correction_of_notes(
+            self.committed_document(),
+            &self.registry,
+            &self.analysis,
+            track,
+            notes,
+        )
     }
 
     /// `hash` の解析のフレームの値。 保持していなければ `None`。

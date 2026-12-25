@@ -1,0 +1,430 @@
+//! タイミングの補正の計画。 design doc (Phase 3 の 4 回目) の `### 補正の計画`・`### 補正の記録と知らせ`・
+//! `### 補正の実行`。
+//!
+//! 版は変えず、4 つの補正のコマンドに渡す値と、結果の数を返す。 音高の値はコマンドが求めるので、ここでは扱わない。
+//! `doc` を受け取るのは、手の値を消した版からも計画を求められるようにするためである。
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use vox_model::{
+    AnalysisFrames, BeatResolution, Document, Grid, Note, NoteId, OutputSpan, Phrase,
+    QuantizeCluster, Seconds, Source, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole,
+    TrackTimebase, VocalAnalysis, plan_quantizes, settle_quantizes,
+};
+
+use crate::analysis_store::AnalysisStore;
+use crate::beat_estimate::EstimateSettings;
+use crate::beat_target::{BeatTarget, TargetStatus, beat_targets, note_clusters};
+use crate::command::{Command, TimingCorrection, TimingRecordChange};
+use crate::note_edit::without_quantizes;
+use crate::pitch_correction::selected_analysis;
+use crate::registry::SourceRegistry;
+use crate::tempo_edit::grid_of;
+use crate::timing_record::{current_record, moved_by_auto, record_after_selected};
+
+/// タイミングの補正のかけ方。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimingSettings {
+    /// 0.0 以上 1.0 以下に寄せる。 0.0 は `しない`。
+    pub strength: f64,
+    pub resolution: BeatResolution,
+}
+
+/// トラックのタイミングの補正の結果の状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingStatus {
+    Corrected,
+    ZeroStrength,
+    NoTempo,
+    CannotEstimate,
+    NoFrames,
+    NoPlan,
+}
+
+/// トラックごとの結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackTimingResult {
+    pub track: TrackId,
+    pub status: TimingStatus,
+    /// 動かした音符の数 (K)。
+    pub moved: usize,
+    /// 対象のうち手で決めた音符の数 (T)。 `NoFrames` と `NoPlan` では 0。
+    pub hand_placed: usize,
+}
+
+/// 補正の計画。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CorrectionPlan {
+    pub command: Command,
+    pub tracks: Vec<TrackTimingResult>,
+}
+
+/// 全体の補正の計画。 `amount` は音高の補正率。 `amount` か強さが有限でないとき、解析結果のある歌ってみたボーカルの
+/// どれにも音符がないときは `None`。 音源が登録簿にないトラックは、`timings` にも `tracks` にも入れない。
+pub(crate) fn plan_correction(
+    doc: &Document,
+    registry: &SourceRegistry,
+    frames: &AnalysisStore,
+    amount: f64,
+    timing: TimingSettings,
+) -> Option<CorrectionPlan> {
+    let timing = normalized(amount, timing)?;
+    let analyzed: Vec<(&Track, &VocalAnalysis)> = doc
+        .tracks()
+        .iter()
+        .filter(|track| track.role == TrackRole::CoverVocal)
+        .filter_map(|track| Some((&**track, track.analysis.as_ref()?)))
+        .collect();
+    if analyzed
+        .iter()
+        .all(|(_, analysis)| analysis.phrases.is_empty())
+    {
+        return None;
+    }
+    let grid = grid_of(doc, registry);
+    let mut timings = Vec::new();
+    let mut tracks = Vec::new();
+    for (track, analysis) in analyzed {
+        let Some(source) = registry.get(&track.source) else {
+            continue;
+        };
+        let target = TrackInput::new(frames, track, analysis, source);
+        let planned = target.plan(grid.as_ref(), timing, None);
+        let record = match planned.status {
+            TimingStatus::Corrected => {
+                TimingRecordChange::Set(current_record(doc, registry, track, timing.resolution))
+            }
+            TimingStatus::ZeroStrength | TimingStatus::NoTempo | TimingStatus::CannotEstimate => {
+                TimingRecordChange::Set(None)
+            }
+            TimingStatus::NoFrames | TimingStatus::NoPlan => TimingRecordChange::Keep,
+        };
+        tracks.push(planned.result(track.id));
+        let correction = TimingCorrection {
+            quantizes: planned.quantizes,
+            record,
+        };
+        timings.push((track.id, correction));
+    }
+    Some(CorrectionPlan {
+        command: Command::ApplyPitchCorrection { amount, timings },
+        tracks,
+    })
+}
+
+/// 選んだ音符の補正の計画。 `amount` か強さが有限でないとき、コマンドが何もしないとき (歌ってみたボーカルで解析結果を
+/// 持つトラックでない、`notes` が空か知らない音符を含む、音源が登録簿にない) は `None`。
+pub(crate) fn plan_correction_of_notes(
+    doc: &Document,
+    registry: &SourceRegistry,
+    frames: &AnalysisStore,
+    track: TrackId,
+    notes: &BTreeSet<NoteId>,
+    amount: f64,
+    timing: TimingSettings,
+) -> Option<CorrectionPlan> {
+    let timing = normalized(amount, timing)?;
+    let analysis = selected_analysis(doc, track, notes)?;
+    let found = doc
+        .tracks()
+        .iter()
+        .find(|candidate| candidate.id == track)?;
+    let source = registry.get(&found.source)?;
+    let grid = grid_of(doc, registry);
+    let target = TrackInput::new(frames, found, analysis, source);
+    let planned = target.plan(grid.as_ref(), timing, Some(notes));
+    let record = match planned.status {
+        TimingStatus::Corrected => record_after_selected(
+            doc,
+            registry,
+            found,
+            timing.resolution,
+            planned.others_moved,
+        ),
+        _ => TimingRecordChange::Keep,
+    };
+    let result = planned.result(track);
+    let correction = TimingCorrection {
+        quantizes: planned.quantizes,
+        record,
+    };
+    Some(CorrectionPlan {
+        command: Command::ApplyPitchCorrectionToNotes {
+            track,
+            notes: notes.clone(),
+            amount,
+            timing: Some(correction),
+        },
+        tracks: vec![result],
+    })
+}
+
+/// 選んだ音符の補正を消すコマンド。 歌ってみたボーカルで解析結果を持つトラックでない、`notes` が空か知らない音符を
+/// 含むときは `None`。 音源が登録簿にないトラックは、まとまりが分からないので、自動の値は選んだ音符だけを消す。
+pub(crate) fn plan_clear_correction_of_notes(
+    doc: &Document,
+    registry: &SourceRegistry,
+    frames: &AnalysisStore,
+    track: TrackId,
+    notes: &BTreeSet<NoteId>,
+) -> Option<Command> {
+    let analysis = selected_analysis(doc, track, notes)?;
+    let found = doc
+        .tracks()
+        .iter()
+        .find(|candidate| candidate.id == track)?;
+    let quantizes = match registry.get(&found.source) {
+        Some(source) => {
+            let input = TrackInput::new(frames, found, analysis, source);
+            let mut targets = input.cluster_targets(notes);
+            // 後ろの短い音符だけを選んだときも、その音符の値は消す
+            for (target, note) in targets.iter_mut().zip(&input.notes) {
+                *target |= notes.contains(&note.id);
+            }
+            input.cleared_quantizes(&targets)
+        }
+        None => analysis
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .filter(|note| notes.contains(&note.id) && note.timing.quantize.is_some())
+            .map(|note| (note.id, None))
+            .collect(),
+    };
+    Some(Command::ClearPitchCorrectionOfNotes {
+        track,
+        notes: notes.clone(),
+        quantizes,
+    })
+}
+
+/// 強さを 0.0 以上 1.0 以下に寄せた設定。 補正率か強さが有限でなければ `None` (補正率はコマンドが寄せる)。
+fn normalized(amount: f64, timing: TimingSettings) -> Option<TimingSettings> {
+    if !amount.is_finite() || !timing.strength.is_finite() {
+        return None;
+    }
+    Some(TimingSettings {
+        strength: timing.strength.clamp(0.0, 1.0),
+        ..timing
+    })
+}
+
+/// 1 つのトラックの計画の材料。
+struct TrackInput<'a> {
+    analysis: &'a VocalAnalysis,
+    /// 全音符。 元音源時刻の順 (壊れた値では順でないことがある)。
+    notes: Vec<&'a Note>,
+    frames: &'a AnalysisStore,
+    source: &'a Source,
+    timebase: TrackTimebase,
+}
+
+/// 1 つのトラックの計画。
+struct Planned {
+    status: TimingStatus,
+    /// 書く自動の値 (`None` は消す)。
+    quantizes: Vec<(NoteId, Option<OutputSpan>)>,
+    moved: usize,
+    hand_placed: usize,
+    /// 補正の後に、対象でない音符のうち、手で決めた音符を除いて、自動の値で開始が動いているものがある。
+    others_moved: bool,
+}
+
+impl Planned {
+    /// 値を変えない結果。 K と T には数えない。
+    fn untouched(status: TimingStatus) -> Planned {
+        Planned {
+            status,
+            quantizes: Vec::new(),
+            moved: 0,
+            hand_placed: 0,
+            others_moved: false,
+        }
+    }
+
+    fn result(&self, track: TrackId) -> TrackTimingResult {
+        TrackTimingResult {
+            track,
+            status: self.status,
+            moved: self.moved,
+            hand_placed: self.hand_placed,
+        }
+    }
+}
+
+impl<'a> TrackInput<'a> {
+    fn new(
+        frames: &'a AnalysisStore,
+        track: &Track,
+        analysis: &'a VocalAnalysis,
+        source: &'a Source,
+    ) -> TrackInput<'a> {
+        TrackInput {
+            analysis,
+            notes: analysis
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .collect(),
+            frames,
+            source,
+            timebase: TrackTimebase::new(source.sample_rate, track.offset),
+        }
+    }
+
+    /// 音符ごとの、先頭が `selected` にあるまとまりの音符か。
+    fn cluster_targets(&self, selected: &BTreeSet<NoteId>) -> Vec<bool> {
+        let mut targets = vec![false; self.notes.len()];
+        for cluster in note_clusters(&self.notes, self.timebase.sample_rate()) {
+            if selected.contains(&self.notes[cluster.notes.start].id) {
+                targets[cluster.notes].fill(true);
+            }
+        }
+        targets
+    }
+
+    /// `selected` が `None` なら全体、`Some` なら選んだ音符の計画。
+    fn plan(
+        &self,
+        grid: Option<&Grid>,
+        timing: TimingSettings,
+        selected: Option<&BTreeSet<NoteId>>,
+    ) -> Planned {
+        let targets = match selected {
+            Some(selected) => self.cluster_targets(selected),
+            None => vec![true; self.notes.len()],
+        };
+        if timing.strength == 0.0 {
+            return self.cleared(TimingStatus::ZeroStrength, &targets);
+        }
+        let lines = beat_targets(
+            &self.notes,
+            self.timebase,
+            grid,
+            timing.resolution,
+            &EstimateSettings::default(),
+        );
+        match lines.status {
+            TargetStatus::NoTempo => return self.cleared(TimingStatus::NoTempo, &targets),
+            TargetStatus::CannotEstimate => {
+                return self.cleared(TimingStatus::CannotEstimate, &targets);
+            }
+            TargetStatus::Found => {}
+        }
+        let Some(frames) = self.frames.get(&self.analysis.frames) else {
+            return Planned::untouched(TimingStatus::NoFrames);
+        };
+        let clusters: Vec<QuantizeCluster> = lines
+            .clusters
+            .into_iter()
+            .map(|found| {
+                let notes = found.cluster.notes;
+                let at = self
+                    .timebase
+                    .seconds_at_source(self.notes[notes.start].src.start);
+                let aim = targets[notes.start]
+                    .then(|| self.aim(found.target, at, timing.strength))
+                    .flatten();
+                QuantizeCluster { notes, aim }
+            })
+            .collect();
+        let params = TimeMapParams::default();
+        let input = self.time_map_input(&self.analysis.phrases, Some(&frames), &params);
+        let Some(plan) = plan_quantizes(&input, &clusters) else {
+            return Planned::untouched(TimingStatus::NoPlan);
+        };
+        // `plan.notes` は `self.notes` と同じ順。 対象でない音符と無音の音符は、今のままになる
+        let moved = plan
+            .notes
+            .iter()
+            .zip(&self.notes)
+            .filter(|(planned, note)| {
+                !planned.held && planned.offset != 0 && note.timing.manual.is_none()
+            })
+            .count();
+        let written: HashMap<NoteId, Option<OutputSpan>> = plan.quantizes.iter().copied().collect();
+        let others_moved = self.notes.iter().zip(&targets).any(|(note, &target)| {
+            let value = written
+                .get(&note.id)
+                .copied()
+                .unwrap_or(note.timing.quantize);
+            !target && moved_by_auto(note, value)
+        });
+        Planned {
+            status: TimingStatus::Corrected,
+            quantizes: plan.quantizes,
+            moved,
+            hand_placed: self.hand_placed(&targets),
+            others_moved,
+        }
+    }
+
+    /// まとまりの狙いの、動く量 (フレーム)。 `at` は先頭の補正前の位置。 無音のまとまりは `None`。
+    fn aim(&self, target: BeatTarget, at: Seconds, strength: f64) -> Option<i64> {
+        match target {
+            BeatTarget::Line(line) => {
+                let offset = Seconds(strength * (line.0 - at.0));
+                Some(self.timebase.frame_at(offset).0)
+            }
+            BeatTarget::Stay => Some(0),
+            BeatTarget::NoAim => None,
+        }
+    }
+
+    /// 計画を通さず、対象の自動の値を消すだけの結果。
+    fn cleared(&self, status: TimingStatus, targets: &[bool]) -> Planned {
+        Planned {
+            status,
+            quantizes: self.cleared_quantizes(targets),
+            moved: 0,
+            hand_placed: self.hand_placed(targets),
+            others_moved: false,
+        }
+    }
+
+    /// 対象の自動の値を消し、残りの音符は、消した版の P1 に合わせる直し (`settle_quantizes`) を書く値。
+    fn cleared_quantizes(&self, targets: &[bool]) -> Vec<(NoteId, Option<OutputSpan>)> {
+        let cleared: HashSet<NoteId> = self
+            .notes
+            .iter()
+            .zip(targets)
+            .filter(|&(_, &target)| target)
+            .map(|(note, _)| note.id)
+            .collect();
+        let phrases = without_quantizes(&self.analysis.phrases, &cleared);
+        let frames = self.frames.get(&self.analysis.frames);
+        let params = TimeMapParams::default();
+        let settled = settle_quantizes(&self.time_map_input(&phrases, frames.as_deref(), &params));
+        self.notes
+            .iter()
+            .filter(|note| cleared.contains(&note.id) && note.timing.quantize.is_some())
+            .map(|note| (note.id, None))
+            .chain(settled)
+            .collect()
+    }
+
+    fn time_map_input<'b>(
+        &self,
+        phrases: &'b [Arc<Phrase>],
+        frames: Option<&'b AnalysisFrames>,
+        params: &'b TimeMapParams,
+    ) -> TimeMapInput<'b> {
+        TimeMapInput {
+            phrases,
+            frames,
+            source_len: self.source.frames,
+            sample_rate: self.source.sample_rate,
+            params,
+        }
+    }
+
+    /// 対象の中の、手で決めた音符の数。
+    fn hand_placed(&self, targets: &[bool]) -> usize {
+        self.notes
+            .iter()
+            .zip(targets)
+            .filter(|&(note, &target)| target && note.timing.manual.is_some())
+            .count()
+    }
+}

@@ -343,8 +343,8 @@ pub(crate) fn clear_all(doc: &Document) -> Option<Document> {
 }
 
 /// 選んだ音符のコマンドの検査。 歌ってみたボーカルで解析結果を持つトラック `track` があり、`notes` が空でなく、
-/// すべてドキュメントにあるときの解析結果。
-fn selected_analysis<'a>(
+/// すべてドキュメントにあるときの解析結果。 補正の計画も、同じ条件で計画を作らない。
+pub(crate) fn selected_analysis<'a>(
     doc: &'a Document,
     track: TrackId,
     notes: &BTreeSet<NoteId>,

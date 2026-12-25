@@ -2,7 +2,7 @@
 //! `### 補正の記録と知らせ`。
 
 use vox_model::{
-    BeatResolution, Document, Grid, Note, ResolutionLine, SAME_TIME_SECONDS, Seconds,
+    BeatResolution, Document, Grid, Note, OutputSpan, ResolutionLine, SAME_TIME_SECONDS, Seconds,
     TimeSignature, TimingRecord, Track,
 };
 
@@ -108,13 +108,6 @@ fn all_matched(lines: &[ResolutionLine], others: &[ResolutionLine], length: f64)
 /// 選んだ音符だけの補正の後の記録の書き換え (design doc `**記録の書き方**` の表の 3〜6 行目)。 `others_moved` は、
 /// 補正の後に、対象でない音符のうち、手で決めた音符を除いて、自動の値で開始が動いているものがあること。
 /// 今の記録を作れなければ変えない。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "タイミングの補正の計画が使うまで、呼び出し元がない"
-    )
-)]
 pub(crate) fn record_after_selected(
     doc: &Document,
     registry: &SourceRegistry,
@@ -174,18 +167,17 @@ pub fn has_timing_off_the_lines(doc: &Document, registry: &SourceRegistry) -> bo
 
 /// 手で決めていない音符で、自動の値の開始が `src` の開始と違うものがあるか。
 fn has_note_moved_by_auto(track: &Track) -> bool {
-    let moved = |note: &Note| {
-        note.timing.manual.is_none()
-            && note
-                .timing
-                .quantize
-                .is_some_and(|value| u64::try_from(value.start.0) != Ok(note.src.start.0))
-    };
     track.analysis.as_ref().is_some_and(|analysis| {
         analysis
             .phrases
             .iter()
             .flat_map(|phrase| phrase.notes())
-            .any(moved)
+            .any(|note| moved_by_auto(note, note.timing.quantize))
     })
+}
+
+/// 自動の値が `quantize` のときに、音符 `note` が、手で決めておらず、自動の値で開始が `src` から動いているか。
+pub(crate) fn moved_by_auto(note: &Note, quantize: Option<OutputSpan>) -> bool {
+    note.timing.manual.is_none()
+        && quantize.is_some_and(|value| u64::try_from(value.start.0) != Ok(note.src.start.0))
 }
