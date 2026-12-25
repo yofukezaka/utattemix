@@ -205,9 +205,12 @@ fn u1_only_the_visible_part_is_drawn_at_the_view_edges() {
 
 // ---- U2: 重なりの順 ----
 
+/// レーンが 2 本のときの順。 2 本目のレーンは別の色の背景を持ち、帯はその上に、2 本目のレーンまで届く。
 #[test]
 fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
-    let mut fixture = loop_fixture("loop-u2");
+    let mut fixture = Fixture::new("loop-u2");
+    fixture.load_long_tracks(2);
+    fixture.calibrate_default(Some(1000.0));
     fixture.set_tempo_120();
     fixture.put_loop_range(1.0, 3.0);
     let (from, to) = (fixture.ruler_pos(200.0), fixture.ruler_pos(400.0));
@@ -246,6 +249,10 @@ fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
                 if rect.fill == Color32::from_rgb(0x11, 0x13, 0x18) && rect.rect == lanes)
         },
         "レーンの背景",
+    );
+    let second_lane_background = indices(
+        &|shape| filled(shape, Color32::from_rgb(0x15, 0x17, 0x1D)),
+        "2 本目のレーンの背景",
     );
     let band = indices(&|shape| filled(shape, loop_color(BAND_OFF)), "ループの帯");
     let edges = indices(
@@ -306,6 +313,20 @@ fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
     // レーン: 背景 < ループの帯と線 < 小節と拍の線 < 波形 < 範囲選択の帯
     assert!(lane_background.1 < band.0, "{lane_background:?} {band:?}");
     assert!(edges.0 > lane_background.1, "{lane_background:?} {edges:?}");
+    assert!(
+        second_lane_background.1 < band.0,
+        "{second_lane_background:?} {band:?}"
+    );
+    assert!(
+        second_lane_background.1 < edges.0,
+        "{second_lane_background:?} {edges:?}"
+    );
+    // 帯は 2 本目のレーン (レーンの表示領域の上端から 80〜160 px) まで届く
+    let band_rect = fixture.loop_bands()[0].0;
+    assert!(
+        band_rect.top() <= lanes.top() + 80.0 && band_rect.bottom() >= lanes.top() + 160.0,
+        "{band_rect:?} {lanes:?}"
+    );
     assert!(band.1 < grid.0, "{band:?} {grid:?}");
     assert!(edges.1 < grid.0, "{edges:?} {grid:?}");
     assert!(grid.1 < waveform.0, "{grid:?} {waveform:?}");
@@ -427,6 +448,26 @@ fn u3_dragging_inside_the_band_selects_a_range() {
         );
         fixture.assert_loop_range(1.0, 3.0);
     }
+}
+
+#[test]
+fn u3_dragging_an_edge_keeps_the_selection_and_clicking_an_edge_clears_it() {
+    let mut fixture = loop_fixture("loop-u3-selection");
+    fixture.put_loop_range(1.0, 3.0);
+    let (from, to) = (fixture.ruler_pos(500.0), fixture.ruler_pos(700.0));
+    fixture.drag(from, to);
+    let selection = Some((Seconds(5.0), Seconds(7.0)));
+    assert_eq!(fixture.app().selection(), selection);
+
+    let (p100, p200) = (fixture.ruler_pos(100.0), fixture.ruler_pos(200.0));
+    fixture.drag(p100, p200);
+    fixture.assert_loop_range(2.0, 3.0);
+    assert_eq!(fixture.app().selection(), selection, "端のドラッグ");
+
+    fixture.click_at(p200);
+    assert_eq!(fixture.app().selection(), None, "端の上のクリック");
+    assert_eq!(fixture.app().playhead(), Seconds(2.0));
+    fixture.assert_loop_range(2.0, 3.0);
 }
 
 // ---- U4: 止まる所、離したときの反映、取りやめ ----
@@ -641,8 +682,9 @@ fn an_edge_outside_the_view_is_not_grabbed() {
     assert_eq!(fixture.cursor_icon(), egui::CursorIcon::ResizeHorizontal);
 }
 
+/// トラック一覧の境界と始めの線が x = 0 で重なるとき、境界の上で始めたドラッグは一覧の幅を変え、ループ範囲は変わらない。
 #[test]
-fn on_the_track_list_border_only_the_border_moves() {
+fn a_drag_from_the_track_list_border_does_not_change_the_loop_range() {
     let mut fixture = loop_fixture("loop-focus-border");
     fixture.put_loop_range(0.0, 2.0);
     let width = fixture.app().track_list_width();
