@@ -503,7 +503,13 @@ fn r7_a_karaoke_with_the_same_track_id_is_untouched_by_the_old_job() {
         assert!(fx.session.undo());
         let karaoke = load_karaoke(&mut fx, same_file);
         assert_eq!(karaoke, TrackId(1), "{case}");
-        assert_eq!(shown(&fx, karaoke), (false, None, Vec::new()), "{case}");
+        // 前の解析は出ない。 書き出しの「解析の途中」に出るのは、このカラオケ自身の判定のため
+        assert!(fx.session.karaoke_analysis_percent().is_some(), "{case}");
+        assert_eq!(
+            shown(&fx, karaoke),
+            (false, None, vec![TrackId(1)]),
+            "{case}"
+        );
 
         if fails {
             fx.estimator.fail(1);

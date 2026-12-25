@@ -15,6 +15,7 @@ use crate::analysis_job_tests::Fixture;
 use crate::job::{JobContext, JobDefinition, JobKind, JobOutcome};
 use crate::project_tests::Rig;
 use crate::test_support::{TempDir, load_and_wait, wait_idle};
+use crate::vocal_alignment_flow_tests::Flow;
 use crate::{
     Command, ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal,
     ExportSettings, JobId, PreparedExport, RateChoice, Session, SessionEvent,
@@ -630,6 +631,173 @@ fn x10_only_audible_tracks_being_analyzed_are_returned() {
 
     fx.release_and_wait();
     assert_eq!(fx.session.analyzing_export_tracks(), none, "解析の後");
+}
+
+#[test]
+fn x10_a_running_karaoke_judgement_is_returned() {
+    let mut flow = Flow::new();
+    let karaoke = flow.karaoke(100);
+    // 判定するのは使うカラオケ (最初の 1 本) だけ
+    flow.karaoke(101);
+    let none: Vec<TrackId> = Vec::new();
+
+    assert_eq!(flow.session.analyzing_export_tracks(), vec![karaoke]);
+    mute(&mut flow.session, karaoke, true);
+    assert_eq!(flow.session.analyzing_export_tracks(), none, "ミュート");
+    mute(&mut flow.session, karaoke, false);
+    assert_eq!(flow.session.analyzing_export_tracks(), vec![karaoke]);
+
+    flow.finish_judgement();
+    assert_eq!(flow.session.analyzing_export_tracks(), none, "判定の後");
+}
+
+#[test]
+fn x10_a_running_vocal_alignment_is_returned() {
+    let mut flow = Flow::new();
+    let karaoke = flow.karaoke(100);
+    let vocal = flow.vocal(200);
+    flow.wait_analyzed(vocal);
+    assert!(flow.waiting(vocal), "前提: 探索は判定を待っている");
+    assert_eq!(
+        flow.session.analyzing_export_tracks(),
+        vec![karaoke],
+        "待っているだけのボーカルは含めない"
+    );
+
+    flow.finish_judgement();
+    assert_eq!(flow.searches(), 1, "前提: 探索が始まる");
+    assert_eq!(flow.session.analyzing_export_tracks(), vec![vocal]);
+
+    flow.finish_searches();
+    assert_eq!(
+        flow.session.analyzing_export_tracks(),
+        Vec::<TrackId>::new(),
+        "探索の後"
+    );
+}
+
+#[test]
+fn x10_a_track_with_two_running_jobs_is_returned_once() {
+    let mut flow = Flow::new();
+    // ボーカルを先に並べる
+    let vocal = flow.vocal(200);
+    flow.wait_analyzed(vocal);
+    let karaoke = flow.karaoke(100);
+    flow.finish_judgement();
+    assert_eq!(flow.searches(), 1, "前提: 探索が始まる");
+    // 探索を止めたまま、ボーカルの解析し直しと、カラオケの判定し直しを始める
+    flow.estimator.hold(200);
+    let entered = flow.estimator.entered(200);
+    assert!(flow.session.start_analysis(vocal).is_some());
+    flow.sync_analysis(200, entered + 1);
+    assert!(flow.session.start_karaoke_analysis().is_some());
+    flow.sync_judge();
+    assert!(flow.session.analysis_running(vocal), "前提: 解析中");
+    assert!(
+        flow.session.vocal_alignment_percent(vocal).is_some(),
+        "前提: 探索中"
+    );
+    assert!(
+        flow.session.karaoke_analysis_percent().is_some(),
+        "前提: 判定中"
+    );
+
+    assert_eq!(flow.session.analyzing_export_tracks(), vec![vocal, karaoke]);
+
+    flow.estimator.release(200);
+    flow.finish_judgement();
+    flow.finish_searches();
+    assert_eq!(
+        flow.session.analyzing_export_tracks(),
+        Vec::<TrackId>::new(),
+        "すべて終わった後"
+    );
+}
+
+// ---- 範囲 ----
+
+#[test]
+fn a_range_is_clipped_at_the_song_end() {
+    let mut rig = Rig::new();
+    add(&mut rig, TrackRole::CoverVocal, 48000, 0.1, 48000);
+    let clip = |from: f64, to: f64| {
+        rig.session
+            .clip_export_range(RateChoice::Fixed(48000), (Seconds(from), Seconds(to)))
+    };
+
+    assert_eq!(clip(0.5, 2.0), seconds(0.5, 1.0), "終わりを切る");
+    assert_eq!(clip(0.25, 0.75), seconds(0.25, 0.75), "曲の中はそのまま");
+    assert_eq!(clip(1.0, 2.0), None, "曲の終わりから後ろ");
+    assert_eq!(
+        clip(47999.0 / 48000.0, 2.0),
+        seconds(47999.0 / 48000.0, 1.0),
+        "1 フレーム残る"
+    );
+}
+
+#[test]
+fn the_range_is_judged_at_the_chosen_rate() {
+    let mut rig = Rig::new();
+    add(&mut rig, TrackRole::CoverVocal, 48000, 0.1, 48000);
+    // 8000 Hz では曲の終わりのフレームに丸まり、192000 Hz では手前に残る始まり
+    let from = 1.0 - 0.4 / 8000.0;
+    let range = (Seconds(from), Seconds(2.0));
+
+    assert_eq!(
+        rig.session
+            .clip_export_range(RateChoice::Fixed(8000), range),
+        None
+    );
+    assert_eq!(
+        rig.session
+            .clip_export_range(RateChoice::Fixed(192000), range),
+        seconds(from, 1.0)
+    );
+
+    let mut low = Rig::new();
+    add(&mut low, TrackRole::CoverVocal, 8000, 0.1, 8000);
+    assert_eq!(
+        low.session
+            .clip_export_range(RateChoice::MatchCoverVocal, range),
+        None,
+        "ボーカル音源に合わせたレートで判定する"
+    );
+}
+
+#[test]
+fn the_range_survives_a_mute_that_leaves_no_rate() {
+    let mut rig = Rig::new();
+    let track = add(&mut rig, TrackRole::Karaoke, 32000, 0.1, 32000);
+    mute(&mut rig.session, track, true);
+    assert_eq!(rig.session.export_match_rate(), None, "前提: レートがない");
+    let clip = |session: &Session, from: f64, to: f64| {
+        session.clip_export_range(RateChoice::MatchCoverVocal, (Seconds(from), Seconds(to)))
+    };
+
+    assert_eq!(clip(&rig.session, 0.0, 0.5), seconds(0.0, 0.5));
+    // 48000 Hz で判定する。 曲の終わりの 0.51 フレーム手前は残り、0.49 フレーム手前は終わりに丸まる
+    let kept = 1.0 - 0.51 / 48000.0;
+    assert_eq!(clip(&rig.session, kept, 2.0), seconds(kept, 1.0));
+    assert_eq!(clip(&rig.session, 1.0 - 0.49 / 48000.0, 2.0), None);
+
+    let (release, held) = unbounded::<()>();
+    rig.session.start_job(HeldExport { release: held });
+    assert_eq!(
+        clip(&rig.session, 0.5, 2.0),
+        seconds(0.5, 1.0),
+        "書き出しの最中"
+    );
+    drop(release);
+    wait_idle(&mut rig.session);
+
+    // 参照切れのトラックは、長くても曲の終わりに数えない
+    let mut writer = Rig::new();
+    let (rig, _) = open_with_missing(&mut writer, &[(48000, 48000), (48000, 96000)], &[1]);
+    assert_eq!(
+        clip(&rig.session, 0.5, 2.0),
+        seconds(0.5, 1.0),
+        "参照切れがある"
+    );
 }
 
 // ---- 決めた内容 ----

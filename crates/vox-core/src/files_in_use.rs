@@ -1,4 +1,5 @@
-//! 使用中の音源のファイルの一覧。 書き出し先が、登録している音源か、読み込みの途中のファイルかを調べる。
+//! 使用中の音源のファイルの一覧。 書き出し先が、登録している音源か、読み込みの途中か読み込みを待つファイルかを
+//! 調べる。
 //! `Session` (UI スレッド) とジョブが共有する。
 //!
 //! 一覧のロックを持ったまま、場所の正規化などのファイル操作をしない。 UI スレッドが、ネットワークの場所の
@@ -13,7 +14,7 @@ struct List {
     /// 登録簿のすべての音源の場所 (参照切れと、「元に戻す」で戻る音源を含む) と、読み込み・再リンクに成功した
     /// ファイルの場所。
     registered: Vec<PathBuf>,
-    /// 読み込みの途中のファイル。 `(印の番号, 場所)`。
+    /// 読み込みの途中と、読み込みを待つ (`SourceFileHold`) ファイル。 `(印の番号, 場所)`。
     reading: Vec<(u64, PathBuf)>,
     next_guard: u64,
     /// 一覧を変えるたびに増える番号。
@@ -38,6 +39,12 @@ impl Drop for ReadingGuard {
         list.reading.retain(|(number, _)| *number != self.number);
         list.revision += 1;
     }
+}
+
+/// 読み込みを待つファイルを、書き出し先に選べないようにする印 (`Session::hold_source_file`)。 生きている間、
+/// ファイルは使用中で、捨てると外れる。
+pub struct SourceFileHold {
+    pub(crate) _reading: ReadingGuard,
 }
 
 /// 一覧を変えられない間の印。 持っている間、`reading` と `set_registered` は待つ。

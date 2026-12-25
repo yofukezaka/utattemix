@@ -192,6 +192,7 @@ pub use export_request::{
     ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,
     PreparedExport,
 };
+pub use files_in_use::SourceFileHold;
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
