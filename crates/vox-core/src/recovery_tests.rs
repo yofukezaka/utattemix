@@ -1555,6 +1555,69 @@ fn a_normal_autosave_starts_at_60_seconds_without_begin_shutdown() {
     assert_eq!(rig.count(), 1);
 }
 
+// ---- 復旧を開くのをやめる: abandon_opening ----
+
+#[test]
+fn abandon_opening_keeps_the_folder_of_a_running_recovery() {
+    let (base, writer, older, newer) = two_leftovers();
+    let before = snapshot(&newer);
+    let fs = ScriptFs::new();
+    let stopped = fs.stop(FsOp::OpenRead, "sine.wav");
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        },
+    );
+    let first = app.leftover(0);
+    assert_eq!(first, leftover_of(&newer, 2000, None));
+    app.recover(&first);
+    stopped.wait_arrived();
+
+    app.session().abandon_opening();
+    stopped.release();
+    let events = app.settle();
+
+    assert_eq!(events, vec![]);
+    assert!(newer.exists(), "元のセッションのフォルダは残る");
+    assert_eq!(snapshot(&newer), before, "元のフォルダの中身は変わらない");
+    assert!(lock_is_free(&newer.join("session.lock")));
+    assert!(!app.session().recovery_in_progress());
+    assert_eq!(app.session().pending_leftover(), None);
+    assert!(lock_is_free(&older.join("session.lock")));
+    assert_eq!(app.track_count(), 0);
+}
+
+#[test]
+fn abandon_opening_keeps_the_folder_of_a_recovery_waiting_to_replace() {
+    let (base, writer, older, newer) = two_leftovers();
+    let before = snapshot(&newer);
+    let mut app = App::start(base, vec![writer]);
+    let first = app.leftover(0);
+    assert_eq!(first, leftover_of(&newer, 2000, None));
+    app.session().hold_replacement(true);
+    app.recover(&first);
+    app.poll_until("復旧の開くジョブが終わらない", |session| {
+        session.has_pending_replacement()
+    });
+
+    app.session().abandon_opening();
+    app.session().hold_replacement(false);
+    let events = app.settle();
+
+    assert_eq!(events, vec![]);
+    assert!(newer.exists(), "元のセッションのフォルダは残る");
+    assert_eq!(snapshot(&newer), before, "元のフォルダの中身は変わらない");
+    assert!(lock_is_free(&newer.join("session.lock")));
+    assert!(!app.session().recovery_in_progress());
+    assert_eq!(app.session().pending_leftover(), None);
+    assert!(lock_is_free(&older.join("session.lock")));
+    assert_eq!(app.track_count(), 0);
+}
+
 // ---- A46、終了の途中の扱い ----
 
 #[test]

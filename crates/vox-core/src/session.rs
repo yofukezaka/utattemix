@@ -2698,6 +2698,19 @@ impl Session {
         self.pending_replacement = None;
     }
 
+    /// 開くのをやめる (終了の確認を出し直すときに使う)。 動いている開くジョブはキャンセルを要求し、待っている差し替えは
+    /// 捨てる。 どちらの場合も出来事は出さず、開くジョブでなければ何もしない。 復旧で開いている場合は、復旧のジョブの
+    /// 「キャンセル」と同じ扱いにする (元のセッションのフォルダは残る)。 差し替えた後の復旧には触らない。
+    pub fn abandon_opening(&mut self) {
+        // 動いているジョブの復旧の扱いは、結果を捨てたとき (`open_job_discarded`) に行う
+        self.host.cancel_of::<OpenJob>(|_| true);
+        if let Some(pending) = self.pending_replacement.take()
+            && pending.recovered.is_some()
+        {
+            self.recovery_cancelled();
+        }
+    }
+
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。 次にプロジェクトの保存に成功したとき、
     /// 新規プロジェクトに差し替えたとき、開くジョブで差し替えたときに消える。
     pub fn opened_without_history(&self) -> bool {
