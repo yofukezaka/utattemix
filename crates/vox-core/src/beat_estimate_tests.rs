@@ -5,7 +5,7 @@
 use std::f64::consts::TAU;
 
 use crate::beat_target_tests::{
-    assert_targets, grid, hand_placed, line, long_note, muted, note, targets, timebase,
+    aim_at, assert_targets, grid, hand_placed, long_note, muted, note, targets, timebase,
 };
 use crate::correction_plan::quantize_aim;
 use crate::{
@@ -186,10 +186,10 @@ fn h7_two_iterations_follow_the_formulas() {
         &[
             BeatTarget::Stay,
             BeatTarget::Stay,
-            line(3.27),
+            aim_at(3.27),
             BeatTarget::Stay,
             BeatTarget::Stay,
-            line(6.145),
+            aim_at(6.145),
         ],
     );
 }
@@ -205,7 +205,7 @@ fn the_later_line_wins_a_tie_of_confidence() {
         ..EstimateSettings::default()
     };
     let result = run(&column([1.0625]), &grid(120.0), &settings);
-    assert_targets(&targets(&result), &[line(1.125)]);
+    assert_targets(&targets(&result), &[aim_at(1.125)]);
 }
 
 // ---- H6 ----
@@ -218,10 +218,10 @@ fn h6_auto_also_stays_under_20_ms() {
     let lines = [(48000_u64, 1.0), (480_000, 10.0), (28_800_000, 600.0)];
     for (at, seconds) in lines {
         let cases = [
-            (at - 960, line(seconds)),
+            (at - 960, aim_at(seconds)),
             (at - 959, BeatTarget::Stay),
             (at + 959, BeatTarget::Stay),
-            (at + 960, line(seconds)),
+            (at + 960, aim_at(seconds)),
         ];
         for (start, expected) in cases {
             let mut notes = vec![long_note(start)];
@@ -376,7 +376,7 @@ fn h9_a_muted_note_in_the_middle_does_not_shift_the_lines_after_it() {
     assert_eq!(result.status, TargetStatus::Found);
     assert_targets(
         &targets(&result)[4..7],
-        &[line(5.02), BeatTarget::NoAim, line(6.02)],
+        &[aim_at(5.02), BeatTarget::NoAim, aim_at(6.02)],
     );
     assert_eq!(result.clusters[5].confidence, None);
 }
@@ -406,7 +406,7 @@ fn h9_a_chosen_resolution_needs_no_minimum() {
     );
     assert_eq!(result.status, TargetStatus::Found);
     assert_eq!(result.estimate, None);
-    assert_targets(&targets(&result)[..2], &[line(1.0), line(2.0)]);
+    assert_targets(&targets(&result)[..2], &[aim_at(1.0), aim_at(2.0)]);
 }
 
 // ---- H10 ----
@@ -541,8 +541,8 @@ fn h11_each_cluster_uses_the_lines_and_the_quarter_of_its_own_section() {
         &targets(&result),
         &[
             BeatTarget::Stay,
-            line(11.895),
-            line(12.14498),
+            aim_at(11.895),
+            aim_at(12.14498),
             BeatTarget::Stay,
         ],
     );
@@ -607,7 +607,7 @@ fn y10_the_aim_is_the_line_plus_the_bias_kept_within_20_ms() {
             assert_eq!(estimate_of(&result).bias, sign * bias_limit);
             let expected: Vec<BeatTarget> = (1..=30)
                 .chain([100])
-                .map(|second| line(f64::from(second) + sign * kept))
+                .map(|second| aim_at(f64::from(second) + sign * kept))
                 .collect();
             assert_targets(&targets(&result), &expected);
         }
@@ -642,7 +642,7 @@ fn y11_a_cluster_stays_by_its_difference_from_the_aim() {
                 notes.push(long_note((48000 * seconds + sign * offset) as u64));
                 let result = run(&notes, &grid(120.0), &settings);
                 let expected = if moves {
-                    line(seconds as f64 + sign as f64 * 0.015)
+                    aim_at(seconds as f64 + sign as f64 * 0.015)
                 } else {
                     BeatTarget::Stay
                 };

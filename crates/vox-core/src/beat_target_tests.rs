@@ -108,11 +108,11 @@ fn aimed(notes: &[Note], resolution: BeatResolution) -> Vec<BeatTarget> {
     targets(&run(notes, 0, Some(&grid(120.0)), resolution))
 }
 
-pub(crate) fn line(seconds: f64) -> BeatTarget {
+pub(crate) fn aim_at(seconds: f64) -> BeatTarget {
     BeatTarget::At(Seconds(seconds))
 }
 
-/// 線の時刻は 1e-9 秒の幅で比べる。
+/// 狙う位置の時刻は 1e-9 秒の幅で比べる。
 #[track_caller]
 pub(crate) fn assert_targets(actual: &[BeatTarget], expected: &[BeatTarget]) {
     let same = actual.len() == expected.len()
@@ -156,7 +156,7 @@ fn h4_the_midpoint_between_two_lines_goes_to_the_later_line() {
     for (start, expected) in cases {
         assert_targets(
             &aimed(&[long_note(start)], BeatResolution::Sixteenth),
-            &[line(expected)],
+            &[aim_at(expected)],
         );
     }
     // 150 BPM の 0.15 秒は 0.1 秒と 0.2 秒の中間だが、f64 の引き算では 0.1 秒の側がわずかに近い
@@ -166,7 +166,7 @@ fn h4_the_midpoint_between_two_lines_goes_to_the_later_line() {
         Some(&grid(150.0)),
         BeatResolution::Sixteenth,
     );
-    assert_targets(&targets(&result), &[line(0.2)]);
+    assert_targets(&targets(&result), &[aim_at(0.2)]);
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn h4_each_resolution_picks_its_nearest_line() {
     for (resolution, start, expected) in cases {
         let result = run(&[long_note(start)], 0, Some(&grid(120.0)), resolution);
         assert_eq!(result.status, TargetStatus::Found);
-        assert_targets(&targets(&result), &[line(expected)]);
+        assert_targets(&targets(&result), &[aim_at(expected)]);
         assert_eq!(result.clusters[0].confidence, None);
     }
 }
@@ -193,7 +193,7 @@ fn h4_the_nearest_line_is_chosen_in_output_time_for_any_offset() {
     let cases = [(-4800, 1.0), (0, 1.0), (4800, 1.5)];
     for (offset, expected) in cases {
         let result = run(&notes, offset, Some(&grid(120.0)), BeatResolution::Quarter);
-        assert_targets(&targets(&result), &[line(expected)]);
+        assert_targets(&targets(&result), &[aim_at(expected)]);
     }
 }
 
@@ -203,7 +203,10 @@ fn h4_a_note_with_a_fixed_onset_aims_from_its_new_start() {
     let mut fixed = note(52800, 67200);
     fixed.boundaries_edited = true;
     fixed.timing.base.start = TrackFrame(67200);
-    assert_targets(&aimed(&[fixed], BeatResolution::Sixteenth), &[line(1.125)]);
+    assert_targets(
+        &aimed(&[fixed], BeatResolution::Sixteenth),
+        &[aim_at(1.125)],
+    );
 }
 
 // ---- H5 ----
@@ -294,7 +297,7 @@ fn h5_a_muted_cluster_has_no_aim_whatever_the_status() {
     assert_eq!(found.status, TargetStatus::Found);
     assert_targets(
         &targets(&found),
-        &[line(1.125), BeatTarget::NoAim, BeatTarget::Stay],
+        &[aim_at(1.125), BeatTarget::NoAim, BeatTarget::Stay],
     );
 
     let estimated = run(&notes, 0, Some(&grid(120.0)), BeatResolution::Auto);
@@ -313,10 +316,10 @@ fn h6_a_difference_under_20_ms_stays_on_both_sides_of_the_line() {
     let lines = [(48000_u64, 1.0), (480_000, 10.0), (28_800_000, 600.0)];
     for (frame, seconds) in lines {
         let cases = [
-            (frame - 960, line(seconds)),
+            (frame - 960, aim_at(seconds)),
             (frame - 959, BeatTarget::Stay),
             (frame + 959, BeatTarget::Stay),
-            (frame + 960, line(seconds)),
+            (frame + 960, aim_at(seconds)),
         ];
         for (start, expected) in cases {
             assert_targets(
@@ -339,14 +342,14 @@ fn h6_only_the_first_note_of_a_cluster_decides() {
     let off_the_line = [note(49200, 54000), note(54000, 56400)];
     assert_targets(
         &aimed(&off_the_line, BeatResolution::Sixteenth),
-        &[line(1.0)],
+        &[aim_at(1.0)],
     );
 }
 
 #[test]
 fn h6_a_hand_placed_note_gets_the_same_target() {
     // 1.0 秒の線の 959 フレーム後と 960 フレーム後
-    for (start, expected) in [(48959, BeatTarget::Stay), (48960, line(1.0))] {
+    for (start, expected) in [(48959, BeatTarget::Stay), (48960, aim_at(1.0))] {
         for note in [long_note(start), hand_placed(long_note(start), 90000)] {
             assert_targets(&aimed(&[note], BeatResolution::Sixteenth), &[expected]);
         }
