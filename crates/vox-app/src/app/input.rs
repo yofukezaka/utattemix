@@ -17,6 +17,7 @@ use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
 use crate::inspector::SliderLayouts;
 use crate::interaction::DRAG_THRESHOLD_PX;
+use crate::loop_band::loop_edge_at;
 use crate::lower_pane::LowerBorderEnv;
 use crate::note_select_tool::{
     CurveDrawEnv, NoteSelectEnv, TimingDragEnv, reference_note, selected_notes,
@@ -197,6 +198,8 @@ impl VoxApp {
                             time_selection: &mut self.selection.time,
                             project_len,
                         };
+                        // パネルの境界の上の押下は、ループ範囲の端をつかまない
+                        self.timeline_tools.arm_loop_edge(!on_border);
                         self.timeline_tools.press(
                             &mut self.session,
                             &mut env,
@@ -303,10 +306,13 @@ impl VoxApp {
             }
         }
         self.reapply_timing_snap(ctx);
-        // 右端の範囲と始まりの線の上は左右の矢印のポインター (境界のカーソルは、これより後に設定して勝たせる)
+        // 右端の範囲と始まりの線とループ範囲の端の上は左右の矢印のポインター (境界のカーソルは、これより後に設定して
+        // 勝たせる)
         if let Some(pos) = pos
             && !ctx.input(|i| i.pointer.any_down())
-            && (self.over_right_edge(ctx, pos) || self.over_onset_line(ctx, pos))
+            && (self.over_right_edge(ctx, pos)
+                || self.over_onset_line(ctx, pos)
+                || self.over_loop_edge(ctx, pos))
         {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -328,10 +334,11 @@ impl VoxApp {
             .show_cursor(ctx, self.layout.lower_handle, pos);
         self.side_pane_width
             .show_cursor(ctx, self.layout.side_pane_handle, pos);
-        // 右端と始まりの線を横にドラッグしている間は、ポインターの位置によらず左右の矢印 (境界の上へ動いても変えないので、
-        // 後に設定する)
+        // 右端と始まりの線を横にドラッグしている間と、ループ範囲の端をつかんでいる間は、ポインターの位置によらず
+        // 左右の矢印 (境界の上へ動いても変えないので、後に設定する)
         let tool = self.note_select.tool();
-        if tool.onset_drag().is_some()
+        if self.timeline_tools.holds_loop_edge()
+            || tool.onset_drag().is_some()
             || tool
                 .timing_drag()
                 .is_some_and(|drag| drag.edit == TimingEdit::RightEdge)
@@ -383,6 +390,23 @@ impl VoxApp {
         }
         let (_, notes) = self.note_body_rects();
         onset_line_at(&notes, pos).is_some()
+    }
+
+    /// `pos` が、つかめるループ範囲の端の上か。 時間ルーラーの上で、ほかの層に隠れておらず、パネルの境界の上でない
+    /// ときだけ真になる。
+    fn over_loop_edge(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        let (Some(range), Some(rects)) = (self.session.loop_range(), self.timeline_rects()) else {
+            return false;
+        };
+        rects.region_at(pos) == Some(TimelineRegion::Ruler)
+            && panels::is_base_layer_at(ctx, pos)
+            && !self.over_panel_border(pos)
+            && loop_edge_at(
+                range,
+                &self.timeline.viewport,
+                f64::from(rects.local_pos(pos).x),
+            )
+            .is_some()
     }
 
     /// `pos` のホイールを受ける領域。 トラック一覧、タイムライン、「ボーカル編集」の中身の上 (声の大きさの欄と

@@ -1,6 +1,7 @@
 //! ループ範囲の帯と、両端の線 (feature doc f148)。
 //!
-//! x は表示幅の左端を 0 とする px。 端の当たり判定と止まる所は egui の型を持たない計算で、描画はここに 1 つだけ置く。
+//! x は表示幅の左端を 0 とする px。 端の当たり判定、止まる所、端のドラッグの途中の範囲は egui の型を持たない計算で、
+//! 描画はここに 1 つだけ置く。
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use vox_core::{MIN_LOOP_RANGE_SECONDS, Seconds};
@@ -76,6 +77,55 @@ pub fn move_loop_edge(
     match edge {
         LoopEdge::Start => (moved, end),
         LoopEdge::End => (start, moved),
+    }
+}
+
+/// ループ範囲の端を押してから離すまでの状態。 離すまで `Session` のループ範囲は変えず、動かした後の範囲は
+/// ポインターの位置と今の表示から、そのつど求める (途中の拡大・スクロールの後も、端はポインターに付く)。
+#[derive(Debug, Clone, Copy)]
+pub struct LoopEdgeDrag {
+    /// 押した時点の範囲。
+    range: (Seconds, Seconds),
+    edge: LoopEdge,
+    /// 押した時点の、端の線の x − ポインターの x。 押した瞬間に端が飛ばないように、保って動かす。
+    grab_offset: f64,
+    /// ドラッグ中のポインターの x。 ドラッグになる前は `None`。
+    pointer_x: Option<f64>,
+}
+
+impl LoopEdgeDrag {
+    /// x で押した。 つかめる端がなければ `None`。
+    pub fn press(range: (Seconds, Seconds), vp: &TimeAxis, x: f64) -> Option<Self> {
+        let edge = loop_edge_at(range, vp, x)?;
+        let time = match edge {
+            LoopEdge::Start => range.0,
+            LoopEdge::End => range.1,
+        };
+        Some(Self {
+            range,
+            edge,
+            grab_offset: vp.time_to_x(time) - x,
+            pointer_x: None,
+        })
+    }
+
+    /// ドラッグでポインターが x へ動いた。
+    pub fn move_to(&mut self, x: f64) {
+        self.pointer_x = Some(x);
+    }
+
+    /// 押した時点の範囲。
+    pub fn pressed_range(&self) -> (Seconds, Seconds) {
+        self.range
+    }
+
+    /// 今の表示とポインターでの範囲。 ドラッグになる前は押した時点の範囲。
+    pub fn range(&self, vp: &TimeAxis, project_len: Seconds) -> (Seconds, Seconds) {
+        let Some(pointer_x) = self.pointer_x else {
+            return self.range;
+        };
+        let x = (pointer_x + self.grab_offset).clamp(0.0, vp.width_px);
+        move_loop_edge(self.range, self.edge, vp.x_to_time(x), project_len)
     }
 }
 
