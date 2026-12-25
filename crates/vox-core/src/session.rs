@@ -34,7 +34,7 @@ use crate::cache_cleaner::{CacheCleaner, CacheUsage};
 use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::{Command, cover_vocal_analysis};
 use crate::compare::CompareTarget;
-use crate::correction_plan::{self, CorrectionPlan, TimingSettings};
+use crate::correction_plan::{self, CorrectionPlan, OverwritePlan, TimingSettings};
 use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::export_job::{ExportFailure, ExportJob, StartExportError};
 use crate::export_request::PreparedExport;
@@ -729,6 +729,43 @@ impl Session {
             return None;
         }
         correction_plan::plan_correction_of_notes(
+            self.committed_document(),
+            &self.registry,
+            &self.analysis,
+            track,
+            notes,
+            amount,
+            timing,
+        )
+    }
+
+    /// 最後に確定した版の、全体の上書き (手で直した値を消して補正し直す) の計画。 版は変えず、返したコマンドを
+    /// `apply` すると 1 つの履歴になる。 トランザクションの最中と、`plan_correction` が計画を作らないときは `None`。
+    pub fn plan_overwrite(&self, amount: f64, timing: TimingSettings) -> Option<OverwritePlan> {
+        if self.transaction.is_some() {
+            return None;
+        }
+        correction_plan::plan_overwrite(
+            self.committed_document(),
+            &self.registry,
+            &self.analysis,
+            amount,
+            timing,
+        )
+    }
+
+    /// 最後に確定した版の、選んだ音符の上書きの計画 (`plan_overwrite` と同じ)。 手の値を消すのは `notes` の音符だけ。
+    pub fn plan_overwrite_of_notes(
+        &self,
+        track: TrackId,
+        notes: &BTreeSet<NoteId>,
+        amount: f64,
+        timing: TimingSettings,
+    ) -> Option<OverwritePlan> {
+        if self.transaction.is_some() {
+            return None;
+        }
+        correction_plan::plan_overwrite_of_notes(
             self.committed_document(),
             &self.registry,
             &self.analysis,

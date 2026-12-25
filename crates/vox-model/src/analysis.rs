@@ -168,6 +168,18 @@ impl Note {
             || self.muted
     }
 
+    /// 上書き (手で直した値を消して補正し直す操作) で消す手の値を 1 つ以上持つか。 中心音高の手動値、描いたカーブ、
+    /// 揺れの倍率の手の値、ふらつきの倍率の手の値、開始位置と長さの手の値 (`timing.manual`) のどれかなら真。
+    /// `has_manual_edit` と違い、無音、境界の印、音量だけでは偽になる。 `is_hand_edited` と違い、開始位置と長さも数え、
+    /// 無音は数えない。
+    pub fn has_overwritable_edit(&self) -> bool {
+        self.center.manual.is_some()
+            || self.curve_override.is_some()
+            || self.modulation_scale.manual.is_some()
+            || self.drift_scale.manual.is_some()
+            || self.timing.manual.is_some()
+    }
+
     /// 解析し直し (`ApplyAnalysis`) で補正の値 (`center.auto`) を残す音符か。 `curve_override` が値を持つなら真。
     /// お手本なしのピッチ補正の取り消しはすべての音符の値を消すので、この関数を使わない。
     pub fn keeps_pitch_correction_on_reanalysis(&self) -> bool {
@@ -938,6 +950,61 @@ mod tests {
         assert!(note2().has_manual_edit());
         for (name, note) in manual_variants() {
             assert!(note.has_manual_edit(), "{name} だけを持つ音符は真");
+        }
+    }
+
+    #[test]
+    fn has_overwritable_edit_is_true_only_for_the_five_hand_values() {
+        // 5 つの手の値のどれか 1 つなら真。 音量、無音、境界の印は、上書きで消さないので偽
+        for (name, note) in manual_variants() {
+            let kept = matches!(name, "gain_db" | "muted" | "boundaries_edited");
+            assert_eq!(note.has_overwritable_edit(), !kept, "{name}");
+        }
+        let all = Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: None,
+                manual: Some(Cents(7000.0)),
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: Some(0.5),
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: Some(0.5),
+            },
+            curve_override: Some(sample_curve()),
+            ..note2()
+        };
+        assert!(all.has_overwritable_edit(), "5 つとも");
+
+        let auto_pitch = Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: Some(Cents(7000.0)),
+                manual: None,
+            },
+            ..note1()
+        };
+        let auto_timing = Note {
+            timing: TimingLayers {
+                quantize: Some(OutputSpan {
+                    start: TrackFrame(4900),
+                    len: FrameCount(4800),
+                }),
+                ..note1().timing
+            },
+            ..note1()
+        };
+        for (name, note) in [
+            ("手つかず", note1()),
+            ("center.auto", auto_pitch),
+            ("timing.quantize", auto_timing),
+        ] {
+            assert!(!note.has_overwritable_edit(), "{name} だけでは偽");
         }
     }
 

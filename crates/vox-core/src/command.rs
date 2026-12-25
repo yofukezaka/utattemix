@@ -13,7 +13,7 @@ use vox_model::{
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
-use crate::pitch_correction;
+use crate::pitch_correction::{self, ManualEdits};
 use crate::registry::SourceRegistry;
 use crate::tempo_edit;
 
@@ -301,6 +301,25 @@ pub enum Command {
         notes: BTreeSet<NoteId>,
         quantizes: Vec<(NoteId, Option<OutputSpan>)>,
     },
+    /// 手で直した値の上書き (全体)。 `ApplyPitchCorrection` と同じことを、対象の音符の手の値を消してから、1 つの履歴で
+    /// 行う。 消すのは、`center.manual`、`modulation_scale.manual`、`drift_scale.manual`、`curve_override`、
+    /// `timing.manual`、前の補正の `center.auto` と補正の保留の印で、無音、`timing.quantize` (`timings` が書き換える分を
+    /// 除く)、`src`、境界の印、音量は残す。 消した後の版で書くので、無音でない音符に印は付かない。
+    /// 音源が登録簿にないトラックは補正できないので、手の値も消さない。 `timings` は、呼び出し元が手の値を消した後の版で
+    /// 求めた値を渡す (`Session::plan_overwrite`)。 拒む条件は `ApplyPitchCorrection` と同じで、拒むときは手の値も消さない。
+    OverwriteManualEdits {
+        amount: f64,
+        timings: Vec<(TrackId, TimingCorrection)>,
+    },
+    /// 手で直した値の上書き (選んだ音符)。 `ApplyPitchCorrectionToNotes` と同じことを、`notes` の音符の手の値を
+    /// `OverwriteManualEdits` と同じく消してから行う。 `notes` にない音符の手の値は変えない。 `timing` は、手の値を
+    /// 消した後の版で求めた値を渡す (`Session::plan_overwrite_of_notes`)。 拒む条件は `ApplyPitchCorrectionToNotes` と同じ。
+    OverwriteManualEditsOfNotes {
+        track: TrackId,
+        notes: BTreeSet<NoteId>,
+        amount: f64,
+        timing: TimingCorrection,
+    },
     /// 出力時刻 `at` を含む区切りの BPM を `bpm` にする (テンポがなければ、小節の頭が起点にある区切りを 1 つ作る)。
     /// `keep_beats` が偽なら BPM の入力で、`bpm` を入力できる範囲の端に収め、値が変わる区切りは「判定のまま」の印を消す。
     /// 真なら半分・2 倍で、印を残し、テンポがないときと範囲の外のときは何も変えない。
@@ -349,7 +368,7 @@ pub enum Command {
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
-    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンド、
+    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドと上書きの 2 つのコマンド、
     /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更、
     /// 開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動 (`AlignVocalOffset`) は
     /// `None` (トランザクションが受けない)。
@@ -368,6 +387,8 @@ impl Command {
             | Command::ClearPitchCorrection
             | Command::ApplyPitchCorrectionToNotes { .. }
             | Command::ClearPitchCorrectionOfNotes { .. }
+            | Command::OverwriteManualEdits { .. }
+            | Command::OverwriteManualEditsOfNotes { .. }
             | Command::SetTempoBpm { .. }
             | Command::SetBarStart { .. }
             | Command::AddTempoSection { .. }
@@ -432,6 +453,8 @@ impl Command {
             | Command::ClearPitchCorrection
             | Command::ApplyPitchCorrectionToNotes { .. }
             | Command::ClearPitchCorrectionOfNotes { .. }
+            | Command::OverwriteManualEdits { .. }
+            | Command::OverwriteManualEditsOfNotes { .. }
             | Command::SetTempoBpm { .. }
             | Command::SetBarStart { .. }
             | Command::AddTempoSection { .. }
@@ -637,7 +660,7 @@ impl Command {
                 Some(doc.with_key(*key))
             }
             Command::ApplyPitchCorrection { amount, timings } => {
-                pitch_correction::apply_to_all(doc, registry, *amount, timings)
+                pitch_correction::apply_to_all(doc, registry, *amount, timings, ManualEdits::Keep)
             }
             Command::ClearPitchCorrection => pitch_correction::clear_all(doc),
             Command::ApplyPitchCorrectionToNotes {
@@ -652,12 +675,30 @@ impl Command {
                 notes,
                 *amount,
                 timing.as_ref(),
+                ManualEdits::Keep,
             ),
             Command::ClearPitchCorrectionOfNotes {
                 track,
                 notes,
                 quantizes,
             } => pitch_correction::clear_notes(doc, *track, notes, quantizes),
+            Command::OverwriteManualEdits { amount, timings } => {
+                pitch_correction::apply_to_all(doc, registry, *amount, timings, ManualEdits::Clear)
+            }
+            Command::OverwriteManualEditsOfNotes {
+                track,
+                notes,
+                amount,
+                timing,
+            } => pitch_correction::apply_to_notes(
+                doc,
+                registry,
+                *track,
+                notes,
+                *amount,
+                Some(timing),
+                ManualEdits::Clear,
+            ),
             Command::SetTempoBpm {
                 at,
                 bpm,

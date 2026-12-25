@@ -2,7 +2,8 @@
 //! `### 補正の実行`。
 //!
 //! 版は変えず、4 つの補正のコマンドに渡す値と、結果の数を返す。 音高の値はコマンドが求めるので、ここでは扱わない。
-//! `doc` を受け取るのは、手の値を消した版からも計画を求められるようにするためである。
+//! `doc` を受け取るのは、手の値を消した版からも計画を求められるようにするためである。 手で直した値の上書きの計画
+//! (`plan_overwrite`・`plan_overwrite_of_notes`) は、その版で同じ計画を求めて、上書きの 2 つのコマンドにする。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -16,8 +17,11 @@ use vox_model::{
 use crate::analysis_store::AnalysisStore;
 use crate::beat_estimate::EstimateSettings;
 use crate::beat_target::{BeatTarget, TargetStatus, beat_targets, note_clusters};
-use crate::command::{Command, TimingCorrection, TimingRecordChange};
-use crate::note_edit::without_quantizes;
+use crate::command::{
+    Command, NoteTargets, TimingCorrection, TimingRecordChange, cover_vocal_analysis,
+    replace_notes, track_sample_rate,
+};
+use crate::note_edit::{clear_manual_edits, without_quantizes};
 use crate::pitch_correction::selected_analysis;
 use crate::registry::SourceRegistry;
 use crate::tempo_edit::grid_of;
@@ -58,6 +62,15 @@ pub struct TrackTimingResult {
 pub struct CorrectionPlan {
     pub command: Command,
     pub tracks: Vec<TrackTimingResult>,
+}
+
+/// 手で直した値の上書きの計画。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverwritePlan {
+    /// `command` は `OverwriteManualEdits` か `OverwriteManualEditsOfNotes`。
+    pub correction: CorrectionPlan,
+    /// 対象の手の値を消した後の版。 結果の数と文はこの版から作る。
+    pub cleared: Document,
 }
 
 /// 全体の補正の計画。 `amount` は音高の補正率。 `amount` か強さが有限でないとき、解析結果のある歌ってみたボーカルの
@@ -158,6 +171,91 @@ pub(crate) fn plan_correction_of_notes(
         },
         tracks: vec![result],
     })
+}
+
+/// 全体の上書きの計画。 対象の手の値を消した版で `plan_correction` を求め、コマンドを上書きのコマンドにする。
+/// 計画を作らない条件は `plan_correction` と同じ。
+pub(crate) fn plan_overwrite(
+    doc: &Document,
+    registry: &SourceRegistry,
+    frames: &AnalysisStore,
+    amount: f64,
+    timing: TimingSettings,
+) -> Option<OverwritePlan> {
+    let mut cleared = doc.clone();
+    for track in doc.tracks() {
+        cleared = without_manual_edits(cleared, registry, track.id, NoteTargets::All);
+    }
+    let mut correction = plan_correction(&cleared, registry, frames, amount, timing)?;
+    let Command::ApplyPitchCorrection { amount, timings } = correction.command else {
+        return None;
+    };
+    correction.command = Command::OverwriteManualEdits { amount, timings };
+    Some(OverwritePlan {
+        correction,
+        cleared,
+    })
+}
+
+/// 選んだ音符の上書きの計画。 `plan_overwrite` と同じく、手の値を消した版で `plan_correction_of_notes` を求める。
+pub(crate) fn plan_overwrite_of_notes(
+    doc: &Document,
+    registry: &SourceRegistry,
+    frames: &AnalysisStore,
+    track: TrackId,
+    notes: &BTreeSet<NoteId>,
+    amount: f64,
+    timing: TimingSettings,
+) -> Option<OverwritePlan> {
+    let selected: HashSet<NoteId> = notes.iter().copied().collect();
+    let cleared = without_manual_edits(doc.clone(), registry, track, NoteTargets::Only(&selected));
+    let mut correction =
+        plan_correction_of_notes(&cleared, registry, frames, track, notes, amount, timing)?;
+    let Command::ApplyPitchCorrectionToNotes {
+        track,
+        notes,
+        amount,
+        timing: Some(timing),
+    } = correction.command
+    else {
+        return None;
+    };
+    correction.command = Command::OverwriteManualEditsOfNotes {
+        track,
+        notes,
+        amount,
+        timing,
+    };
+    Some(OverwritePlan {
+        correction,
+        cleared,
+    })
+}
+
+/// トラック `track` の `targets` の音符の手の値を消した版 (`clear_manual_edits`)。 歌ってみたボーカルで解析結果を持つ
+/// トラックでないときと、消す値がないときは `doc` のまま。 音源が登録簿にないトラックは補正できないので、消さない。
+fn without_manual_edits(
+    doc: Document,
+    registry: &SourceRegistry,
+    track: TrackId,
+    targets: NoteTargets<'_>,
+) -> Document {
+    if track_sample_rate(&doc, registry, track).is_none() {
+        return doc;
+    }
+    let Some(analysis) = cover_vocal_analysis(&doc, track) else {
+        return doc;
+    };
+    let cleared = replace_notes(&doc, track, analysis, targets, |note| {
+        let target = match targets {
+            NoteTargets::All => true,
+            NoteTargets::Only(set) => set.contains(&note.id),
+        };
+        if target {
+            clear_manual_edits(note);
+        }
+    });
+    cleared.unwrap_or(doc)
 }
 
 /// 選んだ音符の補正を消すコマンド。 歌ってみたボーカルで解析結果を持つトラックでない、`notes` が空か知らない音符を

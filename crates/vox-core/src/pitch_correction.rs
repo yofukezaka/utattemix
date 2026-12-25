@@ -3,6 +3,7 @@
 //! 補正のコマンドは、範囲のすべての音符の `center.auto` を書き、補正の保留の印と、前の補正の後に手を入れた音符の
 //! `center.manual` の固定も書く (`write_correction`)。 取り消しのコマンドは、範囲のすべての音符の `center.auto` と印を消す。
 //! 一部のコマンドは補正の記録も書く。
+//! 上書きの 2 つのコマンドは、補正のコマンドと同じ関数で、書く前に手の値を消す (`ManualEdits::Clear`)。
 //! タイミングの自動の値 (`timing.quantize`) と記録は、呼び出し元が渡した値を音高と同じ 1 回の書き換えで書くだけで、
 //! 限界の判定はしない。 全体の取り消しだけは、値を受け取らずにすべて消す。
 //! 補正のコマンドが寄せる目標の高さは、`pitch_target_centers` でトラックの全音符から 1 回だけ求める。
@@ -20,6 +21,7 @@ use crate::command::{
     NoteTargets, TimingCorrection, TimingRecordChange, cover_vocal_analysis, replace_notes,
     selected_note_set, track_sample_rate,
 };
+use crate::note_edit::clear_manual_edits;
 use crate::registry::SourceRegistry;
 
 /// 補正の数。 すべての歌ってみたボーカルのトラックの音符を数える。 補正は範囲のすべての音符に `center.auto` を書くので、
@@ -74,6 +76,36 @@ pub fn pitch_correction_counts(doc: &Document) -> PitchCorrectionCounts {
     counts
 }
 
+/// 上書きで消す手の値を持つ音符 (`Note::has_overwritable_edit`) の数。 解析結果を持つすべての歌ってみたボーカルの
+/// トラックを数える。
+pub fn overwritable_note_count(doc: &Document) -> usize {
+    analyzed_cover_tracks(doc)
+        .into_iter()
+        .filter_map(|track| cover_vocal_analysis(doc, track))
+        .flat_map(|analysis| &analysis.phrases)
+        .flat_map(|phrase| phrase.notes())
+        .filter(|note| note.has_overwritable_edit())
+        .count()
+}
+
+/// `overwritable_note_count` を、トラック `track` の `notes` の音符だけで数えたもの。 知らない音符は数えず、トラックが
+/// 歌ってみたボーカルでないか解析結果がなければ 0。
+pub fn overwritable_note_count_of(
+    doc: &Document,
+    track: TrackId,
+    notes: &BTreeSet<NoteId>,
+) -> usize {
+    let Some(analysis) = cover_vocal_analysis(doc, track) else {
+        return 0;
+    };
+    analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .filter(|note| notes.contains(&note.id) && note.has_overwritable_edit())
+        .count()
+}
+
 /// `note` に補正の値を書く。 `center.auto` に `new_auto` を書き、補正の保留の印と `center.manual` を次の規則で決める。
 /// 手で直していない音符 (`Note::is_hand_edited` が偽) と、`center.manual` を持つ音符は、印も `center.manual` も変えない。
 /// 手で直した音符で `center.manual` がなければ、印がある音符は印を付けたまま、印がなく `center.auto` もない音符は印を付ける。
@@ -97,7 +129,7 @@ pub(crate) fn write_correction(note: &mut Note, new_auto: Cents) {
 
 /// `note` の補正の値を消す。 `center.auto` と補正の保留の印を消し、`center.manual` は残す。
 ///
-/// `pub(crate)` なのは、音符を解析値に戻す編集 (`note_edit::reset_to_analysis`) も使うためと、`write_correction` と同じく
+/// `pub(crate)` なのは、手の値と補正の音高の値を消す `note_edit::clear_manual_edits` も使うためと、`write_correction` と同じく
 /// `note_targets_tests` の凍結した写しから使うため。
 pub(crate) fn clear_correction(note: &mut Note) {
     note.center.auto = None;
@@ -268,13 +300,31 @@ fn checked_timings<'a>(
     Some(checked)
 }
 
-/// `ApplyPitchCorrection`。 音源が登録簿にないトラックは、音符の長さを測れないので音高を変えない
-/// (渡されたタイミングの値は書く)。
+/// 補正を書く前に、対象の音符の手の値をどうするか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualEdits {
+    /// 残す (ふつうの補正)。
+    Keep,
+    /// 消してから書く (上書き)。 補正できない (音源が登録簿にない) トラックでは消さない。
+    Clear,
+}
+
+/// `note` に、手の値を `manual_edits` のとおりにしてから、補正の値 `new_auto` を書く。
+fn write_target(note: &mut Note, new_auto: Cents, manual_edits: ManualEdits) {
+    if manual_edits == ManualEdits::Clear {
+        clear_manual_edits(note);
+    }
+    write_correction(note, new_auto);
+}
+
+/// `ApplyPitchCorrection` と `OverwriteManualEdits`。 音源が登録簿にないトラックは、音符の長さを測れないので音高を
+/// 変えない (渡されたタイミングの値は書く)。
 pub(crate) fn apply_to_all(
     doc: &Document,
     registry: &SourceRegistry,
     amount: f64,
     timings: &[(TrackId, TimingCorrection)],
+    manual_edits: ManualEdits,
 ) -> Option<Document> {
     let amount = normalized_amount(amount)?;
     let tracks = analyzed_cover_tracks(doc);
@@ -295,7 +345,7 @@ pub(crate) fn apply_to_all(
         replace_notes(base, id, analysis, NoteTargets::All, |note| {
             if let Some(centers) = &centers {
                 let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
-                write_correction(note, new_auto);
+                write_target(note, new_auto, manual_edits);
             }
             if let Some(quantizes) = quantizes {
                 write_quantize(note, quantizes);
@@ -359,7 +409,7 @@ pub(crate) fn selected_analysis<'a>(
     Some(analysis)
 }
 
-/// `ApplyPitchCorrectionToNotes`。
+/// `ApplyPitchCorrectionToNotes` と `OverwriteManualEditsOfNotes`。
 pub(crate) fn apply_to_notes(
     doc: &Document,
     registry: &SourceRegistry,
@@ -367,6 +417,7 @@ pub(crate) fn apply_to_notes(
     notes: &BTreeSet<NoteId>,
     amount: f64,
     timing: Option<&TimingCorrection>,
+    manual_edits: ManualEdits,
 ) -> Option<Document> {
     let amount = normalized_amount(amount)?;
     let analysis = selected_analysis(doc, track, notes)?;
@@ -380,7 +431,7 @@ pub(crate) fn apply_to_notes(
     let changed = replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
             let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
-            write_correction(note, new_auto);
+            write_target(note, new_auto, manual_edits);
         }
         write_quantize(note, &quantizes);
     });

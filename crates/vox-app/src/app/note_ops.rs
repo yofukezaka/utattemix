@@ -405,11 +405,7 @@ impl VoxApp {
             return false;
         };
         self.commit_pending_input();
-        let timing = TimingSettings {
-            strength: f64::from(self.timing_percent) / 100.0,
-            resolution: self.correction_resolution,
-        };
-        let amount = f64::from(self.correction_percent) / 100.0;
+        let (amount, timing) = self.selected_correction_settings();
         let Some(plan) = self
             .session
             .plan_correction_of_notes(track, &notes, amount, timing)
@@ -422,6 +418,15 @@ impl VoxApp {
         // 適用した後の版といっしょに持つ (この操作自身の版の変化では消えない)
         self.set_operation_notice((!sentences.is_empty()).then(|| sentences.join("\n")));
         applied
+    }
+
+    /// 選んだ音符の補正に使う (音高の補正率, タイミングのかけ方)。 「詳細」の補正率とタイミングの強さと、共通の細かさ。
+    pub(super) fn selected_correction_settings(&self) -> (f64, TimingSettings) {
+        let timing = TimingSettings {
+            strength: f64::from(self.timing_percent) / 100.0,
+            resolution: self.correction_resolution,
+        };
+        (f64::from(self.correction_percent) / 100.0, timing)
     }
 
     /// 選んだ音符の補正の値を消す (`Session::plan_clear_correction_of_notes` のコマンド)。 全体の補正の結果の行は変えず、
