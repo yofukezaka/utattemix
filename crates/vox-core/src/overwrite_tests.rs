@@ -640,6 +640,38 @@ fn f9_without_a_timing_correction_the_hand_and_auto_timing_values_are_removed() 
 }
 
 #[test]
+fn f9_overwriting_selected_notes_at_zero_percent_keeps_the_values_of_the_others() {
+    let mut song = f9_song("ow-f9-sel-zero", true);
+    song.edit(VOCAL, |note| {
+        if note.id == NoteId(3) {
+            note.center.manual = Some(Cents(6150.0));
+            note.timing.manual = Some(span(24700, 1600));
+        }
+    });
+    let unselected = note_of(&song.doc, VOCAL, 3);
+    let plan = overwrite_notes(&mut song, VOCAL, &[1, 2], 1.0, 0.0, Sixteenth);
+    assert_eq!(plan.correction.tracks, [result(VOCAL, ZeroStrength, 0, 0)]);
+    assert_eq!(
+        song.values(VOCAL),
+        [None, None, Some((24576, 1600))],
+        "選んだ音符の自動の値は消え、ほかは残る"
+    );
+    assert_eq!(
+        hands(&song.doc, VOCAL),
+        [
+            NO_HAND,
+            NO_HAND,
+            (Some(6150.0), false, None, None, Some((24700, 1600))),
+        ]
+    );
+    assert_eq!(
+        song.pitches(VOCAL),
+        [Some(6000.0), Some(6000.0), Some(6020.0)]
+    );
+    assert_eq!(note_of(&song.doc, VOCAL, 3), unselected);
+}
+
+#[test]
 fn f9_one_percent_writes_the_auto_values() {
     for previous in [false, true] {
         let mut song = f9_song("ow-f9-one", previous);
@@ -826,6 +858,18 @@ fn the_same_overwrite_twice_changes_nothing_the_second_time() {
             .command
             .apply_to(&song.doc, &song.reg.registry);
         assert_eq!(again, None, "{selected}");
+        // 補正後の版から求め直した計画でも、何も変わらない
+        let replanned = if selected {
+            plan_selected(&song, VOCAL, &[1, 4], 1.0, 1.0, Sixteenth)
+        } else {
+            plan_all(&song, 1.0, 1.0, Sixteenth)
+        };
+        let replanned = some(replanned, "求め直した計画");
+        let again = replanned
+            .correction
+            .command
+            .apply_to(&song.doc, &song.reg.registry);
+        assert_eq!(again, None, "求め直した {selected}");
     }
 }
 

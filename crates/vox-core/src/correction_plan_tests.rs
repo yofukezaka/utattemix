@@ -35,8 +35,8 @@ use TimingStatus::{CannotEstimate, Corrected, NoFrames, NoPlan, NoTempo, ZeroStr
 pub(crate) const KARAOKE: TrackId = TrackId(1);
 pub(crate) const VOCAL: TrackId = TrackId(2);
 pub(crate) const OTHER: TrackId = TrackId(3);
-pub(crate) const RATE: u32 = 8192;
-pub(crate) const LEN: u64 = 163_840;
+const RATE: u32 = 8192;
+const LEN: u64 = 163_840;
 
 // ---- 組み立て ----
 
@@ -63,7 +63,7 @@ pub(crate) fn timed_by_hand(mut note: Note, value: OutputSpan) -> Note {
 }
 
 /// 長さ `len` の音源の解析のフレームの値。 `notes` の中は有声、ほかは無音。
-pub(crate) fn frames_of(rate: u32, len: u64, notes: &[Note]) -> AnalysisFrames {
+fn frames_of(rate: u32, len: u64, notes: &[Note]) -> AnalysisFrames {
     let len = usize::try_from(len).expect("音源の長さ");
     let mut class = vec![FrameClass::Silence; len];
     for note in notes {
@@ -107,7 +107,7 @@ fn sections(bar_start: f64) -> TempoSections {
 }
 
 /// 120 BPM で小節の頭が `bar_start` のテンポ。 `None` はテンポなし。
-pub(crate) fn with_tempo(doc: &Document, bar_start: Option<f64>) -> Document {
+fn with_tempo(doc: &Document, bar_start: Option<f64>) -> Document {
     doc.with_tempo(SongTempo {
         origin: TempoOrigin::Track(KARAOKE),
         layers: Estimated {
@@ -135,7 +135,7 @@ impl Song {
         Song::at_rate(label, RATE, vocals)
     }
 
-    pub(crate) fn at_rate(label: &str, rate: u32, vocals: Vec<Vec<Note>>) -> Song {
+    fn at_rate(label: &str, rate: u32, vocals: Vec<Vec<Note>>) -> Song {
         let reg = registry_with(label, &[(1, rate, LEN)]);
         let mut store = AnalysisStore::default();
         let mut doc =
@@ -175,7 +175,7 @@ impl Song {
         some(self.plan_with(1.0, strength, resolution), "全体の計画")
     }
 
-    pub(crate) fn plan_notes_with(
+    fn plan_notes_with(
         &self,
         track: TrackId,
         notes: &[u64],
@@ -199,7 +199,7 @@ impl Song {
     }
 
     /// 選んだ音符の計画。 音高の補正率は 0.5 (6040 -> 6020)。
-    pub(crate) fn plan_notes(
+    fn plan_notes(
         &self,
         track: TrackId,
         notes: &[u64],
@@ -212,7 +212,7 @@ impl Song {
         )
     }
 
-    pub(crate) fn clear_notes(&self, track: TrackId, notes: &[u64]) -> Command {
+    fn clear_notes(&self, track: TrackId, notes: &[u64]) -> Command {
         let command = plan_clear_correction_of_notes(
             &self.doc,
             &self.reg.registry,
@@ -247,7 +247,7 @@ impl Song {
         plan
     }
 
-    pub(crate) fn clear(&mut self, track: TrackId, notes: &[u64]) {
+    fn clear(&mut self, track: TrackId, notes: &[u64]) {
         let command = self.clear_notes(track, notes);
         self.apply(&command);
     }
@@ -302,7 +302,7 @@ impl Song {
     }
 
     /// 自動の値を持つ音符の値の開始が、補正だけの配置の開始と一致する。
-    pub(crate) fn assert_values_match_p1(&self, track: TrackId) {
+    fn assert_values_match_p1(&self, track: TrackId) {
         let analysis = some(analysis_in(&self.doc, track), "解析結果");
         let frames = some(self.store.get(&analysis.frames), "解析のフレームの値");
         let params = TimeMapParams::default();
@@ -1557,7 +1557,7 @@ fn v15_notes_out_of_order_have_no_plan() {
 
 // ---- Session の口 ----
 
-pub(crate) const TEMPO: TimingSettings = TimingSettings {
+const TEMPO: TimingSettings = TimingSettings {
     strength: 1.0,
     resolution: Sixteenth,
 };
@@ -1585,7 +1585,7 @@ impl Fixture {
         }
     }
 
-    pub(crate) fn install(&mut self, karaoke: SourceHash) -> Document {
+    fn install(&mut self, karaoke: SourceHash) -> Document {
         self.install_notes(karaoke, apart_notes())
     }
 
