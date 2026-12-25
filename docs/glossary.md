@@ -509,3 +509,4 @@
 | 合成する音符 | `SynthNote` | `note_sequence` に並べる音符 1 つ (始まりと終わり (秒) と音高 (セント))。 vox-testkit にある |
 | 音符の列の合成 | `note_sequence` | `SynthNote` の列を、8 倍音の音で並べた信号を作る vox-testkit の関数。 音符の始まりと終わりに 5 ms の余弦の上げ下げを入れ、接する音符は上げ下げを入れず位相を続けて音高だけを変える。 音符分割の精度のテストに使う |
 | タイミングの試聴のコマンド | `shift_timing` | 手元の歌声の音符を動かした WAV を書き出す開発用のコマンド (`cargo run --release -p vox-core --example shift_timing`。 本体は `vox_core::dev::shift_timing`)。 `list` で音符の一覧、`render` で変更 (`<番号>:<移動量 ms>:<長さの変化量 ms>[:<移調量 セント>]`) を反映した音と、解決した位置・間の伸び縮みの表を出す。 数値の引数 (`--consonant-max-ms`・`--quiet-range-db`・`--repeat-ms`・`--stretch-range`・`--short-gap-max-ms`) で、時間マップとレンダリングの数値を変えられる。 時間マップの数値を確定した試聴に使い、アプリの画面には出ない (f114) |
+| タイミングの補正の測定のコマンド | `measure_timing_correction` | 位置の合った手元の歌声をずらしてから拍に合わせる補正をかけ、正解との外れを表にして出す開発用のコマンド (`cargo run --release -p vox-core --example measure_timing_correction`。 本体は `vox_core::dev::measure_timing_correction`)。 ファイルは書かない。 使い方は [test-audio.md](test-audio.md) |

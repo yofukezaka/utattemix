@@ -70,14 +70,14 @@ pub fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<Stri
         .collect()
 }
 
-/// 解析できることを確かめた、モノラルの音声。
-struct Audio {
-    mono: Vec<f32>,
-    sample_rate: u32,
+/// 解析できることを確かめた、モノラルの音声。 `measure_timing_correction` も使う。
+pub(super) struct Audio {
+    pub(super) mono: Vec<f32>,
+    pub(super) sample_rate: u32,
 }
 
 /// `position` 番目の引数のファイルを読み、モノラルにする。
-fn load(position: usize, path: &str) -> Result<Audio, String> {
+pub(super) fn load(position: usize, path: &str) -> Result<Audio, String> {
     let fail = |reason: String| format!("{position} 番目の引数: {reason}");
     let (samples, format) = read_input(Path::new(path)).map_err(fail)?;
     if format.channels == 0 {

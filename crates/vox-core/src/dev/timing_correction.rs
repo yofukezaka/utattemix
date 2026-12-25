@@ -4,9 +4,6 @@
 //! 補正は `beat_targets`・`plan_quantizes`・`resolve_time_map` を直接つなぐ。 アプリの計画 (`plan_correction`) と
 //! 一致することは、テストで確かめる。 歌の開始位置補正は 0 とする。
 
-// 使う側 (測定と試聴のコマンド) を作るまで、テストだけが使う
-#![cfg_attr(not(test), expect(dead_code))]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -50,10 +47,14 @@ pub(super) struct CorrectedNote {
 
 /// 歌 1 つの補正の結果。
 pub(super) struct Corrected {
+    // 試聴のコマンドを作るまで、テストだけが読む
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) status: TargetStatus,
     pub(super) estimate: Option<BeatEstimate>,
     pub(super) notes: Vec<CorrectedNote>,
     /// 自動の値を書いたフレーズ。
+    // 試聴のコマンドを作るまで、テストだけが読む
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) phrases: Vec<Arc<Phrase>>,
 }
 
