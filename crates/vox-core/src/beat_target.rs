@@ -13,7 +13,7 @@ use crate::{BeatEstimate, EstimateSettings};
 /// 前の音符とまとまる短い音符は、長さがこの分の 1 秒 (100 ms) 未満。
 const SHORT_NOTES_PER_SECOND: u64 = 10;
 /// 狙う位置との差がこれ (秒) 未満のまとまりは動かさない。
-const STAY_BELOW_SECONDS: f64 = 0.02;
+const STAY_BELOW_SECONDS: f64 = 0.01;
 /// `自動` で、推定した歌全体の偏りを残す幅 (秒。 前後とも)。
 const KEPT_BIAS_SECONDS: f64 = 0.02;
 
@@ -213,7 +213,7 @@ fn nearest_line(lines: &[ResolutionLine], at: Seconds) -> Option<Seconds> {
 
 /// 補正前の位置 `at` のまとまりを `goal` に合わせるときの狙い。 差が小さければ動かさない。
 fn aim(goal: Seconds, at: Seconds) -> BeatTarget {
-    // ちょうど 20 ms の差は、時刻の丸めで小さく出ても動かす
+    // ちょうど 10 ms の差は、時刻の丸めで小さく出ても動かす
     if (goal.0 - at.0).abs() < STAY_BELOW_SECONDS - SAME_TIME_SECONDS {
         BeatTarget::Stay
     } else {

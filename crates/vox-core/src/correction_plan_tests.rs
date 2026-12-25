@@ -1,8 +1,8 @@
 //! タイミングの補正の計画のテスト (f139 の V1〜V3、V7、V9〜V11、V14、V15 と、f182 の R1〜R5 の、曲とテンポを通した確認)。
 //!
 //! 基本は 8192 Hz、120 BPM、起点はカラオケのトラックで、開始位置補正はどちらも 0。 16 分の線は 1024 フレーム、8 分の線は
-//! 2048 フレームごとに 0 から並び、どちらも 2 進で正確に表せる。 20 ms は 163.84 フレーム、100 ms は 819.2 フレーム。
-//! 解析のフレームは 1 フレームごとで、音符の中は有声、間は無音。 期待値は literal で書く。
+//! 2048 フレームごとに 0 から並び、どちらも 2 進で正確に表せる。 10 ms は 81.92 フレーム、20 ms は 163.84 フレーム、
+//! 100 ms は 819.2 フレーム。 解析のフレームは 1 フレームごとで、音符の中は有声、間は無音。 期待値は literal で書く。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -500,8 +500,14 @@ fn v3_a_short_note_moves_with_the_note_before_it_only_under_100ms() {
         ((8240, 10400), (10400, 11200), [head, Some((10000, 800))]),
         // 短い間 (40 フレーム) の後ろの短い音符は、前の音符のまとまりに入らず、-440 で動く
         ((8240, 10400), (10440, 11120), [head, Some((10000, 680))]),
-        // 先頭が 20 ms 未満で動かなければ、後ろの短い音符も動かない
-        ((8080, 10400), (10400, 11199), [None, None]),
+        // 先頭が 10 ms 未満で動かなければ、後ろの短い音符も動かない
+        ((8079, 10400), (10400, 11199), [None, None]),
+        // ちょうど 10 ms は動き、後ろの短い音符も同じ量だけ動く
+        (
+            (8080, 10400),
+            (10400, 11199),
+            [Some((8000, 2320)), Some((10320, 799))],
+        ),
     ];
     for (head, tail, expected) in cases {
         let notes = vec![note(1, head.0, head.1), note(2, tail.0, tail.1)];
@@ -1253,19 +1259,19 @@ fn v14_a_selection_adds_a_record_and_takes_the_common_resolution() {
 
 // ---- f182: 選んだ音符が 1 つも動かない補正の記録 ----
 
-/// 小節の頭が 0 秒でも 0.03125 秒でも、最も近い線から 128 フレームで、動かない音符。
+/// 小節の頭が 0 秒でも 0.015625 秒でも、最も近い線から 64 フレームで、動かない音符。
 fn stay_note() -> Note {
-    note(1, 8320, 9920)
+    note(1, 8256, 9856)
 }
 
-/// 小節の頭 0 秒では 16384、0.03125 秒では 16640 の線に合う音符。 テストでは手で位置を決める。
+/// 小節の頭 0 秒では 16384、0.015625 秒では 16512 の線に合う音符。 テストでは手で位置を決める。
 fn hand_note() -> Note {
-    note(2, 16864, 18464)
+    note(2, 16736, 18336)
 }
 
-/// 小節の頭 0 秒では 24576、0.03125 秒では 24832 の線に合う音符。
+/// 小節の頭 0 秒では 24576、0.015625 秒では 24704 の線に合う音符。
 fn move_note() -> Note {
-    note(3, 25056, 26656)
+    note(3, 24928, 26528)
 }
 
 fn place_by_hand(song: &mut Song, id: u64, value: OutputSpan) {
@@ -1284,7 +1290,7 @@ fn f182_r1_a_correction_that_moves_nothing_keeps_the_record() {
     let cases = [
         ("短い音符", note(2, 10272, 10912), None, 0, 9792),
         ("手で決めた音符", hand_note(), hand, 1, 16600),
-        ("線に近い音符", note(2, 16484, 18084), None, 0, 16484),
+        ("線に近い音符", note(2, 16448, 18048), None, 0, 16448),
         ("無音の音符", muted(note(2, 16864, 18464)), None, 0, 16864),
     ];
     for (name, second, hand, hand_placed, heard) in cases {
@@ -1316,7 +1322,7 @@ fn f182_r1_a_correction_that_moves_nothing_keeps_the_record() {
 
 #[test]
 fn f182_r2_nothing_moved_anywhere_keeps_the_record_or_its_absence() {
-    let unmoved = vec![stay_note(), note(2, 16512, 18112)];
+    let unmoved = vec![stay_note(), note(2, 16448, 18048)];
     // 音符 2 は手で決めた音符の後ろにつながり、前の補正の値 (+80) を持つので「今のまま」になる
     let held = vec![
         timed_by_hand(note(1, 8400, 10000), span(8400, 1600)),
@@ -1334,7 +1340,7 @@ fn f182_r2_nothing_moved_anywhere_keeps_the_record_or_its_absence() {
             if full {
                 song.correct(1.0, Sixteenth);
             }
-            song.set_tempo(Some(0.03125));
+            song.set_tempo(Some(0.015625));
             let plan = song.correct_notes(VOCAL, &[2], 1.0, Eighth);
             assert_eq!(plan.tracks, [result(VOCAL, Corrected, 0, 0)], "{what}");
             let expected = full.then(|| timing_record(0.0, Sixteenth));
@@ -1377,17 +1383,17 @@ fn f182_r3_a_hand_placed_note_that_would_follow_the_new_lines_sets_the_record() 
         }
         place_by_hand(&mut song, 2, span(16600, 1600));
         song.edit(VOCAL, |note| note.muted = mute && note.id == NoteId(2));
-        song.set_tempo(Some(0.03125));
+        song.set_tempo(Some(0.015625));
         let plan = song.correct_notes(VOCAL, selected, strength, Eighth);
         assert_eq!(plan.tracks, [result(VOCAL, Corrected, 0, 1)], "{name}");
         let expected = if replaced {
-            timing_record(0.03125, Eighth)
+            timing_record(0.015625, Eighth)
         } else {
             timing_record(0.0, Sixteenth)
         };
         assert_eq!(song.record(VOCAL), Some(expected), "{name}");
         if strength == 1.0 && !mute {
-            assert_eq!(song.values(VOCAL)[1], Some((16640, 1600)), "{name}");
+            assert_eq!(song.values(VOCAL)[1], Some((16512, 1600)), "{name}");
         }
         if replaced {
             song.edit(VOCAL, |note| note.timing.manual = None);
@@ -1399,9 +1405,9 @@ fn f182_r3_a_hand_placed_note_that_would_follow_the_new_lines_sets_the_record() 
 #[test]
 fn f182_r4_the_old_record_reports_after_the_hand_value_is_removed() {
     // 自動の値で開始が動いている音符は、手で決めた音符 3 だけ
-    let only_hand = vec![stay_note(), note(2, 9920, 10560), note(3, 16864, 18464)];
+    let only_hand = vec![stay_note(), note(2, 9856, 10496), note(3, 16736, 18336)];
     // 音符 2 は前の補正の値で動いていて、手で決めた音符の後ろにつながるので「今のまま」になる
-    let after_hand = vec![note(1, 8672, 10272), note(2, 10272, 10912)];
+    let after_hand = vec![note(1, 8544, 10144), note(2, 10144, 10784)];
     // (場合, 音符, 手で決める音符, その値, 手の値を消す前にずれている)
     let cases = [
         (
@@ -1423,7 +1429,7 @@ fn f182_r4_the_old_record_reports_after_the_hand_value_is_removed() {
         let mut song = Song::new("cp-f182-r4", vec![notes]);
         song.correct(1.0, Sixteenth);
         place_by_hand(&mut song, hand, value);
-        song.set_tempo(Some(0.03125));
+        song.set_tempo(Some(0.015625));
         song.correct_notes(VOCAL, &[2], 1.0, Eighth);
         assert_eq!(
             song.record(VOCAL),
@@ -1440,8 +1446,8 @@ fn f182_r4_the_old_record_reports_after_the_hand_value_is_removed() {
 fn f182_r5_a_moved_note_writes_the_record_with_unmoved_and_hand_placed_notes() {
     // (小節の頭, 選ばない動く音符を足す, 記録)
     let cases = [
-        (0.03125, false, timing_record(0.03125, Eighth)),
-        (0.03125, true, timing_record(0.0, Sixteenth)),
+        (0.015625, false, timing_record(0.015625, Eighth)),
+        (0.015625, true, timing_record(0.0, Sixteenth)),
         (0.0, true, timing_record(0.0, Eighth)),
     ];
     for (bar_start, other, record) in cases {
@@ -1461,12 +1467,12 @@ fn f182_r5_a_moved_note_writes_the_record_with_unmoved_and_hand_placed_notes() {
     // (強さ, K, 記録)。 音符 3 の動く量は 0 と -1
     let amounts = [
         (0.002, 0, timing_record(0.0, Sixteenth)),
-        (0.004, 1, timing_record(0.03125, Eighth)),
+        (0.004, 1, timing_record(0.015625, Eighth)),
     ];
     for (strength, moved, record) in amounts {
         let mut song = Song::new("cp-f182-r5-amount", vec![vec![stay_note(), move_note()]]);
         song.correct(1.0, Sixteenth);
-        song.set_tempo(Some(0.03125));
+        song.set_tempo(Some(0.015625));
         let plan = song.correct_notes(VOCAL, &[1, 3], strength, Eighth);
         assert_eq!(
             plan.tracks,

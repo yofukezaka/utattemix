@@ -179,16 +179,16 @@ fn h7_two_iterations_follow_the_formulas() {
             0.750353037794719,
         ],
     );
-    // b は 31 ms で、狙う位置は線の 20 ms 後ろ。 4 番目は確信が 0.7 未満で、1・2・5 番目は狙う位置との
-    // 差が 20 ms 未満
+    // b は 31 ms で、狙う位置は線の 20 ms 後ろ。 4 番目は確信が 0.7 未満で、2 番目は狙う位置との
+    // 差が 10 ms 未満
     assert_targets(
         &targets(&result),
         &[
-            BeatTarget::Stay,
+            aim_at(1.02),
             BeatTarget::Stay,
             aim_at(3.27),
             BeatTarget::Stay,
-            BeatTarget::Stay,
+            aim_at(5.02),
             aim_at(6.145),
         ],
     );
@@ -211,17 +211,17 @@ fn the_later_line_wins_a_tie_of_confidence() {
 // ---- H6 ----
 
 #[test]
-fn h6_auto_also_stays_under_20_ms() {
-    // 線ちょうどの 30 音の後ろに、調べる 1 音を置く。 1 秒、10 秒、600 秒の線の前後 960 フレーム。
+fn h6_auto_also_stays_under_10_ms() {
+    // 線ちょうどの 30 音の後ろに、調べる 1 音を置く。 1 秒、10 秒、600 秒の線の前後 480 フレーム。
     // 調べる音と逆向きに同じだけ外れた音を 200 秒の線に置いて、偏りを 0 にする
     let others = column((20..50).map(|beat| f64::from(beat) * 2.0));
     let lines = [(48000_u64, 1.0), (480_000, 10.0), (28_800_000, 600.0)];
     for (at, seconds) in lines {
         let cases = [
-            (at - 960, aim_at(seconds)),
-            (at - 959, BeatTarget::Stay),
-            (at + 959, BeatTarget::Stay),
-            (at + 960, aim_at(seconds)),
+            (at - 480, aim_at(seconds)),
+            (at - 479, BeatTarget::Stay),
+            (at + 479, BeatTarget::Stay),
+            (at + 480, aim_at(seconds)),
         ];
         for (start, expected) in cases {
             let mut notes = vec![long_note(start)];
@@ -268,7 +268,7 @@ fn h7_auto_finds_the_played_line_more_often_than_the_nearest_sixteenth() {
             let ratio = matching_ratio(&estimated, &truth, bias.clamp(-0.02, 0.02));
             // 手で選んだ細かさの狙う位置は、線そのもの
             let nearest_ratio = matching_ratio(&nearest, &truth, 0.0);
-            // 少しだけ選んで割合を上げていないこと。 `At` の数は、20 ms の境で動かないまとまりがあるので使わない
+            // 少しだけ選んで割合を上げていないこと。 `At` の数は、10 ms の境で動かないまとまりがあるので使わない
             let sure = confidences(&estimated)
                 .iter()
                 .filter(|&&confidence| confidence >= Some(0.7))
@@ -295,7 +295,7 @@ fn h8_a_cluster_below_the_least_confidence_stays() {
         };
         run(&notes, &grid(120.0), &settings)
     };
-    // 境を 0 にすると、20 ms の境だけで決まる
+    // 境を 0 にすると、10 ms の境だけで決まる
     let open = with_least(0.0);
     let usual = auto(&notes);
     estimate_of(&usual);
@@ -305,11 +305,11 @@ fn h8_a_cluster_below_the_least_confidence_stays() {
     let unsure = (0..notes.len())
         .filter(far)
         .find(|&index| confidence(index) < 0.7)
-        .expect("20 ms 以上ずれて、確信が 0.7 未満のまとまりがある");
+        .expect("10 ms 以上ずれて、確信が 0.7 未満のまとまりがある");
     let sure = (0..notes.len())
         .filter(far)
         .find(|&index| confidence(index) >= 0.7)
-        .expect("20 ms 以上ずれて、確信が 0.7 以上のまとまりがある");
+        .expect("10 ms 以上ずれて、確信が 0.7 以上のまとまりがある");
     assert_eq!(targets(&usual)[unsure], BeatTarget::Stay);
     assert!(matches!(targets(&usual)[sure], BeatTarget::At(_)));
 
@@ -472,7 +472,7 @@ fn an_extreme_tempo_or_notes_far_from_every_line_leave_no_wild_line() {
     assert_cannot_estimate(&run(&far, &grid(1.0), &EstimateSettings::default()));
     assert_cannot_estimate(&run(&notes, &grid(1e-300), &EstimateSettings::default()));
 
-    // 1e300 BPM の線は 0.25 ms おきで、どの音符も線から 20 ms 未満。 推定はできて、どれも動かさない
+    // 1e300 BPM の線は 0.25 ms おきで、どの音符も線から 10 ms 未満。 推定はできて、どれも動かさない
     let fast = run(&notes, &grid(1e300), &EstimateSettings::default());
     assert_eq!(fast.status, TargetStatus::Found);
     assert_eq!(targets(&fast), [BeatTarget::Stay; 40]);
@@ -536,14 +536,14 @@ fn h11_each_cluster_uses_the_lines_and_the_quarter_of_its_own_section() {
     };
     let result = run(&notes, &grid, &settings);
     // 線は 10、11.875、12.12498、13.12498 秒。 b は 23 ms (式を別に書いて求めた) で、狙う位置は線の 20 ms
-    // 後ろ。 1 つ目と 4 つ目は、狙う位置との差が 20 ms 未満
+    // 後ろ。 狙う位置との差は、1 つ目が 10 ms ちょうど、4 つ目が約 15 ms で、どちらも動く
     assert_targets(
         &targets(&result),
         &[
-            BeatTarget::Stay,
+            aim_at(10.02),
             aim_at(11.895),
             aim_at(12.14498),
-            BeatTarget::Stay,
+            aim_at(13.14498),
         ],
     );
     // 無関係の重みは、120 BPM では 0.1 / 0.5、90 BPM では 0.1 / (2/3)
@@ -625,16 +625,18 @@ fn y11_a_cluster_stays_by_its_difference_from_the_aim() {
     for sign in [1, -1] {
         // (調べる音の線からのずれ (フレーム), 動くか)。 遅れた歌の向きで書く
         let cases = [
-            // 線から 30 ms。 狙う位置からは 15 ms
-            (1440, false),
-            // 線から逆へ 10 ms。 狙う位置からは 25 ms
-            (-480, true),
-            // 狙う位置の後ろへ 959 フレームと 960 フレーム
-            (1679, false),
-            (1680, true),
-            // 狙う位置の前へ 959 フレームと 960 フレーム
-            (-239, false),
+            // 線から 20 ms。 狙う位置からは 5 ms
+            (960, false),
+            // 線から 2.5 ms。 狙う位置からは 12.5 ms
+            (120, true),
+            // 線から逆へ 5 ms。 狙う位置からは 20 ms
             (-240, true),
+            // 狙う位置の後ろへ 479 フレームと 480 フレーム
+            (1199, false),
+            (1200, true),
+            // 狙う位置の前へ 479 フレームと 480 フレーム
+            (241, false),
+            (240, true),
         ];
         for seconds in [100_i64, 600] {
             for (offset, moves) in cases {
@@ -672,24 +674,70 @@ fn y12_a_consistently_early_or_late_song_does_not_move() {
 }
 
 #[test]
-fn y12_a_song_shifted_as_a_whole_moves_only_from_40_ms() {
+fn y12_a_song_shifted_as_a_whole_moves_only_from_30_ms() {
     for sign in [1, -1] {
-        // 1919 フレームは 40 ms に届かない
-        let notes = shifted_column(sign * 1919);
+        // 1439 フレームは 30 ms に届かない
+        let notes = shifted_column(sign * 1439);
         let result = auto(&notes);
         for strength in [0.3, 0.5, 0.8, 1.0] {
             assert_eq!(aims(&notes, &result, strength), [Some(0); 30], "{strength}");
         }
 
-        // 1920 フレーム (40 ms) は、ずれを 20 ms 残した位置に向けて動く
-        let notes = shifted_column(sign * 1920);
+        // 1440 フレーム (30 ms) は、ずれを 20 ms 残した位置に向けて動く
+        let notes = shifted_column(sign * 1440);
         let result = auto(&notes);
-        for (strength, amount) in [(0.3, 288), (0.5, 480), (0.8, 768), (1.0, 960)] {
+        for (strength, amount) in [(0.3, 144), (0.5, 240), (0.8, 384), (1.0, 480)] {
             assert_eq!(
                 aims(&notes, &result, strength),
                 [Some(-sign * amount); 30],
                 "{strength}"
             );
         }
+    }
+}
+
+#[test]
+fn s5_a_note_on_the_line_follows_a_bias_of_10_ms_or_more() {
+    // (偏りの大きさ, 強さ 30%・50%・80%・100% で動く量)。 残すのは 20 ms まで
+    let cases = [
+        (0.0099, [0, 0, 0, 0]),
+        (0.01, [144, 240, 384, 480]),
+        (0.03, [288, 480, 768, 960]),
+    ];
+    for (bias_limit, amounts) in cases {
+        for sign in [1_i64, -1] {
+            let mut notes = shifted_column(sign * 2160);
+            // 100 秒の線ちょうど
+            notes.push(long_note(4_800_000));
+            let settings = EstimateSettings {
+                min_confidence: 0.0,
+                bias_limit,
+                ..EstimateSettings::default()
+            };
+            let result = run(&notes, &grid(120.0), &settings);
+            for (strength, amount) in [0.3, 0.5, 0.8, 1.0].into_iter().zip(amounts) {
+                assert_eq!(
+                    aims(&notes, &result, strength)[30],
+                    Some(sign * amount),
+                    "{bias_limit} {sign} {strength}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn s5_a_song_12_ms_off_moves_a_note_on_the_line_by_6_ms_at_half_strength() {
+    for sign in [1_i64, -1] {
+        // 12 ms (576 フレーム) ずれた 30 音と、線ちょうどの音。 24 ms ずれた音を足して、偏りを 12 ms に保つ
+        let mut notes = shifted_column(sign * 576);
+        notes.push(long_note(4_800_000));
+        notes.push(long_note((4_896_000 + sign * 1152) as u64));
+        let result = auto(&notes);
+        let bias = estimate_of(&result).bias;
+        assert!((bias - sign as f64 * 0.012).abs() < 1e-6, "bias {bias}");
+        let moved = aims(&notes, &result, 0.5);
+        assert_eq!(moved[..30], [Some(0); 30]);
+        assert_eq!(moved[30..], [Some(sign * 288), Some(-sign * 288)]);
     }
 }

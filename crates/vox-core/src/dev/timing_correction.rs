@@ -532,21 +532,21 @@ mod tests {
     // ---- 補正 ----
 
     #[test]
-    fn a_twenty_millisecond_difference_moves_and_nineteen_does_not() {
+    fn a_ten_millisecond_difference_moves_and_nine_does_not() {
         // 120 BPM の 16 分の線は 125 ms ごとで、1000 ms にある。
-        let moved = corrected(&song_of(3000, &[(1020, 1320)]), 1.0, Sixteenth);
+        let moved = corrected(&song_of(3000, &[(1010, 1310)]), 1.0, Sixteenth);
         assert_eq!(moved.status, TargetStatus::Found);
         assert_eq!(moved.estimate, None);
-        assert_eq!(aims_of(&moved), [-20]);
-        assert_eq!(befores_of(&moved), [1020]);
+        assert_eq!(aims_of(&moved), [-10]);
+        assert_eq!(befores_of(&moved), [1010]);
         assert_eq!(afters_of(&moved), [1000]);
         assert_eq!(values_of(&moved.phrases), [Some((1000, 300))]);
 
-        let stayed_song = song_of(3000, &[(1019, 1319)]);
+        let stayed_song = song_of(3000, &[(1009, 1309)]);
         let stayed = corrected(&stayed_song, 1.0, Sixteenth);
         assert_eq!(aims_of(&stayed), [0]);
-        assert_eq!(befores_of(&stayed), [1019]);
-        assert_eq!(afters_of(&stayed), [1019]);
+        assert_eq!(befores_of(&stayed), [1009]);
+        assert_eq!(afters_of(&stayed), [1009]);
         assert_eq!(values_of(&stayed.phrases), [None]);
     }
 
