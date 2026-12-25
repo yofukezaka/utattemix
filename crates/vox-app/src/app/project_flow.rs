@@ -411,6 +411,8 @@ impl VoxApp {
     pub(super) fn after_poll(&mut self, env: Env<'_>) {
         if self.flow.close_waiting && !self.session.is_saving() {
             self.flow.close_waiting = false;
+            // 後から選んだ終了を優先し、書き出しの確認が閉じるのを待っていた操作はやめる
+            self.flow.after_export_question = None;
             self.request_operation(Operation::Close, env);
         }
         // 閉じる処理が始まっていれば、`modal_open` が真のままなので、進めない

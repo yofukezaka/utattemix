@@ -2296,3 +2296,38 @@ fn closing_after_saving_does_not_leave_the_overwrite_question() {
     assert!(fixture.app().shutting_down_for_test(), "終了まで進む");
     assert_eq!(std::fs::read(&mix).unwrap(), b"old");
 }
+
+#[test]
+fn a_close_chosen_while_saving_drops_the_new_project_waiting_for_the_question() {
+    let fs = ScriptFs::new();
+    let mut fixture = Fixture::with_fs("ex-wait-later-close", Arc::clone(&fs));
+    fixture.load_short("歌ってみたボーカル", "v.wav");
+    fixture.save_as("p0");
+    fixture.set_volume(-3.0);
+    let stop = fixture.guard(fs.stop(Op::CreateNew, "project.json.tmp"));
+    fixture.file_item("新規プロジェクト");
+    fixture.click_button("保存する");
+    stop.wait_arrived();
+    // 保存の最中に編集して閉じる操作をし、続けて書き出しの上書きの確認を出す
+    fixture.set_volume(-6.0);
+    fixture.request_close();
+    fixture.open_export();
+    fixture.tmp.write("mix.wav", b"old");
+    fixture.export_to(Some(fixture.tmp.path().join("mix")));
+    assert!(fixture.asks_to_overwrite("mix.wav"));
+
+    stop.release();
+    fixture.wait_saved();
+    fixture.harness.run_steps(3);
+    // 終了の確認を `キャンセル` して、書き出しの確認も閉じる
+    assert!(fixture.has_label(CONFIRM), "終了の確認が出る");
+    fixture.click_button(CANCEL);
+    assert!(!fixture.has_label(CONFIRM));
+    assert!(fixture.asks_to_overwrite("mix.wav"));
+    fixture.click_button(CANCEL);
+    fixture.wait_reopen();
+
+    assert_eq!(fixture.track_count(), 1, "待っていた新規は走らない");
+    assert_eq!(fixture.volume(), -6.0, "保存の後の編集が残る");
+    assert!(fixture.session().is_dirty());
+}
