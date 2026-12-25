@@ -422,6 +422,30 @@ fn f4_other_operations_are_ignored_while_the_dialog_is_open() {
 }
 
 #[test]
+fn f4_the_export_window_does_not_respond_while_the_dialog_is_open() {
+    let mut fixture = selected_fixture("ow-f4-export");
+    fixture.open_export();
+    let responds = |fixture: &Fixture| {
+        ["書き出す…", "閉じる"].map(|label| !fixture.export_button_disabled(label))
+    };
+    assert_eq!(responds(&fixture), [true; 2], "確認の前");
+
+    fixture.open_overwrite();
+    assert_eq!(responds(&fixture), [false; 2], "確認の間");
+    fixture.press_export_button("閉じる");
+    assert_eq!(fixture.export_window_count(), 1);
+    fixture.press_export_button("書き出す…");
+    assert_eq!(fixture.dialog.export_calls(), 0, "確認の間は始めない");
+
+    // 対照: 確認を閉じれば、同じ設定画面の同じボタンが働く
+    fixture.click_button(CANCEL);
+    assert_eq!(responds(&fixture), [true; 2], "確認の後");
+    fixture.dialog.push_export(None);
+    fixture.press_export_button("書き出す…");
+    assert_eq!(fixture.dialog.export_calls(), 1);
+}
+
+#[test]
 fn f4_the_counts_follow_the_document_and_an_emptied_target_stays_selected() {
     let mut fixture = selected_fixture("ow-f4-recount");
     fixture.open_overwrite();

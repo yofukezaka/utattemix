@@ -63,7 +63,7 @@ fn analyzing(name: &str) -> String {
 impl Fixture {
     /// 「ファイル」>「MIX 音源を書き出す…」を選ぶ (再生中でも使える)。
     #[track_caller]
-    fn open_export(&mut self) {
+    pub(super) fn open_export(&mut self) {
         self.click_menu("ファイル");
         let item = self.menu_item(MENU);
         assert!(item.is_some(), "「{MENU}」の項目がある");
@@ -73,7 +73,7 @@ impl Fixture {
         self.harness.run_steps(3);
     }
 
-    fn export_window_count(&self) -> usize {
+    pub(super) fn export_window_count(&self) -> usize {
         self.harness
             .query_all_by_role_and_label(Role::Window, TITLE)
             .count()
@@ -105,14 +105,14 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn export_button_disabled(&self, label: &str) -> bool {
+    pub(super) fn export_button_disabled(&self, label: &str) -> bool {
         let button = self.export_node(Role::Button, label);
         assert!(button.is_some(), "画面に「{label}」のボタンがある");
         button.is_some_and(|button| button.accesskit_node().is_disabled())
     }
 
     #[track_caller]
-    fn press_export_button(&mut self, label: &str) {
+    pub(super) fn press_export_button(&mut self, label: &str) {
         let button = self.export_node(Role::Button, label);
         assert!(button.is_some(), "画面に「{label}」のボタンがある");
         if let Some(button) = button {
