@@ -390,6 +390,18 @@ impl Playback {
         self.shadow.looping
     }
 
+    /// 開き直しの最中に取っておいた最後のオン・オフの操作の値。 なければ写しの値。
+    pub(crate) fn loop_requested(&self) -> bool {
+        self.held
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                HeldOp::SetLoop(looping) => Some(*looping),
+                _ => None,
+            })
+            .unwrap_or(self.shadow.looping)
+    }
+
     pub(crate) fn compare_target(&self) -> CompareTarget {
         self.compare_target
     }

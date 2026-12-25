@@ -2216,6 +2216,12 @@ impl Session {
         self.playback.is_looping()
     }
 
+    /// 直前の操作で決まったループ再生のオン・オフ。 出力の開き直しの最中は、まだ当てていない操作
+    /// (「選択範囲をループ範囲にする」でオンにしたことを含む) まで見る。 ほかの間は `is_looping` と同じ。
+    pub fn loop_requested(&self) -> bool {
+        self.playback.loop_requested()
+    }
+
     /// 比較対象 (「比較して聴く」)。 UI の状態で、保存せず、Undo の履歴に入れない。
     pub fn compare_target(&self) -> CompareTarget {
         self.playback.compare_target()

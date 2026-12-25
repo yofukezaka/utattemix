@@ -43,7 +43,7 @@ impl Fixture {
         self.harness.run();
     }
 
-    fn loop_range_secs(&self) -> Option<(f64, f64)> {
+    pub(super) fn loop_range_secs(&self) -> Option<(f64, f64)> {
         self.session()
             .loop_range()
             .map(|(start, end)| (start.0, end.0))
@@ -104,7 +104,7 @@ impl Fixture {
     /// 帯が `band` (左右の x) に、端の線が `lines` の x にあり、どちらも時間ルーラーの上端からレーンの下端まで
     /// 届き、`looping` の濃さである。
     #[track_caller]
-    fn assert_loop_drawn(&self, band: Option<(f32, f32)>, lines: &[f32], looping: bool) {
+    pub(super) fn assert_loop_drawn(&self, band: Option<(f32, f32)>, lines: &[f32], looping: bool) {
         let top = must(self.app().layout().ruler, "ruler").top();
         let bottom = must(self.app().layout().lanes, "lanes").bottom();
         let (band_alpha, line_alpha) = if looping {
@@ -762,7 +762,7 @@ const CLEAR_LOOP: &str = "ループ範囲を消す";
 
 impl Fixture {
     /// 「再生」メニューの項目 `item` が無効か。 見た後にメニューを閉じる。
-    fn playback_item_disabled(&mut self, item: &str) -> bool {
+    pub(super) fn playback_item_disabled(&mut self, item: &str) -> bool {
         self.click_menu("再生");
         let disabled = self.item_disabled(item);
         self.click_menu("再生");

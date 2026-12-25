@@ -23,7 +23,7 @@ fn selection_color(alpha: u8) -> Color32 {
 
 impl Fixture {
     /// 範囲選択を、画面の操作を通さずに (`SelectionState` と `Session` の両方に) 置いて、描き直す。
-    fn put_selection(&mut self, start: f64, end: f64) {
+    pub(super) fn put_selection(&mut self, start: f64, end: f64) {
         self.harness
             .state_mut()
             .put_selection_for_test(Seconds(start), Seconds(end));
@@ -32,7 +32,7 @@ impl Fixture {
 
     /// 範囲選択が `expected` (秒) である (誤差 1e-9 秒まで)。
     #[track_caller]
-    fn assert_selection(&self, expected: Option<(f64, f64)>) {
+    pub(super) fn assert_selection(&self, expected: Option<(f64, f64)>) {
         let actual = self.app().selection().map(|(start, end)| (start.0, end.0));
         let matches = match (actual, expected) {
             (None, None) => true,
@@ -83,7 +83,7 @@ impl Fixture {
     /// 帯が `band` (左右の x) にあって時間ルーラーの上端からレーンの下端まで届き、縦線が `lines` の x に
     /// あって時間ルーラーの上端から下端まで (レーンには出ない) である。
     #[track_caller]
-    fn assert_selection_drawn(&self, band: Option<(f32, f32)>, lines: &[f32]) {
+    pub(super) fn assert_selection_drawn(&self, band: Option<(f32, f32)>, lines: &[f32]) {
         let ruler = must(self.app().layout().ruler, "ruler");
         let bottom = must(self.app().layout().lanes, "lanes").bottom();
 
@@ -121,21 +121,21 @@ impl Fixture {
     }
 
     /// 時間ルーラーの `from` で押して `to` へ動かす (離さない)。
-    fn press_and_move_ruler(&mut self, from: f32, to: f32) {
+    pub(super) fn press_and_move_ruler(&mut self, from: f32, to: f32) {
         let (from, to) = (self.ruler_pos(from), self.ruler_pos(to));
         self.press_with(from, Modifiers::NONE);
         self.move_to(to);
     }
 
     /// 時間ルーラーの `x` で離して描き直す。
-    fn release_ruler(&mut self, x: f32) {
+    pub(super) fn release_ruler(&mut self, x: f32) {
         let pos = self.ruler_pos(x);
         self.release_with(pos, Modifiers::NONE);
         self.harness.run();
     }
 
     /// 時間ルーラーの `from` から `to` へドラッグする。
-    fn drag_ruler_x(&mut self, from: f32, to: f32) {
+    pub(super) fn drag_ruler_x(&mut self, from: f32, to: f32) {
         let (from, to) = (self.ruler_pos(from), self.ruler_pos(to));
         self.drag(from, to);
     }
@@ -154,11 +154,18 @@ fn u1_u2_a_new_drag_shows_the_band_and_ruler_lines_from_four_pixels_and_only_whi
         let mut fixture = loop_fixture("sel-u1");
         fixture.set_looping(looping);
         fixture.drag_ruler_x(600.0, 800.0);
-        fixture.assert_selection(Some((6.0, 8.0)));
-        fixture.assert_selection_drawn(Some((600.0, 800.0)), &[]);
+        // ループ再生がオンで離すと、ループ範囲になって範囲選択は残らない (f181)
+        let (kept, resting) = if looping {
+            fixture.assert_loop_range(6.0, 8.0);
+            (None, None)
+        } else {
+            (Some((6.0, 8.0)), Some((600.0, 800.0)))
+        };
+        fixture.assert_selection(kept);
+        fixture.assert_selection_drawn(resting, &[]);
 
         fixture.press_and_move_ruler(200.0, 203.0);
-        fixture.assert_selection_drawn(Some((600.0, 800.0)), &[]);
+        fixture.assert_selection_drawn(resting, &[]);
         for (x, band, lines) in [
             (204.0, Some((200.0, 204.0)), [200.0, 204.0]),
             (500.0, Some((200.0, 500.0)), [200.0, 500.0]),
@@ -168,7 +175,7 @@ fn u1_u2_a_new_drag_shows_the_band_and_ruler_lines_from_four_pixels_and_only_whi
             let pos = fixture.ruler_pos(x);
             fixture.move_to(pos);
             fixture.assert_selection_drawn(band, &lines);
-            fixture.assert_selection(Some((6.0, 8.0)));
+            fixture.assert_selection(kept);
         }
         fixture.release_ruler(200.0);
         fixture.assert_selection(None);
@@ -177,9 +184,16 @@ fn u1_u2_a_new_drag_shows_the_band_and_ruler_lines_from_four_pixels_and_only_whi
         fixture.press_and_move_ruler(200.0, 500.0);
         fixture.assert_selection(None);
         fixture.release_ruler(500.0);
-        fixture.assert_selection(Some((2.0, 5.0)));
-        fixture.assert_selection_drawn(Some((200.0, 500.0)), &[]);
-        assert_eq!(fixture.app().playhead(), Seconds(0.0));
+        if looping {
+            fixture.assert_loop_range(2.0, 5.0);
+            fixture.assert_selection(None);
+            fixture.assert_selection_drawn(None, &[]);
+            assert_eq!(fixture.app().playhead(), Seconds(2.0));
+        } else {
+            fixture.assert_selection(Some((2.0, 5.0)));
+            fixture.assert_selection_drawn(Some((200.0, 500.0)), &[]);
+            assert_eq!(fixture.app().playhead(), Seconds(0.0));
+        }
     }
 }
 
@@ -398,8 +412,14 @@ fn u4_a_loop_edge_within_reach_wins_over_a_nearer_selection_edge() {
         // 始めは x = 206.1。 5 px の外なので、範囲選択の端
         fixture.put_loop_range(2.061, 6.0);
         fixture.drag_ruler_x(201.0, 301.0);
-        fixture.assert_selection(Some((3.0, 4.0)));
-        fixture.assert_loop_range(2.061, 6.0);
+        // ループ再生がオンなら、動かした範囲選択がループ範囲になる (f181)
+        if looping {
+            fixture.assert_selection(None);
+            fixture.assert_loop_range(3.0, 4.0);
+        } else {
+            fixture.assert_selection(Some((3.0, 4.0)));
+            fixture.assert_loop_range(2.061, 6.0);
+        }
     }
 }
 
@@ -460,7 +480,7 @@ fn playing_fixture(label: &str, fake: &FakeOutput, looping: bool) -> Fixture {
 
 /// 再生の出力が、途切れずに 1 フレームずつ進んでいる。
 #[track_caller]
-fn assert_continuous(output: &[f32]) {
+pub(super) fn assert_continuous(output: &[f32]) {
     for (index, pair) in output.windows(2).enumerate() {
         assert_eq!(pair[1] - pair[0], 1.0 / 65536.0, "{index} 番目の次");
     }
@@ -488,8 +508,15 @@ fn u6_the_selection_changes_only_on_release_and_applies_from_the_next_playback()
             let pos = fixture.ruler_pos(to);
             fixture.release_with(pos, Modifiers::NONE);
             fixture.settle();
-            fixture.assert_selection(Some(after));
-            fixture.assert_selection_drawn(Some(band), &[]);
+            // ループ再生がオンで離すと、ループ範囲になって範囲選択は残らない (f181)
+            if looping {
+                fixture.assert_loop_range(after.0, after.1);
+                fixture.assert_selection(None);
+                fixture.assert_selection_drawn(None, &[]);
+            } else {
+                fixture.assert_selection(Some(after));
+                fixture.assert_selection_drawn(Some(band), &[]);
+            }
             assert!(fixture.session().is_playing(), "looping {looping}");
             output.extend(read_left(&fake, 512));
             // フレーム 12000 から
@@ -500,6 +527,8 @@ fn u6_the_selection_changes_only_on_release_and_applies_from_the_next_playback()
             fixture.settle();
             fixture.press("再生");
             fixture.settle();
+            // オンでは範囲選択がないので、停止で戻った位置 (フレーム 12000) から
+            let next = if looping { 0.1831207275390625 } else { next };
             assert_eq!(read_left(&fake, 1)[0], next, "looping {looping}");
         }
     }
