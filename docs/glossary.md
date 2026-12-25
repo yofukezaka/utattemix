@@ -179,7 +179,7 @@
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
 | 範囲選択 | `TimeSelection` | タイムライン上で選んだ時間の範囲。 時間ルーラーのドラッグで作り、両端をドラッグで直せる。 値が変わるのは離したとき (「範囲選択の帯」「範囲選択の端」)。 補正の部分適用 (`selection`) と、ループ範囲 (`loop_range`) とは別のもの |
 | 範囲選択の帯 | `selection_band::paint_selection_band`、`ShownSelection`、`TimelineTools::shown_selection` | 時間ルーラーとタイムラインのレーンに描く、範囲選択の半透明の帯 (f180)。 ドラッグの間は、時間ルーラーの中に両端の縦線も描く。 `shown_selection` は描く範囲で、ドラッグの間は動かした後の範囲 |
-| 範囲選択の端 | `RangeEdge`、`selection_edge_at`、`SelectionDrag`、`EDGE_GRAB_PX`、`TimelineTools::arm_edges`・`holds_edge` | 範囲選択の始め (`Start`) と終わり (`End`)。 時間ルーラーで端の近くを押してドラッグすると動く (f180)。 反対の端を越えると入れ替わり、長さ 0 で離すと範囲選択が消える。 ループ範囲の端が近い所では、ループ範囲の端が先 |
+| 範囲選択の端 | `RangeEdge`、`selection_edge_at`、`SelectionDrag`、`EDGE_GRAB_PX`、`TimelineTools::holds_edge` | 範囲選択の始め (`Start`) と終わり (`End`)。 時間ルーラーで端の近くを押してドラッグすると動く (f180)。 反対の端を越えると入れ替わり、長さ 0 で離すと範囲選択が消える。 ループ範囲の端が近い所では、ループ範囲の端が先 |
 | 波形ピーク | `WaveformPeaks` | 波形を描くための、ブロックごとの最小値と最大値の多段ピラミッド (段 8 以上)。 拡大した描画のために、32 サンプルのブロックの段 (段 5、`ZOOMED_LEVEL`) を別に持つ |
 
 元音源時刻と出力時刻は混同しやすい。値を受け渡すときは、どちらの時刻かが型か名前で分かるようにする。
@@ -288,6 +288,7 @@
 | 上段 | `upper pane` | 画面の中央の左の上側。 トラック一覧とタイムラインを置く。 ウィンドウの高さを変えても高さを保つ (「上段の元の高さ」) |
 | 下段 | `lower pane` | 画面の中央の左の下側。 「ボーカル編集」「ミキサー」のタブを置く。 上段との境界のドラッグで高さを変えられる。 高さは中央の左の列の高さから上段を引いた残りで、ウィンドウの高さを変えると下段が伸び縮みする (下段が 120 px になったら上段が縮む)。 上段の高さの記憶がないときの起動直後は列の高さの 0.6 倍 (`lower_pane::LOWER_PANE_DEFAULT_TENTHS` = 6.0 を掛けて 10 で割る。 f076。 上段が 120 px を下回るときは上段を 120 px にする) |
 | 上段の元の高さ | `UpperPaneHeight` (`preferred`) | 上段が本来とる高さ (px)。 画面の上段の高さは、この値と中央の左の列の高さから毎回求める。 列が低くて上段が縮んでいる間も変わらない。 最初の 4:6 と境界のドラッグで決まる。 `UpperPaneHeight::planned` は、この値を決めず・書き換えずに、ある列の高さで出るはずの上段の高さを返す (縦の表示位置の置き直しが使う)。 プロジェクトには保存せず、配置の記憶が覚えて次の起動で与える (f173、#340) |
+| パネルの境界の押し | `border_press` (`Borders`、`BorderPressPlugin`、`show`) (vox-app) | 右ペイン・下段・トラック一覧の境界の範囲の左ボタンの押し。 境界の操作だけを始め、下や近くの部品と自前の操作は始めない (f183) |
 | 配置の記憶 | `layout_memory` (`PaneSizes`、`SavedLayout`、`load`、`save`、`WindowMemory`、`normal_geometry_or_place`、`file_path`、`warn_if_unreadable`)、`log_bridge::EframeStorageLog` (vox-app) | ウィンドウの位置・大きさ・最大化と、上段の元の高さ、トラック一覧と右ペインの幅を覚え、次の起動で戻すこと。 プロジェクトには保存せず、設定フォルダの `window_layout.ron` に置く。 `WindowMemory` は、最小化していない間のウィンドウの状態の写しを持つ (#340) |
 | 下段のタブ | `LowerTab` | 下段で表示するもの。 ボーカル編集 (`VocalEditor`) とミキサー (`MixerTab`) |
 | ボーカル編集 | `VocalEditor` | 下段のタブの 1 つ。 音符とピッチカーブを表示・編集する。 横軸をタイムラインと共有する。 対象は選んだ歌ってみたボーカルのトラック |
@@ -365,7 +366,7 @@
 | ループ再生 | `looping` (`Transport::is_looping`)、`TransportCommand::SetLoop`、`Session::set_loop` | ツールバーのループ再生のオン・オフ。 オフの間はループ範囲が効かず、曲の終わりで止まる。 オンで有効なループ範囲がなければ、曲の終わりで曲の頭へ戻る。 UI の状態で、プロジェクトに保存しない |
 | ループ範囲 | `Playback::loop_range` (vox-core。 秒の正本。 `Option<(Seconds, Seconds)>`)、`Session::loop_range`・`set_loop_range`、`TransportState::loop_range`・`TransportCommand::SetLoopRange` (vox-engine。 出力のフレーム番号の [a, b))、`MIN_LOOP_RANGE_SECONDS` (長さの下限 0.1 秒) | 再生で繰り返す時間の範囲。 範囲選択 (`TimeSelection`) とは別の値。 プロジェクト・履歴・アプリの設定に入れず、保存しない。 新規・開く・復旧で消え、「元に戻す」「やり直す」では変わらない。 画面では帯で見せ、両端をドラッグで直せる (「ループ範囲の帯」「ループ範囲の端」)。 [ADR 0049](adr/0049-loop-range.md) |
 | ループ範囲の帯 | `loop_band::paint_loop_band`、`theme::LOOP_RANGE`、`TimelineTools::shown_loop_range` | 時間ルーラーとタイムラインのレーンに描く、ループ範囲の半透明の帯と両端の縦線 (f148)。 ループ再生がオフの間は薄くする。 `shown_loop_range` は描く範囲で、端のドラッグの間は動かした後の範囲 |
-| ループ範囲の端 | `LoopEdge` (`RangeEdge` の別名)、`loop_edge_at`、`move_loop_edge`、`LoopEdgeDrag`、`EDGE_GRAB_PX`、`TimelineTools::arm_edges`・`holds_edge` | ループ範囲の始め (`Start`) と終わり (`End`)。 時間ルーラーで線の近くを押してドラッグすると動く (f148)。 反対の端から 0.1 秒の所、曲の頭、曲の終わりで止まる |
+| ループ範囲の端 | `LoopEdge` (`RangeEdge` の別名)、`loop_edge_at`、`move_loop_edge`、`LoopEdgeDrag`、`EDGE_GRAB_PX`、`TimelineTools::holds_edge` | ループ範囲の始め (`Start`) と終わり (`End`)。 時間ルーラーで線の近くを押してドラッグすると動く (f148)。 反対の端から 0.1 秒の所、曲の頭、曲の終わりで止まる |
 | ループ範囲を消す | `ToolbarCommand::ClearLoopRange`、`Session::set_loop_range` | 「再生」メニューの項目。 ループ範囲をなくす。 ループ再生のオンとオフは変えない |
 | 有効なループ範囲 | `Transport::effective_loop_range` (vox-engine。 非公開) | ループ再生がオンで、始めが曲の終わり (`project_end`) より前にあるループ範囲。 終わりは曲の終わりで切って扱う。 `effective_loop_range` は、範囲選択の再生中にも `None` を返す (表の 1 行目が先に決まるので結果は同じ)。 これがないときの再生は今までのループになる。 曲が短くなって有効でなくなっても、範囲の値 (秒) は変わらない |
 | 選択範囲をループ範囲にする | `Session::loop_selection`、`Session::can_loop_selection`、`ToolbarCommand::LoopSelection` | 選択範囲を曲の終わりで切って (0.1 秒より短くなるときはできない)、ループ範囲にし、ループ再生をオンにする。 再生中なら位置を飛ばさず、選択範囲の再生ならやめて今の位置から続け、再生していなければ再生位置を範囲の始めへ移す |

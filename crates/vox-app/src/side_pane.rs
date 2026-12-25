@@ -34,8 +34,6 @@ pub struct SidePaneRects {
     pub tabs: Rect,
     /// 切り替えのボタンを置く範囲。 行のうち、境界をつかむ場所 (左端の `HANDLE_WIDTH`) より右。
     pub tab_buttons: Rect,
-    /// 切り替えの行のうち、境界をつかむ場所 (左端の `HANDLE_WIDTH`)。
-    pub tab_border: Rect,
     /// 切り替えの行より下の領域 (「ガイド」の枠か、インスペクター)。
     pub content: Rect,
 }
@@ -48,7 +46,6 @@ impl SidePaneRects {
         Self {
             tabs,
             tab_buttons: Rect::from_min_max(Pos2::new(buttons_left, tabs.top()), tabs.max),
-            tab_border: Rect::from_min_max(tabs.min, Pos2::new(buttons_left, tabs.bottom())),
             content: Rect::from_min_max(Pos2::new(side_pane.left(), tabs_bottom), side_pane.max),
         }
     }
@@ -57,15 +54,7 @@ impl SidePaneRects {
 /// 切り替えの行を描き、押した方を `mode` にする。
 pub fn show_mode_row(ui: &mut egui::Ui, rects: &SidePaneRects, mode: &mut SidePaneMode) {
     let tabs = [SidePaneMode::Guide, SidePaneMode::Detail].map(|mode| (mode, mode.label()));
-    lower_pane::show_tab_row(
-        ui,
-        "side_pane_tabs",
-        rects.tabs,
-        rects.tab_buttons,
-        rects.tab_border,
-        &tabs,
-        mode,
-    );
+    lower_pane::show_tab_row(ui, rects.tabs, rects.tab_buttons, &tabs, mode);
 }
 
 /// 右ペインの左端の区切り線を、右ペイン (`side_pane`) の上端から下端まで引く。 「ガイド」「詳細」のどちらでも同じ。

@@ -321,18 +321,13 @@ enum RulerPress {
 /// どの端をつかむかは押した時点で決め、ループ範囲の端を範囲選択の端より先にする。 範囲選択もループ範囲も、
 /// 値を変えるのは離したときの 1 回だけ。
 pub struct RulerTool {
-    /// 次の押しで、ループ範囲か範囲選択の端をつかんでよいか。 押す前に `TimelineTools::arm_edges` で渡す。
-    edge_allowed: bool,
     /// 押してから離すまでの操作。
     pressed: Option<RulerPress>,
 }
 
 impl RulerTool {
     pub fn new() -> Self {
-        Self {
-            edge_allowed: false,
-            pressed: None,
-        }
+        Self { pressed: None }
     }
 }
 
@@ -357,13 +352,11 @@ impl EditTool for RulerTool {
         let vp = &env.timeline.viewport;
         let loop_edge = session
             .loop_range()
-            .filter(|_| self.edge_allowed)
             .and_then(|range| LoopEdgeDrag::press(range, vp, x));
         self.pressed = Some(match loop_edge {
             Some(drag) => RulerPress::LoopEdge(drag),
             None => RulerPress::Selection(
                 env.time_selection
-                    .filter(|_| self.edge_allowed)
                     .and_then(|selection| SelectionDrag::press_edge(selection, vp, x))
                     .unwrap_or_else(|| SelectionDrag::press_new(vp, x)),
             ),
@@ -632,11 +625,6 @@ impl TimelineTools {
     pub fn finish_lane_drag(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>) {
         self.lane
             .handle(session, env, ToolEvent::Cancel(CancelKind::Commit));
-    }
-
-    /// 次に押すとき、ループ範囲と範囲選択の端をつかんでよいか。 `press` の前に呼ぶ (`LaneTool::arm` と同じ形)。
-    pub fn arm_edges(&mut self, allowed: bool) {
-        self.ruler.tool_mut().edge_allowed = allowed;
     }
 
     /// ループ範囲か範囲選択の端をつかんでいるか (押してから離すまで)。

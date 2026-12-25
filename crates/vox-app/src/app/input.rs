@@ -170,8 +170,14 @@ impl VoxApp {
                         time_selection: &mut self.selection.time,
                         project_len,
                     };
-                    self.timeline_tools
-                        .finish_lane_drag(&mut self.session, &mut env);
+                    if on_border {
+                        // 境界の押しは境界だけのものなので、時間ルーラーとスクロールバーに残っている押しも終える
+                        self.timeline_tools
+                            .cancel(&mut self.session, &mut env, CancelKind::Commit);
+                    } else {
+                        self.timeline_tools
+                            .finish_lane_drag(&mut self.session, &mut env);
+                    }
                     let sliders = SliderLayouts {
                         volume: self.layout.volume_slider,
                         pan: self.layout.pan_slider,
@@ -188,7 +194,8 @@ impl VoxApp {
                     if !other_transaction && let Some(id) = self.press_scale_slider(ctx, pos) {
                         ctx.memory_mut(|memory| memory.request_focus(id));
                     }
-                    if let Some(rects) = timeline_rects
+                    if !on_border
+                        && let Some(rects) = timeline_rects
                         && let Some(region) = rects.region_at(pos)
                     {
                         let track = (region == TimelineRegion::Lanes)
@@ -199,8 +206,6 @@ impl VoxApp {
                             time_selection: &mut self.selection.time,
                             project_len,
                         };
-                        // パネルの境界の上の押下は、ループ範囲と範囲選択の端をつかまない
-                        self.timeline_tools.arm_edges(!on_border);
                         self.timeline_tools.press(
                             &mut self.session,
                             &mut env,

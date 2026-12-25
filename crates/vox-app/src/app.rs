@@ -25,6 +25,7 @@ use project_flow::{Env, Flow};
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
+use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::correction_result::{checked_notes, correction_applied, hover_text};
 use crate::drop_queue::DropQueue;
@@ -870,6 +871,16 @@ impl VoxApp {
                 );
 
                 self.show_side_pane(ui, side_pane_visible.then_some(side_pane_rect));
+
+                // 境界の押しを受け止める部品は、ほかの部品の後に置く
+                border_press::show(
+                    ui,
+                    [
+                        self.layout.side_pane_handle,
+                        self.layout.lower_handle,
+                        self.layout.resize_handle,
+                    ],
+                );
             });
     }
 
@@ -1082,10 +1093,8 @@ impl VoxApp {
         let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
         lower_pane::show_tab_row(
             ui,
-            "lower_tabs",
             tab_rects.tabs,
             tab_rects.tab_buttons,
-            tab_rects.tab_border,
             &tabs,
             &mut self.lower_tab,
         );
