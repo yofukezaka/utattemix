@@ -26,6 +26,7 @@ use crate::onset_line::onset_line_at;
 use crate::panels::{self, PanelBorderEnv};
 use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
 use crate::scale_slider::NoteScaleEnv;
+use crate::selection_band::selection_edge_at;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{self, TimelineEnv, TimelineRects, TimelineRegion};
 use crate::timing_drag::right_edge_at;
@@ -198,8 +199,8 @@ impl VoxApp {
                             time_selection: &mut self.selection.time,
                             project_len,
                         };
-                        // パネルの境界の上の押下は、ループ範囲の端をつかまない
-                        self.timeline_tools.arm_loop_edge(!on_border);
+                        // パネルの境界の上の押下は、ループ範囲と範囲選択の端をつかまない
+                        self.timeline_tools.arm_edges(!on_border);
                         self.timeline_tools.press(
                             &mut self.session,
                             &mut env,
@@ -306,13 +307,13 @@ impl VoxApp {
             }
         }
         self.reapply_timing_snap(ctx);
-        // 右端の範囲と始まりの線とループ範囲の端の上は左右の矢印のポインター (境界のカーソルは、これより後に設定して
-        // 勝たせる)
+        // 右端の範囲と始まりの線と、ループ範囲と範囲選択の端の上は左右の矢印のポインター (境界のカーソルは、
+        // これより後に設定して勝たせる)
         if let Some(pos) = pos
             && !ctx.input(|i| i.pointer.any_down())
             && (self.over_right_edge(ctx, pos)
                 || self.over_onset_line(ctx, pos)
-                || self.over_loop_edge(ctx, pos))
+                || self.over_ruler_edge(ctx, pos))
         {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -334,10 +335,10 @@ impl VoxApp {
             .show_cursor(ctx, self.layout.lower_handle, pos);
         self.side_pane_width
             .show_cursor(ctx, self.layout.side_pane_handle, pos);
-        // 右端と始まりの線を横にドラッグしている間と、ループ範囲の端をつかんでいる間は、ポインターの位置によらず
+        // 右端と始まりの線を横にドラッグしている間と、時間ルーラーで範囲の端をつかんでいる間は、ポインターの位置によらず
         // 左右の矢印 (境界の上へ動いても変えないので、後に設定する)
         let tool = self.note_select.tool();
-        if self.timeline_tools.holds_loop_edge()
+        if self.timeline_tools.holds_edge()
             || tool.onset_drag().is_some()
             || tool
                 .timing_drag()
@@ -392,21 +393,27 @@ impl VoxApp {
         onset_line_at(&notes, pos).is_some()
     }
 
-    /// `pos` が、つかめるループ範囲の端の上か。 時間ルーラーの上で、ほかの層に隠れておらず、パネルの境界の上でない
-    /// ときだけ真になる。
-    fn over_loop_edge(&self, ctx: &egui::Context, pos: Pos2) -> bool {
-        let (Some(range), Some(rects)) = (self.session.loop_range(), self.timeline_rects()) else {
+    /// `pos` が、つかめるループ範囲か範囲選択の端の上か。 時間ルーラーの上で、ほかの層に隠れておらず、パネルの
+    /// 境界の上でないときだけ真になる。
+    fn over_ruler_edge(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        let Some(rects) = self.timeline_rects() else {
             return false;
         };
-        rects.region_at(pos) == Some(TimelineRegion::Ruler)
-            && panels::is_base_layer_at(ctx, pos)
-            && !self.over_panel_border(pos)
-            && loop_edge_at(
-                range,
-                &self.timeline.viewport,
-                f64::from(rects.local_pos(pos).x),
-            )
-            .is_some()
+        if rects.region_at(pos) != Some(TimelineRegion::Ruler)
+            || !panels::is_base_layer_at(ctx, pos)
+            || self.over_panel_border(pos)
+        {
+            return false;
+        }
+        let vp = &self.timeline.viewport;
+        let x = f64::from(rects.local_pos(pos).x);
+        self.session
+            .loop_range()
+            .is_some_and(|range| loop_edge_at(range, vp, x).is_some())
+            || self
+                .selection
+                .time
+                .is_some_and(|selection| selection_edge_at(selection, vp, x).is_some())
     }
 
     /// `pos` のホイールを受ける領域。 トラック一覧、タイムライン、「ボーカル編集」の中身の上 (声の大きさの欄と
