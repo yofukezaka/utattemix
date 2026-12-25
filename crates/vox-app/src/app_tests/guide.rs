@@ -72,7 +72,7 @@ fn is_alignment_text(text: &str) -> bool {
 const NOT_ANALYZED: &str = "テンポとキーは、まだ判定していません";
 const ANALYZE: &str = "判定する";
 
-/// ① の手順 4 の中身のラベル (説明の文、「揺れ」スライダーの名前と、値の `0%`〜`200%` の整数の形)。
+/// ① の手順 4 の中身のラベル (説明の文、合わせる単位の行の名前、「揺れ」スライダーの名前と、値の `0%`〜`200%` の整数の形)。
 fn is_manual_step_text(text: &str) -> bool {
     let is_percent = text.strip_suffix('%').is_some_and(|digits| {
         !digits.is_empty()
@@ -80,6 +80,7 @@ fn is_manual_step_text(text: &str) -> bool {
             && digits.parse::<u32>().is_ok_and(|value| value <= 200)
     });
     text == "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。"
+        || text == "合わせる単位"
         || text == "揺れ"
         || is_percent
 }
@@ -303,7 +304,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             STAGES[index].0
         );
         // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 と手順 2 の `読み込む…` が ① の見出しの下に、手順 3 の
-        // `キー`・`弱い`・`ふつう`・`強い`・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`揺れ` が
+        // `キー`・`弱い`・`ふつう`・`強い`・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`合わせる単位`・`揺れ` が
         // ② の見出しの上に加わる
         let mut expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
         if index == 0 {
@@ -318,6 +319,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
                 "補正を取り消す",
                 "半音に合わせる",
                 "拍に合わせる",
+                "合わせる単位",
                 "揺れ",
             ]
             .into_iter()
@@ -1137,6 +1139,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
         let mut stage = GuideStage::Basic;
         let mut snap = true;
         let mut beat = true;
+        let mut unit = vox_core::SnapUnit::default();
         let mut strength = crate::auto_correction::CorrectionStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
@@ -1160,6 +1163,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                         load_enabled,
                         snap_to_semitone: &mut snap,
                         snap_to_beat: &mut beat,
+                        snap_unit: &mut unit,
                         scale: &scale,
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
@@ -1385,6 +1389,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
         let mut stage = GuideStage::Basic;
         let mut snap = true;
         let mut beat = true;
+        let mut unit = vox_core::SnapUnit::default();
         let mut strength = crate::auto_correction::CorrectionStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
@@ -1408,6 +1413,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                         load_enabled: true,
                         snap_to_semitone: &mut snap,
                         snap_to_beat: &mut beat,
+                        snap_unit: &mut unit,
                         scale: &scale,
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),

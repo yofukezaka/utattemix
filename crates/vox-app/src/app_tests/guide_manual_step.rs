@@ -22,6 +22,7 @@ const SNAP: &str = "半音に合わせる";
 const MODULATION: &str = "揺れ";
 const DRIFT: &str = "ふらつき";
 const ON_BEAT: &str = "拍に合わせる";
+const SNAP_UNIT: &str = "合わせる単位";
 /// 音符 A の本体の中心 (右の領域の左上から)。
 const A_BODY: (f32, f32) = (150.0, 41.5);
 /// 右ペインの左端の、境界をつかむ場所の幅 (px)。
@@ -200,11 +201,12 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     assert_eq!(titles[0], ("カラオケ音源を読み込む".to_string(), false));
     assert_eq!(titles[2], ("ボーカルを自動補正".to_string(), false));
 
-    // 題の下に、説明の文・チェックボックス・スライダーが、この順に上から並ぶ
+    // 題の下に、説明の文・チェックボックス・合わせる単位の行・スライダーが、この順に上から並ぶ
     let title = fixture.guide_rect_must(Role::Label, STEP_4_TITLE);
     let description = fixture.guide_rect_must(Role::Label, DESCRIPTION);
     let checkbox = fixture.guide_rect_must(Role::CheckBox, SNAP);
     let beat = fixture.guide_rect_must(Role::CheckBox, ON_BEAT);
+    let unit = fixture.guide_rect_must(Role::ComboBox, SNAP_UNIT);
     let slider = fixture.guide_rect_must(Role::Slider, MODULATION);
     assert!(
         title.bottom() <= description.top(),
@@ -215,7 +217,8 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
         "{description:?} {checkbox:?}"
     );
     assert!(checkbox.bottom() <= beat.top(), "{checkbox:?} {beat:?}");
-    assert!(beat.bottom() <= slider.top(), "{beat:?} {slider:?}");
+    assert!(beat.bottom() <= unit.top(), "{beat:?} {unit:?}");
+    assert!(unit.bottom() <= slider.top(), "{unit:?} {slider:?}");
 
     // 行の高さと間: 説明の文は題の行の下から、項目の間は 6 px、スライダーの下の余白は 8 px
     assert_close(
@@ -234,9 +237,14 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
         "2 つのチェックボックスの間",
     );
     assert_close(
-        f64::from(slider.top() - beat.bottom()),
+        f64::from(unit.top() - beat.bottom()),
         6.0,
-        "チェックボックスとスライダーの間",
+        "チェックボックスと合わせる単位の行の間",
+    );
+    assert_close(
+        f64::from(slider.top() - unit.bottom()),
+        6.0,
+        "合わせる単位の行とスライダーの間",
     );
     let next_heading = fixture.button_rect("▸ ② もっと補正");
     assert_close(
@@ -292,6 +300,7 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
             "補正を取り消す".to_string(),
             SNAP.to_string(),
             ON_BEAT.to_string(),
+            SNAP_UNIT.to_string(),
             MODULATION.to_string(),
             "▸ ② もっと補正".to_string(),
             "▸ ③ MIX".to_string(),
