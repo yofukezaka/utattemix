@@ -138,7 +138,7 @@
 | `d7_a_result_held_by_a_drag_is_counted` | 元の値に戻したドラッグの間に届いた結果 (解析か読み込み)。 確認が出て、「キャンセル」の後に結果が入っている |
 | `d8_closing_during_a_plain_save_commits_later_work` | × を選んだ後に打った名前と、始めたスライダーのドラッグ。 保存の後に確認が出る |
 | `d10_a_plain_save_leaves_the_work_in_progress` | 続きの操作なし。 名前の入力は続けて打て、ドラッグは続けて動かせる。 確認は出ない |
-| `d10_a_failed_save_leaves_the_work_in_progress` | 新規のための保存の失敗と、別のプロジェクトへの上書きの取りやめ。 入力は確定せずに残り、確認は出ない。 ドラッグは失敗の場合だけ確かめる |
+| `d10_a_failed_save_leaves_the_work_in_progress` | 新規のための保存の失敗と、別のプロジェクトへの上書きの取りやめ。 確認は出ない。 失敗では入力もドラッグも確定しない。 取りやめでは、押したままのドラッグは確定せず、打っていた値は画面が出た時点で確定して残る (feature doc の `### 保存の失敗と取りやめ`) |
 | `d10_a_close_after_a_failed_save_commits_the_input` | ふつうの保存の最中に × を選び、名前を打ち、保存を失敗させる。 名前が確定し、確認が出る |
 
 - [ ] **Step 2: RED を確かめる** `cargo test -p vox-app commit_after_save`。 今も通るもの (`d10_*` の 1・2 番目など) は、いつも確定する変異で確かめる
