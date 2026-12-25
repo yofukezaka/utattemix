@@ -135,7 +135,7 @@ pub(crate) fn plan_correction_of_notes(
     let target = TrackInput::new(frames, found, analysis, source);
     let planned = target.plan(grid.as_ref(), timing, Some(notes));
     let record = match planned.status {
-        TimingStatus::Corrected => record_after_selected(
+        TimingStatus::Corrected if planned.rewrites_record() => record_after_selected(
             doc,
             registry,
             found,
@@ -229,6 +229,8 @@ struct Planned {
     hand_placed: usize,
     /// 補正の後に、対象でない音符のうち、手で決めた音符を除いて、自動の値で開始が動いているものがある。
     others_moved: bool,
+    /// 対象の手で決めた音符のうち、今のままにせず、動く量が 0 でないものがある。 手の値を消すと新しい線の位置に戻る。
+    hand_placed_moved: bool,
 }
 
 impl Planned {
@@ -240,7 +242,14 @@ impl Planned {
             moved: 0,
             hand_placed: 0,
             others_moved: false,
+            hand_placed_moved: false,
         }
+    }
+
+    /// 選んだ音符の補正で、タイミングの記録を書き換えるか。
+    /// K が 1 以上、または、`others_moved` が偽で `hand_placed_moved` が真のとき。
+    fn rewrites_record(&self) -> bool {
+        self.moved > 0 || (!self.others_moved && self.hand_placed_moved)
     }
 
     fn result(&self, track: TrackId) -> TrackTimingResult {
@@ -351,12 +360,21 @@ impl<'a> TrackInput<'a> {
                 .unwrap_or(note.timing.quantize);
             !target && moved_by_auto(note, value)
         });
+        let hand_placed_moved =
+            plan.notes
+                .iter()
+                .zip(&self.notes)
+                .zip(&targets)
+                .any(|((planned, note), &target)| {
+                    target && !planned.held && planned.offset != 0 && note.timing.manual.is_some()
+                });
         Planned {
             status: TimingStatus::Corrected,
             quantizes: plan.quantizes,
             moved,
             hand_placed: self.hand_placed(&targets),
             others_moved,
+            hand_placed_moved,
         }
     }
 
@@ -380,6 +398,7 @@ impl<'a> TrackInput<'a> {
             moved: 0,
             hand_placed: self.hand_placed(targets),
             others_moved: false,
+            hand_placed_moved: false,
         }
     }
 
