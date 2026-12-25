@@ -5,9 +5,11 @@
 //! - 手元の歌声で下げた声の音量の差を測るコマンド (`examples/measure_downshift.rs`) の本体 (`measure_downshift`)
 //! - 手元の曲で解析を測るコマンド (`examples/measure_analysis.rs`) の本体 (`measure_analysis`)
 //! - 試聴のコマンドが共有する、出力の安全の規則 (`safe_output`。 作業ツリーの中・入力と同じ・すでにあるファイルには書かない)
+//! - タイミングの補正の測定と試聴が共有する、歌への補正とずらしの部品 (`timing_correction`)
 
 pub mod measure_analysis;
 pub mod measure_downshift;
 mod safe_output;
 pub mod shift_timing;
 pub mod shift_vocal;
+mod timing_correction;
