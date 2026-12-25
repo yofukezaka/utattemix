@@ -1,6 +1,6 @@
 //! ステータス表示のジョブの行。 文が行に収まらないときは短くして、「キャンセル」をウィンドウの中に出す。
 
-use eframe::egui::{self, FontSelection, Sense, TextStyle, TextWrapMode, WidgetInfo, vec2};
+use eframe::egui::{self, FontSelection, Sense, TextWrapMode, WidgetInfo, vec2};
 
 const CANCEL_LABEL: &str = "キャンセル";
 
@@ -119,12 +119,10 @@ pub fn show_job_row(
     row_width: f32,
 ) -> bool {
     ui.horizontal(|ui| {
-        let button_width = text_width(ui, CANCEL_LABEL, TextStyle::Button.into())
-            + 2.0 * ui.spacing().button_padding.x;
+        // egui はボタンの文字も文と同じ書体 (`Body`) で描く
+        let button_width = text_width(ui, CANCEL_LABEL) + 2.0 * ui.spacing().button_padding.x;
         let max_width = row_width - ui.spacing().item_spacing.x - button_width;
-        let fitted = fit_job_row(head, name, percent, max_width, |text| {
-            text_width(ui, text, FontSelection::Default)
-        });
+        let fitted = fit_job_row(head, name, percent, max_width, |text| text_width(ui, text));
         let full = full_line(head, name, percent);
         match fitted {
             JobRowText::Full => {
@@ -139,9 +137,14 @@ pub fn show_job_row(
 }
 
 /// 描くときと同じ組み方をした、折り返さない文の幅。
-fn text_width(ui: &egui::Ui, text: &str, font: FontSelection) -> f32 {
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     egui::WidgetText::from(text)
-        .into_galley(ui, Some(TextWrapMode::Extend), f32::INFINITY, font)
+        .into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            FontSelection::Default,
+        )
         .size()
         .x
 }

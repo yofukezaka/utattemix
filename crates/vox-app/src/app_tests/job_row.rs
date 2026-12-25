@@ -333,6 +333,28 @@ fn j1_the_cancel_button_stays_inside_the_window_at_a_scale_of_one_and_a_half() {
     }
 }
 
+/// ボタンの文字は `Body` の書体で描かれるので、`Body` だけを大きくしてもボタンは画面の中に残る。
+#[test]
+fn j1_the_cancel_button_stays_inside_the_window_when_only_the_body_text_is_larger() {
+    let mut rows = Rows::new(1.0);
+    let mut reference = Reference::new(1.0);
+    for ctx in [&rows.harness.ctx, &reference.harness.ctx] {
+        ctx.all_styles_mut(|style| {
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(20.0));
+        });
+    }
+    let name = "a".repeat(150);
+    rows.set_jobs(vec![job(7, JobKind::Export, &name, 42)]);
+    // 進捗を残す文がちょうど入る幅と、切り上がりのない幅
+    let boundary = reference.screen_for("書き出しています: … 42%");
+    for width in [boundary, 400.0, 800.0] {
+        rows.resize(width);
+        rows.assert_cancel_works(7, &format!("Body 20 px、幅 {width}"));
+    }
+}
+
 // ---- J2: 名前を短くして、進捗を残す ----
 
 /// `painted` が `<頭>: <名前の先頭>… 42%` で、名前をもう 1 文字残すと幅 `width` に入らない。
