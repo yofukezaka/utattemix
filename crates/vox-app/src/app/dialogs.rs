@@ -101,6 +101,22 @@ impl VoxApp {
                 self.session.remove_recent_project(&path);
             }
             self.sync_hold();
+        } else if let Some(dest) = self
+            .export
+            .pending
+            .as_ref()
+            .map(|pending| pending.dest.clone())
+        {
+            let Some(choice) = confirm_dialog::overwrite_export(env.ctx, &dest) else {
+                return;
+            };
+            // 「キャンセル」では、決めた内容をここで捨てて、設定画面に戻る
+            if let Some(pending) = self.export.pending.take()
+                && choice == OverwriteChoice::Overwrite
+            {
+                self.start_export(pending);
+            }
+            self.sync_hold();
         } else if !self.shutting_down()
             && let Some(leftover) = self.session.pending_leftover()
         {

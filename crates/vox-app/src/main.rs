@@ -15,10 +15,6 @@ mod correction_result;
 mod drop_queue;
 mod edit_tool;
 mod error_window;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "書き出しの画面 (#279) がまだ使わない")
-)]
 mod export_messages;
 mod export_window;
 mod file_dialog;

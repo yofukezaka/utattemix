@@ -454,7 +454,12 @@ impl VoxApp {
         if self.modal_open() {
             return;
         }
-        self.drop_queue.push(dropped);
+        // 待っている間に書き出し先に選ばれないように、積むときに使用中の印を付ける
+        let session = &self.session;
+        self.drop_queue.push(dropped.into_iter().map(|path| {
+            let hold = session.hold_source_file(&path);
+            (path, hold)
+        }));
         let running: Vec<_> = self.session.jobs().iter().map(|job| job.id).collect();
         let session = &mut self.session;
         self.drop_queue.advance(&running, |path| {
@@ -1762,6 +1767,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn license_window(&self) -> &LicenseWindow {
         &self.license_window
+    }
+
+    /// テストが、セッションの出来事を直接渡す (ファイル操作の偽の実装では起こせない原因を確かめる)。
+    #[cfg(test)]
+    pub fn handle_event_for_test(&mut self, ctx: &egui::Context, event: SessionEvent) {
+        self.on_project_event(event, Env { ctx, frame: None });
     }
 
     /// テストが、画面の操作を通さずにセッションを操作する (偽のデバイスの待ちなど)。

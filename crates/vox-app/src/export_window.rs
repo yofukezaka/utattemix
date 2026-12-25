@@ -148,6 +148,7 @@ impl ExportWindow {
         }
         let mut open = true;
         let mut pressed = Pressed::default();
+        let before = self.choices;
         egui::Window::new(TITLE)
             .id(window_id())
             .open(&mut open)
@@ -162,6 +163,10 @@ impl ExportWindow {
                 ui.set_width(CONTENT_WIDTH);
                 pressed = self.show_rows(ui, view);
             });
+        // 操作できなくなる前から開いていた選択肢の一覧は、別の層なので押せる。 押しても値を変えない
+        if !view.enabled {
+            self.choices = before;
+        }
         if !open || pressed.close {
             self.close();
         }

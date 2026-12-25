@@ -209,19 +209,16 @@ impl FakeDialog {
     }
 
     /// 書き出し先のダイアログの次の答え。
-    #[expect(dead_code, reason = "書き出しの流れのテスト (#279) がまだない")]
     fn push_export(&self, answer: Option<PathBuf>) {
         self.export_answers.lock().unwrap().push_back(answer);
     }
 
     /// 書き出し先のダイアログが呼ばれた回数。
-    #[expect(dead_code, reason = "書き出しの流れのテスト (#279) がまだない")]
     fn export_calls(&self) -> usize {
         self.export_names.lock().unwrap().len()
     }
 
     /// 書き出し先のダイアログに渡されたファイル名 (呼ばれた順)。
-    #[expect(dead_code, reason = "書き出しの流れのテスト (#279) がまだない")]
     fn export_names(&self) -> Vec<String> {
         self.export_names.lock().unwrap().clone()
     }

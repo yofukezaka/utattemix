@@ -27,7 +27,8 @@ pub(crate) struct FilesInUse {
     list: Arc<Mutex<List>>,
 }
 
-/// 読み込みの途中である印。 生きている間、ファイルは使用中で、捨てると一覧から外れる。
+/// 読み込みの途中か、読み込みを待つ (`SourceFileHold`) ファイルの印。 生きている間、ファイルは使用中で、捨てると
+/// 一覧から外れる。
 pub(crate) struct ReadingGuard {
     files: FilesInUse,
     number: u64,
@@ -43,6 +44,7 @@ impl Drop for ReadingGuard {
 
 /// 読み込みを待つファイルを、書き出し先に選べないようにする印 (`Session::hold_source_file`)。 生きている間、
 /// ファイルは使用中で、捨てると外れる。
+#[must_use = "捨てると、ファイルはすぐに使用中でなくなる"]
 pub struct SourceFileHold {
     pub(crate) _reading: ReadingGuard,
 }
@@ -69,7 +71,7 @@ impl FilesInUse {
         self.list.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// `path` の読み込みの始まりを一覧に加える。
+    /// `path` を、読み込みの途中か読み込みを待つファイルとして一覧に加える。
     pub(crate) fn reading(&self, path: &Path) -> ReadingGuard {
         let mut list = self.list();
         let number = list.next_guard;

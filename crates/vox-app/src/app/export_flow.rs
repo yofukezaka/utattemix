@@ -1,18 +1,33 @@
-//! 書き出しの流れ。 設定画面 (`export_window.rs`) に渡す値を作り、選んだ範囲がなくなったら曲全体に戻す。
+//! 書き出しの流れ。 設定画面 (`export_window.rs`) に渡す値を作り、選んだ範囲がなくなったら曲全体に戻し、
+//! `書き出す…` が押されたら書き出し先を決めて始める。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
+use std::path::PathBuf;
+
 use eframe::egui;
-use vox_core::{Seconds, TrackId};
+use vox_core::{PreparedExport, Seconds, StartExportError, TrackId};
 
 use super::VoxApp;
 use super::project_flow::Env;
-use crate::export_messages::{analyzing_message, refusal_messages};
+use crate::edit_tool::{self, CancelKind};
+use crate::export_messages::{
+    analyzing_message, default_export_name, refusal_messages, source_in_use_message,
+    with_wav_extension,
+};
 use crate::export_window::{ExportView, ExportWindow, RangeChoice};
 
 /// 書き出しの UI 状態。 ドキュメントにも履歴にも入れず、保存しない。
 #[derive(Default)]
 pub(super) struct ExportFlow {
     pub(super) window: ExportWindow,
+    /// 上書きの確認を出している書き出し。
+    pub(super) pending: Option<PendingExport>,
+}
+
+/// 内容と書き出し先を決めて、まだ始めていない書き出し。
+pub(super) struct PendingExport {
+    prepared: PreparedExport,
+    pub(super) dest: PathBuf,
 }
 
 impl VoxApp {
@@ -54,8 +69,55 @@ impl VoxApp {
                 }),
             enabled: !closing && !self.modal_open(),
         };
-        // `書き出す…` を押した後の書き出しの開始は、まだ作っていない (#279)
-        self.export.window.show(env.ctx, &view);
+        if self.export.window.show(env.ctx, &view) {
+            self.begin_export(env);
+        }
+    }
+
+    /// `書き出す…` を押したとき。 押した時点の内容を決めてから、書き出し先を選ばせる。 閉じる途中とモーダルの間は
+    /// ボタンが無効なので、呼ばれない。
+    fn begin_export(&mut self, env: Env<'_>) {
+        self.commit_pending_input();
+        self.cancel_tools(CancelKind::Commit);
+        edit_tool::commit_open_transaction(&mut self.session);
+        // 断る理由は、次の描画で設定画面に出る
+        let Ok(prepared) = self
+            .session
+            .prepare_export(&self.export.window.choices.settings(), self.export_range())
+        else {
+            return;
+        };
+        let name = default_export_name(self.session.project_path());
+        let picked = match env.frame {
+            Some(frame) => self.dialog.pick_export_file_modal(frame, &name),
+            None => self.dialog.pick_export_file(&name),
+        };
+        let Some(picked) = picked else {
+            return;
+        };
+        let (dest, appended) = with_wav_extension(picked);
+        let pending = PendingExport { prepared, dest };
+        // 足した名前は、OS のダイアログが確かめていない。 あるかを調べられないときは、あるものとして確かめる
+        if appended && pending.dest.try_exists().unwrap_or(true) {
+            self.export.pending = Some(pending);
+            self.sync_hold();
+        } else {
+            self.start_export(pending);
+        }
+    }
+
+    /// 決めた内容を書き出し始める。 始まったら、設定画面を閉じる。
+    pub(super) fn start_export(&mut self, pending: PendingExport) {
+        let PendingExport { prepared, dest } = pending;
+        match self.session.start_export(prepared, dest.clone()) {
+            Ok(_) => self.export.window.close(),
+            // 設定画面は開いたままにする
+            Err(StartExportError::SourceInUse) => {
+                self.errors.push(source_in_use_message(&dest));
+            }
+            // 設定画面に理由が出る
+            Err(StartExportError::AlreadyRunning) => {}
+        }
     }
 
     /// 選んでいる範囲を、曲の終わりで切る前の秒で返す。 曲全体は `None`。

@@ -36,11 +36,9 @@ pub trait FileDialog {
 
     /// 書き出し先を決める保存用のダイアログ。 最初のファイル名は `default_name`。 決めたパスを返す。
     /// キャンセルした (閉じた) ときは `None`。
-    #[expect(dead_code, reason = "書き出しの流れ (#279) がまだ使わない")]
     fn pick_export_file(&mut self, default_name: &str) -> Option<PathBuf>;
 
     /// `parent` のウィンドウを親にしたモーダルの書き出し先のダイアログ。 既定は親なしの `pick_export_file`。
-    #[expect(dead_code, reason = "書き出しの流れ (#279) がまだ使わない")]
     fn pick_export_file_modal(
         &mut self,
         parent: &eframe::Frame,

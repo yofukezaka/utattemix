@@ -11,6 +11,7 @@ use vox_core::{
 
 use super::VoxApp;
 use crate::edit_tool::{self, CancelKind};
+use crate::export_messages::export_failure_message;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
     open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
@@ -97,12 +98,13 @@ pub(super) struct Env<'a> {
 }
 
 impl VoxApp {
-    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない) を出しているか。 出している間は、
-    /// メニュー、パネル、ショートカット、ウィンドウを閉じる操作を受け付けない。
+    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない、書き出し先の上書き) を出しているか。
+    /// 出している間は、メニュー、パネル、ショートカット、ウィンドウを閉じる操作を受け付けない。
     fn confirm_open(&self) -> bool {
         self.flow.confirm.is_some()
             || self.flow.overwrite.is_some()
             || self.flow.missing_recent.is_some()
+            || self.export.pending.is_some()
     }
 
     /// 復旧の提案のダイアログを出しているか。 確認のダイアログが出ている間は、提案を後に回す。
@@ -265,6 +267,8 @@ impl VoxApp {
     /// 動いていなければ、2 段目まで済ませて `true` (閉じてよい) を返す。 動いていれば `Waiting` にして `false` を返し、
     /// `advance_shutdown` が終わるのを待つ (2 段目はどちらの完了も UI スレッドで待つため)。
     fn close_or_wait(&mut self) -> bool {
+        // 上書きの確認の途中の書き出しは始めない
+        self.export.pending = None;
         self.session.cancel_all_and_wait();
         self.session.begin_shutdown_autosave();
         if self.shutdown_blocked() {
@@ -378,8 +382,10 @@ impl VoxApp {
             | SessionEvent::NoOutputDevice
             | SessionEvent::OutputUnusable { .. }
             // 結果の知らせは、書き出しの画面で作る
-            | SessionEvent::ExportCompleted { .. }
-            | SessionEvent::ExportFailed { .. } => {}
+            | SessionEvent::ExportCompleted { .. } => {}
+            SessionEvent::ExportFailed { path, failure } => {
+                self.errors.push(export_failure_message(&path, &failure));
+            }
         }
     }
 

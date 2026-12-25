@@ -122,6 +122,10 @@ pub fn export_failure_message(dest: &Path, failure: &ExportFailure) -> String {
 }
 
 /// 書き出しが終わったときの文。 `attenuation_tenths_db` は、下げた量 (0.1 dB 単位)。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "結果の知らせ (#279) がまだ使わない")
+)]
 pub fn export_result_message(dest: &Path, attenuation_tenths_db: Option<u32>) -> String {
     let written = format!("「{}」に書き出しました。", file_name_of(dest));
     match attenuation_tenths_db {
@@ -135,6 +139,10 @@ pub fn export_result_message(dest: &Path, attenuation_tenths_db: Option<u32>) ->
 }
 
 /// フォルダを開けないときの文。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "結果の知らせ (#279) がまだ使わない")
+)]
 pub fn open_folder_failed_message(folder: &Path) -> String {
     format!(
         "「{}」を開けませんでした。 フォルダが移動または削除されていないか確かめてください。",
@@ -168,9 +176,12 @@ pub fn default_export_name(project: Option<&Path>) -> String {
 
 /// (書き出し先, `.wav` を足したか)
 pub fn with_wav_extension(picked: PathBuf) -> (PathBuf, bool) {
-    let is_wav = picked
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+    // `extension` は名前が `.wav` だけのものを拡張子とみなさないので、名前の末尾で調べる
+    let is_wav = picked.file_name().is_some_and(|name| {
+        name.as_encoded_bytes()
+            .to_ascii_lowercase()
+            .ends_with(b".wav")
+    });
     if is_wav {
         return (picked, false);
     }
@@ -440,6 +451,8 @@ mod tests {
             (r"C:\a\mix.WAV", r"C:\a\mix.WAV", false),
             (r"C:\a\mix.mp3", r"C:\a\mix.mp3.wav", true),
             (r"C:\a\v1.2", r"C:\a\v1.2.wav", true),
+            (r"C:\a\.wav", r"C:\a\.wav", false),
+            (r"C:\a\wav", r"C:\a\wav.wav", true),
         ];
         for (picked, expected, appended) in cases {
             assert_eq!(
