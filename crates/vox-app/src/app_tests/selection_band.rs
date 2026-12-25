@@ -564,6 +564,16 @@ fn u7_the_other_edge_of_an_edge_drag_keeps_its_time_while_the_view_changes() {
     fixture.release_ruler(300.0);
     fixture.assert_selection(Some((4.0, 6.0)));
 
+    // 3 秒スクロール: 動かない側 (始め) は表示の左の外
+    let mut fixture = loop_fixture("sel-u7-edge-outside");
+    fixture.put_selection(2.0, 4.0);
+    fixture.press_and_move_ruler(400.0, 600.0);
+    fixture.scroll_seconds(3.0);
+    fixture.assert_selection_drawn(Some((0.0, 600.0)), &[600.0]);
+    fixture.assert_selection(Some((2.0, 4.0)));
+    fixture.release_ruler(600.0);
+    fixture.assert_selection(Some((2.0, 9.0)));
+
     let mut fixture = loop_fixture("sel-u7-edge-zoom-out");
     fixture.put_selection(2.0, 6.0);
     fixture.press_and_move_ruler(200.0, 250.0);
