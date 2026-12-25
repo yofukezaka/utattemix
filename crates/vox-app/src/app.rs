@@ -617,6 +617,17 @@ impl VoxApp {
             ToolbarCommand::Stop => self.session.stop(),
             ToolbarCommand::PlayPause => self.toggle_play_pause(),
             ToolbarCommand::SetLoop(looping) => self.session.set_loop(looping),
+            // 範囲選択は画面が持つので、ループ範囲にできたときだけここで外す
+            ToolbarCommand::LoopSelection => {
+                if self.session.loop_selection() {
+                    self.selection.time = None;
+                    self.session.set_selection(None);
+                }
+            }
+            // ループ再生のオン・オフは変えない
+            ToolbarCommand::ClearLoopRange => {
+                self.session.set_loop_range(None);
+            }
             // 比較の設定は UI の状態で、ドキュメントにも履歴にも入れない
             ToolbarCommand::SetCompareTarget(target) => self.session.set_compare_target(target),
             ToolbarCommand::SetSplitCompare(split) => self.session.set_split_compare(split),
@@ -829,6 +840,12 @@ impl VoxApp {
                     &rects,
                     &self.timeline,
                     self.selection.time.as_ref(),
+                    self.timeline_tools.shown_loop_range(
+                        &self.session,
+                        &self.timeline.viewport,
+                        project_len,
+                    ),
+                    self.session.is_looping(),
                     project_len,
                     &lanes,
                     &notes,

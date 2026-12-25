@@ -357,9 +357,12 @@
 | ちょうど表せる | (`Quantizer::quantize` の中の判定) | サンプルの値の 2^(N−1) 倍 (N は書き出しの整数のビット深度) がちょうど整数であること。 そのサンプルにはディザを足さない。 整数の範囲の中なら、読み直すと同じ値になる (+1.0 は範囲に収めるので、整数 1 つ分だけ小さくなる) |
 | トランスポート | `Transport` | 再生・一時停止・停止・ループの操作と再生位置の表示 |
 | ループ再生 | `looping` (`Transport::is_looping`)、`TransportCommand::SetLoop`、`Session::set_loop` | ツールバーのループ再生のオン・オフ。 オフの間はループ範囲が効かず、曲の終わりで止まる。 オンで有効なループ範囲がなければ、曲の終わりで曲の頭へ戻る。 UI の状態で、プロジェクトに保存しない |
-| ループ範囲 | `Playback::loop_range` (vox-core。 秒の正本。 `Option<(Seconds, Seconds)>`)、`Session::loop_range`・`set_loop_range`、`TransportState::loop_range`・`TransportCommand::SetLoopRange` (vox-engine。 出力のフレーム番号の [a, b))、`MIN_LOOP_RANGE_SECONDS` (長さの下限 0.1 秒) | 再生で繰り返す時間の範囲。 範囲選択 (`TimeSelection`) とは別の値。 プロジェクト・履歴・アプリの設定に入れず、保存しない。 新規・開く・復旧で消え、「元に戻す」「やり直す」では変わらない。 帯とメニューは f148。 [ADR 0049](adr/0049-loop-range.md) |
+| ループ範囲 | `Playback::loop_range` (vox-core。 秒の正本。 `Option<(Seconds, Seconds)>`)、`Session::loop_range`・`set_loop_range`、`TransportState::loop_range`・`TransportCommand::SetLoopRange` (vox-engine。 出力のフレーム番号の [a, b))、`MIN_LOOP_RANGE_SECONDS` (長さの下限 0.1 秒) | 再生で繰り返す時間の範囲。 範囲選択 (`TimeSelection`) とは別の値。 プロジェクト・履歴・アプリの設定に入れず、保存しない。 新規・開く・復旧で消え、「元に戻す」「やり直す」では変わらない。 画面では帯で見せ、両端をドラッグで直せる (「ループ範囲の帯」「ループ範囲の端」)。 [ADR 0049](adr/0049-loop-range.md) |
+| ループ範囲の帯 | `loop_band::paint_loop_band`、`theme::LOOP_RANGE`、`TimelineTools::shown_loop_range` | 時間ルーラーとタイムラインのレーンに描く、ループ範囲の半透明の帯と両端の縦線 (f148)。 ループ再生がオフの間は薄くする。 `shown_loop_range` は描く範囲で、端のドラッグの間は動かした後の範囲 |
+| ループ範囲の端 | `LoopEdge`、`loop_edge_at`、`move_loop_edge`、`LoopEdgeDrag`、`LOOP_EDGE_GRAB_PX`、`TimelineTools::arm_loop_edge`・`holds_loop_edge` | ループ範囲の始め (`Start`) と終わり (`End`)。 時間ルーラーで線の近くを押してドラッグすると動く (f148)。 反対の端から 0.1 秒の所、曲の頭、曲の終わりで止まる |
+| ループ範囲を消す | `ToolbarCommand::ClearLoopRange`、`Session::set_loop_range` | 「再生」メニューの項目。 ループ範囲をなくす。 ループ再生のオンとオフは変えない |
 | 有効なループ範囲 | `Transport::effective_loop_range` (vox-engine。 非公開) | ループ再生がオンで、始めが曲の終わり (`project_end`) より前にあるループ範囲。 終わりは曲の終わりで切って扱う。 `effective_loop_range` は、範囲選択の再生中にも `None` を返す (表の 1 行目が先に決まるので結果は同じ)。 これがないときの再生は今までのループになる。 曲が短くなって有効でなくなっても、範囲の値 (秒) は変わらない |
-| 選択範囲をループ範囲にする | `Session::loop_selection`、`Session::can_loop_selection` | 選択範囲を曲の終わりで切って (0.1 秒より短くなるときはできない)、ループ範囲にし、ループ再生をオンにする。 再生中なら位置を飛ばさず、選択範囲の再生ならやめて今の位置から続け、再生していなければ再生位置を範囲の始めへ移す |
+| 選択範囲をループ範囲にする | `Session::loop_selection`、`Session::can_loop_selection`、`ToolbarCommand::LoopSelection` | 選択範囲を曲の終わりで切って (0.1 秒より短くなるときはできない)、ループ範囲にし、ループ再生をオンにする。 再生中なら位置を飛ばさず、選択範囲の再生ならやめて今の位置から続け、再生していなければ再生位置を範囲の始めへ移す |
 | 折り返した後の終わりの位置 | `Transport::wrap_limit`、`PrefetchTrigger::wrap_limit` | 折り返し先から再生を続けたときの終わりの位置。 先読みが、折り返した後の範囲を切るのに使う |
 | オーディオ設定 | `AudioSettings` | 出力デバイス、サンプルレート、バッファサイズの設定 |
 | オーディオ出力 | `AudioOutput` | 出力デバイスを抽象化したトレイト |
