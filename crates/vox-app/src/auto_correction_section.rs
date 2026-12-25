@@ -1,20 +1,40 @@
-//! 「詳細」の「自動補正」の欄 (f062)。 補正率のスライダーと、選んだ音符への 2 つの操作のボタンを置く。
+//! 「詳細」の「自動補正」の欄 (f062、f141)。 補正率のスライダー、自動補正の細かさの選択、タイミングの強さのスライダーと、
+//! 選んだ音符への 2 つの操作のボタンを置く。
 //!
-//! スライダーは UI 状態の値 (`u8`。 %) を直接書き換え、コマンドを出さない (履歴に積まない)。 f054 の揺れ・ふらつきの
-//! スライダー (`scale_slider`) は 0〜200% 固定で `NoteScaleKind` の文言が決まっているため使わない。
+//! 選択とスライダーは UI 状態の値 (割合は `u8` の %) を直接書き換え、コマンドを出さない (履歴に積まない)。
+//! f054 の揺れ・ふらつきのスライダー (`scale_slider`) は 0〜200% 固定で `NoteScaleKind` の文言が決まっているため使わない。
 
 use eframe::egui::{
     Align, Button, Layout, Rect, RichText, Slider, Stroke, TextStyle, Ui, UiBuilder, vec2,
 };
+use vox_core::BeatResolution;
 
 use crate::theme;
+use crate::toolbar::list_select;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、補正率の行、ボタン 2 つ (上から下に 1 つずつ。 行の間隔 6 px) が入る大きさ。
-pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 112.0;
+/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、補正率・細かさ・タイミングの強さの行、ボタン 2 つ (上から下に 1 つずつ。
+/// 行の間隔 6 px) が入る大きさ。
+pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 164.0;
 /// 欄の内側の余白 (px)。 「音符」の欄とそろえる。
 const PADDING: f32 = 8.0;
-/// スライダーの幅の下限 (px)。
-const MIN_SLIDER_WIDTH: f32 = 40.0;
+/// スライダーの幅の下限 (px)。 右ペインが最小の幅 (200 px) のとき、`タイミングの強さ` の行 (名前が長い) が欄に収まる値。
+const MIN_SLIDER_WIDTH: f32 = 32.0;
+/// 細かさの行の名前と、選択の部品の読み上げの名前。
+const RESOLUTION_NAME: &str = "細かさ";
+/// 細かさの選択の説明の吹き出し。
+const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください。";
+
+/// 細かさの項目の文言。
+fn resolution_text(resolution: BeatResolution) -> &'static str {
+    match resolution {
+        BeatResolution::Auto => "自動",
+        BeatResolution::Quarter => "4分",
+        BeatResolution::Eighth => "8分",
+        BeatResolution::EighthTriplet => "8分3連",
+        BeatResolution::Sixteenth => "16分",
+        BeatResolution::SixteenthTriplet => "16分3連",
+    }
+}
 
 /// 欄の操作の結果。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +46,15 @@ pub struct AutoCorrectionOutput {
 }
 
 /// 「自動補正」の欄を `rect` に描く。 背景は `rect` の全体に塗り、上端に区切りの線を引く。 見出し「自動補正」の下に、補正率の行
-/// (文字、スライダー、値の `<整数>%`) と、2 つのボタンを置く。 スライダーは `percent` を 0〜100 の整数で読み書きする。
-/// ボタンは `can_apply`・`can_clear` が偽なら無効で、押されたかを返す。
+/// (文字、スライダー、値の `<整数>%`)、細かさの行 (文字と、一覧から 1 つを選ぶ部品)、タイミングの強さの行 (補正率の行と同じ
+/// 形) と、2 つのボタンを置く。 スライダーは `percent`・`timing_percent` を 0〜100 の整数で、選択は `resolution` を読み
+/// 書きする。 ボタンは `can_apply`・`can_clear` が偽なら無効で、押されたかを返す。
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
     percent: &mut u8,
+    resolution: &mut BeatResolution,
+    timing_percent: &mut u8,
     can_apply: bool,
     can_clear: bool,
 ) -> AutoCorrectionOutput {
@@ -50,8 +73,33 @@ pub fn show(
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing = vec2(6.0, 6.0);
     child.label(RichText::new("自動補正").strong());
+    show_percent_row(&mut child, "補正率", percent);
     child.horizontal(|row| {
-        row.label("補正率");
+        row.label(RESOLUTION_NAME);
+        let items = BeatResolution::ALL.map(|item| (item, resolution_text(item)));
+        let (chosen, response) =
+            list_select(row, "correction_resolution_select", *resolution, &items);
+        response
+            .on_hover_text(RESOLUTION_TOOLTIP)
+            .accessible_name(RESOLUTION_NAME);
+        if let Some(chosen) = chosen {
+            *resolution = chosen;
+        }
+    });
+    show_percent_row(&mut child, "タイミングの強さ", timing_percent);
+    let apply = child
+        .add_enabled(can_apply, Button::new("選択中の音符を補正"))
+        .clicked();
+    let clear = child
+        .add_enabled(can_clear, Button::new("選択中の音符の補正を消す"))
+        .clicked();
+    AutoCorrectionOutput { apply, clear }
+}
+
+/// 文字 `name`、0〜100 % のスライダー (読み上げの名前も `name`)、値の `<整数>%` の 1 行。
+fn show_percent_row(ui: &mut Ui, name: &str, percent: &mut u8) {
+    ui.horizontal(|row| {
+        row.label(name);
         // 値の文字 (最大は `100%`) の分を残して、スライダーを行の残りいっぱいにする
         let font = TextStyle::Body.resolve(row.style());
         let value_width = row
@@ -62,14 +110,7 @@ pub fn show(
         let width = row.available_width() - value_width - row.spacing().item_spacing.x;
         row.spacing_mut().slider_width = width.max(MIN_SLIDER_WIDTH);
         row.add(Slider::new(percent, 0..=100).step_by(1.0).show_value(false))
-            .accessible_name("補正率");
+            .accessible_name(name);
         row.label(format!("{percent}%"));
     });
-    let apply = child
-        .add_enabled(can_apply, Button::new("選択中の音符を補正"))
-        .clicked();
-    let clear = child
-        .add_enabled(can_clear, Button::new("選択中の音符の補正を消す"))
-        .clicked();
-    AutoCorrectionOutput { apply, clear }
 }

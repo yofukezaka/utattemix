@@ -177,11 +177,7 @@ pub(crate) fn plan_clear_correction_of_notes(
     let quantizes = match registry.get(&found.source) {
         Some(source) => {
             let input = TrackInput::new(frames, found, analysis, source);
-            let mut targets = input.cluster_targets(notes);
-            // 後ろの短い音符だけを選んだときも、その音符の値は消す
-            for (target, note) in targets.iter_mut().zip(&input.notes) {
-                *target |= notes.contains(&note.id);
-            }
+            let targets = cleared_timing_targets(&input.notes, Some(source.sample_rate), notes);
             input.cleared_quantizes(&targets)
         }
         None => analysis
@@ -197,6 +193,63 @@ pub(crate) fn plan_clear_correction_of_notes(
         notes: notes.clone(),
         quantizes,
     })
+}
+
+/// 選んだ音符の補正を消すと値が消えるか (`plan_clear_correction_of_notes` のコマンドが消す値があるか)。 消すタイミングの
+/// 対象は計画と同じで、時間マップは解かないので、毎フレーム呼べる。
+pub(crate) fn can_clear_correction_of_notes(
+    doc: &Document,
+    registry: &SourceRegistry,
+    track: TrackId,
+    notes: &BTreeSet<NoteId>,
+) -> bool {
+    let Some(analysis) = selected_analysis(doc, track, notes) else {
+        return false;
+    };
+    let Some(found) = doc.tracks().iter().find(|candidate| candidate.id == track) else {
+        return false;
+    };
+    let all: Vec<&Note> = analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .collect();
+    let sample_rate = registry.get(&found.source).map(|source| source.sample_rate);
+    all.iter()
+        .zip(cleared_timing_targets(&all, sample_rate, notes))
+        .any(|(note, target)| {
+            (notes.contains(&note.id) && note.center.auto.is_some())
+                || (target && note.timing.quantize.is_some())
+        })
+}
+
+/// 音符ごとの、先頭が `selected` にあるまとまりの音符か。
+fn cluster_targets(notes: &[&Note], sample_rate: u32, selected: &BTreeSet<NoteId>) -> Vec<bool> {
+    let mut targets = vec![false; notes.len()];
+    for cluster in note_clusters(notes, sample_rate) {
+        if selected.contains(&notes[cluster.notes.start].id) {
+            targets[cluster.notes].fill(true);
+        }
+    }
+    targets
+}
+
+/// 選んだ音符の補正を消すときに、音符ごとの、タイミングの自動の値を消す対象か。 選んだ音符と、先頭を選んだまとまりの
+/// 残りの音符。 音源が登録簿にない (`sample_rate` が `None`) ときは、まとまりが分からないので、選んだ音符だけ。
+fn cleared_timing_targets(
+    notes: &[&Note],
+    sample_rate: Option<u32>,
+    selected: &BTreeSet<NoteId>,
+) -> Vec<bool> {
+    let mut targets = match sample_rate {
+        Some(sample_rate) => cluster_targets(notes, sample_rate, selected),
+        None => vec![false; notes.len()],
+    };
+    // 後ろの短い音符だけを選んだときも、その音符の値は消す
+    for (target, note) in targets.iter_mut().zip(notes) {
+        *target |= selected.contains(&note.id);
+    }
+    targets
 }
 
 /// 強さを 0.0 以上 1.0 以下に寄せた設定。 補正率か強さが有限でなければ `None` (補正率はコマンドが寄せる)。
@@ -299,17 +352,6 @@ impl<'a> TrackInput<'a> {
         }
     }
 
-    /// 音符ごとの、先頭が `selected` にあるまとまりの音符か。
-    fn cluster_targets(&self, selected: &BTreeSet<NoteId>) -> Vec<bool> {
-        let mut targets = vec![false; self.notes.len()];
-        for cluster in note_clusters(&self.notes, self.timebase.sample_rate()) {
-            if selected.contains(&self.notes[cluster.notes.start].id) {
-                targets[cluster.notes].fill(true);
-            }
-        }
-        targets
-    }
-
     /// `selected` が `None` なら全体、`Some` なら選んだ音符の計画。
     fn plan(
         &self,
@@ -318,7 +360,7 @@ impl<'a> TrackInput<'a> {
         selected: Option<&BTreeSet<NoteId>>,
     ) -> Planned {
         let targets = match selected {
-            Some(selected) => self.cluster_targets(selected),
+            Some(selected) => cluster_targets(&self.notes, self.timebase.sample_rate(), selected),
             None => vec![true; self.notes.len()],
         };
         if timing.strength == 0.0 {

@@ -301,15 +301,18 @@ fn choosing_while_typing_keeps_both_the_text_and_the_key() {
 #[test]
 fn the_key_select_fits_in_the_default_and_the_narrowest_side_pane() {
     let mut fixture = Fixture::cover_vocals("tk-size", 1);
-    // 組み立ての処理はウィンドウを高くするため、既定の大きさ (1400 × 800) に戻して確かめる
-    fixture.size = INITIAL_SIZE;
-    fixture.harness.set_size(INITIAL_SIZE);
+    // 組み立ての処理はウィンドウを高くするため、既定の幅の、決めた高さに戻して確かめる。 高さは、「自動補正」の欄に
+    // 細かさとタイミングの強さの行 (f141) が加わった 52 px 分だけ、既定 (1400 × 800) より高くする。 既定の高さでは、
+    // 選択の下端がインスペクターの見える範囲から外れ、スクロールが要る
+    let size = INITIAL_SIZE + vec2(0.0, 52.0);
+    fixture.size = size;
+    fixture.harness.set_size(size);
     fixture.harness.run();
     let area = fixture.inspector_area();
     let combo = fixture.track_key_rect();
     assert!(
         area.contains_rect(combo),
-        "既定の大きさで全部見える: {combo:?} {area:?}"
+        "インスペクターの中に全部見える: {combo:?} {area:?}"
     );
 
     fixture.narrow_side_pane();

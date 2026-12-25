@@ -1,6 +1,6 @@
 //! タイミングの補正の画面のテスト (feature doc
-//! `docs/superpowers/specs/2026-12-22-f141-timing-correction-ui.md` の検証項目 Z1・Z2・Z5・Z6・Z8 のうち、ガイドの ①-3 と
-//! 「補正」メニュー)。
+//! `docs/superpowers/specs/2026-12-22-f141-timing-correction-ui.md` の検証項目 Z1〜Z8 のうち、ガイドの ①-3、「補正」
+//! メニュー、「詳細」の「自動補正」の欄)。
 //!
 //! 場面は `app_tests/time_map_view.rs` と同じ (48000 Hz、音源 10 秒、100 px/秒、ホップ 240) に、カラオケ音源と
 //! 120 BPM (起点 0 秒) を置いたもの。 8 分の線は 12000 フレーム (250 ms)、16 分の線は 6000 フレームおき。
@@ -8,15 +8,18 @@
 
 use std::sync::Arc;
 
-use egui::Shape;
 use egui::accesskit::{Role, Toggled};
-use vox_core::{BeatResolution, Note};
+use egui::{Key, Shape};
+use vox_core::{BeatResolution, Command, Note, SnapUnit};
 
 use super::auto_correction::{
-    APPLY, APPLY_ALL, APPLY_PARENT, CLEAR, CLEAR_PARENT, Kind, plain, rows_of,
+    APPLY, APPLY_ALL, APPLY_PARENT, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, rows_of,
 };
+use super::guide::must_part;
+use super::note_selection::at;
 use super::time_map_view::{assert_bodies, quantized, scene};
-use super::timing_drag::{hand, note_of, timed, voiced};
+use super::timing_drag::{BODY_Y, hand, lone, note_of, span, timed, timing_of, voiced};
+use super::timing_nudge::rows_below_name;
 use super::vocal_editor::{RATE, note, note_fill};
 use super::*;
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
@@ -59,7 +62,7 @@ fn off_line_scene(label: &str) -> Fixture {
 }
 
 impl Fixture {
-    /// 画面の部品を通さずに、自動補正の細かさを置く。
+    /// ガイドを出したまま、画面の部品を通さずに自動補正の細かさを置く。
     fn set_resolution(&mut self, resolution: BeatResolution) {
         self.harness
             .state_mut()
@@ -205,14 +208,15 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
 #[test]
 fn z1_timing_strength_survives_new_and_open_but_not_restart() {
     let mut fixture = Fixture::correction_fixture("z1-keep", &[plain(&[Kind::Plain])]);
-    fixture.choose_timing("強い");
+    // 保存の確認で探す語 (`weak`・`弱い`) に合う値にする
+    fixture.choose_timing("弱い");
     let song = fixture.save_as("song");
     fixture.assert_correction_values_not_persisted(&song);
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
-    assert_eq!(fixture.app().timing_strength(), TimingStrength::Strong);
+    assert_eq!(fixture.app().timing_strength(), TimingStrength::Weak);
     fixture.open_dir(&song);
-    assert_eq!(fixture.app().timing_strength(), TimingStrength::Strong);
+    assert_eq!(fixture.app().timing_strength(), TimingStrength::Weak);
 
     let restarted = fixture.restart_with_same_settings("z1-keep-restart");
     assert_eq!(restarted.app().timing_strength(), TimingStrength::Normal);
@@ -543,4 +547,612 @@ fn z8_nothing_runs_during_a_transaction_or_while_closing() {
         assert_eq!(fixture.app().correction_result_text(), None);
     }
     assert_eq!(fixture.history(), history);
+}
+
+// ---- 「詳細」の自動補正の欄 ----
+
+const RESOLUTION: &str = "細かさ";
+const RESOLUTION_ITEMS: [&str; 6] = ["自動", "4分", "8分", "8分3連", "16分", "16分3連"];
+const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください。";
+const APPLY_SELECTED: &str = "選択中の音符を補正";
+const RESET_TO_ANALYSIS: &str = "音符を解析値に戻す";
+const ONE_TIMING_AND_HAND: &str =
+    "1 個の音符のタイミングを補正しました。手で動かした 1 個はそのままです";
+
+impl Fixture {
+    /// 「詳細」の細かさの一覧を開き、項目 `name` をポインターで押して選ぶ。
+    #[track_caller]
+    fn choose_resolution(&mut self, name: &str) {
+        let choices = self.combo_choices(RESOLUTION);
+        assert!(
+            choices.iter().any(|text| text == name),
+            "一覧に「{name}」がある: {choices:?}"
+        );
+        let item = self
+            .popup_choices()
+            .into_iter()
+            .find(|node| node.accesskit_node().label().as_deref() == Some(name))
+            .map(|node| node.rect().center());
+        if let Some(item) = item {
+            self.click_at(item);
+        }
+        self.harness.run_steps(3);
+    }
+
+    /// 「詳細」のタイミングの強さのスライダー。
+    #[track_caller]
+    fn timing_slider(&self) -> egui_kittest::Node<'_> {
+        let node = self.side_node(Role::Slider, TIMING_LABEL);
+        assert!(node.is_some(), "タイミングの強さのスライダーがある");
+        node.unwrap_or_else(|| self.harness.root())
+    }
+
+    fn timing_slider_value(&self) -> Option<f64> {
+        self.side_node(Role::Slider, TIMING_LABEL)
+            .and_then(|node| node.accesskit_node().numeric_value())
+    }
+
+    /// タイミングの強さのスライダーを、読み上げの経路で `percent` にする。
+    #[track_caller]
+    fn set_timing_percent(&mut self, percent: f64) {
+        self.timing_slider().set_value_accesskit(percent);
+        self.harness.run();
+    }
+
+    /// タイミングの強さのスライダーにフォーカスして、キー `key` を `times` 回押す。
+    #[track_caller]
+    fn press_key_on_timing_slider(&mut self, key: Key, times: usize) {
+        self.timing_slider().focus();
+        self.harness.run();
+        for _ in 0..times {
+            self.harness.key_press(key);
+            self.harness.run();
+        }
+    }
+}
+
+/// まとまり {1, 2} (2 は 50 ms の短い音符) と、離れた音符 3 の場面。 どの先頭も 16 分の線の 25 ms 手前にある。
+/// 音符 1 は 1100〜1400 ms (52800 フレーム)、2 は 1400〜1450 ms、3 は 3100〜3400 ms (148800 フレーム)。
+fn cluster_scene(label: &str) -> Fixture {
+    let notes = vec![
+        note(1, 52_800, 14_400, 6040.0, 1.0),
+        note(2, 67_200, 2_400, 6040.0, 1.0),
+        note(3, 148_800, 14_400, 6040.0, 1.0),
+    ];
+    with_tempo(label, notes, &[(1100, 1450), (3100, 3400)])
+}
+
+/// `off_line_scene` の音符 1 を選び、「詳細」を出して、細かさを 16 分にしたもの。 「詳細」の起動時の値 (80%・50%) は、
+/// ①-3 の起動時の値 (ふつう) と同じ割合である。
+fn selected_one(label: &str) -> Fixture {
+    let mut fixture = off_line_scene(label);
+    fixture.set_resolution(BeatResolution::Sixteenth);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    fixture
+}
+
+// ---- Z3: 細かさ ----
+
+#[test]
+fn z3_the_resolution_has_six_items_starts_at_auto_and_has_a_tooltip() {
+    let mut fixture = off_line_scene("z3-items");
+    fixture.set_resolution(BeatResolution::Auto);
+    fixture.show_detail();
+    assert_eq!(fixture.combo_text(RESOLUTION).as_deref(), Some("自動"));
+    assert_eq!(fixture.combo_choices(RESOLUTION), RESOLUTION_ITEMS);
+    fixture.harness.key_press(Key::Escape);
+    fixture.harness.run_steps(3);
+
+    let tooltips = |fixture: &Fixture| {
+        let painted = fixture.painted_texts();
+        painted
+            .iter()
+            .filter(|text| *text == RESOLUTION_TOOLTIP)
+            .count()
+    };
+    assert_eq!(tooltips(&fixture), 0);
+    let combo = fixture.combo_node(RESOLUTION);
+    assert!(combo.is_some(), "細かさの選択がある");
+    if let Some(combo) = combo {
+        combo.hover();
+    }
+    fixture.harness.run_steps(10);
+    assert_eq!(tooltips(&fixture), 1);
+}
+
+#[test]
+fn z3_each_item_chooses_its_resolution_without_any_selection_or_history() {
+    let mut fixture = off_line_scene("z3-each");
+    fixture.show_detail();
+    assert!(fixture.selected_note_ids().is_empty(), "前提");
+    let document = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    for (name, expected) in [
+        ("4分", BeatResolution::Quarter),
+        ("8分", BeatResolution::Eighth),
+        ("8分3連", BeatResolution::EighthTriplet),
+        ("16分", BeatResolution::Sixteenth),
+        ("16分3連", BeatResolution::SixteenthTriplet),
+        ("自動", BeatResolution::Auto),
+    ] {
+        fixture.choose_resolution(name);
+        assert_eq!(fixture.app().correction_resolution(), expected, "{name}");
+        assert_eq!(fixture.combo_text(RESOLUTION).as_deref(), Some(name));
+    }
+    assert!(Arc::ptr_eq(&document, fixture.session().document()));
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn z3_the_resolution_chosen_in_detail_aims_step_3_at_that_line() {
+    for (name, expected) in [("8分", (50_400, 14_400)), ("16分", (53_400, 14_400))] {
+        let mut fixture = off_line_scene("z3-step3");
+        fixture.set_resolution(BeatResolution::Auto);
+        fixture.show_detail();
+        fixture.choose_resolution(name);
+        fixture.show_guide();
+        fixture.press_step(APPLY);
+        assert_eq!(quantize_of(&fixture, 1), Some(expected), "{name}");
+    }
+}
+
+#[test]
+fn z3_the_resolution_and_the_snap_unit_do_not_change_each_other() {
+    let mut fixture = lone("z3-snap");
+    fixture.set_tempo_120();
+    fixture.set_snap_unit(SnapUnit::Eighth);
+    fixture.show_detail();
+    fixture.choose_resolution("4分");
+    assert_eq!(fixture.app().vocal_editor().snap_unit, SnapUnit::Eighth);
+    // 本体を 9 px 右へ (開始 1090 ms)。 吸い付く線は 8 分のまま (1250 ms は遠いので合わず、そのまま動く)
+    let press = at(&fixture, 115.0, BODY_Y);
+    fixture.press_with(press, NONE);
+    let near_eighth = at(&fixture, 139.0, BODY_Y);
+    fixture.move_to(near_eighth);
+    // 8 分の線 (1250 ms) に合う。 4 分の線は 1000 ms と 1500 ms
+    assert_eq!(timing_of(&fixture, 1), span(1250, 300));
+    fixture.release_with(near_eighth, NONE);
+    fixture.harness.run();
+
+    fixture.set_snap_unit(SnapUnit::Sixteenth);
+    assert_eq!(
+        fixture.app().correction_resolution(),
+        BeatResolution::Quarter
+    );
+    assert_eq!(fixture.combo_text(RESOLUTION).as_deref(), Some("4分"));
+}
+
+#[test]
+fn z3_the_resolution_survives_new_and_open_but_not_restart() {
+    let mut fixture = Fixture::correction_fixture("z3-keep", &[plain(&[Kind::Plain])]);
+    fixture.show_detail();
+    fixture.choose_resolution("16分3連");
+    let song = fixture.save_as("song");
+    fixture.assert_words_not_persisted(&song, &["sixteenth", "16分3連", "resolution"]);
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
+    assert_eq!(
+        fixture.app().correction_resolution(),
+        BeatResolution::SixteenthTriplet
+    );
+    assert_eq!(fixture.combo_text(RESOLUTION).as_deref(), Some("16分3連"));
+    fixture.open_dir(&song);
+    assert_eq!(
+        fixture.app().correction_resolution(),
+        BeatResolution::SixteenthTriplet
+    );
+
+    let restarted = fixture.restart_with_same_settings("z3-keep-restart");
+    assert_eq!(
+        restarted.app().correction_resolution(),
+        BeatResolution::Auto
+    );
+}
+
+// ---- Z4: タイミングの強さと、選んだ音符の補正 ----
+
+#[test]
+fn z4_the_timing_slider_runs_from_0_to_100_in_1_percent_steps_and_starts_at_50() {
+    let mut fixture = off_line_scene("z4-slider");
+    fixture.show_detail();
+    let history = fixture.history();
+    assert_eq!(fixture.timing_slider_value(), Some(50.0));
+    assert!(fixture.side_part(Role::Label, "50%").is_some());
+
+    fixture.press_key_on_timing_slider(Key::ArrowRight, 1);
+    assert_eq!(fixture.app().timing_percent(), 51);
+    assert!(fixture.side_part(Role::Label, "51%").is_some());
+    fixture.press_key_on_timing_slider(Key::ArrowLeft, 2);
+    assert_eq!(fixture.app().timing_percent(), 49);
+
+    fixture.set_timing_percent(0.0);
+    fixture.press_key_on_timing_slider(Key::ArrowLeft, 1);
+    assert_eq!(fixture.app().timing_percent(), 0);
+    assert!(fixture.side_part(Role::Label, "0%").is_some());
+    fixture.set_timing_percent(100.0);
+    fixture.press_key_on_timing_slider(Key::ArrowRight, 1);
+    assert_eq!(fixture.app().timing_percent(), 100);
+    assert!(fixture.side_part(Role::Label, "100%").is_some());
+
+    assert_eq!(fixture.history(), history, "履歴は増えない");
+    assert_eq!(fixture.app().correction_percent(), 80);
+    assert_eq!(fixture.app().timing_strength(), TimingStrength::Normal);
+}
+
+#[test]
+fn z4_the_timing_percent_survives_new_and_open_but_not_restart() {
+    let mut fixture = Fixture::correction_fixture("z4-keep", &[plain(&[Kind::Plain])]);
+    fixture.show_detail();
+    fixture.set_timing_percent(30.0);
+    let song = fixture.save_as("song");
+    fixture.assert_correction_values_not_persisted(&song);
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
+    assert_eq!(fixture.app().timing_percent(), 30);
+    fixture.open_dir(&song);
+    assert_eq!(fixture.timing_slider_value(), Some(30.0));
+
+    let restarted = fixture.restart_with_same_settings("z4-keep-restart");
+    assert_eq!(restarted.app().timing_percent(), 50);
+}
+
+#[test]
+fn z4_applying_to_the_head_corrects_its_pitch_and_the_timing_of_its_cluster() {
+    let mut fixture = cluster_scene("z4-head");
+    fixture.set_resolution(BeatResolution::Sixteenth);
+    fixture.press_step(APPLY);
+    let step_rows = fixture.app().correction_result_text();
+    assert_eq!(
+        [1, 2, 3].map(|id| quantize_of(&fixture, id)),
+        [
+            Some((53_400, 14_400)),
+            Some((67_800, 2_400)),
+            Some((149_400, 14_400))
+        ],
+        "前提: ①-3 は ふつう (50%)"
+    );
+
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    fixture.set_percent(30.0);
+    fixture.set_timing_percent(100.0);
+    let history = fixture.history();
+    fixture.press_detail(APPLY_SELECTED);
+    // 100% は線ちょうど。 短い音符 2 も同じ量だけ動く。 音符 3 は ①-3 のまま
+    assert_eq!(
+        [1, 2, 3].map(|id| quantize_of(&fixture, id)),
+        [
+            Some((54_000, 14_400)),
+            Some((68_400, 2_400)),
+            Some((149_400, 14_400))
+        ]
+    );
+    assert_eq!(
+        [1, 2, 3].map(|id| auto_of(&fixture, id)),
+        [Some(6028.0), Some(6008.0), Some(6008.0)]
+    );
+    assert_eq!(fixture.history(), history + 1);
+
+    // 0% はタイミングの値を消し、音高は補正する
+    fixture.set_timing_percent(0.0);
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!(
+        [1, 2, 3].map(|id| quantize_of(&fixture, id)),
+        [None, None, Some((149_400, 14_400))]
+    );
+    assert_eq!(auto_of(&fixture, 1), Some(6028.0));
+
+    assert_eq!(fixture.app().timing_strength(), TimingStrength::Normal);
+    assert_eq!(
+        fixture.app().correction_strength(),
+        CorrectionStrength::Normal
+    );
+    assert_eq!(fixture.app().correction_result_text(), step_rows);
+}
+
+#[test]
+fn z4_applying_to_a_short_tail_note_alone_keeps_the_timing() {
+    let mut fixture = cluster_scene("z4-tail");
+    fixture.set_resolution(BeatResolution::Sixteenth);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[2]);
+    fixture.set_timing_percent(100.0);
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!([1, 2, 3].map(|id| quantize_of(&fixture, id)), [None; 3]);
+    assert_eq!(
+        [1, 2, 3].map(|id| auto_of(&fixture, id)),
+        [None, Some(6008.0), None]
+    );
+}
+
+// ---- Z7: 選んだ音符の補正の結果の行 (ステータス表示) ----
+
+#[test]
+fn z7_the_result_is_shown_in_the_status_and_replaced_by_the_next_one() {
+    let mut fixture = off_line_scene("z7-replace");
+    fixture.set_resolution(BeatResolution::Auto);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    assert_eq!(rows_below_name(&fixture), [""; 0], "前提");
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!(rows_below_name(&fixture), [CANNOT_ESTIMATE]);
+    assert_eq!(fixture.app().correction_result_text(), None);
+
+    // 細かさを変えただけでは消えず、次の補正の結果で置き換わる
+    fixture.choose_resolution("16分");
+    assert_eq!(rows_below_name(&fixture), [CANNOT_ESTIMATE]);
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!(rows_below_name(&fixture), [ONE_TIMING]);
+}
+
+#[test]
+fn z7_without_a_tempo_the_status_asks_for_it_and_0_percent_shows_nothing() {
+    let mut fixture = without_tempo("z7-tempo", vec![timed(1, 1100, 1400)], &[(1100, 1400)]);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!(rows_below_name(&fixture), [NO_TEMPO]);
+
+    // 版が変わらない 0% の補正でも、前の文は消え、何も出ない
+    fixture.set_timing_percent(0.0);
+    assert_eq!(rows_below_name(&fixture), [NO_TEMPO]);
+    let document = Arc::clone(fixture.session().document());
+    fixture.press_detail(APPLY_SELECTED);
+    assert!(
+        Arc::ptr_eq(&document, fixture.session().document()),
+        "前提: 版は変わらない"
+    );
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+#[test]
+fn z7_the_counts_name_the_moved_and_the_hand_placed_notes() {
+    let mut fixture = with_tempo(
+        "z7-count",
+        vec![timed(1, 1100, 1400), hand(timed(2, 4100, 4400), 4150, 300)],
+        &[(1100, 1400), (4100, 4400)],
+    );
+    fixture.set_resolution(BeatResolution::Eighth);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1, 2]);
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!(rows_below_name(&fixture), [ONE_TIMING_AND_HAND]);
+}
+
+/// ステータス表示の文を消す操作。
+#[derive(Debug, Clone, Copy)]
+enum Dismissal {
+    ClearSelected,
+    StepApplySameVersion,
+    MenuApplySameVersion,
+    StepClear,
+    OtherEdit,
+    Selection,
+}
+
+#[test]
+fn z7_the_result_disappears_at_the_decided_operations() {
+    use Dismissal::{
+        ClearSelected, MenuApplySameVersion, OtherEdit, Selection, StepApplySameVersion, StepClear,
+    };
+    for dismissal in [
+        ClearSelected,
+        StepApplySameVersion,
+        MenuApplySameVersion,
+        StepClear,
+        OtherEdit,
+        Selection,
+    ] {
+        let mut fixture = selected_one("z7-dismiss");
+        fixture.press_detail(APPLY_SELECTED);
+        assert_eq!(rows_below_name(&fixture), [ONE_TIMING], "{dismissal:?}");
+        let history = fixture.history();
+        match dismissal {
+            ClearSelected => fixture.press_detail(CLEAR_SELECTED),
+            StepApplySameVersion => {
+                fixture.show_guide();
+                assert_eq!(rows_below_name(&fixture), [ONE_TIMING], "切り替えでは残る");
+                fixture.press_step(APPLY);
+                assert_eq!(fixture.history(), history, "前提: 版は変わらない");
+            }
+            MenuApplySameVersion => {
+                fixture.choose_correction_child(APPLY_PARENT, APPLY_ALL);
+                assert_eq!(fixture.history(), history, "前提: 版は変わらない");
+            }
+            StepClear => {
+                fixture.show_guide();
+                fixture.press_step(CLEAR);
+            }
+            OtherEdit => {
+                let track = fixture.track_id(0);
+                assert!(
+                    fixture
+                        .session_mut()
+                        .apply(Command::SetVolume { track, db: -6.0 })
+                );
+                fixture.harness.run();
+            }
+            Selection => fixture.select_notes_of(0, &[]),
+        }
+        fixture.harness.run_steps(3);
+        assert_eq!(rows_below_name(&fixture), [""; 0], "{dismissal:?}");
+    }
+}
+
+#[test]
+fn z7_the_result_disappears_when_the_target_track_changes() {
+    let mut fixture = two_vocal_scene("z7-target", vec![timed(1, 1100, 1400)]);
+    fixture.set_resolution(BeatResolution::Sixteenth);
+    fixture.show_detail();
+    fixture.click_row(0);
+    fixture.select_notes_of(0, &[1]);
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!(rows_below_name(&fixture).len(), 1, "前提");
+    fixture.click_row(1);
+    fixture.harness.run_steps(3);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+// ---- Z8: タイミングの値だけを持つ版 (選んだ音符) ----
+
+#[test]
+fn z8_the_selected_clear_and_the_reset_work_with_only_a_timing_value() {
+    let mut fixture = timing_only_scene("z8-selected");
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    let before = Arc::clone(fixture.session().document());
+    assert!(fixture.detail_button_enabled(CLEAR_SELECTED));
+    fixture.press_detail(CLEAR_SELECTED);
+    assert_eq!(quantize_of(&fixture, 1), None);
+    fixture.ctrl_z();
+    assert!(**fixture.session().document() == *before, "1 回で戻る");
+
+    fixture.select_notes_of(0, &[1]);
+    assert!(!fixture.edit_item_disabled(RESET_TO_ANALYSIS));
+    fixture.edit_menu(RESET_TO_ANALYSIS);
+    assert_eq!(quantize_of(&fixture, 1), None);
+}
+
+#[test]
+fn z8_selecting_only_the_head_clears_the_value_of_the_short_tail_note() {
+    // まとまりの後ろの短い音符だけが自動の値を持つ
+    let mut fixture = with_tempo(
+        "z8-tail-value",
+        vec![
+            timed(1, 1100, 1400),
+            quantized(timed(2, 1400, 1450), 67_800, 2_400),
+        ],
+        &[(1100, 1450)],
+    );
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    assert!(fixture.detail_button_enabled(CLEAR_SELECTED));
+    fixture.press_detail(CLEAR_SELECTED);
+    assert_eq!(quantize_of(&fixture, 2), None);
+}
+
+#[test]
+fn z8_the_selected_clear_is_disabled_when_only_the_head_outside_the_selection_has_a_value() {
+    let mut fixture = with_tempo(
+        "z8-head-value",
+        vec![
+            quantized(timed(1, 1100, 1400), 53_400, 14_400),
+            timed(2, 1400, 1450),
+        ],
+        &[(1100, 1450)],
+    );
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[2]);
+    assert!(!fixture.detail_button_enabled(CLEAR_SELECTED));
+}
+
+#[test]
+fn z8_the_selected_operations_do_nothing_during_a_transaction() {
+    let mut fixture = timing_only_scene("z8-selected-transaction");
+    fixture.set_resolution(BeatResolution::Sixteenth);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    assert!(fixture.session_mut().begin_transaction());
+    let app = fixture.harness.state_mut();
+    assert!(!app.apply_correction_to_selected_notes());
+    assert!(!app.clear_correction_of_selected_notes());
+    // 確定する。 最中に保留されたコマンドがあれば、ここで適用される
+    fixture.session_mut().commit_transaction();
+    fixture.harness.run_steps(3);
+    assert!(**fixture.session().document() == *before);
+    assert_eq!(fixture.history(), history);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+// ---- 矢印キー ----
+
+#[test]
+fn the_arrows_move_the_selected_note_while_the_timing_slider_has_focus() {
+    let mut fixture = lone("z4-arrows");
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    fixture.press_key_on_timing_slider(Key::ArrowRight, 1);
+    assert_eq!(timing_of(&fixture, 1), span(1010, 300));
+    assert_eq!(fixture.timing_slider_value(), Some(50.0));
+    fixture.press_key_on_timing_slider(Key::ArrowLeft, 1);
+    assert_eq!(timing_of(&fixture, 1), span(1000, 300));
+    assert_eq!(fixture.timing_slider_value(), Some(50.0));
+}
+
+// ---- 欄の並びと幅 ----
+
+#[test]
+fn the_section_lists_the_rate_the_resolution_the_timing_and_the_buttons_from_the_top() {
+    let mut fixture = off_line_scene("z4-layout");
+    fixture.show_detail();
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let heading = must_part(fixture.side_part(Role::Label, "自動補正")).0;
+    let rate = must_part(fixture.side_part(Role::Slider, "補正率")).0;
+    let resolution_name = must_part(fixture.side_part(Role::Label, RESOLUTION)).0;
+    let resolution = fixture.combo_node(RESOLUTION).map(|node| node.rect());
+    let resolution = must(resolution, "細かさ");
+    let timing_name = must_part(fixture.side_part(Role::Label, TIMING_LABEL)).0;
+    let timing = must_part(fixture.side_part(Role::Slider, TIMING_LABEL)).0;
+    let value = must_part(fixture.side_part(Role::Label, "50%")).0;
+    let apply = must_part(fixture.side_part(Role::Button, APPLY_SELECTED)).0;
+    let clear = must_part(fixture.side_part(Role::Button, CLEAR_SELECTED)).0;
+    assert!(heading.bottom() <= rate.top());
+    assert!(rate.bottom() <= resolution.top(), "{rate:?} {resolution:?}");
+    assert!((resolution_name.center().y - resolution.center().y).abs() <= 6.0);
+    assert!(resolution_name.right() <= resolution.left());
+    assert!(resolution.bottom() <= timing.top(), "{resolution:?}");
+    assert!((timing_name.center().y - timing.center().y).abs() <= 6.0);
+    assert!((value.center().y - timing.center().y).abs() <= 6.0);
+    assert!(timing_name.right() <= timing.left() && timing.right() <= value.left());
+    assert!(timing_name.bottom() <= apply.top() && timing.bottom() <= apply.top());
+    assert!(apply.bottom() <= clear.top());
+    // 欄の余白 8 px を残して、右ペインの下端に収まる
+    assert!(clear.bottom() <= side.bottom() - 8.0, "{clear:?} {side:?}");
+}
+
+#[test]
+fn the_section_fits_the_narrowest_pane_with_the_longest_values() {
+    let mut fixture = off_line_scene("z4-narrow");
+    fixture.show_detail();
+    fixture.set_percent(100.0);
+    fixture.set_timing_percent(100.0);
+    fixture.choose_resolution("16分3連");
+    fixture.narrow_side_pane();
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let resolution = fixture.combo_node(RESOLUTION).map(|node| node.rect());
+    let mut parts = vec![(RESOLUTION, must(resolution, "細かさ"))];
+    for (role, label) in [
+        (Role::Slider, "補正率"),
+        (Role::Slider, TIMING_LABEL),
+        (Role::Label, TIMING_LABEL),
+        (Role::Button, APPLY_SELECTED),
+        (Role::Button, CLEAR_SELECTED),
+    ] {
+        parts.push((label, must_part(fixture.side_part(role, label)).0));
+    }
+    // 「音符」の欄にも `100%` があるので、「自動補正」の欄の中の文字に絞る
+    let top = must_part(fixture.side_part(Role::Label, "自動補正"))
+        .0
+        .top();
+    let values: Vec<egui::Rect> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "100%" => Some(text.visual_bounding_rect()),
+            _ => None,
+        })
+        .filter(|rect| rect.center().y > top)
+        .collect();
+    assert_eq!(values.len(), 2, "2 つの値");
+    parts.extend(values.into_iter().map(|rect| ("100%", rect)));
+    for (label, rect) in parts {
+        // 欄の内側の余白 8 px まで
+        assert!(
+            rect.right() <= side.right() - 8.0 + 0.5,
+            "「{label}」の右端は欄の内側: {rect:?} {side:?}"
+        );
+    }
 }

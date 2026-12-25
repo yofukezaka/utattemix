@@ -1173,6 +1173,11 @@ impl Fixture {
     /// 保存したプロジェクト `saved` のどのファイルにも、アプリの設定のフォルダのどのファイルにも、`eframe::App::save` の
     /// 書き込みにも、強さと補正率の値が書かれていないことを確かめる。
     pub(super) fn assert_correction_values_not_persisted(&mut self, saved: &Path) {
+        self.assert_words_not_persisted(saved, &PERSISTED_NEEDLES);
+    }
+
+    /// `assert_correction_values_not_persisted` と同じ場所のどれにも、`needles` の語が書かれていないことを確かめる。
+    pub(super) fn assert_words_not_persisted(&mut self, saved: &Path, needles: &[&str]) {
         let project_files = files_under(saved);
         assert!(
             project_files.iter().any(|(name, _)| name == "project.json"),
@@ -1184,7 +1189,7 @@ impl Fixture {
         );
         let settings_files = files_under(&self.tmp.path().join("settings"));
         for (name, bytes) in project_files.iter().chain(&settings_files) {
-            for needle in PERSISTED_NEEDLES {
+            for needle in needles {
                 assert!(
                     !contains_ignore_case(bytes, needle),
                     "{name} に {needle} がない"
@@ -1195,7 +1200,7 @@ impl Fixture {
         let mut storage = RecordingStorage::default();
         eframe::App::save(self.harness.state_mut(), &mut storage);
         for (key, value) in &storage.writes {
-            for needle in PERSISTED_NEEDLES {
+            for needle in needles {
                 assert!(
                     !contains_ignore_case(key.as_bytes(), needle)
                         && !contains_ignore_case(value.as_bytes(), needle),
@@ -1403,7 +1408,7 @@ pub(super) const CLEAR_SELECTED: &str = "選択中の音符の補正を消す";
 
 impl Fixture {
     /// 右ペインの中の、役割が `role` で文言が `label` のノード。
-    fn side_node(&self, role: Role, label: &str) -> Option<egui_kittest::Node<'_>> {
+    pub(super) fn side_node(&self, role: Role, label: &str) -> Option<egui_kittest::Node<'_>> {
         let side = self.app().layout().side_pane?;
         self.harness
             .root()
@@ -1418,13 +1423,13 @@ impl Fixture {
     }
 
     /// 右ペインの中の、役割が `role` で文言が `label` のノードの (位置、無効か)。
-    fn side_part(&self, role: Role, label: &str) -> Option<(egui::Rect, bool)> {
+    pub(super) fn side_part(&self, role: Role, label: &str) -> Option<(egui::Rect, bool)> {
         self.side_node(role, label)
             .map(|node| (node.rect(), node.accesskit_node().is_disabled()))
     }
 
     /// 「詳細」の `label` のボタンが有効か。 ボタンがなければ失敗する。
-    fn detail_button_enabled(&self, label: &str) -> bool {
+    pub(super) fn detail_button_enabled(&self, label: &str) -> bool {
         !must_part(self.side_part(Role::Button, label)).1
     }
 
@@ -1436,7 +1441,7 @@ impl Fixture {
     }
 
     /// 補正率のスライダーを、読み上げの経路で `percent` にする。
-    fn set_percent(&mut self, percent: f64) {
+    pub(super) fn set_percent(&mut self, percent: f64) {
         let node = self.side_node(Role::Slider, RATE_LABEL);
         assert!(node.is_some(), "補正率のスライダーがある");
         if let Some(node) = node {

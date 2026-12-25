@@ -1061,7 +1061,8 @@ fn show_correction_step(
             );
             for choice in TimingStrength::ALL {
                 let response = ui.selectable_value(timing_strength, choice, choice.label());
-                // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける
+                // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
+                // `selectable_value` の分と合わせて `widget_info` は 2 件出て、後の方がノードの名前になる
                 let name = format!("{TIMING_STRENGTH_LABEL}: {}", choice.label());
                 let enabled = response.enabled();
                 response.widget_info(|| {
