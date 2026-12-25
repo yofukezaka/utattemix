@@ -2,8 +2,8 @@
 //! 音符とフレーズを編集する関数だけを置く。
 //!
 //! 分割・結合・始まりの移動・無音化とカーブの置き換えは、音符とフレーズを組み直して新しい解析結果を返す。
-//! 変わらないフレーズは `Arc` を共有し、結果が元と変わらないときは `None`。 `reset_to_analysis` は 1 つの音符を
-//! その場で変えるだけで、変わったかどうかの判定 (と `Arc` の共有) は呼び出し元の `replace_notes` が行う。
+//! 変わらないフレーズは `Arc` を共有し、結果が元と変わらないときは `None`。 `reset_to_analysis` と `clear_manual_edits` は
+//! 1 つの音符をその場で変えるだけで、変わったかどうかの判定 (と `Arc` の共有) は呼び出し元の `replace_notes` が行う。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -389,16 +389,23 @@ pub(crate) fn draw_note_curve(
     })
 }
 
-/// `note` を解析した値に戻す。 中心音高の手動値と補正の値・保留の印、揺れ・ふらつきの倍率、描いたカーブ、無音、
-/// 開始位置と長さの手の値と自動の値を消す。 元音源の範囲、境界の印、音量は変えない。
-pub(crate) fn reset_to_analysis(note: &mut Note) {
+/// 上書き (手で直した値を消して補正し直す操作) で消す値を `note` から消す。 中心音高の手動値と補正の値・保留の印、
+/// 揺れ・ふらつきの倍率、描いたカーブ、開始位置と長さの手の値を消す。 無音、開始位置と長さの自動の値、元音源の範囲、
+/// 境界の印、音量は変えない。
+pub(crate) fn clear_manual_edits(note: &mut Note) {
     clear_correction(note);
     note.center.manual = None;
     note.modulation_scale.manual = None;
     note.drift_scale.manual = None;
     note.curve_override = None;
-    note.muted = false;
     note.timing.manual = None;
+}
+
+/// `note` を解析した値に戻す。 `clear_manual_edits` が消す値に加えて、無音と、開始位置と長さの自動の値を消す。
+/// 元音源の範囲、境界の印、音量は変えない。
+pub(crate) fn reset_to_analysis(note: &mut Note) {
+    clear_manual_edits(note);
+    note.muted = false;
     note.timing.quantize = None;
 }
 

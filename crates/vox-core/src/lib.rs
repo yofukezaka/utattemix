@@ -78,6 +78,8 @@ mod onset_plan;
 #[cfg(test)]
 mod onset_plan_tests;
 mod output_worker;
+#[cfg(test)]
+mod overwrite_tests;
 pub mod panic_log;
 #[cfg(test)]
 mod panic_log_tests;
@@ -186,7 +188,9 @@ pub use cache_limit::{
 pub use clock::{Clock, SystemClock};
 pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind, TimingCorrection, TimingRecordChange};
 pub use compare::CompareTarget;
-pub use correction_plan::{CorrectionPlan, TimingSettings, TimingStatus, TrackTimingResult};
+pub use correction_plan::{
+    CorrectionPlan, OverwritePlan, TimingSettings, TimingStatus, TrackTimingResult,
+};
 pub use export_job::{ExportFailure, StartExportError};
 pub use export_request::{
     ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,
@@ -199,7 +203,10 @@ pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
 };
-pub use pitch_correction::{PitchCorrectionCounts, pitch_correction_counts};
+pub use pitch_correction::{
+    PitchCorrectionCounts, overwritable_note_count, overwritable_note_count_of,
+    pitch_correction_counts,
+};
 pub use playback::{MIN_LOOP_RANGE_SECONDS, Notice};
 pub use project_session::ProjectOpenFailure;
 pub use recent_projects::{
