@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, ViewportCommand};
-use vox_core::{PanelVisibility, ProjectOpenFailure, SessionEvent, SourceHash, ViewSettings};
+use vox_core::{
+    PanelVisibility, ProjectOpenFailure, SessionEvent, SnapUnit, SourceHash, ViewSettings,
+};
 
 use super::VoxApp;
 use crate::edit_tool::{self, CancelKind};
@@ -471,6 +473,8 @@ impl VoxApp {
             Operation::New => {
                 if self.session.new_project() {
                     self.reset_for_replacement(env.ctx, ViewSettings::default());
+                    // 合わせる単位は、新規のときだけ起動時の値に戻す (開く・復旧では引き継ぐ)
+                    self.vocal_editor.snap_unit = SnapUnit::default();
                 }
             }
             Operation::Open => {

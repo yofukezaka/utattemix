@@ -562,7 +562,7 @@ impl VoxApp {
             snap_to_semitone: self.vocal_editor.snap_to_semitone,
             alt_held: modifiers.alt,
             snap_to_beat: self.vocal_editor.snap_to_beat,
-            beat_resolution: self.vocal_editor.beat_resolution,
+            snap_unit: self.vocal_editor.snap_unit,
             cents_per_px,
             draw_curve,
             draw,

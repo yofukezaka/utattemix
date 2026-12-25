@@ -1,19 +1,48 @@
-//! 「詳細」の「音符」の欄。 選択に結びつかない音符の編集の設定 (半音スナップと拍への吸い付き) と、選んだ音符の揺れ・ふらつきの
+//! 「詳細」の「音符」の欄。 選択に結びつかない音符の編集の設定 (半音スナップと拍への吸い付きと合わせる単位) と、選んだ音符の揺れ・ふらつきの
 //! 量のスライダー (f054)、ピッチカーブの描き直しの切り替え「カーブを描く」(f055)、発音位置の修正の切り替え
 //! 「発音位置を直す」(f123) を置く。
 
-use eframe::egui::{Align, Checkbox, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
-use vox_core::NoteScaleKind;
+use eframe::egui::{Align, Checkbox, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
+use vox_core::{NoteScaleKind, SnapUnit};
 
 use crate::inspector::SliderLayout;
 use crate::scale_slider::show_scale_slider;
 use crate::theme;
+use crate::toolbar::list_select;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス 4 つ (1 行 22 px と行の間隔 6 px)、スライダー 2 行
-/// (同じく 1 行 22 px と行の間隔 6 px) が入る大きさ。
-pub const NOTE_SECTION_HEIGHT: f32 = 212.0;
+/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス 4 つと合わせる単位の 1 行 (どれも 1 行 20 px)、
+/// スライダー 2 行 (1 行 22 px) が、行の間隔 6 px で入る大きさ。
+pub const NOTE_SECTION_HEIGHT: f32 = 238.0;
 /// 欄の内側の余白 (px)。 インスペクターの余白とそろえる。
 const PADDING: f32 = 8.0;
+/// 合わせる単位の行の名前と、選択の部品の読み上げの名前。
+const SNAP_UNIT_NAME: &str = "合わせる単位";
+
+/// 合わせる単位の項目の文言。
+fn snap_unit_text(unit: SnapUnit) -> &'static str {
+    match unit {
+        SnapUnit::Quarter => "4分",
+        SnapUnit::Eighth => "8分",
+        SnapUnit::EighthTriplet => "8分3連",
+        SnapUnit::Sixteenth => "16分",
+        SnapUnit::SixteenthTriplet => "16分3連",
+        SnapUnit::ThirtySecond => "32分",
+    }
+}
+
+/// 合わせる単位の 1 行 (文字 `合わせる単位` と、一覧から 1 つを選ぶ部品) を描き、選ばれた単位を `unit` に書く。
+/// 「詳細」の「音符」の欄とガイドの ①-4 の、「拍に合わせる」のすぐ下に置く。 部品は、いつも選んだ単位を示す。
+pub(crate) fn show_snap_unit_row(ui: &mut Ui, unit: &mut SnapUnit) {
+    let items = SnapUnit::ALL.map(|unit| (unit, snap_unit_text(unit)));
+    ui.horizontal(|ui| {
+        ui.add(Label::new(RichText::new(SNAP_UNIT_NAME).color(theme::TEXT)).selectable(false));
+        let (chosen, response) = list_select(ui, "snap_unit_select", *unit, &items);
+        response.accessible_name(SNAP_UNIT_NAME);
+        if let Some(chosen) = chosen {
+            *unit = chosen;
+        }
+    });
+}
 
 /// 揺れとふらつきのスライダーに出す値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +63,8 @@ pub struct ScaleSliders {
 }
 
 /// 「音符」の欄を `rect` に描く。 上端に区切りの線を引き、見出し「音符」と、チェックボックス「半音に合わせる」
-/// (`snap_to_semitone` を読み書きする)、チェックボックス「拍に合わせる」(`snap_to_beat` を読み書きする)、揺れとふらつきのスライダー (`scales` の値を出す)、チェックボックス「カーブを描く」
+/// (`snap_to_semitone` を読み書きする)、チェックボックス「拍に合わせる」(`snap_to_beat` を読み書きする)、合わせる単位の行
+/// (`snap_unit` を読み書きする)、揺れとふらつきのスライダー (`scales` の値を出す)、チェックボックス「カーブを描く」
 /// (`draw_curve` を読み書きする。 `draw_curve_enabled` が偽なら無効)、チェックボックス「発音位置を直す」(`edit_onsets` を
 /// 読み書きする。 `edit_onsets_enabled` が偽なら無効) を並べる。 「カーブを描く」と「発音位置を直す」は、どちらかを押して ON にしたら、
 /// もう一方を OFF にする。
@@ -46,6 +76,7 @@ pub fn show(
     rect: Rect,
     snap_to_semitone: &mut bool,
     snap_to_beat: &mut bool,
+    snap_unit: &mut SnapUnit,
     draw_curve: &mut bool,
     draw_curve_enabled: bool,
     edit_onsets: &mut bool,
@@ -69,6 +100,7 @@ pub fn show(
     child.label(RichText::new("音符").strong());
     child.checkbox(snap_to_semitone, "半音に合わせる");
     child.checkbox(snap_to_beat, "拍に合わせる");
+    show_snap_unit_row(&mut child, snap_unit);
     let width = child.available_width();
     let modulation = show_scale_slider(
         &mut child,
