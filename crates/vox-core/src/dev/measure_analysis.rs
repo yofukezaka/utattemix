@@ -18,6 +18,7 @@ use vox_analysis::{
     ShiftRange, TempoAnalysis, analyze_key, analyze_tempo, analyze_vocal, is_worth_moving,
     onset_envelope, search_alignment,
 };
+use vox_io::AudioFormat;
 use vox_model::{Cents, Seconds};
 
 use super::safe_output::read_input;
@@ -78,8 +79,21 @@ pub(super) struct Audio {
 
 /// `position` 番目の引数のファイルを読み、モノラルにする。
 pub(super) fn load(position: usize, path: &str) -> Result<Audio, String> {
+    let (samples, format) = load_interleaved(position, Path::new(path))?;
+    Ok(Audio {
+        mono: to_mono(&samples, format.channels).into_owned(),
+        sample_rate: format.sample_rate,
+    })
+}
+
+/// `position` 番目の引数のファイルを読み、解析できることを確かめて、インターリーブの PCM と形式を返す。
+/// `listen_timing_correction` も使う。
+pub(super) fn load_interleaved(
+    position: usize,
+    path: &Path,
+) -> Result<(Vec<f32>, AudioFormat), String> {
     let fail = |reason: String| format!("{position} 番目の引数: {reason}");
-    let (samples, format) = read_input(Path::new(path)).map_err(fail)?;
+    let (samples, format) = read_input(path).map_err(fail)?;
     if format.channels == 0 {
         return Err(fail("チャンネル数が 0 です".to_string()));
     }
@@ -93,10 +107,7 @@ pub(super) fn load(position: usize, path: &str) -> Result<Audio, String> {
             format.sample_rate
         )));
     }
-    Ok(Audio {
-        mono: to_mono(&samples, format.channels).into_owned(),
-        sample_rate: format.sample_rate,
-    })
+    Ok((samples, format))
 }
 
 /// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。

@@ -2,6 +2,7 @@
 //! 書かない (手元の音源から作った音を、誤ってコミットしないため)。 作業ツリーの判定は git を起動せず、
 //! `.git` のファイルとフォルダを読んで行う。 入力のファイルは変更しない。
 
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -10,8 +11,7 @@ use vox_io::{AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, Sink
 
 /// 入力と出力のパスを確かめて、実体のパス (入力、出力) を返す。
 ///
-/// 次のときは何も書かずに `Err` (標準エラーに出す文) を返す: 入力を読めない、出力のフォルダを確認できない、
-/// 出力のファイルがネットワークのパス (UNC)・リポジトリの作業ツリーの中・入力と同じ・すでにある。
+/// 次のときは何も書かずに `Err` (標準エラーに出す文) を返す: 入力を読めない、または `check_output` が拒む。
 /// 出力の親のフォルダは作らない。
 ///
 /// # Errors
@@ -25,45 +25,166 @@ pub(crate) fn check_paths(
     let input_resolved = input
         .canonicalize()
         .map_err(|error| format!("入力を読めません: {error}"))?;
-    let output_resolved = resolve_output(output)?;
+    let output_resolved = check_output(
+        output,
+        std::slice::from_ref(&input_resolved),
+        workspace_root,
+    )
+    .map_err(|refusal| match refusal {
+        OutputRefusal::Folder(reason) => format!(
+            "出力のフォルダを確認できません: {}: {reason}",
+            output.display()
+        ),
+        OutputRefusal::Repository(reason) => format!(
+            "リポジトリの作業ツリーを調べられません: {}: {reason}",
+            workspace_root.display()
+        ),
+        OutputRefusal::SameAsInput => refusal.to_string(),
+        OutputRefusal::Network | OutputRefusal::InsideRepository | OutputRefusal::Exists => {
+            format!("{refusal}: {}", output.display())
+        }
+    })?;
+    Ok((input_resolved, output_resolved))
+}
+
+/// 出力のファイルに書けない理由。 文にはパスを含まない。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OutputRefusal {
+    /// 出力のフォルダを確認できない (理由)。
+    Folder(String),
+    /// ネットワークのパス (UNC)。
+    Network,
+    /// リポジトリの作業ツリーを調べられない (理由)。
+    Repository(String),
+    /// 作業ツリーの中。
+    InsideRepository,
+    /// 入力のどれかと同じ。
+    SameAsInput,
+    /// すでにある。
+    Exists,
+}
+
+impl fmt::Display for OutputRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Folder(reason) => {
+                write!(formatter, "出力のフォルダを確認できません: {reason}")
+            }
+            Self::Network => formatter.write_str("出力のファイルがネットワークのパス (UNC) です"),
+            Self::Repository(reason) => write!(
+                formatter,
+                "リポジトリの作業ツリーを調べられません: {reason}"
+            ),
+            Self::InsideRepository => {
+                formatter.write_str("出力のファイルがリポジトリの作業ツリーの中にあります")
+            }
+            Self::SameAsInput => formatter.write_str("出力のファイルが入力と同じです"),
+            Self::Exists => formatter.write_str("出力のファイルがすでにあります"),
+        }
+    }
+}
+
+/// 出力のパスを確かめて、実体のパスを返す。 何も作らない。
+///
+/// 次のときは `Err` を返す: 出力のフォルダを確認できない、出力のファイルがネットワークのパス (UNC)・
+/// リポジトリの作業ツリーの中・入力のどれかと同じ・すでにある。
+///
+/// 前提: `inputs` は `canonicalize` 済みのパス。
+///
+/// # Errors
+///
+/// 上のとき。
+pub(crate) fn check_output(
+    output: &Path,
+    inputs: &[PathBuf],
+    workspace_root: &Path,
+) -> Result<PathBuf, OutputRefusal> {
+    let output_resolved = resolve_output(output).map_err(OutputRefusal::Folder)?;
     // `\\localhost\E$\...` のような UNC の別名は、`canonicalize` しても `\\?\UNC\...` のままで、ローカルの
     // パス (`\\?\E:\...`) と前方一致しない。 同じフォルダを指していても作業ツリーの中と判定できないので拒む
     if is_network_path(&output_resolved) {
-        return Err(format!(
-            "出力のファイルがネットワークのパス (UNC) です: {}",
-            output.display()
-        ));
+        return Err(OutputRefusal::Network);
     }
-    let folders = repository_folders(workspace_root)?;
+    let folders = repository_folders(workspace_root).map_err(OutputRefusal::Repository)?;
     if folders
         .iter()
         .any(|folder| output_resolved.starts_with(folder))
     {
-        return Err(format!(
-            "出力のファイルがリポジトリの作業ツリーの中にあります: {}",
-            output.display()
-        ));
+        return Err(OutputRefusal::InsideRepository);
     }
     if fs::symlink_metadata(&output_resolved).is_ok() {
         // 大文字小文字の違いや、シンボリックリンクを通した同じファイルは、実体のパスで比べる
-        if output_resolved.canonicalize().ok().as_ref() == Some(&input_resolved) {
-            return Err("出力のファイルが入力と同じです".to_string());
+        let existing = output_resolved.canonicalize().ok();
+        if existing.is_some_and(|existing| inputs.contains(&existing)) {
+            return Err(OutputRefusal::SameAsInput);
         }
-        return Err(format!(
-            "出力のファイルがすでにあります: {}",
-            output.display()
-        ));
+        return Err(OutputRefusal::Exists);
     }
-    Ok((input_resolved, output_resolved))
+    Ok(output_resolved)
+}
+
+/// WAV のファイルを書けない理由。 文にはパスを含まない。
+#[derive(Debug)]
+pub(crate) enum WriteRefusal {
+    /// WAV の大きさの上限を超える。
+    TooLarge,
+    /// ファイルがすでにある。
+    Exists,
+    /// ファイルを作れない。
+    Create(std::io::Error),
+    /// ファイルを書けない。
+    Write(std::io::Error),
+}
+
+impl fmt::Display for WriteRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => formatter.write_str("出力が WAV の大きさの上限 (4 GiB) を超えます"),
+            Self::Exists => formatter.write_str("出力のファイルがすでにあります"),
+            Self::Create(error) => write!(formatter, "出力のファイルを作れません: {error}"),
+            Self::Write(error) => write!(formatter, "出力のファイルを書けません: {error}"),
+        }
+    }
 }
 
 /// 32-bit float の WAV を、まだないファイルとして書く。 作った後に同じ名前のファイルができていても上書きしない
-/// (`create_new`)。 書けなかったときは、作ったファイルを消す。 `output_display` はエラーの文に出す、引数で
-/// 渡されたままのパス。
+/// (`create_new`)。 書けなかったときは、作ったファイルを消す。
 ///
 /// # Errors
 ///
 /// 出力が WAV の大きさの上限 (4 GiB) を超える、ファイルがすでにある、ファイルを作れない・書けないとき。
+pub(crate) fn create_wav(
+    output_resolved: &Path,
+    channels: u16,
+    sample_rate: u32,
+    samples: &[f32],
+) -> Result<(), WriteRefusal> {
+    let bytes = wav_f32_bytes(channels, sample_rate, samples).ok_or(WriteRefusal::TooLarge)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output_resolved)
+        .map_err(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                WriteRefusal::Exists
+            } else {
+                WriteRefusal::Create(error)
+            }
+        })?;
+    if let Err(error) = file.write_all(&bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(output_resolved);
+        return Err(WriteRefusal::Write(error));
+    }
+    Ok(())
+}
+
+/// `create_wav` で書き、書けなければ出力のパスを添えた文を返す。 `output_display` はエラーの文に出す、引数で
+/// 渡されたままのパス。
+///
+/// # Errors
+///
+/// `create_wav` が返すとき。
 pub(crate) fn write_new_wav(
     output_resolved: &Path,
     output_display: &Path,
@@ -71,42 +192,26 @@ pub(crate) fn write_new_wav(
     sample_rate: u32,
     samples: &[f32],
 ) -> Result<(), String> {
-    let bytes = wav_f32_bytes(channels, sample_rate, samples)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output_resolved)
-        .map_err(|error| {
-            if error.kind() == ErrorKind::AlreadyExists {
-                format!(
-                    "出力のファイルがすでにあります: {}",
-                    output_display.display()
-                )
-            } else {
-                format!(
-                    "出力のファイルを作れません: {}: {error}",
-                    output_display.display()
-                )
-            }
-        })?;
-    if let Err(error) = file.write_all(&bytes).and_then(|()| file.flush()) {
-        drop(file);
-        let _ = fs::remove_file(output_resolved);
-        return Err(format!(
-            "出力のファイルを書けません: {}: {error}",
-            output_display.display()
-        ));
-    }
-    Ok(())
+    let shown = output_display.display();
+    create_wav(output_resolved, channels, sample_rate, samples).map_err(|refusal| match refusal {
+        WriteRefusal::TooLarge => refusal.to_string(),
+        WriteRefusal::Exists => format!("{refusal}: {shown}"),
+        WriteRefusal::Create(error) => {
+            format!("出力のファイルを作れません: {shown}: {error}")
+        }
+        WriteRefusal::Write(error) => {
+            format!("出力のファイルを書けません: {shown}: {error}")
+        }
+    })
 }
 
 /// 32-bit float の WAV (44 バイトの標準のヘッダー + リトルエンディアンのサンプル)。 `vox_testkit::wav_f32`
 /// と同じバイト列 (テストが比べる)。 vox-testkit は `[dependencies]` に入れないので、ここに持つ。
-fn wav_f32_bytes(channels: u16, sample_rate: u32, samples: &[f32]) -> Result<Vec<u8>, String> {
+/// 大きさの上限 (4 GiB) を超えるなら `None`。
+fn wav_f32_bytes(channels: u16, sample_rate: u32, samples: &[f32]) -> Option<Vec<u8>> {
     let data_len = u32::try_from(samples.len() * 4)
         .ok()
-        .filter(|len| len.checked_add(36).is_some())
-        .ok_or_else(|| "出力が WAV の大きさの上限 (4 GiB) を超えます".to_string())?;
+        .filter(|len| len.checked_add(36).is_some())?;
     let block_align = channels.saturating_mul(4);
     let mut bytes = Vec::with_capacity(44 + samples.len() * 4);
     bytes.extend_from_slice(b"RIFF");
@@ -129,7 +234,7 @@ fn wav_f32_bytes(channels: u16, sample_rate: u32, samples: &[f32]) -> Result<Vec
     for sample in samples {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
-    Ok(bytes)
+    Some(bytes)
 }
 
 /// デコードした PCM をメモリに集める受け手 (キャッシュのファイルは書かない)。
@@ -187,12 +292,9 @@ pub(crate) fn read_input(path: &Path) -> Result<(Vec<f32>, AudioFormat), String>
 /// main のチェックアウトでない)。 そのときも `workspace_root` と `worktrees/*/gitdir` が指す worktree は
 /// 禁止するが、main のチェックアウトは禁止しきれない。 本リポジトリの普通の `.git` フォルダの構成では外れない。
 fn repository_folders(workspace_root: &Path) -> Result<Vec<PathBuf>, String> {
-    let root = workspace_root.canonicalize().map_err(|error| {
-        format!(
-            "リポジトリの作業ツリーを調べられません: {}: {error}",
-            workspace_root.display()
-        )
-    })?;
+    let root = workspace_root
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
     let mut folders = vec![root.clone()];
     if let Some(common_git) = common_git_dir(&root) {
         if let Some(main_checkout) = common_git.parent() {
@@ -243,26 +345,18 @@ fn is_network_path(path: &Path) -> bool {
 }
 
 /// `output` の置き場所を確かめて、`canonicalize` した親のフォルダにファイル名を足したパスを返す。 親のフォルダは
-/// 作らない (なければエラー)。
+/// 作らない (なければエラー)。 エラーは理由だけで、パスを含まない。
 fn resolve_output(output: &Path) -> Result<PathBuf, String> {
-    let unresolved = |reason: String| {
-        format!(
-            "出力のフォルダを確認できません: {}: {reason}",
-            output.display()
-        )
-    };
     let Some(file_name) = output.file_name() else {
-        return Err(unresolved("ファイル名がありません".to_string()));
+        return Err("ファイル名がありません".to_string());
     };
     let parent = match output.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let parent = parent
-        .canonicalize()
-        .map_err(|error| unresolved(error.to_string()))?;
+    let parent = parent.canonicalize().map_err(|error| error.to_string())?;
     if !parent.is_dir() {
-        return Err(unresolved("フォルダではありません".to_string()));
+        return Err("フォルダではありません".to_string());
     }
     Ok(parent.join(file_name))
 }
@@ -381,6 +475,86 @@ mod tests {
         let output = folders.outside.join("out.wav");
         let error = check_paths(&missing, &output, &folders.repo).expect_err("拒む");
         assert!(error.starts_with("入力を読めません: "), "{error}");
+    }
+
+    #[test]
+    fn a_refusal_names_the_reason_without_a_path() {
+        let cases = [
+            (
+                OutputRefusal::Folder("理由".to_string()),
+                "出力のフォルダを確認できません: 理由",
+            ),
+            (
+                OutputRefusal::Network,
+                "出力のファイルがネットワークのパス (UNC) です",
+            ),
+            (
+                OutputRefusal::Repository("理由".to_string()),
+                "リポジトリの作業ツリーを調べられません: 理由",
+            ),
+            (
+                OutputRefusal::InsideRepository,
+                "出力のファイルがリポジトリの作業ツリーの中にあります",
+            ),
+            (OutputRefusal::SameAsInput, "出力のファイルが入力と同じです"),
+            (OutputRefusal::Exists, "出力のファイルがすでにあります"),
+        ];
+        for (refusal, text) in cases {
+            assert_eq!(refusal.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn check_output_compares_the_output_with_every_input() {
+        let folders = folders();
+        let first = write_input(&folders).canonicalize().unwrap();
+        let second = folders.outside.join("second.wav");
+        fs::write(&second, b"second").unwrap();
+        let second = second.canonicalize().unwrap();
+        let inputs = [first.clone(), second.clone()];
+        let existing = folders.outside.join("existing.wav");
+        fs::write(&existing, b"existing").unwrap();
+        let check = |output: &Path| check_output(output, &inputs, &folders.repo);
+
+        assert_eq!(check(&first), Err(OutputRefusal::SameAsInput));
+        assert_eq!(check(&second), Err(OutputRefusal::SameAsInput));
+        assert_eq!(check(&existing), Err(OutputRefusal::Exists));
+        assert_eq!(
+            check(&folders.repo.join("out.wav")),
+            Err(OutputRefusal::InsideRepository)
+        );
+        let missing = check(&folders.outside.join("no-such-folder").join("out.wav"));
+        assert!(
+            matches!(missing, Err(OutputRefusal::Folder(_))),
+            "{missing:?}"
+        );
+        assert_eq!(
+            check(&folders.outside.join("out.wav")),
+            Ok(folders.outside.canonicalize().unwrap().join("out.wav"))
+        );
+    }
+
+    #[test]
+    fn create_wav_refuses_without_naming_the_path() {
+        let folders = folders();
+        let existing = folders.outside.join("existing.wav");
+        fs::write(&existing, b"existing").unwrap();
+        let refused = create_wav(&existing, 1, RATE, &[0.5; 8]).map_err(|r| r.to_string());
+        assert_eq!(refused, Err("出力のファイルがすでにあります".to_string()));
+        assert_eq!(fs::read(&existing).unwrap(), b"existing");
+
+        let missing = folders.outside.join("no-such-folder").join("out.wav");
+        let refused = create_wav(&missing, 1, RATE, &[0.5; 8]).map_err(|r| r.to_string());
+        let message = refused.err().unwrap_or_default();
+        assert!(
+            message.starts_with("出力のファイルを作れません: "),
+            "{message}"
+        );
+        assert!(!message.contains("no-such-folder"), "{message}");
+
+        let new = folders.outside.join("new.wav");
+        assert!(create_wav(&new, 1, RATE, &[0.5; 8]).is_ok());
+        assert_eq!(fs::read(&new).unwrap(), wav_f32(1, RATE, &[0.5; 8]));
     }
 
     /// `D:\a\b` を `\\localhost\D$\a\b` にする (管理共有の UNC の別名)。 ドライブ文字がなければ `None`。

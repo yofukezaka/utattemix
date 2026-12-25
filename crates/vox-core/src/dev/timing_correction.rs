@@ -45,16 +45,20 @@ pub(super) struct CorrectedNote {
     pub(super) after: i64,
 }
 
+impl CorrectedNote {
+    /// 動かす音符 (狙いが 0 でない) が、狙いに 1 ms 以上届かなかったか。
+    pub(super) fn misses_aim(&self, sample_rate: u32) -> bool {
+        let short = (self.aim - (self.after - self.before)).abs();
+        self.aim != 0 && short * 1000 >= i64::from(sample_rate)
+    }
+}
+
 /// 歌 1 つの補正の結果。
 pub(super) struct Corrected {
-    // 試聴のコマンドを作るまで、テストだけが読む
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) status: TargetStatus,
     pub(super) estimate: Option<BeatEstimate>,
     pub(super) notes: Vec<CorrectedNote>,
     /// 自動の値を書いたフレーズ。
-    // 試聴のコマンドを作るまで、テストだけが読む
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) phrases: Vec<Arc<Phrase>>,
 }
 

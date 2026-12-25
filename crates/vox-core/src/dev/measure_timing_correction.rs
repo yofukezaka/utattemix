@@ -241,7 +241,7 @@ fn count(value: &str) -> Option<usize> {
 }
 
 /// 有限の数。
-fn finite(value: &str) -> Option<f64> {
+pub(super) fn finite(value: &str) -> Option<f64> {
     value.parse().ok().filter(|number: &f64| number.is_finite())
 }
 
@@ -312,11 +312,8 @@ fn trial(truth: &[i64], corrected: &Corrected, sample_rate: u32) -> Trial {
         worse += usize::from((after - before) * 50 >= rate);
         better += usize::from((before - after) * 50 >= rate);
         moved += usize::from(note.after != note.before);
-        if note.aim != 0 {
-            aimed += 1;
-            let short = (note.aim - (note.after - note.before)).abs();
-            unreached += usize::from(short * 1000 >= rate);
-        }
+        aimed += usize::from(note.aim != 0);
+        unreached += usize::from(note.misses_aim(sample_rate));
     }
     let notes = truth.len();
     let mean_ms = |frames: i64| frames as f64 * 1000.0 / (notes as f64 * rate as f64);
