@@ -49,9 +49,22 @@ fn deviation_text(base: Cents, semitone: i64) -> Option<String> {
 pub(crate) const STRETCH_WARNING_TEXT: &str =
     "伸び縮みが大きいため、不自然に聞こえることがあります。";
 
+/// ホバーの文の、タイミングの自動の値で開始が動いた量の行 (`タイミング +35 ms`)。 動く量 (自動の値の開始 − `src` の
+/// 開始) を整数のミリ秒に四捨五入し (ちょうど中間は 0 から遠い方)、後ろは `+`、前は `-` を付ける。 自動の値がない、
+/// 手で決めた (`timing.manual`)、丸めて 0 になる音符は `None`。
+pub fn timing_shift_text(note: &Note, sample_rate: u32) -> Option<String> {
+    if note.timing.manual.is_some() {
+        return None;
+    }
+    let frames = i128::from(note.timing.quantize?.start.0) - i128::from(note.src.start.0);
+    let millis = (frames as f64 * 1000.0 / f64::from(sample_rate)).round() as i64;
+    (millis != 0).then(|| format!("タイミング {millis:+} ms"))
+}
+
 /// ホバーの文。 `applied` が偽なら補正の前の形 (`元の高さ ...`)、真なら補正後の音名を `→` でつなぐ。
-/// `stretch_warning` (伸縮比が判定の範囲を外れた) が真なら、次の行に `STRETCH_WARNING_TEXT` を足す。
-pub fn hover_text(note: &Note, applied: bool, stretch_warning: bool) -> String {
+/// 次の行は、タイミングが動いていれば `timing_shift_text`、その後に、`stretch_warning` (伸縮比が判定の範囲を外れた)
+/// が真なら `STRETCH_WARNING_TEXT`。 `sample_rate` はその音符のトラックの値。
+pub fn hover_text(note: &Note, applied: bool, sample_rate: u32, stretch_warning: bool) -> String {
     let base = note.center.base;
     let original = nearest_semitone(base);
     let mut text = format!("元の高さ {}", pitch_name(original));
@@ -62,6 +75,10 @@ pub fn hover_text(note: &Note, applied: bool, stretch_warning: bool) -> String {
     if applied {
         text.push_str(" → ");
         text.push_str(&pitch_name(nearest_semitone(effective_center(note))));
+    }
+    if let Some(shift) = timing_shift_text(note, sample_rate) {
+        text.push('\n');
+        text.push_str(&shift);
     }
     if stretch_warning {
         text.push('\n');
@@ -127,6 +144,8 @@ mod tests {
     };
 
     use super::*;
+
+    const RATE: u32 = 48000;
 
     /// 解析値 `base`、補正値 `auto` を持つ音符 (手で直した値なし)。
     fn note(base: f64, auto: Option<f64>) -> Note {
@@ -218,7 +237,7 @@ mod tests {
         ];
         for (base, expected) in cases {
             assert_eq!(
-                hover_text(&note(base, None), false, false),
+                hover_text(&note(base, None), false, RATE, false),
                 expected,
                 "base {base}"
             );
@@ -228,13 +247,14 @@ mod tests {
     #[test]
     fn hover_text_before_correction_ignores_auto_and_manual() {
         assert_eq!(
-            hover_text(&note(5970.0, Some(5900.0)), false, false),
+            hover_text(&note(5970.0, Some(5900.0)), false, RATE, false),
             "元の高さ C4 -0.3"
         );
         assert_eq!(
             hover_text(
                 &with_manual(note(5970.0, Some(5900.0)), 6200.0),
                 false,
+                RATE,
                 false
             ),
             "元の高さ C4 -0.3"
@@ -244,31 +264,32 @@ mod tests {
     #[test]
     fn hover_text_after_correction_adds_the_corrected_name() {
         assert_eq!(
-            hover_text(&note(5970.0, Some(5900.0)), true, false),
+            hover_text(&note(5970.0, Some(5900.0)), true, RATE, false),
             "元の高さ C4 -0.3 → B3"
         );
         assert_eq!(
-            hover_text(&note(6000.0, Some(6000.0)), true, false),
+            hover_text(&note(6000.0, Some(6000.0)), true, RATE, false),
             "元の高さ C4 → C4"
         );
         assert_eq!(
-            hover_text(&note(6000.0, None), true, false),
+            hover_text(&note(6000.0, None), true, RATE, false),
             "元の高さ C4 → C4"
         );
         assert_eq!(
             hover_text(
                 &with_manual(note(5970.0, Some(5900.0)), 6200.0),
                 true,
+                RATE,
                 false
             ),
             "元の高さ C4 -0.3 → D4"
         );
         assert_eq!(
-            hover_text(&note(6000.0, Some(6050.0)), true, false),
+            hover_text(&note(6000.0, Some(6050.0)), true, RATE, false),
             "元の高さ C4 → C#4"
         );
         assert_eq!(
-            hover_text(&note(6000.0, Some(6049.9)), true, false),
+            hover_text(&note(6000.0, Some(6049.9)), true, RATE, false),
             "元の高さ C4 → C4"
         );
     }
@@ -276,12 +297,78 @@ mod tests {
     #[test]
     fn hover_text_with_a_stretch_warning_adds_the_second_line() {
         assert_eq!(
-            hover_text(&note(5970.0, None), false, true),
+            hover_text(&note(5970.0, None), false, RATE, true),
             "元の高さ C4 -0.3\n伸び縮みが大きいため、不自然に聞こえることがあります。"
         );
         assert_eq!(
-            hover_text(&note(5970.0, Some(5900.0)), true, true),
+            hover_text(&note(5970.0, Some(5900.0)), true, RATE, true),
             "元の高さ C4 -0.3 → B3\n伸び縮みが大きいため、不自然に聞こえることがあります。"
+        );
+    }
+
+    /// 元の開始 (4800 フレーム) から `shift` フレームずれた開始の、タイミングの自動の値を持つ音符。
+    fn shifted(shift: i64) -> Note {
+        let mut made = note(5970.0, None);
+        made.timing.quantize = Some(OutputSpan {
+            start: TrackFrame(4800 + shift),
+            len: FrameCount(4800),
+        });
+        made
+    }
+
+    #[test]
+    fn timing_shift_text_rounds_the_shift_to_milliseconds_and_adds_its_sign() {
+        let cases: [(u32, i64, Option<&str>); 11] = [
+            (48000, 0, None),
+            (48000, 23, None),
+            (48000, 24, Some("タイミング +1 ms")),
+            (48000, -23, None),
+            (48000, -24, Some("タイミング -1 ms")),
+            (48000, 1680, Some("タイミング +35 ms")),
+            (48000, -1680, Some("タイミング -35 ms")),
+            (44100, 22, None),
+            (44100, 23, Some("タイミング +1 ms")),
+            (44100, -22, None),
+            (44100, -23, Some("タイミング -1 ms")),
+        ];
+        for (sample_rate, shift, expected) in cases {
+            assert_eq!(
+                timing_shift_text(&shifted(shift), sample_rate).as_deref(),
+                expected,
+                "{sample_rate} Hz、{shift} フレーム"
+            );
+        }
+    }
+
+    #[test]
+    fn timing_shift_text_is_none_without_an_auto_start_that_moved() {
+        // 自動の値がない
+        assert_eq!(timing_shift_text(&note(5970.0, None), RATE), None);
+        // 開始が同じで、長さだけが違う
+        let mut stretched = shifted(0);
+        stretched.timing.quantize = Some(OutputSpan {
+            start: TrackFrame(4800),
+            len: FrameCount(9600),
+        });
+        assert_eq!(timing_shift_text(&stretched, RATE), None);
+        // 手で決めた音符は、自動の値が残っていても出さない
+        let mut placed = shifted(1680);
+        placed.timing.manual = Some(OutputSpan {
+            start: TrackFrame(4800 + 1680),
+            len: FrameCount(4800),
+        });
+        assert_eq!(timing_shift_text(&placed, RATE), None);
+    }
+
+    #[test]
+    fn hover_text_puts_the_timing_line_before_the_stretch_warning() {
+        assert_eq!(
+            hover_text(&shifted(1680), false, RATE, false),
+            "元の高さ C4 -0.3\nタイミング +35 ms"
+        );
+        assert_eq!(
+            hover_text(&shifted(-1680), true, RATE, true),
+            "元の高さ C4 -0.3 → C4\nタイミング -35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります。"
         );
     }
 

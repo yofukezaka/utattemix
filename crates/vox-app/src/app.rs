@@ -24,7 +24,7 @@ use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{
-    self, CorrectionRequest, CorrectionResult, CorrectionStrength, TimingStrength,
+    self, CorrectionRequest, CorrectionResult, CorrectionStrength, TimingOffMemo, TimingStrength,
 };
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::border_press;
@@ -234,6 +234,8 @@ pub struct VoxApp {
     /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消しを押した後に出す結果の行。 UI 状態で、保存しない。
     /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
     correction_result: Option<CorrectionResult>,
+    /// 補正したタイミングが線とずれたかの判定の結果。 最後に commit した版が替わったときだけ判定し直す。
+    timing_off_memo: TimingOffMemo,
     /// 小節と拍の線と小節番号を出すか。 UI 状態で、プロジェクトにもアプリの設定にも保存しない。 ドキュメントの差し替えでは変えない。
     show_grid_lines: bool,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
@@ -361,6 +363,7 @@ impl VoxApp {
             correction_percent: auto_correction::default_percent(),
             timing_percent: 50,
             correction_result: None,
+            timing_off_memo: TimingOffMemo::default(),
             show_grid_lines: true,
             lower_tab: LowerTab::default(),
             upper_height: UpperPaneHeight::new(),
@@ -1026,7 +1029,12 @@ impl VoxApp {
                 let load_enabled = !self.flow.closing;
                 let scales = self.scale_view();
                 let (can_apply, can_clear) = self.correction_enabled();
-                let notices = auto_correction::notices(self.session.committed_document());
+                // 線とずれたかも、知らせのほかの条件と同じく最後に commit した版で決める
+                let committed = self.session.committed_document();
+                let timing_off = self
+                    .timing_off_memo
+                    .get(committed, || self.session.timing_is_off_the_lines());
+                let notices = auto_correction::notices(committed, timing_off);
                 // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
                 let alignment = guide::alignment_row(&self.session, self.selection.track);
                 let alignment_target = alignment.as_ref().and_then(|row| row.target);
@@ -1434,7 +1442,7 @@ impl VoxApp {
             vocal_editor_view::paint_hover_text(
                 ctx,
                 pointer,
-                &hover_text(note, applied, stretch_warning),
+                &hover_text(note, applied, time.sample_rate(), stretch_warning),
             );
         }
     }
@@ -1947,6 +1955,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn set_correction_resolution_for_test(&mut self, resolution: BeatResolution) {
         self.correction_resolution = resolution;
+    }
+
+    /// 線とずれたかを判定した回数。
+    #[cfg(test)]
+    pub fn timing_off_checks(&self) -> usize {
+        self.timing_off_memo.checks()
     }
 
     /// 「詳細」の補正率のスライダーの値 (%)。

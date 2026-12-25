@@ -4,10 +4,15 @@
 //! 強さ (弱い・ふつう・強い) と補正率、タイミングの強さ、結果の行の文、知らせの文、補正・取り消しの有効の条件を持つ。 画面にも
 //! セッションにも触れない。 強さと結果の行は UI 状態で、プロジェクトにもアプリの設定にも保存しない。
 
+use std::sync::Arc;
+
 use vox_core::{Document, PitchCorrectionCounts, TimingStatus, TrackTimingResult};
 
 /// `キーが変わりました。かけ直してください` (補正の記録のキーが今の有効なキーと違うときの知らせ)。
 pub const KEY_CHANGED_NOTICE: &str = "キーが変わりました。かけ直してください";
+/// `テンポか開始位置が変わり、…` (補正したタイミングが、今の拍の線とずれたときの知らせ)。
+pub const TIMING_OFF_NOTICE: &str =
+    "テンポか開始位置が変わり、補正したタイミングが拍とずれています。かけ直してください";
 /// `解析し直しました。補正をかけ直してください` (再解析で自動の値が消えたときの知らせ。 補正の値 (`center.auto`) が
 /// 残り、タイミングの自動の値 (`timing.quantize`) だけが消えたときも出る)。
 pub const REANALYZED_NOTICE: &str = "解析し直しました。補正をかけ直してください";
@@ -199,8 +204,9 @@ pub fn default_percent() -> u8 {
     80
 }
 
-/// 最後に commit した版の補正の記録から決める知らせ。 キーの知らせ、再解析の知らせの順。
-pub fn notices(doc: &Document) -> Vec<&'static str> {
+/// 最後に commit した版の補正の記録から決める知らせ。 キー、線とのずれ、再解析の知らせの順。 `timing_off` は、同じ版に
+/// ついての `Session::timing_is_off_the_lines` の結果 (`TimingOffMemo`)。
+pub fn notices(doc: &Document, timing_off: bool) -> Vec<&'static str> {
     let Some(record) = doc.auto_pitch() else {
         return Vec::new();
     };
@@ -215,10 +221,47 @@ pub fn notices(doc: &Document) -> Vec<&'static str> {
     if key_changed {
         found.push(KEY_CHANGED_NOTICE);
     }
+    if timing_off {
+        found.push(TIMING_OFF_NOTICE);
+    }
     if record.reanalyzed {
         found.push(REANALYZED_NOTICE);
     }
     found
+}
+
+/// 線とずれたかの判定 (`Session::timing_is_off_the_lines`) の結果を、版が同じ間は使い回す。 線を並べて比べるので、
+/// 描画のたびには判定しない。 再リンクは音源の長さとサンプルレートを変えないため、鍵は版だけでよい。
+#[derive(Default)]
+pub struct TimingOffMemo {
+    /// 最後に判定した版と、その結果。 版は `Arc::ptr_eq` で比べる (持っている間は、同じ番地に別の版が作られない)。
+    last: Option<(Arc<Document>, bool)>,
+    /// 判定した回数。
+    #[cfg(test)]
+    checks: usize,
+}
+
+impl TimingOffMemo {
+    /// 版 `doc` の判定の結果。 前と同じ版なら `check` を呼ばない。
+    pub fn get(&mut self, doc: &Arc<Document>, check: impl FnOnce() -> bool) -> bool {
+        if let Some((checked, off)) = &self.last
+            && Arc::ptr_eq(checked, doc)
+        {
+            return *off;
+        }
+        let off = check();
+        self.last = Some((Arc::clone(doc), off));
+        #[cfg(test)]
+        {
+            self.checks += 1;
+        }
+        off
+    }
+
+    #[cfg(test)]
+    pub fn checks(&self) -> usize {
+        self.checks
+    }
 }
 
 /// 全体の補正を押せるか。 音符が 1 個以上あるとき。
@@ -234,7 +277,6 @@ pub fn can_clear(counts: PitchCorrectionCounts, doc: &Document) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use vox_core::{
         AnalysisHash, AutoPitchRecord, Cents, FrameCount, KeyChoice, KeyMode, Layered, MusicalKey,
         Note, NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
@@ -626,7 +668,7 @@ mod tests {
         ];
         for (index, (record, doc_key, expected)) in cases.into_iter().enumerate() {
             assert_eq!(
-                notices(&document(doc_key, record)),
+                notices(&document(doc_key, record), false),
                 expected,
                 "ケース {index}"
             );
@@ -648,21 +690,24 @@ mod tests {
         };
         // 2 つ目だけが違う
         assert_eq!(
-            notices(&document(c, record(&[(1, c), (2, d)]))),
+            notices(&document(c, record(&[(1, c), (2, d)])), false),
             vec![KEY_CHANGED_NOTICE]
         );
         // 1 つ目だけが違う
         assert_eq!(
-            notices(&document(c, record(&[(1, d), (2, c)]))),
+            notices(&document(c, record(&[(1, d), (2, c)])), false),
             vec![KEY_CHANGED_NOTICE]
         );
         // すべて同じ
         assert_eq!(
-            notices(&document(c, record(&[(1, c), (2, c)]))),
+            notices(&document(c, record(&[(1, c), (2, c)])), false),
             Vec::<&str>::new()
         );
         // 記録のキーがなければ、知らせはない
-        assert_eq!(notices(&document(c, record(&[]))), Vec::<&str>::new());
+        assert_eq!(
+            notices(&document(c, record(&[])), false),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]
@@ -671,15 +716,18 @@ mod tests {
         let d = key(2, KeyMode::Major);
         let tracks = [TrackKey::SameAsSong, own(d)];
         let none = Vec::<&str>::new();
-        assert_eq!(notices(&recorded(c, &tracks, &[(1, c), (2, d)])), none);
+        assert_eq!(
+            notices(&recorded(c, &tracks, &[(1, c), (2, d)]), false),
+            none
+        );
         // 曲のキーを D に変えると、「曲のキーと同じ」のトラック 1 の記録と違う
         assert_eq!(
-            notices(&recorded(d, &tracks, &[(1, c), (2, d)])),
+            notices(&recorded(d, &tracks, &[(1, c), (2, d)]), false),
             vec![KEY_CHANGED_NOTICE]
         );
         // 自分のキーを持つトラック 2 だけの記録なら、曲のキーを変えても出ない
-        assert_eq!(notices(&recorded(c, &tracks, &[(2, d)])), none);
-        assert_eq!(notices(&recorded(d, &tracks, &[(2, d)])), none);
+        assert_eq!(notices(&recorded(c, &tracks, &[(2, d)]), false), none);
+        assert_eq!(notices(&recorded(d, &tracks, &[(2, d)]), false), none);
     }
 
     #[test]
@@ -689,11 +737,11 @@ mod tests {
         let records = [(1, c), (2, d)];
         // 曲のキーと同じキーを自分のキーにしても、有効なキーは変わらない
         assert_eq!(
-            notices(&recorded(c, &[own(c), own(d)], &records)),
+            notices(&recorded(c, &[own(c), own(d)], &records), false),
             Vec::<&str>::new()
         );
         assert_eq!(
-            notices(&recorded(c, &[own(None), own(d)], &records)),
+            notices(&recorded(c, &[own(None), own(d)], &records), false),
             vec![KEY_CHANGED_NOTICE]
         );
     }
@@ -705,9 +753,9 @@ mod tests {
         let records = [(1, c), (2, d)];
         let none = Vec::<&str>::new();
         let tracks = [TrackKey::SameAsSong, own(d), TrackKey::SameAsSong];
-        assert_eq!(notices(&recorded(c, &tracks, &records)), none);
+        assert_eq!(notices(&recorded(c, &tracks, &records), false), none);
         let tracks = [TrackKey::SameAsSong, own(d), own(d)];
-        assert_eq!(notices(&recorded(c, &tracks, &records)), none);
+        assert_eq!(notices(&recorded(c, &tracks, &records), false), none);
     }
 
     #[test]
@@ -716,10 +764,68 @@ mod tests {
         let d = key(2, KeyMode::Major);
         // トラック 1 の記録だけが今のキーと違う
         let doc = recorded(c, &[own(d), own(d)], &[(1, c), (2, d)]);
-        assert_eq!(notices(&doc), vec![KEY_CHANGED_NOTICE]);
+        assert_eq!(notices(&doc, false), vec![KEY_CHANGED_NOTICE]);
         let removed = doc.with_track_removed(TrackId(1), |_| None);
         assert!(removed.is_some(), "トラック 1 を削除できる");
-        assert_eq!(notices(&removed.unwrap()), Vec::<&str>::new());
+        assert_eq!(notices(&removed.unwrap(), false), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_timing_notice_sits_between_the_key_and_the_reanalysis_notices() {
+        const OFF: &str =
+            "テンポか開始位置が変わり、補正したタイミングが拍とずれています。かけ直してください";
+        assert_eq!(TIMING_OFF_NOTICE, OFF);
+        let c = key(0, KeyMode::Major);
+        let d = key(2, KeyMode::Major);
+        let record = |reanalyzed| {
+            Some(AutoPitchRecord {
+                tracks: [(
+                    TrackId(1),
+                    TrackCorrection {
+                        key: c,
+                        timing: None,
+                    },
+                )]
+                .into(),
+                reanalyzed,
+            })
+        };
+        // 3 つの条件がすべて真
+        assert_eq!(
+            notices(&document(d, record(true)), true),
+            [KEY_CHANGED_NOTICE, OFF, REANALYZED_NOTICE]
+        );
+        // それぞれだけが真
+        assert_eq!(
+            notices(&document(d, record(false)), false),
+            [KEY_CHANGED_NOTICE]
+        );
+        assert_eq!(notices(&document(c, record(false)), true), [OFF]);
+        assert_eq!(
+            notices(&document(c, record(true)), false),
+            [REANALYZED_NOTICE]
+        );
+        // 記録がない
+        assert_eq!(notices(&document(d, None), false), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_timing_off_memo_checks_each_version_once() {
+        let first = Arc::new(Document::new());
+        let second = Arc::new(Document::new());
+        let mut memo = TimingOffMemo::default();
+        assert!(memo.get(&first, || true));
+        // 同じ版の間は、判定せずに前の結果を返す
+        assert!(memo.get(&first, || false));
+        assert!(memo.get(&Arc::clone(&first), || false));
+        assert_eq!(memo.checks(), 1);
+        // 版が替われば判定し直す。 中身が同じでも、別の `Arc` は別の版である
+        assert!(!memo.get(&second, || false));
+        assert!(!memo.get(&second, || true));
+        assert_eq!(memo.checks(), 2);
+        // 前の版に戻っても、判定し直す
+        assert!(memo.get(&first, || true));
+        assert_eq!(memo.checks(), 3);
     }
 
     #[test]

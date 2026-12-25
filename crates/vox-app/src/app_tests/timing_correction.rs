@@ -1,6 +1,6 @@
 //! タイミングの補正の画面のテスト (feature doc
-//! `docs/superpowers/specs/2026-12-22-f141-timing-correction-ui.md` の検証項目 Z1〜Z8 のうち、ガイドの ①-3、「補正」
-//! メニュー、「詳細」の「自動補正」の欄)。
+//! `docs/superpowers/specs/2026-12-22-f141-timing-correction-ui.md` の検証項目 Z1〜Z11)。 ガイドの ①-3、「補正」
+//! メニュー、「詳細」の「自動補正」の欄、ホバーの文、線とずれた知らせ、補正した位置の描画と再生。
 //!
 //! 場面は `app_tests/time_map_view.rs` と同じ (48000 Hz、音源 10 秒、100 px/秒、ホップ 240) に、カラオケ音源と
 //! 120 BPM (起点 0 秒) を置いたもの。 8 分の線は 12000 フレーム (250 ms)、16 分の線は 6000 フレームおき。
@@ -10,19 +10,25 @@ use std::sync::Arc;
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Shape};
-use vox_core::{BeatResolution, Command, Note, SnapUnit};
+use vox_core::{
+    BeatResolution, Command, FakeOutput, FrameCount, FrameOffset, KeyMode, MusicalKey, Note,
+    NoteId, OutputSpan, PitchMarks, Seconds, SnapUnit, SourceFrame, TrackFrame,
+};
 
+use super::audio::{read_left, speakers};
 use super::auto_correction::{
     APPLY, APPLY_ALL, APPLY_PARENT, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, rows_of,
 };
 use super::guide::must_part;
 use super::note_selection::at;
-use super::time_map_view::{assert_bodies, quantized, scene};
+use super::time_map_view::{assert_bodies, manual_line_ranges, quantized, scene};
 use super::timing_drag::{BODY_Y, hand, lone, note_of, span, timed, timing_of, voiced};
 use super::timing_nudge::rows_below_name;
-use super::vocal_editor::{RATE, note, note_fill};
+use super::vocal_editor::{RATE, SCROLL_NOTCHES, near, note, note_fill};
 use super::*;
-use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
+use crate::auto_correction::{
+    CorrectionRequest, CorrectionStrength, KEY_CHANGED_NOTICE, REANALYZED_NOTICE, TimingStrength,
+};
 
 /// ガイドの ① の手順 3 (0 から)。
 const STEP: usize = 2;
@@ -1155,4 +1161,383 @@ fn the_section_fits_the_narrowest_pane_with_the_longest_values() {
             "「{label}」の右端は欄の内側: {rect:?} {side:?}"
         );
     }
+}
+
+// ---- Z9: ホバーの文 ----
+
+impl Fixture {
+    /// 右の領域の左端から `x` px の、中心 6000 セントの音符の本体へポインターを置いた後のホバーの文。
+    fn hover_texts_on_body(&mut self, x: f32) -> Vec<String> {
+        let pos = at(self, x, BODY_Y);
+        self.hover(pos);
+        self.painted_texts()
+            .into_iter()
+            .filter(|text| text.starts_with("元の高さ"))
+            .collect()
+    }
+}
+
+#[test]
+fn z9_the_hover_text_names_the_shift_only_for_the_note_moved_by_the_correction() {
+    // 1 は 8 分の線 (1000 ms) の 100 ms 後ろ、2 は線の上 (2000 ms)、3 は手で動かした音符
+    let mut fixture = with_tempo(
+        "z9-hover",
+        vec![
+            timed(1, 1100, 1400),
+            timed(2, 2000, 2300),
+            hand(timed(3, 4100, 4400), 4150, 300),
+        ],
+        &[(1100, 1400), (2000, 2300), (4100, 4400)],
+    );
+    fixture.set_resolution(BeatResolution::Eighth);
+    assert_eq!(
+        fixture.hover_texts_on_body(125.0),
+        ["元の高さ C4"],
+        "補正の前"
+    );
+    fixture.press_step(APPLY);
+    assert_eq!(
+        fixture.hover_texts_on_body(120.0),
+        ["元の高さ C4 → C4\nタイミング -50 ms"]
+    );
+    assert_eq!(fixture.hover_texts_on_body(215.0), ["元の高さ C4 → C4"]);
+    assert_eq!(fixture.hover_texts_on_body(430.0), ["元の高さ C4 → C4"]);
+
+    // 自動で動いた音符も、手で動かすと出なくなる
+    fixture.select_notes_of(0, &[1]);
+    fixture.harness.key_press(Key::ArrowRight);
+    fixture.harness.run();
+    assert_eq!(timing_of(&fixture, 1), span(1060, 300), "前提");
+    assert_eq!(fixture.hover_texts_on_body(121.0), ["元の高さ C4 → C4"]);
+}
+
+#[test]
+fn z9_a_note_only_stretched_for_its_neighbor_has_no_timing_line() {
+    // 1 は線の上 (1000 ms) から始まり、接する 2 が 1400 ms から 1450 ms へ動くので、1 は伸びる
+    let mut fixture = with_tempo(
+        "z9-stretched",
+        vec![timed(1, 1000, 1400), timed(2, 1400, 1700)],
+        &[(1000, 1700)],
+    );
+    fixture.set_resolution(BeatResolution::Eighth);
+    fixture.press_step(APPLY);
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(100.0, 145.0, 33.5), (145.0, 175.0, 33.5)],
+    );
+    assert_eq!(fixture.hover_texts_on_body(120.0), ["元の高さ C4 → C4"]);
+    assert_eq!(
+        fixture.hover_texts_on_body(160.0),
+        ["元の高さ C4 → C4\nタイミング +50 ms"]
+    );
+}
+
+#[test]
+fn z9_a_note_pushed_by_its_neighbor_has_no_timing_line() {
+    // 手で 50 ms 後ろへ動かした 1 に接する 2 は、左端が 1450 ms へ動くが、自動の値はない
+    let mut fixture = with_tempo(
+        "z9-pushed",
+        vec![hand(timed(1, 1000, 1400), 1050, 400), timed(2, 1400, 1700)],
+        &[(1000, 1700)],
+    );
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(105.0, 145.0, 33.5), (145.0, 170.0, 33.5)],
+    );
+    assert_eq!(fixture.hover_texts_on_body(160.0), ["元の高さ C4"]);
+}
+
+// ---- Z10: 線とずれた知らせ ----
+
+const TIMING_OFF: &str =
+    "テンポか開始位置が変わり、補正したタイミングが拍とずれています。かけ直してください";
+
+/// `off_line_scene` を ①-3 で補正して、結果の行だけが出ている状態。
+fn corrected_scene(label: &str) -> Fixture {
+    let mut fixture = off_line_scene(label);
+    fixture.press_step(APPLY);
+    assert_eq!(
+        fixture.step_sentences(),
+        [ONE_PITCH, ONE_TIMING],
+        "補正の直後は知らせがない"
+    );
+    fixture
+}
+
+/// 拍の線と補正した位置がずれる操作。
+#[derive(Debug, Clone, Copy)]
+enum LineChange {
+    Tempo,
+    KaraokeOffset,
+    VocalOffset,
+}
+
+impl Fixture {
+    /// トラック `index` (0 は歌ってみたボーカル、1 はカラオケ音源) の開始位置補正を `samples` にするコマンド。
+    fn offset_command(&self, index: usize, samples: i64) -> Command {
+        Command::SetOffset {
+            track: self.track_id(index),
+            samples: FrameOffset(samples),
+        }
+    }
+
+    #[track_caller]
+    fn change_lines(&mut self, change: LineChange) {
+        let command = match change {
+            LineChange::Tempo => Command::SetTempoBpm {
+                at: Seconds(0.0),
+                bpm: 100.0,
+                keep_beats: false,
+            },
+            // どちらも 50 ms。 この場面のカラオケ音源は 8000 Hz、歌ってみたボーカルは 48000 Hz
+            LineChange::KaraokeOffset => self.offset_command(1, 400),
+            LineChange::VocalOffset => self.offset_command(0, 2400),
+        };
+        assert!(self.session_mut().apply(command), "{change:?}");
+        self.harness.run();
+    }
+}
+
+/// 知らせを消す操作。
+#[derive(Debug, Clone, Copy)]
+enum NoticeDismissal {
+    ApplyAgain,
+    Clear,
+    Undo,
+}
+
+#[test]
+fn z10_the_notice_appears_when_the_lines_move_and_disappears_when_applied_cleared_or_undone() {
+    for change in [
+        LineChange::Tempo,
+        LineChange::KaraokeOffset,
+        LineChange::VocalOffset,
+    ] {
+        for dismissal in [
+            NoticeDismissal::ApplyAgain,
+            NoticeDismissal::Clear,
+            NoticeDismissal::Undo,
+        ] {
+            let case = format!("{change:?} {dismissal:?}");
+            let mut fixture = corrected_scene("z10-notice");
+            let values = (quantize_of(&fixture, 1), auto_of(&fixture, 1));
+            fixture.change_lines(change);
+            assert_eq!(
+                fixture.step_sentences(),
+                [ONE_PITCH, ONE_TIMING, TIMING_OFF],
+                "{case}"
+            );
+            assert_eq!(
+                (quantize_of(&fixture, 1), auto_of(&fixture, 1)),
+                values,
+                "{case}: 自動ではかけ直さない"
+            );
+            let expected: &[&str] = match dismissal {
+                NoticeDismissal::ApplyAgain => {
+                    fixture.press_step(APPLY);
+                    &[ONE_PITCH, ONE_TIMING]
+                }
+                NoticeDismissal::Clear => {
+                    fixture.press_step(CLEAR);
+                    &["1 個の音符の補正を取り消しました"]
+                }
+                NoticeDismissal::Undo => {
+                    fixture.ctrl_z();
+                    &[]
+                }
+            };
+            assert_eq!(fixture.step_sentences(), expected, "{case}");
+        }
+    }
+}
+
+#[test]
+fn z10_the_notice_sits_between_the_key_and_the_reanalysis_notices() {
+    let mut fixture = corrected_scene("z10-order");
+    let mut record = fixture.session().document().auto_pitch().cloned();
+    if let Some(record) = &mut record {
+        record.reanalyzed = true;
+    }
+    fixture.set_record(record);
+    fixture.set_key(MusicalKey::new(2, KeyMode::Major));
+    fixture.change_lines(LineChange::Tempo);
+    assert_eq!(
+        fixture.step_sentences(),
+        [
+            ONE_PITCH,
+            ONE_TIMING,
+            KEY_CHANGED_NOTICE,
+            TIMING_OFF,
+            REANALYZED_NOTICE,
+        ]
+    );
+}
+
+#[test]
+fn z10_the_notice_does_not_change_until_the_transaction_is_committed() {
+    let mut fixture = corrected_scene("z10-transaction");
+    let checks = fixture.app().timing_off_checks();
+    assert!(fixture.session_mut().begin_transaction());
+    let command = fixture.offset_command(0, 2400);
+    fixture.session_mut().update_transaction(command);
+    fixture.harness.run();
+    assert_eq!(fixture.step_sentences(), [ONE_PITCH, ONE_TIMING], "途中");
+    assert_eq!(fixture.app().timing_off_checks(), checks);
+
+    assert!(fixture.session_mut().commit_transaction());
+    fixture.harness.run();
+    assert_eq!(
+        fixture.step_sentences(),
+        [ONE_PITCH, ONE_TIMING, TIMING_OFF],
+        "確定した後"
+    );
+    assert_eq!(fixture.app().timing_off_checks(), checks + 1);
+}
+
+#[test]
+fn z10_the_lines_are_compared_once_for_each_committed_version() {
+    let mut fixture = corrected_scene("z10-reuse");
+    let checks = fixture.app().timing_off_checks();
+    fixture.harness.run_steps(5);
+    assert_eq!(fixture.app().timing_off_checks(), checks);
+
+    fixture.change_lines(LineChange::Tempo);
+    fixture.harness.run_steps(5);
+    assert_eq!(fixture.app().timing_off_checks(), checks + 1);
+    assert_eq!(
+        fixture.step_sentences(),
+        [ONE_PITCH, ONE_TIMING, TIMING_OFF]
+    );
+}
+
+/// まとまりの後ろの短い音符だけを別の細かさで補正しても、タイミングは変わらないので、記録の細かさも変えない (#385)。
+#[test]
+fn z10_correcting_only_a_short_tail_note_with_another_resolution_raises_no_notice() {
+    let mut fixture = cluster_scene("z10-tail");
+    fixture.set_resolution(BeatResolution::Sixteenth);
+    fixture.press_step(APPLY);
+    let rows = [
+        "3 個の音符の音の高さを補正しました",
+        "3 個の音符のタイミングを補正しました",
+    ];
+    assert_eq!(fixture.step_sentences(), rows, "前提");
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[2]);
+    fixture.choose_resolution("8分");
+    fixture.press_detail(APPLY_SELECTED);
+    fixture.show_guide();
+    assert_eq!(fixture.step_sentences(), rows, "線を動かす前");
+
+    // ボーカルを 16 分の線 1 本分 (125 ms = 6000 フレーム) 後ろへ。 音符は 16 分の線に合ったまま
+    let command = fixture.offset_command(0, 6000);
+    assert!(fixture.session_mut().apply(command));
+    fixture.harness.run();
+    assert_eq!(fixture.step_sentences(), rows, "線が合ったままの動かし方");
+
+    // 同じ場面で、線からずれる量 (175 ms) を動かせば知らせる
+    let command = fixture.offset_command(0, 8400);
+    assert!(fixture.session_mut().apply(command));
+    fixture.harness.run();
+    assert_eq!(
+        fixture.step_sentences(),
+        [rows[0], rows[1], TIMING_OFF],
+        "ずれる動かし方"
+    );
+}
+
+// ---- Z11: 補正した位置の描画と再生 ----
+
+#[test]
+fn z11_a_note_moved_by_the_correction_is_drawn_there_without_the_hand_edit_line() {
+    let mut fixture = with_tempo(
+        "z11-draw",
+        vec![timed(1, 1100, 1400), hand(timed(2, 4100, 4400), 4150, 300)],
+        &[(1100, 1400), (4100, 4400)],
+    );
+    fixture.set_resolution(BeatResolution::Eighth);
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(110.0, 140.0, 33.5), (415.0, 445.0, 33.5)],
+    );
+    fixture.press_step(APPLY);
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(105.0, 135.0, 33.5), (415.0, 445.0, 33.5)],
+    );
+    // 白い線は、手で動かした音符 2 だけに付く
+    let lines = manual_line_ranges(&fixture);
+    assert!(
+        matches!(lines[..], [(left, right)] if near(left, 415.0) && near(right, 445.0)),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn z11_the_sound_starts_from_the_corrected_position() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("z11-audio", &fake, None);
+    // 番号付きの信号 (48000 フレーム。 フレーム i の値が (i + 1) ÷ 65536) と、無音のカラオケ音源
+    fixture.load_numbered("歌ってみたボーカル");
+    let path = fixture.tmp.write("karaoke.wav", &silent_wav(10, &[]));
+    fixture.start_load("カラオケ音源", &path);
+    fixture.wait_jobs_and_reopen();
+    fixture.set_lower_height_for_scene();
+    fixture.calibrate_default(Some(1000.0));
+    // 300 ms (14400 フレーム) からの音符。 中心は半音の上なので、音の高さの補正では音が変わらない
+    fixture.install_analysis(vec![timed(1, 300, 500)], Some(voiced(&[(300, 500)])));
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    // ずらした音源を参照するには、ピッチマークがいる
+    let track = fixture.track_at(0);
+    let analysis = track.analysis.as_ref().expect("解析結果").frames;
+    let marks: Vec<SourceFrame> = (0..240).map(|i| SourceFrame(i * 200)).collect();
+    let marks = PitchMarks::new(track.source, analysis, RATE, 1, marks).expect("増える列");
+    fixture.session_mut().insert_pitch_marks(marks);
+    fixture.set_tempo_120();
+    fixture.set_resolution(BeatResolution::Eighth);
+
+    fixture.press_step(APPLY);
+    // 8 分の線 (250 ms) へ 50% 寄せて、275 ms (13200 フレーム) から
+    assert_eq!(quantize_of(&fixture, 1), Some((13_200, 9_600)));
+    let map = fixture
+        .session()
+        .time_map(fixture.track_id(0))
+        .expect("時間マップ");
+    assert_eq!(
+        map.note(NoteId(1)).map(|note| note.span),
+        Some(OutputSpan {
+            start: TrackFrame(13_200),
+            len: FrameCount(9_600),
+        })
+    );
+    assert_eq!(map.output_at(14_400.0), 13_200.0);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while fixture.session().render_results_received_for_test()
+        < fixture.session().render_jobs_started_for_test()
+    {
+        fixture.harness.step();
+        assert!(Instant::now() < deadline, "レンダリングが終わらない");
+        std::thread::yield_now();
+    }
+    fixture.session_mut().play();
+    fixture.session_mut().wait_audio_idle();
+    let out = read_left(&fake, 28800);
+
+    // 音符は出力の 13200〜22800。 つなぎを避けた中ほどは、元の 1200 フレーム後ろの音
+    let expected: Vec<f32> = (16800..21600).map(|i| (i + 1) as f32 / 65536.0).collect();
+    let actual = &out[15600..20400];
+    let mismatch = actual
+        .iter()
+        .zip(&expected)
+        .position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(
+        mismatch,
+        None,
+        "出力の 15600 からは、元の 16800 からの音。 出力の先頭の値 {}",
+        actual[0] * 65536.0
+    );
 }
