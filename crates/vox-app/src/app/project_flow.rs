@@ -446,6 +446,7 @@ impl VoxApp {
                 }
             }
             FileAction::ClearRecent => self.session.clear_recent_projects(),
+            FileAction::Export => self.open_export_window(env.ctx),
         }
     }
 

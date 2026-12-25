@@ -19,8 +19,9 @@ pub fn khz_text(rate: u32) -> String {
 
 /// 曲の頭からの時刻の表記 (`m:ss.mmm`。 ミリ秒に四捨五入する)。 ツールバーの再生位置と同じ形。
 pub fn time_text(at: Seconds) -> String {
-    // ミリ秒を 1000 Hz のフレーム番号として渡す
-    format_position((at.0 * 1000.0).round() as u64, 1000)
+    // マイクロ秒を 1 MHz のフレーム番号として渡す。 ミリ秒の小数のまま丸めると、ちょうど半分の時刻が浮動小数点の
+    // 誤差で切り下がり、ツールバーより 1 ms 小さくなる
+    format_position((at.0 * 1e6).round() as u64, 1_000_000)
 }
 
 /// `サンプルレート` の、音源に合わせる項目の文。
@@ -218,6 +219,12 @@ mod tests {
         for (at, expected) in cases {
             assert_eq!(time_text(Seconds(at)), expected, "{at}");
         }
+    }
+
+    /// ツールバーはフレーム番号から整数で丸める。 秒の浮動小数点の誤差で 1 ms 小さくしない。
+    #[test]
+    fn time_text_of_a_half_millisecond_frame_matches_the_toolbar() {
+        assert_eq!(time_text(Seconds(24024.0 / 48000.0)), "0:00.501");
     }
 
     #[test]

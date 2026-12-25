@@ -20,6 +20,7 @@ mod error_window;
     expect(dead_code, reason = "書き出しの画面 (#279) がまだ使わない")
 )]
 mod export_messages;
+mod export_window;
 mod file_dialog;
 mod fonts;
 mod grid_lines;

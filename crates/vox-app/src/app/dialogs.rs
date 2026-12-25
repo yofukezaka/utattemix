@@ -1,5 +1,5 @@
-//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、テンポと拍子、ライセンス表記、確認・復旧の提案のモーダル、音声ファイルの選択、
-//! 再リンクのファイルの選択を、`draw` の最後でまとめて扱う。
+//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、テンポと拍子、ライセンス表記、書き出しの設定画面、確認・復旧の提案の
+//! モーダル、音声ファイルの選択、再リンクのファイルの選択を、`draw` の最後でまとめて扱う。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
     /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、キャッシュ設定、テンポと拍子、
-    /// ライセンス表記、モーダル、音声ファイルの選択 (`pending_role` が選ばれていれば)、再リンクの順。 閉じる途中
+    /// ライセンス表記、書き出しの設定画面、モーダル、音声ファイルの選択 (`pending_role` が選ばれていれば)、再リンクの順。 閉じる途中
     /// (`closing`) のフレームでは、新しいジョブを始めない。 `tempo_window_pos` は「テンポと拍子」を最初に開く位置。
     pub(super) fn show_dialogs(
         &mut self,
@@ -36,6 +36,7 @@ impl VoxApp {
             self.session.apply(command);
         }
         self.license_window.show(env.ctx);
+        self.show_export_window(env, closing);
         self.show_modals(env);
 
         // ファイル選択ダイアログ (メニューの項目を選んだフレームの最後に開く)。

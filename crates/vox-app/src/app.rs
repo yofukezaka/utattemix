@@ -13,12 +13,14 @@ use vox_core::{
 };
 
 mod dialogs;
+mod export_flow;
 mod input;
 mod menu;
 mod note_ops;
 mod project_flow;
 mod timing_nudge;
 
+use export_flow::ExportFlow;
 use menu::EditAction;
 use project_flow::{Env, Flow};
 
@@ -260,6 +262,8 @@ pub struct VoxApp {
     cache_settings: CacheSettingsWindow,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
+    /// 書き出しの設定画面と、書き出しの流れの UI 状態。 ドキュメントの差し替えでは変えない。 保存しない。
+    export: ExportFlow,
     layout: Layout,
     repaint_after: Option<Duration>,
     /// 時間ルーラー・レーン・スクロールバーを押す操作。
@@ -368,6 +372,7 @@ impl VoxApp {
             cache_settings: CacheSettingsWindow::default(),
             tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
+            export: ExportFlow::default(),
             layout: Layout::default(),
             repaint_after: None,
             timeline_tools: TimelineTools::new(),
