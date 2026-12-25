@@ -757,6 +757,17 @@ impl Session {
         )
     }
 
+    /// 今の版 (`document`) で、選んだ音符の補正を消すと値が消えるか。 時間マップは解かないので、画面の有効の判定に
+    /// 毎フレーム呼べる。 消える値の決まりは `plan_clear_correction_of_notes` と同じ。
+    pub fn can_clear_correction_of_notes(&self, track: TrackId, notes: &BTreeSet<NoteId>) -> bool {
+        correction_plan::can_clear_correction_of_notes(
+            self.document(),
+            &self.registry,
+            track,
+            notes,
+        )
+    }
+
     /// `hash` の解析のフレームの値。 保持していなければ `None`。
     pub fn analysis_frames(&self, hash: &AnalysisHash) -> Option<Arc<AnalysisFrames>> {
         self.analysis.get(hash)

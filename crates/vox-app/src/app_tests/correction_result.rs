@@ -715,7 +715,10 @@ fn p14_old_corrections_lose_the_check_without_a_notice() {
     }));
     assert_lefts(&fixture.check_note_lefts(), &[20.0, 200.0], "かけ直しの前");
     assert_eq!(
-        notices(fixture.session().document()),
+        notices(
+            fixture.session().document(),
+            fixture.session().timing_is_off_the_lines()
+        ),
         Vec::<&str>::new(),
         "知らせは出ない"
     );

@@ -15,10 +15,12 @@ use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect};
 use vox_core::{
-    Command, Document, FrameCount, MergeDecision, Note, NoteId, Session, SourceFrame, TrackId,
+    Command, Document, FrameCount, MergeDecision, Note, NoteId, Session, SourceFrame,
+    TimingSettings, TrackId,
 };
 
 use super::VoxApp;
+use crate::auto_correction::timing_sentences;
 use crate::messages::MERGE_REFUSED_MESSAGE;
 use crate::note_select_tool::DrawableNote;
 use crate::split_point::round_to_hop;
@@ -300,7 +302,7 @@ impl VoxApp {
             Some((target, MergeDecision::Merge(command))) => (target, command),
             // 来るのは J だけ (メニューの結合の項目は、このとき選べない)
             Some((_, MergeDecision::MovesHandPlacedNote)) => {
-                self.set_operation_notice(Some(MERGE_REFUSED_MESSAGE));
+                self.set_operation_notice(Some(MERGE_REFUSED_MESSAGE.to_string()));
                 return false;
             }
             None => return false,
@@ -391,9 +393,10 @@ impl VoxApp {
             .is_some()
     }
 
-    /// 選んだ音符を、「詳細」の補正率 (`correction_percent`) で補正する (`Command::ApplyPitchCorrectionToNotes`)。 全体の補正の結果の行は
-    /// 変えない。 コマンドを適用して履歴を積んだら真。 トランザクションの最中と、選んだ音符がない (表示対象のトラックの音符でない)
-    /// ときは何もせず偽。
+    /// 選んだ音符を、「詳細」の補正率 (`correction_percent`)・タイミングの強さ (`timing_percent`)・細かさで補正する
+    /// (`Session::plan_correction_of_notes` のコマンド)。 全体の補正の結果の行は変えず、タイミングの結果の文
+    /// (`timing_sentences`) をステータス表示に出す (文がなければ、出ている文を消す)。 コマンドを適用して履歴を積んだら真。
+    /// トランザクションの最中と、選んだ音符がない (表示対象のトラックの音符でない) ときは何もせず偽。
     pub(crate) fn apply_correction_to_selected_notes(&mut self) -> bool {
         if self.session.in_transaction() {
             return false;
@@ -402,16 +405,28 @@ impl VoxApp {
             return false;
         };
         self.commit_pending_input();
-        self.session.apply(Command::ApplyPitchCorrectionToNotes {
-            track,
-            notes,
-            amount: f64::from(self.correction_percent) / 100.0,
-            timing: None,
-        })
+        let timing = TimingSettings {
+            strength: f64::from(self.timing_percent) / 100.0,
+            resolution: self.correction_resolution,
+        };
+        let amount = f64::from(self.correction_percent) / 100.0;
+        let Some(plan) = self
+            .session
+            .plan_correction_of_notes(track, &notes, amount, timing)
+        else {
+            return false;
+        };
+        // 文は、適用する前の版から作る
+        let sentences = timing_sentences(self.session.committed_document(), &plan.tracks);
+        let applied = self.session.apply(plan.command);
+        // 適用した後の版といっしょに持つ (この操作自身の版の変化では消えない)
+        self.set_operation_notice((!sentences.is_empty()).then(|| sentences.join("\n")));
+        applied
     }
 
-    /// 選んだ音符の補正の値を消す (`Command::ClearPitchCorrectionOfNotes`)。 全体の補正の結果の行は変えない。 コマンドを適用して
-    /// 履歴を積んだら真。 トランザクションの最中と、選んだ音符がない (表示対象のトラックの音符でない) ときは何もせず偽。
+    /// 選んだ音符の補正の値を消す (`Session::plan_clear_correction_of_notes` のコマンド)。 全体の補正の結果の行は変えず、
+    /// ステータス表示の文は消す。 コマンドを適用して履歴を積んだら真。 トランザクションの最中と、選んだ音符がない
+    /// (表示対象のトラックの音符でない) ときは何もせず偽。
     pub(crate) fn clear_correction_of_selected_notes(&mut self) -> bool {
         if self.session.in_transaction() {
             return false;
@@ -420,11 +435,12 @@ impl VoxApp {
             return false;
         };
         self.commit_pending_input();
-        self.session.apply(Command::ClearPitchCorrectionOfNotes {
-            track,
-            notes,
-            quantizes: Vec::new(),
-        })
+        let Some(command) = self.session.plan_clear_correction_of_notes(track, &notes) else {
+            return false;
+        };
+        let applied = self.session.apply(command);
+        self.set_operation_notice(None);
+        applied
     }
 
     /// `選択中の音符を補正` の有効。 表示対象のトラックの音符を 1 つ以上選んでいる。
@@ -432,16 +448,10 @@ impl VoxApp {
         self.selected_notes_of_target().is_some()
     }
 
-    /// `選択中の音符の補正を消す` の有効。 選んだ音符のうち、補正の値 (`center.auto`) を持つ音符が 1 つ以上ある
-    /// (補正の保留の印のある音符と、描いたカーブを持つ音符を含む)。
+    /// `選択中の音符の補正を消す` の有効。 消すと値が消える (`Session::can_clear_correction_of_notes`)。
     pub(crate) fn can_clear_correction_of_selected_notes(&self) -> bool {
-        let document = self.session.document();
-        let Some((track, notes)) = self.selected_notes_of_target() else {
-            return false;
-        };
-        notes_of(document, track)
-            .iter()
-            .any(|note| notes.contains(&note.id) && note.center.auto.is_some())
+        self.selected_notes_of_target()
+            .is_some_and(|(track, notes)| self.session.can_clear_correction_of_notes(track, &notes))
     }
 
     /// 表示対象のトラックと、そのトラックの音符として選んでいる音符の識別子。 選んでいる音符が表示対象のトラックのものでない、

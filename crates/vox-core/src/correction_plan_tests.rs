@@ -12,7 +12,8 @@ use vox_testkit::wav_pcm16;
 
 use crate::analysis_store::AnalysisStore;
 use crate::correction_plan::{
-    plan_clear_correction_of_notes, plan_correction, plan_correction_of_notes,
+    can_clear_correction_of_notes, plan_clear_correction_of_notes, plan_correction,
+    plan_correction_of_notes,
 };
 use crate::history_growth::summarize;
 use crate::pitch_correction_tests::{
@@ -706,6 +707,126 @@ fn v10_the_head_moves_the_cluster_and_a_short_note_alone_does_not() {
         assert_eq!(song.pitches(VOCAL), pitches, "{what}");
         song.assert_values_match_p1(VOCAL);
     }
+}
+
+// ---- f141: 選んだ音符の補正を消すと値が消えるか ----
+
+/// 音符 1 つに持たせる値。
+#[derive(Debug, Clone, Copy)]
+enum Value {
+    /// 音の高さの自動の値 (`center.auto`)。
+    Pitch(u64),
+    /// タイミングの自動の値 (`timing.quantize`)。
+    Timing(u64),
+}
+
+/// `cluster_notes` に `values` を持たせた曲。
+fn valued_song(label: &str, values: &[Value]) -> Song {
+    let mut song = Song::new(label, vec![cluster_notes()]);
+    for &value in values {
+        song.edit(VOCAL, |note| match value {
+            Value::Pitch(id) if note.id == NoteId(id) => note.center.auto = Some(Cents(6000.0)),
+            Value::Timing(id) if note.id == NoteId(id) => {
+                note.timing.quantize = Some(span(80, 640));
+            }
+            _ => {}
+        });
+    }
+    song
+}
+
+fn can_clear(song: &Song, track: TrackId, notes: &[u64]) -> bool {
+    can_clear_correction_of_notes(&song.doc, &song.reg.registry, track, &ids(notes))
+}
+
+#[test]
+fn clearing_is_possible_only_when_a_value_would_be_removed() {
+    use Value::{Pitch, Timing};
+    // まとまりは {1, 2} (先頭が 1) と {3}
+    let cases: [(&str, &[Value], &[u64], bool); 13] = [
+        ("値がない", &[], &[1, 2, 3], false),
+        ("選んだ音符の音の高さ", &[Pitch(1)], &[1], true),
+        ("選んだ音符のタイミング", &[Timing(1)], &[1], true),
+        (
+            "先頭を選んだまとまりの残りのタイミング",
+            &[Timing(2)],
+            &[1],
+            true,
+        ),
+        ("まとまりの残りの音の高さだけ", &[Pitch(2)], &[1], false),
+        (
+            "後ろの短い音符だけを選び、先頭だけがタイミングを持つ",
+            &[Timing(1)],
+            &[2],
+            false,
+        ),
+        (
+            "後ろの短い音符だけを選び、先頭だけが音の高さを持つ",
+            &[Pitch(1)],
+            &[2],
+            false,
+        ),
+        (
+            "後ろの短い音符を選び、その音符がタイミングを持つ",
+            &[Timing(2)],
+            &[2],
+            true,
+        ),
+        (
+            "後ろの短い音符を選び、その音符が音の高さを持つ",
+            &[Pitch(2)],
+            &[2],
+            true,
+        ),
+        ("別のまとまりのタイミング", &[Timing(3)], &[1], false),
+        ("別の音符の音の高さ", &[Pitch(3)], &[1], false),
+        ("空の選択", &[Pitch(1), Timing(1)], &[], false),
+        (
+            "知らない音符を含む",
+            &[Pitch(1), Timing(1)],
+            &[1, 99],
+            false,
+        ),
+    ];
+    for (name, values, selected, expected) in cases {
+        let song = valued_song("cp-can-clear", values);
+        assert_eq!(can_clear(&song, VOCAL, selected), expected, "{name}");
+    }
+    let song = valued_song("cp-can-clear-track", &[Pitch(1), Timing(1)]);
+    assert!(!can_clear(&song, KARAOKE, &[1]), "カラオケ");
+    assert!(!can_clear(&song, OTHER, &[1]), "ないトラック");
+}
+
+#[test]
+fn without_the_source_only_the_selected_notes_are_looked_at() {
+    use Value::{Pitch, Timing};
+    let cases: [(&str, Value, bool); 4] = [
+        ("まとまりの残りのタイミング", Timing(2), false),
+        ("選んだ音符のタイミング", Timing(1), true),
+        ("選んだ音符の音の高さ", Pitch(1), true),
+        ("まとまりの残りの音の高さ", Pitch(2), false),
+    ];
+    for (name, value, expected) in cases {
+        let mut song = valued_song("cp-can-clear-source", &[value]);
+        let found = song.doc.tracks().iter().find(|t| t.id == VOCAL);
+        let mut track = (**some(found, "トラック")).clone();
+        track.source = hash(9);
+        song.doc = some(song.doc.with_track_replaced(track), "置き換え");
+        assert_eq!(can_clear(&song, VOCAL, &[1]), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_session_looks_at_the_current_version_to_decide_about_clearing() {
+    let mut fixture = Fixture::new("cp-can-clear-session");
+    fixture.install(fixture.source);
+    let session = &mut fixture.session;
+    assert!(!session.can_clear_correction_of_notes(VOCAL, &ids(&[1])));
+    let plan = some(session.plan_correction(1.0, TEMPO), "全体の計画");
+    assert!(session.apply(plan.command));
+    assert!(session.can_clear_correction_of_notes(VOCAL, &ids(&[1])));
+    assert!(session.undo());
+    assert!(!session.can_clear_correction_of_notes(VOCAL, &ids(&[1])));
 }
 
 /// 4 分の線 (4096 フレームごと) の `offset` フレーム後ろに始まる音符 24 個。 1 つ目の後ろには短い音符がつながる。

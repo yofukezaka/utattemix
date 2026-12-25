@@ -7,9 +7,9 @@ use std::time::Duration;
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
-    Command, Document, MergeDecision, MissingKind, Note, NoteId, Seconds, Session, SessionEvent,
-    SourceFrame, TimeMap, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis,
-    pitch_correction_counts,
+    BeatResolution, Command, Document, MergeDecision, MissingKind, Note, NoteId, Seconds, Session,
+    SessionEvent, SourceFrame, TimeMap, TimingSettings, Track, TrackId, TrackRole, TrackTimebase,
+    VocalAnalysis, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -25,7 +25,9 @@ use menu::EditAction;
 use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
-use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
+use crate::auto_correction::{
+    self, CorrectionRequest, CorrectionResult, CorrectionStrength, TimingOffMemo, TimingStrength,
+};
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
@@ -220,11 +222,22 @@ pub struct VoxApp {
     /// ガイドの ① の手順 3 で選んでいる補正の強さ。 UI 状態で、プロジェクトにもアプリの設定にも保存しない。
     /// ドキュメントの差し替えでは変えない。 「詳細」の補正率 (`correction_percent`) とは別の値。
     correction_strength: CorrectionStrength,
+    /// ① の手順 3 で選んでいるタイミングの強さ。 `correction_strength` とは別の設定で、UI 状態。 保存せず、
+    /// ドキュメントの差し替えでは変えない。
+    timing_strength: TimingStrength,
+    /// 自動補正がタイミングを合わせる拍の細かさ。 吸い付きの `合わせる単位` とは別の設定で、UI 状態。 保存せず、
+    /// ドキュメントの差し替えでは変えない。
+    correction_resolution: BeatResolution,
     /// 「詳細」の補正率のスライダーの値 (0〜100 の整数。 %)。 UI 状態で、保存しない。 ドキュメントの差し替えでは変えない。
     correction_percent: u8,
+    /// 「詳細」のタイミングの強さのスライダーの値 (0〜100 の整数。 %)。 ①-3 の `timing_strength` とは別の値。 UI 状態で、
+    /// 保存しない。 ドキュメントの差し替えでは変えない。
+    timing_percent: u8,
     /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消しを押した後に出す結果の行。 UI 状態で、保存しない。
     /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
     correction_result: Option<CorrectionResult>,
+    /// 補正したタイミングが線とずれたかの判定の結果。 最後に commit した版が替わったときだけ判定し直す。
+    timing_off_memo: TimingOffMemo,
     /// 小節と拍の線と小節番号を出すか。 UI 状態で、プロジェクトにもアプリの設定にも保存しない。 ドキュメントの差し替えでは変えない。
     show_grid_lines: bool,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
@@ -244,7 +257,7 @@ pub struct VoxApp {
     merge_plan: note_ops::PlanMemo<BTreeSet<NoteId>, Option<MergeDecision>>,
     /// 最後に作った「音符を解析値に戻す」のコマンド。 分割と結合の計画と同じく、毎フレーム作り直さないために覚える。
     reset_plan: note_ops::PlanMemo<BTreeSet<NoteId>, Option<Command>>,
-    /// ステータス表示に出す、直前の操作の理由の文。 UI 状態で、保存しない。 出していなければ `None`。
+    /// ステータス表示に出す、直前の操作の理由か結果の文。 UI 状態で、保存しない。 出していなければ `None`。
     operation_notice: Option<timing_nudge::OperationNotice>,
     /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
     selection: SelectionState,
@@ -349,8 +362,12 @@ impl VoxApp {
             guide_load_requested: None,
             drop_queue: DropQueue::default(),
             correction_strength: CorrectionStrength::default(),
+            timing_strength: TimingStrength::default(),
+            correction_resolution: BeatResolution::Auto,
             correction_percent: auto_correction::default_percent(),
+            timing_percent: 50,
             correction_result: None,
+            timing_off_memo: TimingOffMemo::default(),
             show_grid_lines: true,
             lower_tab: LowerTab::default(),
             upper_height: UpperPaneHeight::new(),
@@ -541,9 +558,12 @@ impl VoxApp {
         let notices = self.session.status_notices();
         let project = self.project_status();
         let column_bottom_without_status = ui.available_rect_before_wrap().bottom();
-        // メニューとツールバーの操作の後に比べて、古くなった理由の文は出さずに捨てる
+        // メニューとツールバーの操作の後に比べて、古くなった操作の文は出さずに捨てる
         self.drop_stale_operation_notice();
-        let operation_notice = self.operation_notice.as_ref().map(|notice| notice.text);
+        let operation_notice = self
+            .operation_notice
+            .as_ref()
+            .map(|notice| notice.text.as_str());
         let reports = self.session.alignment_reports();
         let response = egui::Panel::bottom("status").show(ui, |ui| {
             status::show(ui, &notices, &jobs, &project, operation_notice, reports)
@@ -667,8 +687,10 @@ impl VoxApp {
     /// (ドラッグの仮の版) がずれるため。 `set_selected_notes_muted` などの音符の操作と同じである。 処理の順は次のとおり。
     /// 1. 入力中の欄があれば確定する
     /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数で決める。 押せない状態なら何もしない)
-    /// 3. `ApplyPitchCorrection` (選んでいる強さの補正率) か `ClearPitchCorrection` を適用する
-    /// 4. 結果の行を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)
+    /// 3. 全体の補正の計画 (`Session::plan_correction`。 選んでいる `補正の強さ` の補正率と、`タイミングの強さ`・細かさ) の
+    ///    コマンドか、`ClearPitchCorrection` を適用する。 タイミングの結果の文は、適用する前の版から作る
+    /// 4. 結果の行を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)。 ステータス表示の文は、版が
+    ///    変わらないときも残らないように消す
     pub(crate) fn run_correction(&mut self, request: CorrectionRequest) {
         if self.session.in_transaction() {
             return;
@@ -680,15 +702,22 @@ impl VoxApp {
                 if !auto_correction::can_apply(counts) {
                     return;
                 }
+                let timing = TimingSettings {
+                    strength: self.timing_strength.amount(),
+                    resolution: self.correction_resolution,
+                };
+                let amount = self.correction_strength.amount();
+                let Some(plan) = self.session.plan_correction(amount, timing) else {
+                    return;
+                };
+                let document = self.session.committed_document();
                 (
                     CorrectionResult::Applied {
                         notes: counts.notes,
                         hand_edited: counts.hand_edited,
+                        timing: auto_correction::timing_sentences(document, &plan.tracks),
                     },
-                    Command::ApplyPitchCorrection {
-                        amount: self.correction_strength.amount(),
-                        timings: Vec::new(),
-                    },
+                    plan.command,
                 )
             }
             CorrectionRequest::Clear => {
@@ -706,6 +735,7 @@ impl VoxApp {
         };
         self.session.apply(command);
         self.correction_result = Some(result);
+        self.set_operation_notice(None);
     }
 
     /// (`補正する` を押せるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。
@@ -972,6 +1002,8 @@ impl VoxApp {
                     ui,
                     auto_rect,
                     &mut self.correction_percent,
+                    &mut self.correction_resolution,
+                    &mut self.timing_percent,
                     can_apply,
                     can_clear,
                 );
@@ -1007,7 +1039,12 @@ impl VoxApp {
                 let load_enabled = !self.flow.closing;
                 let scales = self.scale_view();
                 let (can_apply, can_clear) = self.correction_enabled();
-                let notices = auto_correction::notices(self.session.committed_document());
+                // 線とずれたかも、知らせのほかの条件と同じく最後に commit した版で決める
+                let committed = self.session.committed_document();
+                let timing_off = self
+                    .timing_off_memo
+                    .get(committed, || self.session.timing_is_off_the_lines());
+                let notices = auto_correction::notices(committed, timing_off);
                 // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
                 let alignment = guide::alignment_row(&self.session, self.selection.track);
                 let alignment_target = alignment.as_ref().and_then(|row| row.target);
@@ -1031,7 +1068,12 @@ impl VoxApp {
                             // 閉じる処理の最中は `draw` が画面全体を無効にする (`ui.disable()`)。 `closing` の項はそれに重ねた防御
                             can_apply: can_apply && !self.flow.closing,
                             can_clear: can_clear && !self.flow.closing,
-                            result: self.correction_result.map(CorrectionResult::text),
+                            timing_strength: &mut self.timing_strength,
+                            result: self
+                                .correction_result
+                                .as_ref()
+                                .map(CorrectionResult::lines)
+                                .unwrap_or_default(),
                             notices,
                         },
                     },
@@ -1363,7 +1405,7 @@ impl VoxApp {
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
     /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
     /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まり、
-    /// 伸縮比が判定の範囲を外れた音符は 2 行になる。
+    /// タイミングの自動の値で開始が動いた音符と、伸縮比が判定の範囲を外れた音符は行が増える (両方なら 3 行)。
     fn show_hover_text(
         &self,
         ui: &egui::Ui,
@@ -1410,7 +1452,7 @@ impl VoxApp {
             vocal_editor_view::paint_hover_text(
                 ctx,
                 pointer,
-                &hover_text(note, applied, stretch_warning),
+                &hover_text(note, applied, time.sample_rate(), stretch_warning),
             );
         }
     }
@@ -1919,10 +1961,48 @@ impl VoxApp {
         self.correction_strength
     }
 
+    /// ① の手順 3 で選んでいるタイミングの強さ。
+    #[cfg(test)]
+    pub fn timing_strength(&self) -> TimingStrength {
+        self.timing_strength
+    }
+
+    /// 自動補正の細かさを、画面の部品を通さずに置く (部品は「詳細」にあり、ガイドを出したまま変えるテストが使う)。
+    #[cfg(test)]
+    pub fn set_correction_resolution_for_test(&mut self, resolution: BeatResolution) {
+        self.correction_resolution = resolution;
+    }
+
+    /// ①-3 のタイミングの強さと「詳細」のタイミングの強さを、画面の部品を通さずに置く (復旧の提案のダイアログの表示中は
+    /// 部品を操作できないため)。
+    #[cfg(test)]
+    pub fn set_timing_strengths_for_test(&mut self, strength: TimingStrength, percent: u8) {
+        self.timing_strength = strength;
+        self.timing_percent = percent;
+    }
+
+    /// 線とずれたかを判定した回数。
+    #[cfg(test)]
+    pub fn timing_off_checks(&self) -> usize {
+        self.timing_off_memo.checks()
+    }
+
     /// 「詳細」の補正率のスライダーの値 (%)。
     #[cfg(test)]
     pub fn correction_percent(&self) -> u8 {
         self.correction_percent
+    }
+
+    /// 「詳細」のタイミングの強さのスライダーの値 (%)。
+    #[cfg(test)]
+    pub fn timing_percent(&self) -> u8 {
+        self.timing_percent
+    }
+
+    /// 自動補正の細かさ。
+    #[cfg(test)]
+    pub fn correction_resolution(&self) -> BeatResolution {
+        self.correction_resolution
     }
 
     /// 結果の行を、`run_correction` を通さずに置く。
@@ -1931,10 +2011,12 @@ impl VoxApp {
         self.correction_result = result;
     }
 
-    /// 結果の行の文。 出していなければ `None`。
+    /// 結果の行の文 (複数の行は改行でつなぐ)。 出していなければ `None`。
     #[cfg(test)]
     pub fn correction_result_text(&self) -> Option<String> {
-        self.correction_result.map(CorrectionResult::text)
+        self.correction_result
+            .as_ref()
+            .map(|result| result.lines().join("\n"))
     }
 
     /// ガイドで開いている段階。
