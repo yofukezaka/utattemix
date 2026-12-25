@@ -49,6 +49,7 @@ mod extended_source;
 mod guide;
 mod guide_manual_step;
 mod inspector;
+mod job_row;
 mod karaoke_analysis;
 mod key_select;
 mod lane;

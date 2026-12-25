@@ -25,6 +25,7 @@ mod guide;
 mod icon_assets_tests;
 mod inspector;
 mod interaction;
+mod job_row;
 mod lane_axis;
 mod layout_memory;
 mod license_window;
