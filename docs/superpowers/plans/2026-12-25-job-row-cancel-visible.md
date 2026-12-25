@@ -107,7 +107,7 @@ Expected: J1・J2・J3・J5・J6 と J8 のコピーがアサーションで FAI
 
 - [ ] **Step 6: `show_job_row` を実装し、`status.rs` から呼ぶ**
 
-`row_width` は、`show` の先頭 (名前の行を描く前) の `ui.available_width()` を全ジョブで使う。 文に使える幅は `row_width - ui.spacing().item_spacing.x - ボタンの幅`、ボタンの幅は `TextStyle::Button` の galley の幅 + `2.0 * ui.spacing().button_padding.x`。
+`row_width` は、`show` の先頭 (名前の行を描く前) の `ui.available_width()` を全ジョブで使う。 文に使える幅は `row_width - ui.spacing().item_spacing.x - ボタンの幅`、ボタンの幅は `FontSelection::Default` の galley の幅 (egui 0.38.0 のボタンの文字は `TextStyle::Body` で描かれる) + `2.0 * ui.spacing().button_padding.x`。
 
 Run: `cargo test -p vox-app job_row` → すべて ok
 
