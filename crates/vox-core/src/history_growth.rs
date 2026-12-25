@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use vox_io::project::serialize_history;
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, ExpressionTag, FrameCount, FrameOffset, Layered, Note,
-    NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, Source, SourceFrame, SourceHash,
-    SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
+    AnalysisFrames, AnalysisHash, BeatResolution, Cents, ExpressionTag, FrameCount, FrameOffset,
+    Layered, Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, Source, SourceFrame,
+    SourceHash, SourceRange, TempoSection, TempoSections, TimingLayers, TimingRecord, Track,
+    TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -26,7 +27,7 @@ use crate::test_support::{TestRegistry, key_of, registry_with};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::{
     AlignmentOutcome, Command, Document, KeyMode, Migrations, NoteScaleKind, Seconds,
-    VocalAlignment,
+    TimingCorrection, TimingRecordChange, VocalAlignment,
 };
 
 // ---- 筋書きの文書 ----
@@ -45,6 +46,9 @@ const NOTE_LEN_FRAMES: u64 = 19_200;
 const NOTE_GAP_FRAMES: u64 = 2_400;
 /// フレーズの間 (500 ms)。
 const PHRASE_GAP_FRAMES: u64 = 24_000;
+/// 筋書き (t) の、自動の値で開始を動かす量の下限と上限 (48000 Hz で 1 ms と 20 ms)。
+const SHIFT_MIN_FRAMES: u64 = 48;
+const SHIFT_MAX_FRAMES: u64 = 960;
 
 fn unit_layer() -> Layered<f64> {
     Layered {
@@ -298,6 +302,8 @@ pub(crate) enum GrowthScenario {
     Offset,
     /// (m) (a) 90%・(b) 5%・(c) 5% の割合の混ぜた筋書き。
     Mixed,
+    /// (t) 拍に合わせる補正を書き続ける。 メインとハモリのすべての音符に、版ごとに違う自動の値と記録を書く。
+    TimingCorrection,
 }
 
 impl GrowthScenario {
@@ -307,6 +313,7 @@ impl GrowthScenario {
             GrowthScenario::PitchCorrection => "b",
             GrowthScenario::Offset => "c",
             GrowthScenario::Mixed => "m",
+            GrowthScenario::TimingCorrection => "t",
         }
     }
 }
@@ -317,6 +324,7 @@ pub(crate) struct OperationCounts {
     pub(crate) single_note: usize,
     pub(crate) correction: usize,
     pub(crate) offset: usize,
+    pub(crate) timing: usize,
 }
 
 /// 筋書きを回して履歴を積む。 操作は `Command::apply_to` を本番と同じに使い、新しい版を作らない操作は panic で知らせる。
@@ -405,6 +413,7 @@ impl GrowthRun {
                 }
             }
             GrowthScenario::Offset => self.offset_step(),
+            GrowthScenario::TimingCorrection => self.timing_step(),
             GrowthScenario::Mixed => match self.next_random() % 100 {
                 0..=89 => self.single_note_step(),
                 90..=94 => self.correction_step(),
@@ -477,9 +486,34 @@ impl GrowthRun {
         let apply = self.counts.correction.is_multiple_of(2);
         self.counts.correction += 1;
         self.push(if apply {
-            Command::ApplyPitchCorrection { amount: 1.0 }
+            Command::ApplyPitchCorrection {
+                amount: 1.0,
+                timings: Vec::new(),
+            }
         } else {
             Command::ClearPitchCorrection
+        });
+    }
+
+    /// メインとハモリのすべての音符に、版ごとに違う自動の値 (開始を ±1〜20 ms) と記録を、`ApplyPitchCorrection`
+    /// (補正率 100%) で書く。 値は本番の計画を通さず、直接作る (履歴の大きさには、音符の値が変わることだけが効く)。
+    fn timing_step(&mut self) {
+        let round = self.counts.timing as u64;
+        self.counts.timing += 1;
+        let record = growth_timing_record(round);
+        let timings = [MAIN_TRACK, HARMONY_TRACK]
+            .into_iter()
+            .map(|track| {
+                let correction = TimingCorrection {
+                    quantizes: growth_quantizes(self.history.current(), track, round),
+                    record: TimingRecordChange::Set(Some(record.clone())),
+                };
+                (track, correction)
+            })
+            .collect();
+        self.push(Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings,
         });
     }
 
@@ -491,6 +525,53 @@ impl GrowthRun {
             samples: FrameOffset(self.counts.offset as i64),
         });
     }
+}
+
+/// `round` 回目に `track` のすべての音符に書く自動の値。 開始は `src` の開始から ±1〜20 ms で、長さは `src` と同じ。
+/// 次の回の値は、どの音符も向きが違う。 量と向きの組は 1826 回 (量の 913 通りと向きの 2 通り) で一回りするので、
+/// 一回りごとに音符ごとに違う量を足して、同じ中身のフレーズができないようにする (履歴は同じ中身を 1 つにまとめる)。
+fn growth_quantizes(
+    doc: &Document,
+    track: TrackId,
+    round: u64,
+) -> Vec<(NoteId, Option<OutputSpan>)> {
+    let found = doc.tracks().iter().find(|candidate| candidate.id == track);
+    let analysis = found
+        .and_then(|found| found.analysis.as_ref())
+        .expect("解析結果のあるトラック");
+    analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .map(|note| {
+            let span = SHIFT_MAX_FRAMES - SHIFT_MIN_FRAMES + 1;
+            let cycle = round / (2 * span);
+            let step = note.id.0 * 37 + round * 101 + cycle * note.id.0;
+            let shift = (SHIFT_MIN_FRAMES + step % span) as i64;
+            let sign = if (note.id.0 + round).is_multiple_of(2) {
+                1
+            } else {
+                -1
+            };
+            let value = OutputSpan {
+                start: TrackFrame(note.src.start.0 as i64 + sign * shift),
+                len: FrameCount(note.src.len().0),
+            };
+            (note.id, Some(value))
+        })
+        .collect()
+}
+
+/// `round` 回目の記録。 小節の頭を回ごとに 1 ms ずつ変える (1,000 回で一回り)。
+fn growth_timing_record(round: u64) -> TimingRecord {
+    let section = TempoSection {
+        start: None,
+        bpm: 120.0,
+        bar_start: Seconds((round % 1000) as f64 * 0.001),
+        on_detected_beats: false,
+    };
+    let sections = TempoSections::new(vec![section]).expect("区切りが 1 つの列");
+    TimingRecord::new(sections, BeatResolution::Sixteenth)
 }
 
 // ---- 測る ----
@@ -891,11 +972,12 @@ mod tests {
         assert_eq!(parse_process_memory("123\r\n"), None);
     }
 
-    const ALL_SCENARIOS: [GrowthScenario; 4] = [
+    const ALL_SCENARIOS: [GrowthScenario; 5] = [
         GrowthScenario::SingleNote,
         GrowthScenario::PitchCorrection,
         GrowthScenario::Offset,
         GrowthScenario::Mixed,
+        GrowthScenario::TimingCorrection,
     ];
 
     #[test]
@@ -937,6 +1019,97 @@ mod tests {
         assert!((850..=950).contains(&counts.single_note), "{counts:?}");
         assert!((20..=80).contains(&counts.correction), "{counts:?}");
         assert!((20..=80).contains(&counts.offset), "{counts:?}");
+    }
+
+    #[test]
+    fn timing_correction_scenario_writes_new_values_to_every_note_in_each_version() {
+        let mut run = GrowthRun::new(GrowthScenario::TimingCorrection);
+        run.grow_to(3);
+        let versions = run.history().versions();
+        assert_eq!(versions.len(), 4);
+        // 版の、メインとハモリのすべての音符の (自動の値の開始 − src の開始、長さは src と同じか)
+        let shifts = |doc: &Document| -> Vec<Option<(i64, bool)>> {
+            [MAIN, HARMONY]
+                .iter()
+                .flat_map(|&id| {
+                    let track = doc.tracks().iter().find(|track| track.id == id);
+                    let analysis = track.and_then(|track| track.analysis.as_ref());
+                    analysis
+                        .into_iter()
+                        .flat_map(|analysis| &analysis.phrases)
+                        .flat_map(|phrase| phrase.notes())
+                })
+                .map(|note| {
+                    note.timing.quantize.map(|value| {
+                        let shift = value.start.0 - note.src.start.0 as i64;
+                        (shift, value.len.0 == NOTE_LEN_FRAMES)
+                    })
+                })
+                .collect()
+        };
+        let records = |doc: &Document| {
+            [MAIN, HARMONY].map(|id| {
+                doc.auto_pitch()
+                    .and_then(|record| record.tracks.get(&id))
+                    .and_then(|correction| correction.timing.clone())
+            })
+        };
+        for (version, doc) in versions.iter().enumerate().skip(1) {
+            let written = shifts(doc);
+            assert_eq!(written.len(), 900, "版 {version}");
+            for value in &written {
+                // ±1〜20 ms (48000 Hz で 48〜960 フレーム)
+                assert!(
+                    value.is_some_and(|(shift, same_len)| {
+                        same_len && (48..=960).contains(&shift.abs())
+                    }),
+                    "版 {version}: {value:?}"
+                );
+            }
+            assert!(
+                written.iter().flatten().any(|(shift, _)| *shift > 0),
+                "版 {version}: 後ろへ動く値がある"
+            );
+            assert!(
+                written.iter().flatten().any(|(shift, _)| *shift < 0),
+                "版 {version}: 前へ動く値がある"
+            );
+            assert!(
+                records(doc).iter().all(Option::is_some),
+                "版 {version}: 記録"
+            );
+        }
+        for pair in versions[1..].windows(2) {
+            assert!(
+                shifts(&pair[0])
+                    .iter()
+                    .zip(&shifts(&pair[1]))
+                    .all(|(before, after)| before != after),
+                "すべての音符の値が前の版と違う"
+            );
+            assert_ne!(records(&pair[0]), records(&pair[1]), "版ごとに記録が違う");
+        }
+        assert_eq!(run.counts().timing, 3);
+    }
+
+    #[test]
+    fn timing_correction_values_of_a_phrase_do_not_repeat_within_the_measured_versions() {
+        // 同じ中身のフレーズは履歴が 1 つにまとめる。 値の列が繰り返すと、版あたりの増えを小さく測ってしまう
+        let doc = growth_document();
+        let phrase_len = doc.tracks()[1]
+            .analysis
+            .as_ref()
+            .map_or(0, |analysis| analysis.phrases[0].notes().len());
+        let mut seen = HashSet::new();
+        for round in 0..10_000u64 {
+            let values: Vec<i64> = growth_quantizes(&doc, MAIN, round)
+                .into_iter()
+                .take(phrase_len)
+                .filter_map(|(_, value)| value.map(|value| value.start.0))
+                .collect();
+            assert_eq!(values.len(), 8, "回 {round}");
+            assert!(seen.insert(values), "回 {round} の値が前の回と同じ");
+        }
     }
 
     #[test]
@@ -1018,5 +1191,11 @@ mod tests {
     #[ignore = "計測。 release で `--ignored` を付けて手で実行する"]
     fn history_growth_m_mixed() {
         run_scenario(GrowthScenario::Mixed, &MEASURE_POINTS, true);
+    }
+
+    #[test]
+    #[ignore = "計測。 release で `--ignored` を付けて手で実行する"]
+    fn history_growth_t_timing_correction() {
+        run_scenario(GrowthScenario::TimingCorrection, &MEASURE_POINTS, true);
     }
 }

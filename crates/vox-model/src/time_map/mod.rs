@@ -9,6 +9,7 @@ use crate::{
     SourceRange, TrackFrame,
 };
 
+mod correction;
 mod layout;
 mod offsets;
 mod params;
@@ -18,6 +19,8 @@ mod segments;
 mod voiced_consonant;
 
 #[cfg(test)]
+mod correction_proptests;
+#[cfg(test)]
 mod fixture;
 #[cfg(test)]
 mod full_propagation;
@@ -26,6 +29,7 @@ mod previous_rules;
 #[cfg(test)]
 mod proptests;
 
+pub use correction::{PlannedNote, QuantizeCluster, QuantizePlan, plan_quantizes};
 pub use offsets::{OffsetRange, decide_offsets};
 pub use params::TimeMapParams;
 pub use resolve::{GapLimits, Linear, LinearSpan, NoteLimits, PlacementSolver};
@@ -433,14 +437,19 @@ pub fn settle_quantizes(input: &TimeMapInput) -> Vec<(NoteId, Option<OutputSpan>
         .zip(solver.notes())
         .filter_map(|((note, home), limits)| {
             let value = note.timing.quantize?;
-            let settled = OutputSpan {
-                start: home.start,
-                len: value.len,
-            };
-            let settled = (settled != resolve::source_span(limits.src)).then_some(settled);
+            let settled = settled_value(value, *home, limits.src);
             (settled != Some(value)).then_some((note.id, settled))
         })
         .collect()
+}
+
+/// 開始を P1 の開始 (`home`) に直した自動の値。 `src` の開始と長さと同じになれば `None`。
+fn settled_value(value: OutputSpan, home: OutputSpan, src: SourceRange) -> Option<OutputSpan> {
+    let settled = OutputSpan {
+        start: home.start,
+        len: value.len,
+    };
+    (settled != resolve::source_span(src)).then_some(settled)
 }
 
 #[cfg(test)]

@@ -335,7 +335,10 @@ fn r4_the_search_gets_the_audible_starts_and_only_the_offset_changes() {
     fx.apply(Command::SetKey {
         key: Some(key_of(0, KeyMode::Major)),
     });
-    fx.apply(Command::ApplyPitchCorrection { amount: 1.0 });
+    fx.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new(),
+    });
     fx.apply(Command::SetTrackKey {
         track: vocal,
         key: TrackKey::Own(KeyChoice::Key(key_of(2, KeyMode::Minor))),

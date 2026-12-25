@@ -670,6 +670,7 @@ impl VoxApp {
                     },
                     Command::ApplyPitchCorrection {
                         amount: self.correction_strength.amount(),
+                        timings: Vec::new(),
                     },
                 )
             }

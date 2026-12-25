@@ -1746,7 +1746,10 @@ fn s9_note_rects_match_with_and_without_phrase_sharing() {
 
     // 補正 → 取り消し (音符 B は 6130 から 6100 に動き、取り消しで戻る)
     for command in [
-        vox_core::Command::ApplyPitchCorrection { amount: 1.0 },
+        vox_core::Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
         vox_core::Command::ClearPitchCorrection,
     ] {
         for fixture in [&mut shared, &mut unshared] {

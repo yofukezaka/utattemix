@@ -2831,11 +2831,10 @@ fn render_keys(phrases: &[Arc<Phrase>]) -> Vec<RenderKey> {
 fn pc13_correction_keeps_vibrato_and_drift_shape() {
     let tmp = TempDir::new("render-playback");
     let mut rig = correction_rig(&tmp);
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     // 前提: 揺れがある (音符 1 の F0 の幅が 40 セントを超える)
     let f0 = |frame: usize| rig.frames.f0()[frame].expect("有声").0;
     let spread = |frames: std::ops::Range<usize>| {
@@ -2897,11 +2896,10 @@ fn pc14_amount_0_and_clear_are_bit_identical() {
     rig.assert_plays_the_source("補正の前");
 
     // 補正率 0.0 では、すべての音符の補正の値が解析値と同じ値で、ジョブが出ず、出力は元の音とビット単位で同じ
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 0.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 0.0,
+        timings: Vec::new()
+    }));
     for note in document_notes(&rig) {
         assert_eq!(
             note.center.auto,
@@ -2917,11 +2915,10 @@ fn pc14_amount_0_and_clear_are_bit_identical() {
     rig.assert_plays_the_source("補正率 0.0");
 
     // 補正率 1.0 では、補正の値が解析値と違う音符を含むフレーズがレンダリングされる
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     for note in document_notes(&rig) {
         assert_ne!(
             note.center.auto,
@@ -2951,11 +2948,10 @@ fn pc14_amount_0_and_clear_are_bit_identical() {
     assert_eq!(rig.started(), 3);
 
     // 同じ版 (補正率 1.0) にかけ直すと、同じキャッシュキーで、キャッシュの結果がすぐ使われる (ジョブは出ない)
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     assert_eq!(render_keys(&document_phrases(&rig)), keys_full);
     rig.poll();
     assert_eq!(
@@ -2966,11 +2962,10 @@ fn pc14_amount_0_and_clear_are_bit_identical() {
     assert_eq!(rig.started(), 3);
 
     // 補正の値が違う版 (補正率 0.5) は、3 つのフレーズとも別のキャッシュキーで、新しくジョブが出る
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 0.5 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 0.5,
+        timings: Vec::new()
+    }));
     let keys_half = render_keys(&document_phrases(&rig));
     for (index, (full, half)) in keys_full.iter().zip(&keys_half).enumerate() {
         assert_ne!(full, half, "フレーズ {index}");
@@ -2999,11 +2994,10 @@ fn pc15_apply_while_playing_switches_per_phrase() {
     assert_differs(&a_and_b, &all);
 
     // 3 つのフレーズを変える。 3 つのジョブがレンダラーに入って止まっている間は、元の音のまま
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     assert_eq!(rig.started(), 3);
     for key in [GATE_A, GATE_B, GATE_C] {
         rig.wait_inside_key(&renderer, key);
@@ -3041,11 +3035,10 @@ fn pc18_clear_keeps_manual_pitch_and_muted_output() {
 
     // 補正率 1.0 で補正した後に、A の 2 つの音符 (識別子 1・2) の音高を手で直し、B の 2 つの音符 (識別子 3・4) に
     // カーブを描き、C の音符 (識別子 5) を無音にする。 C の音符 6 は補正の値だけを持つ
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     rig.wait_jobs_finished();
     assert!(rig.loaded.session.apply(Command::SetNoteCenters {
         track,
@@ -3263,11 +3256,10 @@ fn assert_hand_edited_track_plays_the_same(with_manual: bool) {
     let started = rig.started();
 
     // 補正 (補正率 1.0)。 すべての音符に補正の値が書かれ、印は `center.manual` を持たない音符だけに付く
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     rig.settle();
     let applied = document_notes(&rig);
     for note in &applied {
@@ -3378,11 +3370,10 @@ fn e2_notes_that_are_not_hand_edited_change_while_the_hand_edited_phrase_does_no
     rig.wait_rendered(&[A_RANGE]);
     let before = rig.loaded.play_from_the_start(100, 0);
 
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     rig.wait_jobs_finished();
     rig.wait_rendered(&[A_RANGE, B_RANGE, C_RANGE]);
     let notes = document_notes(&rig);
@@ -4151,11 +4142,10 @@ fn p9_amount_0_keeps_the_original_audio() {
     rig.insert_marks();
     rig.show(offset_and_neighbor_phrases());
 
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 0.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 0.0,
+        timings: Vec::new()
+    }));
     for note in document_notes(&rig) {
         assert_eq!(
             note.center.auto.map(|cents| cents.0.to_bits()),
@@ -4169,11 +4159,10 @@ fn p9_amount_0_keeps_the_original_audio() {
     rig.assert_plays_the_source("補正率 0.0");
 
     // 前提: この歌は、歌全体のずれと隣の音符が効く。 ずれがなければ音符 1 は 5800、単独で決めると音符 2 は 5700
-    assert!(
-        rig.loaded
-            .session
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(rig.loaded.session.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     let notes = document_notes(&rig);
     assert_eq!(notes[0].center.auto, Some(Cents(5_700.0)));
     assert_eq!(notes[1].center.auto, Some(Cents(5_680.0)));

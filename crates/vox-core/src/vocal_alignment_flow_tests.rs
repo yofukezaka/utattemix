@@ -746,7 +746,10 @@ fn r3_each_vocal_follows_its_own_state_when_the_karaoke_is_loaded() {
     fx.apply(Command::SetKey {
         key: Some(key_of(0, KeyMode::Major)),
     });
-    fx.apply(Command::ApplyPitchCorrection { amount: 1.0 });
+    fx.apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new(),
+    });
     let failing = fx.analyzed_vocal(6);
     fx.give_notes(failing, 7);
     fx.estimator.fail(7);

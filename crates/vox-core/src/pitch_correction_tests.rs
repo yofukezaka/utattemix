@@ -21,11 +21,14 @@ use vox_testkit::wav_pcm16;
 const T1: TrackId = TrackId(1);
 const T2: TrackId = TrackId(2);
 
-fn c_major() -> MusicalKey {
+pub(crate) fn c_major() -> MusicalKey {
     key_of(0, KeyMode::Major)
 }
 
-fn record(keys: &[(TrackId, Option<MusicalKey>)], reanalyzed: bool) -> Option<AutoPitchRecord> {
+pub(crate) fn record(
+    keys: &[(TrackId, Option<MusicalKey>)],
+    reanalyzed: bool,
+) -> Option<AutoPitchRecord> {
     Some(AutoPitchRecord {
         tracks: keys
             .iter()
@@ -36,7 +39,7 @@ fn record(keys: &[(TrackId, Option<MusicalKey>)], reanalyzed: bool) -> Option<Au
 }
 
 /// `Option` の中身。 `None` ならテストを失敗させる。
-fn some<T>(value: Option<T>, what: &str) -> T {
+pub(crate) fn some<T>(value: Option<T>, what: &str) -> T {
     assert!(value.is_some(), "{what}");
     value.unwrap()
 }
@@ -52,7 +55,7 @@ fn unit_layer() -> Layered<f64> {
 }
 
 /// 元音源 `start..end` の音符。 解析値の中心音高は `base`。 手の値・補正の値はなし。
-fn note_at(id: u64, start: u64, end: u64, base: f64) -> Note {
+pub(crate) fn note_at(id: u64, start: u64, end: u64, base: f64) -> Note {
     Note {
         id: NoteId(id),
         src: SourceRange {
@@ -89,7 +92,7 @@ fn note_at(id: u64, start: u64, end: u64, base: f64) -> Note {
 }
 
 /// 識別子 `id` から決まる 4800 フレームの音符 (音符どうしは離れる)。
-fn note(id: u64, base: f64) -> Note {
+pub(crate) fn note(id: u64, base: f64) -> Note {
     note_at(id, id * 10_000, id * 10_000 + 4800, base)
 }
 
@@ -98,18 +101,18 @@ fn with_auto(mut note: Note, auto: Option<f64>) -> Note {
     note
 }
 
-fn manual(mut note: Note, value: f64) -> Note {
+pub(crate) fn manual(mut note: Note, value: f64) -> Note {
     note.center.manual = Some(Cents(value));
     note
 }
 
-fn muted(mut note: Note) -> Note {
+pub(crate) fn muted(mut note: Note) -> Note {
     note.muted = true;
     note
 }
 
 /// 補正の保留の印を付けた音符。
-fn held(mut note: Note) -> Note {
+pub(crate) fn held(mut note: Note) -> Note {
     note.pitch_correction_held = true;
     note
 }
@@ -120,7 +123,7 @@ fn modulated(mut note: Note) -> Note {
     note
 }
 
-fn curved(mut note: Note) -> Note {
+pub(crate) fn curved(mut note: Note) -> Note {
     let start = note.src.start.0;
     let span = some(
         CurveSpan::new(vec![
@@ -133,7 +136,7 @@ fn curved(mut note: Note) -> Note {
     note
 }
 
-fn analysis_of(phrases: Vec<Vec<Note>>) -> VocalAnalysis {
+pub(crate) fn analysis_of(phrases: Vec<Vec<Note>>) -> VocalAnalysis {
     let next = phrases
         .iter()
         .flatten()
@@ -152,7 +155,10 @@ fn analysis_of(phrases: Vec<Vec<Note>>) -> VocalAnalysis {
 }
 
 /// 役割と解析結果 (フレーズの列。 `None` は解析なし) の組から、識別子 1 から順のトラックを持つドキュメントを作る。
-fn build_doc(source: SourceHash, tracks: Vec<(TrackRole, Option<Vec<Vec<Note>>>)>) -> Document {
+pub(crate) fn build_doc(
+    source: SourceHash,
+    tracks: Vec<(TrackRole, Option<Vec<Vec<Note>>>)>,
+) -> Document {
     let mut doc = Document::new();
     for (index, (role, phrases)) in tracks.into_iter().enumerate() {
         doc = doc.with_track_added(role, source, format!("t{}", index + 1));
@@ -167,15 +173,15 @@ fn build_doc(source: SourceHash, tracks: Vec<(TrackRole, Option<Vec<Vec<Note>>>)
     doc
 }
 
-fn hash(byte: u8) -> SourceHash {
+pub(crate) fn hash(byte: u8) -> SourceHash {
     SourceHash([byte; 32])
 }
 
-fn cover(phrases: Vec<Vec<Note>>) -> (TrackRole, Option<Vec<Vec<Note>>>) {
+pub(crate) fn cover(phrases: Vec<Vec<Note>>) -> (TrackRole, Option<Vec<Vec<Note>>>) {
     (TrackRole::CoverVocal, Some(phrases))
 }
 
-fn track_notes(doc: &Document, track: TrackId) -> Vec<Note> {
+pub(crate) fn track_notes(doc: &Document, track: TrackId) -> Vec<Note> {
     let found = doc.tracks().iter().find(|t| t.id == track);
     let analysis = some(some(found, "トラック").analysis.as_ref(), "解析結果");
     analysis
@@ -185,7 +191,7 @@ fn track_notes(doc: &Document, track: TrackId) -> Vec<Note> {
         .collect()
 }
 
-fn note_of(doc: &Document, track: TrackId, id: u64) -> Note {
+pub(crate) fn note_of(doc: &Document, track: TrackId, id: u64) -> Note {
     some(
         track_notes(doc, track)
             .into_iter()
@@ -194,11 +200,11 @@ fn note_of(doc: &Document, track: TrackId, id: u64) -> Note {
     )
 }
 
-fn auto_of(doc: &Document, track: TrackId, id: u64) -> Option<f64> {
+pub(crate) fn auto_of(doc: &Document, track: TrackId, id: u64) -> Option<f64> {
     note_of(doc, track, id).center.auto.map(|cents| cents.0)
 }
 
-fn phrase_arcs(doc: &Document, track: TrackId) -> Vec<Arc<Phrase>> {
+pub(crate) fn phrase_arcs(doc: &Document, track: TrackId) -> Vec<Arc<Phrase>> {
     let found = doc.tracks().iter().find(|t| t.id == track);
     some(some(found, "トラック").analysis.as_ref(), "解析結果")
         .phrases
@@ -210,36 +216,41 @@ fn registry() -> crate::test_support::TestRegistry {
 }
 
 /// 適用した結果 (`None` ならテストを失敗させる)。
-fn applied(command: &Command, doc: &Document) -> Document {
+pub(crate) fn applied(command: &Command, doc: &Document) -> Document {
     let reg = registry();
     some(command.apply_to(doc, &reg.registry), "ドキュメントが変わる")
 }
 
-fn rejected(command: &Command, doc: &Document) {
+pub(crate) fn rejected(command: &Command, doc: &Document) {
     let reg = registry();
     assert_eq!(command.apply_to(doc, &reg.registry), None, "{command:?}");
 }
 
-fn apply_all(amount: f64) -> Command {
-    Command::ApplyPitchCorrection { amount }
+pub(crate) fn apply_all(amount: f64) -> Command {
+    Command::ApplyPitchCorrection {
+        amount,
+        timings: Vec::new(),
+    }
 }
 
-fn ids(values: &[u64]) -> BTreeSet<NoteId> {
+pub(crate) fn ids(values: &[u64]) -> BTreeSet<NoteId> {
     values.iter().copied().map(NoteId).collect()
 }
 
-fn apply_notes(track: TrackId, values: &[u64], amount: f64) -> Command {
+pub(crate) fn apply_notes(track: TrackId, values: &[u64], amount: f64) -> Command {
     Command::ApplyPitchCorrectionToNotes {
         track,
         notes: ids(values),
         amount,
+        timing: None,
     }
 }
 
-fn clear_notes(track: TrackId, values: &[u64]) -> Command {
+pub(crate) fn clear_notes(track: TrackId, values: &[u64]) -> Command {
     Command::ClearPitchCorrectionOfNotes {
         track,
         notes: ids(values),
+        quantizes: Vec::new(),
     }
 }
 
@@ -256,15 +267,15 @@ fn assert_cents(actual: Option<f64>, expected: f64, what: &str) {
 // ---- セッション ----
 
 /// 48000 Hz のソースを登録したセッション。 `install` でドキュメントを差し替える。
-struct Fixture {
+pub(crate) struct Fixture {
     // セッション (メモリマップを持つ) を、一時フォルダより先に解放する
-    session: Session,
-    source: SourceHash,
+    pub(crate) session: Session,
+    pub(crate) source: SourceHash,
     _tmp: TempDir,
 }
 
 impl Fixture {
-    fn new(label: &str) -> Fixture {
+    pub(crate) fn new(label: &str) -> Fixture {
         let tmp = TempDir::new(label);
         let path = tmp.write("source.wav", &wav_pcm16(1, 48000, &[0i16; 1000]));
         let mut session = Session::new(config(tmp.cache_dir()));
@@ -278,13 +289,17 @@ impl Fixture {
     }
 
     /// 履歴が空のドキュメントに差し替え、その版を返す。
-    fn install(&mut self, doc: Document) -> Document {
+    pub(crate) fn install(&mut self, doc: Document) -> Document {
         self.session.reset_for_test(doc.clone());
         doc
     }
 
     /// コマンドを 1 回適用して、履歴が 1 段増え、1 回の Undo で元の版に戻ることを確かめる。 適用後の版を返す。
-    fn assert_one_step_and_one_undo(&mut self, command: Command, before: &Document) -> Document {
+    pub(crate) fn assert_one_step_and_one_undo(
+        &mut self,
+        command: Command,
+        before: &Document,
+    ) -> Document {
         assert!(self.session.apply(command.clone()), "{command:?}");
         assert_eq!(self.session.history_len(), 1, "履歴が 1 段増える");
         let after = (**self.session.document()).clone();
@@ -696,10 +711,9 @@ fn full_correction_rebuilds_the_records_of_every_target_track() {
     assert_eq!(new.auto_pitch(), record(&both, false).as_ref());
 }
 
-/// タイミングの記録を書く補正はまだない (f137)。 全体の補正はタイミングの記録を「なし」にし、選んだ音符だけの補正は今の記録を残す。
-/// 項目を足すときは「なし」にする。
+/// タイミングの値を渡さない補正は、全体でも選んだ音符だけでも、今のタイミングの記録を残す。 項目を足すときは「なし」にする。
 #[test]
-fn only_the_full_correction_drops_the_timing_record() {
+fn corrections_without_timing_values_keep_the_timing_record() {
     let section = TempoSection {
         start: None,
         bpm: 120.0,
@@ -728,11 +742,10 @@ fn only_the_full_correction_drops_the_timing_record() {
 
     let other = applied(&apply_notes(T2, &[1], 1.0), &doc);
     let both = vec![(T1, correction(Some(timing))), (T2, correction(None))];
-    assert_eq!(other.auto_pitch(), recorded(both).as_ref());
+    assert_eq!(other.auto_pitch(), recorded(both.clone()).as_ref());
 
     let full = applied(&apply_all(0.5), &doc);
-    let cleared = vec![(T1, correction(None)), (T2, correction(None))];
-    assert_eq!(full.auto_pitch(), recorded(cleared).as_ref());
+    assert_eq!(full.auto_pitch(), recorded(both).as_ref());
 }
 
 #[test]

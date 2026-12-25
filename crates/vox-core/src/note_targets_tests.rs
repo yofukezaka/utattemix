@@ -11,7 +11,7 @@ use vox_model::{CurveOverride, CurveSpan, corrected_center, correction_target};
 use crate::command::{
     NOTE_ID_VISITS, NOTE_SEQUENCE_CLONES, NoteTargets, cover_vocal_analysis, replace_notes,
 };
-use crate::pitch_correction::{clear_correction, write_correction};
+use crate::pitch_correction::{clear_correction, selected_analysis, write_correction};
 use crate::test_support::{TestRegistry, key_of, registry_with};
 use crate::{
     AnalysisHash, Cents, Command, Document, FrameCount, KeyMode, Layered, Note, NoteId,
@@ -253,6 +253,33 @@ fn clear_note_curves_visits_ids_in_proportion_to_the_sum() {
 }
 
 #[test]
+fn the_selected_note_check_visits_ids_in_proportion_to_the_sum() {
+    let doc = curved_bulk_doc(200);
+    // 後ろの 100 個を選ぶ。 選んだ音符ごとに全体を探すと 15,050 回になる
+    let notes: BTreeSet<NoteId> = (101..=200).map(NoteId).collect();
+    reset_counters();
+    let found = selected_analysis(&doc, T1, &notes).is_some();
+    let visits = NOTE_ID_VISITS.with(|visits| visits.get());
+    assert!(found, "どの音符もある");
+    // 全音符数 200 + 選んだ数 100 = 300。 定数倍の余裕を見て 600
+    assert!(visits <= 600, "識別子を見た回数 {visits}");
+}
+
+/// 1 つでもない識別子があるとき、選んだ音符がないときは、解析結果を返さない。
+#[test]
+fn the_selected_note_check_rejects_an_empty_or_unknown_selection() {
+    let doc = standard_doc();
+    let check = |ids: &[u64]| {
+        let notes: BTreeSet<NoteId> = ids.iter().map(|id| NoteId(*id)).collect();
+        selected_analysis(&doc, T1, &notes).is_some()
+    };
+    assert!(check(&[1, 5]), "対照");
+    assert!(!check(&[]));
+    assert!(!check(&[1, 6]));
+    assert!(!check(&[6]));
+}
+
+#[test]
 fn clear_note_curves_clears_only_the_selected_curves() {
     let doc = standard_doc();
     let reg = registry();
@@ -378,6 +405,27 @@ fn all_clones_every_phrase() {
     let clones = sequence_clones();
     assert!(replaced.is_none());
     assert_eq!(clones, 3);
+}
+
+/// 全体の取り消しは、消す値を持つ音符がないフレーズの `Arc` をそのまま使う。
+#[test]
+fn clear_all_keeps_the_phrases_without_values_as_the_same_arc() {
+    let doc = doc_with(vec![
+        vec![held_muted(note(1, 6010.0))],
+        vec![
+            with_manual(curved(note(2, 6130.0)), 6050.0),
+            with_timing(note(3, 6290.0)),
+        ],
+        vec![with_quantize(note(4, 6410.0))],
+        vec![note(5, 6570.0)],
+    ]);
+    let cleared = some(
+        Command::ClearPitchCorrection.apply_to(&doc, &registry().registry),
+        "補正の値を消す",
+    );
+    assert_eq!(sharing(&doc, &cleared), vec![false, true, false, true]);
+    assert_eq!(note_of(&cleared, 1).center.auto, None);
+    assert_eq!(note_of(&cleared, 4).timing.quantize, None);
 }
 
 // ---- 飛ばす前提の確かめ (debug のビルドだけ) ----
@@ -591,7 +639,10 @@ fn frozen_apply_all(doc: &Document) -> Option<Document> {
 }
 
 fn frozen_clear_all(doc: &Document) -> Option<Document> {
-    frozen_replace_notes(doc, T1, analysis_in(doc), clear_correction)
+    frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
+        clear_correction(note);
+        note.timing.quantize = None;
+    })
 }
 
 fn frozen_set_timings(doc: &Document) -> Option<Document> {
@@ -677,6 +728,7 @@ fn cases() -> Vec<Case> {
                 track: T1,
                 notes: [NoteId(1), NoteId(3)].into_iter().collect(),
                 amount: 0.5,
+                timing: None,
             },
             frozen: frozen_apply_to_notes,
             all: false,
@@ -686,13 +738,17 @@ fn cases() -> Vec<Case> {
             command: Command::ClearPitchCorrectionOfNotes {
                 track: T1,
                 notes: [NoteId(2), NoteId(3)].into_iter().collect(),
+                quantizes: Vec::new(),
             },
             frozen: frozen_clear_of_notes,
             all: false,
         },
         Case {
             name: "ApplyPitchCorrection",
-            command: Command::ApplyPitchCorrection { amount: 0.5 },
+            command: Command::ApplyPitchCorrection {
+                amount: 0.5,
+                timings: Vec::new(),
+            },
             frozen: frozen_apply_all,
             all: true,
         },
@@ -820,8 +876,8 @@ fn eleven_commands_change_only_the_phrases_with_targets() {
         // 3 は補正の値がなく、5 は対象でない
         ("ClearPitchCorrectionOfNotes", [false, true, true]),
         ("ApplyPitchCorrection", [false, false, false]),
-        // 補正の値を持つのは 2 と 5
-        ("ClearPitchCorrection", [false, true, false]),
+        // 補正の値を持つのは 2 と 5、タイミングの自動の値を持つのは 3
+        ("ClearPitchCorrection", [false, false, false]),
         // 3 と 5 だけが対象
         ("SetNoteTimings", [true, false, false]),
         // 5 は手の値がなく変わらない

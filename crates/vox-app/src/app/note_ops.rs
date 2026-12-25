@@ -406,6 +406,7 @@ impl VoxApp {
             track,
             notes,
             amount: f64::from(self.correction_percent) / 100.0,
+            timing: None,
         })
     }
 
@@ -419,8 +420,11 @@ impl VoxApp {
             return false;
         };
         self.commit_pending_input();
-        self.session
-            .apply(Command::ClearPitchCorrectionOfNotes { track, notes })
+        self.session.apply(Command::ClearPitchCorrectionOfNotes {
+            track,
+            notes,
+            quantizes: Vec::new(),
+        })
     }
 
     /// `選択中の音符を補正` の有効。 表示対象のトラックの音符を 1 つ以上選んでいる。
