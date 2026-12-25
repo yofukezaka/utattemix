@@ -596,7 +596,7 @@ fn d10_a_failed_save_leaves_the_work_in_progress() {
     assert_eq!(fixture.volume_text(), "-12.0");
 
     // 別のプロジェクトへの上書きの取りやめ: ドラッグ。 入力は、上書きの確認の画面が出た時点で欄がフォーカスを
-    // 失い、フォーカスが外れた欄を確定する規則で確定するので、ここでは確かめない
+    // 失い、フォーカスが外れた欄を確定する規則で確定する (`d10_a_cancelled_overwrite_keeps_the_typed_name`)
     let (mut fixture, fs, song) = untitled_scene("cs-d10-overwrite");
     fixture.show_detail();
     fixture.click_row(0);
@@ -627,6 +627,66 @@ fn d10_a_failed_save_leaves_the_work_in_progress() {
     assert!(fixture.session().in_transaction(), "確定しない");
     assert_eq!(fixture.volume_text(), "-12.0");
     assert_eq!(fixture.track_count(), 1, "新規に進まない");
+}
+
+#[test]
+fn d10_a_cancelled_overwrite_keeps_the_typed_name() {
+    let (mut fixture, fs, song) = untitled_scene("cs-d10-overwrite-name");
+    fixture.show_detail();
+    fixture.click_row(0);
+    fixture.dialog.push_save(Some(song.clone()));
+    // 保存先にプロジェクトがあるかを調べる前で止めて、上書きの確認が出る前に名前を打つ
+    let stop = fixture.guard(fs.stop(Op::Exists, "project.json"));
+    fixture.choose_entrance(Entrance::New);
+    fixture.click_button(SAVE);
+    stop.wait_arrived();
+    fixture.harness.run();
+    let history = fixture.history();
+    fixture.replace_text("名前", "x");
+    assert_eq!(fixture.track_name(), "a", "前提: 打っている途中");
+    stop.release();
+    let question = format!(
+        "「{}」には別のプロジェクトがあります。上書きしますか?",
+        song.display()
+    );
+    fixture.step_until("上書きの確認が出ない", |f| f.has_label(&question));
+
+    fixture.harness.key_press(Key::Escape);
+    fixture.harness.run();
+    fixture.wait_saved();
+    fixture.harness.run_steps(5);
+
+    assert!(!fixture.has_label(&question), "取りやめた");
+    assert!(!fixture.has_label(CONFIRM), "確認は出ない");
+    assert_eq!(fixture.track_count(), 1, "新規に進まない");
+    assert_eq!(fixture.track_name(), "x", "打った値が確定して残る");
+    assert_eq!(fixture.history(), history + 1);
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.track_name(), "a", "1 回で戻る");
+}
+
+#[test]
+fn d10_choosing_no_destination_keeps_the_typed_name() {
+    let (mut fixture, _fs, _song) = untitled_scene("cs-d10-no-destination");
+    fixture.show_detail();
+    fixture.click_row(0);
+    let history = fixture.history();
+    fixture.replace_text("名前", "x");
+    assert_eq!(fixture.track_name(), "a", "前提: 打っている途中");
+    fixture.choose_entrance(Entrance::New);
+    assert!(fixture.has_label(CONFIRM), "始めの確認");
+
+    // 保存先の答えを積んでいないので、保存先は選ばれない
+    fixture.click_button(SAVE);
+    fixture.harness.run_steps(5);
+
+    assert_eq!(fixture.dialog.save_calls(), 1, "前提: 保存先を聞いた");
+    assert!(!fixture.has_label(CONFIRM), "確認は出ない");
+    assert_eq!(fixture.track_count(), 1, "新規に進まない");
+    assert_eq!(fixture.track_name(), "x", "打った値が残る");
+    assert_eq!(fixture.history(), history + 1);
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.track_name(), "a", "1 回で戻る");
 }
 
 #[test]

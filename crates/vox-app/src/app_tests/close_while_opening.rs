@@ -273,6 +273,51 @@ fn d13_a_close_in_the_frame_the_save_ends_does_not_replace() {
 }
 
 #[test]
+fn d13_a_close_during_a_failed_plain_save_abandons_the_opening() {
+    for opening in OPENINGS {
+        let what = format!("{opening:?}");
+        let (mut fixture, fs, open) = opening_scene("cwo-plain-fail");
+        fs.fail(
+            Op::Rename,
+            "project.json.tmp",
+            io::ErrorKind::PermissionDenied,
+            1,
+        );
+        let save = fixture.close_and_stop_save(&fs, Way::PlainSave, Entrance::WindowClose);
+        fixture.set_volume(-6.0);
+        if opening == Opening::Waiting {
+            fixture.finish_opening(&open);
+        }
+
+        fixture.finish_save(&save);
+
+        assert_eq!(fixture.error_messages().len(), 1, "{what}: 保存の失敗");
+        assert!(fixture.has_label(CONFIRM), "{what}: 終了の確認");
+        let still_opening = opening == Opening::Running;
+        assert_eq!(fixture.progress(), kept(-6.0, still_opening), "{what}");
+
+        fixture.cancel_and_finish_jobs(&open);
+
+        assert!(!fixture.has_label(CONFIRM), "{what}");
+        assert_eq!(
+            fixture.progress(),
+            kept(-6.0, false),
+            "{what}: 差し替わらない"
+        );
+        assert_eq!(
+            fixture.project_line().as_deref(),
+            Some("プロジェクト: p0.voxproj (未保存の変更あり)"),
+            "{what}"
+        );
+        assert_eq!(
+            fixture.error_messages().len(),
+            1,
+            "{what}: 開くエラーは出ない"
+        );
+    }
+}
+
+#[test]
 fn f006_a_failed_closing_save_still_replaces() {
     for opening in OPENINGS {
         let what = format!("{opening:?}");

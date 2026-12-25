@@ -788,7 +788,7 @@ fn d10_failure_and_cancel_drop_the_operation_but_not_a_later_close() {
     }
 
     // 別のプロジェクトへの上書きの確認と、その取りやめ
-    for entrance in [Entrance::New, Entrance::Open] {
+    for entrance in [Entrance::New, Entrance::Open, Entrance::WindowClose] {
         for close_later in [false, true] {
             for answer in [CANCEL, OVERWRITE] {
                 let what = format!("上書き {entrance:?} {close_later} {answer}");

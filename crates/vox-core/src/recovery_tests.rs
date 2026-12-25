@@ -1618,6 +1618,46 @@ fn abandon_opening_keeps_the_folder_of_a_recovery_waiting_to_replace() {
     assert_eq!(app.track_count(), 0);
 }
 
+#[test]
+fn abandon_opening_leaves_a_replaced_recovery_waiting_for_the_forced_autosave() {
+    let WaitingForForced {
+        mut app,
+        original,
+        write_stop,
+        ..
+    } = waiting_for_the_forced_autosave();
+    assert!(app.session().recovery_in_progress(), "前提");
+    assert!(original.exists(), "前提");
+
+    app.session().abandon_opening();
+    write_stop.release();
+    app.settle();
+
+    assert!(
+        !original.exists(),
+        "強制の自動保存の後に元のフォルダが消える"
+    );
+    assert_eq!(app.session().autosave_attempts(), 2);
+    assert_eq!(app.track_count(), 2);
+}
+
+#[test]
+fn abandon_opening_leaves_a_replaced_recovery_during_the_forced_write() {
+    let (mut app, original, _before, stopped) = forced_write_in_flight(false);
+    assert!(app.session().recovery_in_progress(), "前提");
+    assert!(original.exists(), "前提");
+
+    app.session().abandon_opening();
+    stopped.release();
+    app.settle();
+
+    assert!(
+        !original.exists(),
+        "強制の自動保存の後に元のフォルダが消える"
+    );
+    assert_eq!(app.session().autosave_attempts(), 1);
+}
+
 // ---- A46、終了の途中の扱い ----
 
 #[test]
