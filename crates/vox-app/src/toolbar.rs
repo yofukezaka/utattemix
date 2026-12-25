@@ -364,7 +364,7 @@ pub(crate) fn track_key_select(
 /// 値と文言の組 `items` から 1 つを選ぶ部品を描き、選ばれた値 (選んでいる値を選んだときは `None`) と、
 /// 選択の部品の応答を返す。 選択の幅は、一覧の最も長い文言が切れない幅にして、選ぶ文言が変わっても
 /// 後ろの部品が動かないようにする。
-fn list_select<T: Copy + PartialEq>(
+pub(crate) fn list_select<T: Copy + PartialEq>(
     ui: &mut Ui,
     id_salt: &str,
     current: T,

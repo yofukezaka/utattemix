@@ -1,14 +1,15 @@
 //! 音符の横のドラッグの、拍の線への吸い付きの画面のテスト (feature doc
 //! `docs/superpowers/specs/2026-12-22-f142-beat-snap.md` の検証項目 I1〜I4・I6〜I9)。
 //!
-//! 場面は `app_tests/timing_drag.rs` の場面に、120 BPM (起点 0 秒) を置いたもの。 100 px/秒では 8 分の線が 25 px (0.25 秒)
-//! おきで、x = 100, 125, 150, …。 1 px = 10 ms = 480 フレーム。 位置は右の領域の左上から測った px で書く。
+//! 場面は `app_tests/timing_drag.rs` の場面に、120 BPM (起点 0 秒) を置き、合わせる単位を `8分` にしたもの。 100 px/秒では
+//! 8 分の線が 25 px (0.25 秒) おきで、x = 100, 125, 150, …。 吸い付く距離は 8 px。 1 px = 10 ms = 480 フレーム。 位置は
+//! 右の領域の左上から測った px で書く。
 
 use std::sync::Arc;
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Key};
-use vox_core::{Cents, Command, FrameOffset, Seconds, SourceFrame};
+use vox_core::{Cents, Command, FrameOffset, Seconds, SnapUnit, SourceFrame};
 
 use super::note_selection::{at, ids};
 use super::other_vocal_overlay::two_covers_with_first_selected;
@@ -27,16 +28,23 @@ const GRID_LABEL: &str = "小節と拍の線";
 const BEAT_LABEL: &str = "拍に合わせる";
 const SEMITONE_LABEL: &str = "半音に合わせる";
 
-/// 120 BPM を置く。
+/// 120 BPM を置き、合わせる単位を `8分` にする。
 fn on_beat(mut fixture: Fixture) -> Fixture {
     fixture.set_tempo_120();
+    fixture.set_snap_unit(SnapUnit::Eighth);
     fixture
 }
 
 impl Fixture {
+    /// 画面の操作を通さずに、合わせる単位を置く。
+    pub(super) fn set_snap_unit(&mut self, unit: SnapUnit) {
+        self.harness.state_mut().vocal_editor_mut().snap_unit = unit;
+        self.harness.run();
+    }
+
     /// 描いた吸い付いた線の x (右の領域の左端から)。 太さは 2 px、上端から下端までであることを確かめる。
     #[track_caller]
-    fn snap_lines(&self) -> Vec<f32> {
+    pub(super) fn snap_lines(&self) -> Vec<f32> {
         let area = self.vocal_area();
         self.segments()
             .into_iter()
@@ -54,7 +62,7 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn assert_snap_lines(&self, expected: &[f32], what: &str) {
+    pub(super) fn assert_snap_lines(&self, expected: &[f32], what: &str) {
         let actual = self.snap_lines();
         assert!(
             actual.len() == expected.len()
@@ -64,19 +72,19 @@ impl Fixture {
     }
 
     /// 本体の高さの x へポインターを動かす (1 フレーム)。
-    fn move_to_x(&mut self, x: f32) {
+    pub(super) fn move_to_x(&mut self, x: f32) {
         let pos = at(self, x, BODY_Y);
         self.move_to(pos);
     }
 
     /// 本体の高さの x で押す。
-    fn press_x(&mut self, x: f32) {
+    pub(super) fn press_x(&mut self, x: f32) {
         let pos = at(self, x, BODY_Y);
         self.press_with(pos, NONE);
     }
 
     /// 本体の高さの x で離して、落ち着くまで描く。
-    fn release_x(&mut self, x: f32) {
+    pub(super) fn release_x(&mut self, x: f32) {
         let pos = at(self, x, BODY_Y);
         self.release_with(pos, NONE);
         self.harness.run();
@@ -404,6 +412,7 @@ fn i6_the_line_is_not_drawn_while_another_track_is_the_target() {
     let mut fixture = two_covers_with_first_selected("bs-i6-switch");
     fixture.install_analysis_on(0, vec![timed(1, 1000, 1300)], Some(voiced(&[(1000, 1300)])));
     fixture.set_tempo_120();
+    fixture.set_snap_unit(SnapUnit::Eighth);
     fixture.press_x(115.0);
     fixture.move_to_x(132.0);
     fixture.assert_snap_lines(&[125.0], "前提: 吸い付いた");
@@ -653,10 +662,12 @@ fn i9_without_a_tempo_the_drag_is_free_and_alt_changes_nothing() {
 
 #[test]
 fn a_zoom_change_during_the_drag_uses_the_new_spacing_and_distance() {
-    let mut fixture = on_beat(lone("bs-zoom"));
+    // 起動時の `16分` のまま。 100 px/秒では線が 12.5 px おきで、距離は 12.5 / 3 px
+    let mut fixture = lone("bs-zoom");
+    fixture.set_tempo_120();
     fixture.press_x(115.0);
-    fixture.move_to_x(125.0);
-    assert_eq!(timing_of(&fixture, 1), span(1100, 300));
+    fixture.move_to_x(121.0);
+    assert_eq!(timing_of(&fixture, 1), span(1060, 300));
     fixture.assert_snap_lines(&[], "100 px/秒では線の間");
     // 200 px/秒にする。 16 分の線が 25 px おきになる
     fixture.lines(-4.0, CTRL);
