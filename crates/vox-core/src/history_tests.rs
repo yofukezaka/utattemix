@@ -422,6 +422,28 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
                 quantizes: Vec::new(),
             })
             .boxed(),
+        // 上書きの 2 つのコマンドも、解析がないので常に `None` を返す
+        2 => (0.0f64..=1.0)
+            .prop_map(|amount| Command::OverwriteManualEdits {
+                amount,
+                timings: Vec::new(),
+            })
+            .boxed(),
+        2 => (
+            (1..=tracks).prop_map(TrackId),
+            proptest::collection::btree_set((1u64..=5).prop_map(NoteId), 0..=3),
+            0.0f64..=1.0,
+        )
+            .prop_map(|(track, notes, amount)| Command::OverwriteManualEditsOfNotes {
+                track,
+                notes,
+                amount,
+                timing: crate::TimingCorrection {
+                    quantizes: Vec::new(),
+                    record: crate::TimingRecordChange::Keep,
+                },
+            })
+            .boxed(),
     ]
     .boxed()
 }

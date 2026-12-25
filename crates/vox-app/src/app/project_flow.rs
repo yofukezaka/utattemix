@@ -11,6 +11,7 @@ use vox_core::{
 
 use super::VoxApp;
 use super::export_flow::ExportResult;
+use crate::confirm_dialog::ManualOverwriteTarget;
 use crate::edit_tool::{self, CancelKind};
 use crate::export_messages::export_failure_message;
 use crate::messages::{
@@ -80,6 +81,8 @@ pub(super) struct Flow {
     recent_open: Option<PathBuf>,
     /// 見つからないときの確認 (一覧から消すか) を出している、フォルダ。
     pub(super) missing_recent: Option<PathBuf>,
+    /// 手で直した値の上書きの確認を出している間の、選んでいる対象。
+    pub(super) manual_overwrite: Option<ManualOverwriteTarget>,
     /// 保存の最中にウィンドウを閉じる操作があった (保存が終わってから進める)。
     close_waiting: bool,
     /// 閉じる操作を進めると決め、`Close` を送った (届き直す閉じる要求をそのまま受け入れる)。
@@ -101,13 +104,15 @@ pub(super) struct Env<'a> {
 }
 
 impl VoxApp {
-    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない、書き出し先の上書き) を出しているか。
+    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない、書き出し先の上書き、手で直した値の上書き)
+    /// を出しているか。
     /// 出している間は、メニュー、パネル、ショートカット、ウィンドウを閉じる操作を受け付けない。
     fn confirm_open(&self) -> bool {
         self.flow.confirm.is_some()
             || self.flow.overwrite.is_some()
             || self.flow.missing_recent.is_some()
             || self.export.pending.is_some()
+            || self.flow.manual_overwrite.is_some()
     }
 
     /// 復旧の提案のダイアログを出しているか。 確認のダイアログが出ている間は、提案を後に回す。
@@ -190,6 +195,8 @@ impl VoxApp {
         self.correction_result = None;
         // 書き出しの結果も消す (差し替えた後に終わった書き出しの結果は、また出る)
         self.export.result = None;
+        // 上書きの確認の対象は、差し替える前のドキュメントの音符。 新しいドキュメントには何もせずに閉じる
+        self.flow.manual_overwrite = None;
         // 押している操作は、確定せずに終える (vox-core は差し替えでトランザクションを捨てている)。
         // パネルの境界のドラッグは、その時点の幅のまま終わる
         self.cancel_tools(CancelKind::Discard);

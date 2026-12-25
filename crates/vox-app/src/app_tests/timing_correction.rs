@@ -40,7 +40,7 @@ const ONE_PITCH: &str = "1 個の音符の音の高さを補正しました";
 const ONE_TIMING: &str = "1 個の音符のタイミングを補正しました";
 
 /// 共通の場面にカラオケ音源を足したもの (テンポはなし)。 歌ってみたボーカルはトラック 0。
-fn without_tempo(label: &str, notes: Vec<Note>, ranges: &[(usize, usize)]) -> Fixture {
+pub(super) fn without_tempo(label: &str, notes: Vec<Note>, ranges: &[(usize, usize)]) -> Fixture {
     let mut fixture = scene(label, notes, Some(voiced(ranges)));
     let path = fixture.tmp.write("karaoke.wav", &silent_wav(10, &[]));
     fixture.start_load("カラオケ音源", &path);
@@ -49,7 +49,7 @@ fn without_tempo(label: &str, notes: Vec<Note>, ranges: &[(usize, usize)]) -> Fi
 }
 
 /// `without_tempo` に 120 BPM を置いたもの。
-fn with_tempo(label: &str, notes: Vec<Note>, ranges: &[(usize, usize)]) -> Fixture {
+pub(super) fn with_tempo(label: &str, notes: Vec<Note>, ranges: &[(usize, usize)]) -> Fixture {
     let mut fixture = without_tempo(label, notes, ranges);
     fixture.set_tempo_120();
     fixture
@@ -69,7 +69,7 @@ fn off_line_scene(label: &str) -> Fixture {
 
 impl Fixture {
     /// ガイドを出したまま、画面の部品を通さずに自動補正の細かさを置く。
-    fn set_resolution(&mut self, resolution: BeatResolution) {
+    pub(super) fn set_resolution(&mut self, resolution: BeatResolution) {
         self.harness
             .state_mut()
             .set_correction_resolution_for_test(resolution);
@@ -77,7 +77,7 @@ impl Fixture {
     }
 
     /// ①-3 のタイミングの強さの項目 `item` を押す。
-    fn choose_timing(&mut self, item: &str) {
+    pub(super) fn choose_timing(&mut self, item: &str) {
         self.press_step(&format!("{TIMING_LABEL}: {item}"));
     }
 
@@ -102,7 +102,7 @@ impl Fixture {
 
 /// 音符 `id` の、タイミングの自動の値 (開始, 長さ)。
 #[track_caller]
-fn quantize_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
+pub(super) fn quantize_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
     note_of(fixture, id)
         .timing
         .quantize
@@ -110,7 +110,7 @@ fn quantize_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
 }
 
 #[track_caller]
-fn auto_of(fixture: &Fixture, id: u64) -> Option<f64> {
+pub(super) fn auto_of(fixture: &Fixture, id: u64) -> Option<f64> {
     note_of(fixture, id).center.auto.map(|cents| cents.0)
 }
 

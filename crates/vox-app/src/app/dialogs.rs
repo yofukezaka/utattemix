@@ -5,11 +5,14 @@
 use std::path::PathBuf;
 
 use eframe::egui::Pos2;
-use vox_core::TrackRole;
+use vox_core::{TrackRole, overwritable_note_count, overwritable_note_count_of};
 
 use super::VoxApp;
 use super::project_flow::Env;
-use crate::confirm_dialog::{self, MissingRecentChoice, OverwriteChoice, UnsavedChoice};
+use crate::confirm_dialog::{
+    self, ManualOverwriteChoice, ManualOverwriteCounts, ManualOverwriteTarget, MissingRecentChoice,
+    OverwriteChoice, UnsavedChoice,
+};
 use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
@@ -117,6 +120,8 @@ impl VoxApp {
                 self.start_export(pending);
             }
             self.sync_hold();
+        } else if let Some(target) = self.flow.manual_overwrite {
+            self.show_manual_overwrite(target, env);
         } else if !self.shutting_down()
             && let Some(leftover) = self.session.pending_leftover()
         {
@@ -129,5 +134,53 @@ impl VoxApp {
                 None => {}
             }
         }
+    }
+
+    /// 「手で直した音符も補正する…」の確認の画面を開く。 トランザクションの最中は何もしない。 入力中の欄を確定してから数え、
+    /// `選んだ音符` の数が 1 以上ならそれを、そうでなければ `すべての音符` を選んでおく。
+    pub(super) fn open_manual_overwrite(&mut self) {
+        if self.session.in_transaction() {
+            return;
+        }
+        self.commit_pending_input();
+        let target = if self.manual_overwrite_counts().selected > 0 {
+            ManualOverwriteTarget::SelectedNotes
+        } else {
+            ManualOverwriteTarget::AllNotes
+        };
+        self.flow.manual_overwrite = Some(target);
+        self.sync_hold();
+    }
+
+    /// 上書きの対象ごとの数。 最後に commit した版で数える。 画面を開いている間は描画のたびに呼ぶので、解析の反映などで
+    /// 版が変わると数も変わる。
+    fn manual_overwrite_counts(&self) -> ManualOverwriteCounts {
+        let document = self.session.committed_document();
+        ManualOverwriteCounts {
+            all: overwritable_note_count(document),
+            selected: self.selected_notes_of_target().map_or(0, |(track, notes)| {
+                overwritable_note_count_of(document, track, &notes)
+            }),
+        }
+    }
+
+    /// 上書きの確認の画面を描き、選ばれた操作を実行する。 `target` は選んでいる対象。 終了の途中になったら (保存の後に
+    /// 閉じる操作が進んだとき)、何もせずに閉じる。
+    fn show_manual_overwrite(&mut self, mut target: ManualOverwriteTarget, env: Env<'_>) {
+        let choice = if self.shutting_down() {
+            Some(ManualOverwriteChoice::Cancel)
+        } else {
+            let counts = self.manual_overwrite_counts();
+            confirm_dialog::manual_overwrite(env.ctx, &mut target, counts)
+        };
+        let Some(choice) = choice else {
+            self.flow.manual_overwrite = Some(target);
+            return;
+        };
+        self.flow.manual_overwrite = None;
+        if choice == ManualOverwriteChoice::Overwrite {
+            self.overwrite_manual_edits(target);
+        }
+        self.sync_hold();
     }
 }

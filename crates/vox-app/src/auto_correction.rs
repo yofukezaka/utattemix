@@ -90,7 +90,8 @@ impl TimingStrength {
     }
 }
 
-/// タイミングの結果の文 (2 行目と、推定できないトラックの行)。 `doc` は適用する前の版 (トラックの名前と音符の有無を読む)。
+/// タイミングの結果の文 (2 行目と、推定できないトラックの行)。 補正と全体の上書きの結果の行と、選んだ音符の補正と上書きの
+/// ステータス表示で使う。 `doc` は適用する前の版 (上書きでは、手の値を消した版。 トラックの名前と音符の有無を読む)。
 /// 強さが 0 なら空。 推定できないかは、音符がないトラックと、解析のフレームの値か計画がないトラックを除いて判定する。
 pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<String> {
     let any = |status| results.iter().any(|result| result.status == status);
@@ -143,7 +144,8 @@ pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<St
     sentences
 }
 
-/// 補正・取り消しを押した後に出す結果。 数は、コマンドを適用する前の版で数えたもの。
+/// 補正・取り消し・全体の上書きを押した後に出す結果。 数は、コマンドを適用する前の版で数えたもの (上書きでは、手の値を
+/// 消した版)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CorrectionResult {
     /// 補正した。 `notes` は `center.auto` を書いた音符の数 (N。 範囲のすべての音符)、`hand_edited` はそのうち補正を

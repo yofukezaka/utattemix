@@ -32,15 +32,15 @@ use crate::{
 use BeatResolution::{Auto, Eighth, Sixteenth};
 use TimingStatus::{CannotEstimate, Corrected, NoFrames, NoPlan, NoTempo, ZeroStrength};
 
-const KARAOKE: TrackId = TrackId(1);
-const VOCAL: TrackId = TrackId(2);
-const OTHER: TrackId = TrackId(3);
+pub(crate) const KARAOKE: TrackId = TrackId(1);
+pub(crate) const VOCAL: TrackId = TrackId(2);
+pub(crate) const OTHER: TrackId = TrackId(3);
 const RATE: u32 = 8192;
 const LEN: u64 = 163_840;
 
 // ---- 組み立て ----
 
-fn span(start: i64, len: u64) -> OutputSpan {
+pub(crate) fn span(start: i64, len: u64) -> OutputSpan {
     OutputSpan {
         start: TrackFrame(start),
         len: FrameCount(len),
@@ -48,7 +48,7 @@ fn span(start: i64, len: u64) -> OutputSpan {
 }
 
 /// 元音源 `start..end` の、解析値の中心音高が 6040 セント (C 長調の目標は 6000) の音符。
-fn note(id: u64, start: u64, end: u64) -> Note {
+pub(crate) fn note(id: u64, start: u64, end: u64) -> Note {
     note_at(id, start, end, 6040.0)
 }
 
@@ -57,7 +57,7 @@ fn quantized(mut note: Note, value: OutputSpan) -> Note {
     note
 }
 
-fn timed_by_hand(mut note: Note, value: OutputSpan) -> Note {
+pub(crate) fn timed_by_hand(mut note: Note, value: OutputSpan) -> Note {
     note.timing.manual = Some(value);
     note
 }
@@ -118,20 +118,20 @@ fn with_tempo(doc: &Document, bar_start: Option<f64>) -> Document {
     })
 }
 
-fn timing_record(bar_start: f64, resolution: BeatResolution) -> TimingRecord {
+pub(crate) fn timing_record(bar_start: f64, resolution: BeatResolution) -> TimingRecord {
     TimingRecord::new(sections(bar_start), resolution)
 }
 
 /// カラオケと、歌ってみたボーカル (識別子 2 から順) を持つ曲。
-struct Song {
-    reg: TestRegistry,
-    store: AnalysisStore,
-    doc: Document,
+pub(crate) struct Song {
+    pub(crate) reg: TestRegistry,
+    pub(crate) store: AnalysisStore,
+    pub(crate) doc: Document,
     rate: u32,
 }
 
 impl Song {
-    fn new(label: &str, vocals: Vec<Vec<Note>>) -> Song {
+    pub(crate) fn new(label: &str, vocals: Vec<Vec<Note>>) -> Song {
         Song::at_rate(label, RATE, vocals)
     }
 
@@ -157,7 +157,7 @@ impl Song {
         }
     }
 
-    fn plan_with(
+    pub(crate) fn plan_with(
         &self,
         amount: f64,
         strength: f64,
@@ -171,7 +171,7 @@ impl Song {
     }
 
     /// 全体の計画。 音高の補正率は 1.0。
-    fn plan(&self, strength: f64, resolution: BeatResolution) -> CorrectionPlan {
+    pub(crate) fn plan(&self, strength: f64, resolution: BeatResolution) -> CorrectionPlan {
         some(self.plan_with(1.0, strength, resolution), "全体の計画")
     }
 
@@ -223,19 +223,19 @@ impl Song {
         some(command, "補正を消すコマンド")
     }
 
-    fn apply(&mut self, command: &Command) {
+    pub(crate) fn apply(&mut self, command: &Command) {
         let next = command.apply_to(&self.doc, &self.reg.registry);
         self.doc = some(next, "ドキュメントが変わる");
     }
 
     /// 全体の補正をかける。 音高の補正率は 1.0。
-    fn correct(&mut self, strength: f64, resolution: BeatResolution) -> CorrectionPlan {
+    pub(crate) fn correct(&mut self, strength: f64, resolution: BeatResolution) -> CorrectionPlan {
         let plan = self.plan(strength, resolution);
         self.apply(&plan.command);
         plan
     }
 
-    fn correct_notes(
+    pub(crate) fn correct_notes(
         &mut self,
         track: TrackId,
         notes: &[u64],
@@ -253,7 +253,7 @@ impl Song {
     }
 
     /// トラック `track` の音符を `edit` で変える。 解析のフレームの値はそのまま。
-    fn edit(&mut self, track: TrackId, edit: impl Fn(&mut Note)) {
+    pub(crate) fn edit(&mut self, track: TrackId, edit: impl Fn(&mut Note)) {
         let mut analysis = some(analysis_in(&self.doc, track), "解析結果").clone();
         let mut notes = track_notes(&self.doc, track);
         notes.iter_mut().for_each(edit);
@@ -265,7 +265,7 @@ impl Song {
     }
 
     /// トラック `track` の解析のフレームの値を、保持していないハッシュにする。
-    fn lose_frames(&mut self, track: TrackId) {
+    pub(crate) fn lose_frames(&mut self, track: TrackId) {
         let mut analysis = some(analysis_in(&self.doc, track), "解析結果").clone();
         analysis.frames = AnalysisHash([0xcd; 32]);
         self.doc = some(
@@ -274,12 +274,12 @@ impl Song {
         );
     }
 
-    fn set_tempo(&mut self, bar_start: Option<f64>) {
+    pub(crate) fn set_tempo(&mut self, bar_start: Option<f64>) {
         self.doc = with_tempo(&self.doc, bar_start);
     }
 
     /// 自動の値の (開始, 長さ)。 音符の順。
-    fn values(&self, track: TrackId) -> Vec<Option<(i64, u64)>> {
+    pub(crate) fn values(&self, track: TrackId) -> Vec<Option<(i64, u64)>> {
         track_notes(&self.doc, track)
             .iter()
             .map(|note| note.timing.quantize.map(|v| (v.start.0, v.len.0)))
@@ -287,14 +287,14 @@ impl Song {
     }
 
     /// 補正の音高の値。 音符の順。
-    fn pitches(&self, track: TrackId) -> Vec<Option<f64>> {
+    pub(crate) fn pitches(&self, track: TrackId) -> Vec<Option<f64>> {
         track_notes(&self.doc, track)
             .iter()
             .map(|note| note.center.auto.map(|cents| cents.0))
             .collect()
     }
 
-    fn record(&self, track: TrackId) -> Option<TimingRecord> {
+    pub(crate) fn record(&self, track: TrackId) -> Option<TimingRecord> {
         let record = some(self.doc.auto_pitch(), "補正の記録");
         some(record.tracks.get(&track), "トラックの記録")
             .timing
@@ -322,7 +322,7 @@ impl Song {
     }
 
     /// 聞こえる開始。
-    fn heard_start(&self, track: TrackId, id: u64) -> i64 {
+    pub(crate) fn heard_start(&self, track: TrackId, id: u64) -> i64 {
         let analysis = some(analysis_in(&self.doc, track), "解析結果");
         let frames = some(self.store.get(&analysis.frames), "解析のフレームの値");
         let params = TimeMapParams::default();
@@ -342,7 +342,7 @@ fn analysis_in(doc: &Document, track: TrackId) -> Option<&VocalAnalysis> {
     found.analysis.as_ref()
 }
 
-fn result(
+pub(crate) fn result(
     track: TrackId,
     status: TimingStatus,
     moved: usize,
@@ -657,7 +657,7 @@ fn a_karaoke_without_a_source_is_treated_as_no_tempo() {
 // ---- V10: 選んだ音符だけの補正 ----
 
 /// まとまり {1, 2} (2 は 640 フレームの短い音符) と、離れた音符 3。 どちらの先頭も 16 分の線の 480 フレーム後ろ。
-fn cluster_notes() -> Vec<Note> {
+pub(crate) fn cluster_notes() -> Vec<Note> {
     vec![
         note(1, 8672, 10272),
         note(2, 10272, 10912),
@@ -1569,15 +1569,15 @@ const TEMPO: TimingSettings = TimingSettings {
 };
 
 /// 8192 Hz の音源を読み込み、カラオケと歌ってみたボーカル (`apart_notes`) の版を置いたセッション。
-struct Fixture {
+pub(crate) struct Fixture {
     // セッション (メモリマップを持つ) を、一時フォルダより先に解放する
-    session: Session,
-    source: SourceHash,
+    pub(crate) session: Session,
+    pub(crate) source: SourceHash,
     _tmp: TempDir,
 }
 
 impl Fixture {
-    fn new(label: &str) -> Fixture {
+    pub(crate) fn new(label: &str) -> Fixture {
         let tmp = TempDir::new(label);
         let samples = vec![0i16; LEN as usize];
         let path = tmp.write("source.wav", &wav_pcm16(1, RATE, &samples));
@@ -1592,7 +1592,11 @@ impl Fixture {
     }
 
     fn install(&mut self, karaoke: SourceHash) -> Document {
-        let notes = apart_notes();
+        self.install_notes(karaoke, apart_notes())
+    }
+
+    /// `notes` を歌ってみたボーカルに持つ版を置く。
+    pub(crate) fn install_notes(&mut self, karaoke: SourceHash, notes: Vec<Note>) -> Document {
         let frames = self
             .session
             .insert_analysis_frames(frames_of(RATE, LEN, &notes));

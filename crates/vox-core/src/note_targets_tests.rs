@@ -1,6 +1,6 @@
 //! 音符のコマンドの対象を絞る変更のテスト (f086 の N1〜N3)。
 //! `ClearNoteCurves` の検索の回数 (N1)、`replace_notes` が対象を含まないフレーズを複製しないこと (N2)、
-//! 11 のコマンドの結果が、対象を取らない今までの `replace_notes` (凍結した写し) と同じこと (N3)。
+//! 13 のコマンドの結果が、対象を取らない今までの `replace_notes` (凍結した写し) と同じこと (N3)。
 
 use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -14,9 +14,9 @@ use crate::command::{
 use crate::pitch_correction::{clear_correction, selected_analysis, write_correction};
 use crate::test_support::{TestRegistry, key_of, registry_with};
 use crate::{
-    AnalysisHash, Cents, Command, Document, FrameCount, KeyMode, Layered, Note, NoteId,
-    NoteScaleKind, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
-    TrackFrame, TrackId, TrackRole, VocalAnalysis,
+    AnalysisHash, Cents, Command, Document, FrameCount, KeyMode, Layered, MusicalKey, Note, NoteId,
+    NoteScaleKind, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingCorrection,
+    TimingLayers, TimingRecordChange, TrackFrame, TrackId, TrackRole, VocalAnalysis,
 };
 
 const T1: TrackId = TrackId(1);
@@ -554,7 +554,7 @@ fn frozen_replace_notes(
     )
 }
 
-/// 11 のコマンドと、同じ編集を凍結した写しで施した結果。 `all` は対象が全音符のコマンド (補正の記録だけが変わることがある)。
+/// 13 のコマンドと、同じ編集を凍結した写しで施した結果。 `all` は対象が全音符のコマンド (補正の記録だけが変わることがある)。
 struct Case {
     name: &'static str,
     command: Command,
@@ -677,6 +677,39 @@ fn frozen_reset_to_analysis(doc: &Document) -> Option<Document> {
     })
 }
 
+/// 上書きが消す値を消してから、補正の値を書く。
+fn frozen_overwrite(note: &mut Note, key: Option<MusicalKey>) {
+    note.center.manual = None;
+    note.center.auto = None;
+    note.pitch_correction_held = false;
+    note.modulation_scale.manual = None;
+    note.drift_scale.manual = None;
+    note.curve_override = None;
+    note.timing.manual = None;
+    let base = note.center.base;
+    write_correction(
+        note,
+        corrected_center(base, correction_target(base, key), 0.5),
+    );
+}
+
+fn frozen_overwrite_all(doc: &Document) -> Option<Document> {
+    let key = doc.key();
+    frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
+        frozen_overwrite(note, key);
+    })
+}
+
+fn frozen_overwrite_of_notes(doc: &Document) -> Option<Document> {
+    let targets = set_of(&[1, 3]);
+    let key = doc.key();
+    frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
+        if targets.contains(&note.id) {
+            frozen_overwrite(note, key);
+        }
+    })
+}
+
 fn note_ids(ids: &[u64]) -> Vec<NoteId> {
     ids.iter().map(|id| NoteId(*id)).collect()
 }
@@ -786,6 +819,29 @@ fn cases() -> Vec<Case> {
             frozen: frozen_reset_to_analysis,
             all: false,
         },
+        Case {
+            name: "OverwriteManualEdits",
+            command: Command::OverwriteManualEdits {
+                amount: 0.5,
+                timings: Vec::new(),
+            },
+            frozen: frozen_overwrite_all,
+            all: true,
+        },
+        Case {
+            name: "OverwriteManualEditsOfNotes",
+            command: Command::OverwriteManualEditsOfNotes {
+                track: T1,
+                notes: [NoteId(1), NoteId(3)].into_iter().collect(),
+                amount: 0.5,
+                timing: TimingCorrection {
+                    quantizes: Vec::new(),
+                    record: TimingRecordChange::Keep,
+                },
+            },
+            frozen: frozen_overwrite_of_notes,
+            all: false,
+        },
     ]
 }
 
@@ -830,7 +886,7 @@ fn assert_same_as_frozen(case: &Case, doc: &Document, scenario: &str) {
 }
 
 #[test]
-fn eleven_commands_match_the_frozen_replace_notes_when_values_change() {
+fn thirteen_commands_match_the_frozen_replace_notes_when_values_change() {
     let doc = standard_doc();
     for case in cases() {
         assert_same_as_frozen(&case, &doc, "値が変わる");
@@ -838,7 +894,7 @@ fn eleven_commands_match_the_frozen_replace_notes_when_values_change() {
 }
 
 #[test]
-fn eleven_commands_match_the_frozen_replace_notes_when_values_do_not_change() {
+fn thirteen_commands_match_the_frozen_replace_notes_when_values_do_not_change() {
     let reg = registry();
     for case in cases() {
         // 1 回適用した版に、もう一度同じコマンドを適用する (どのコマンドも 2 回目は音符を変えない)
@@ -857,12 +913,12 @@ fn eleven_commands_match_the_frozen_replace_notes_when_values_do_not_change() {
 }
 
 #[test]
-fn eleven_commands_change_only_the_phrases_with_targets() {
+fn thirteen_commands_change_only_the_phrases_with_targets() {
     // 凍結した写しと同じ形なので、対象を含まないフレーズ (や、対象の音符が変わらないフレーズ) の `Arc` が残ることを、
-    // 11 のコマンドすべてで literal でも確かめる。 `standard_doc` のフレーズは [1, 2]・[3, 4]・[5]。
+    // 13 のコマンドすべてで literal でも確かめる。 `standard_doc` のフレーズは [1, 2]・[3, 4]・[5]。
     let doc = standard_doc();
     let reg = registry();
-    let expected: [(&str, [bool; 3]); 11] = [
+    let expected: [(&str, [bool; 3]); 13] = [
         // 1・4・5 の値がどれも変わる
         ("SetNoteCenters", [false, false, false]),
         // 5 は手動値がなく変わらない
@@ -884,6 +940,9 @@ fn eleven_commands_change_only_the_phrases_with_targets() {
         ("ResetNoteTimings", [true, false, true]),
         // 2 と 3 だけが対象
         ("ResetNotesToAnalysis", [false, false, true]),
+        ("OverwriteManualEdits", [false, false, false]),
+        // 1 と 3 だけが対象
+        ("OverwriteManualEditsOfNotes", [false, false, true]),
     ];
     let cases = cases();
     assert_eq!(cases.len(), expected.len());
