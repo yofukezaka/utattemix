@@ -1,13 +1,14 @@
-//! ループ範囲の帯と端のドラッグの画面のテスト (feature doc `docs/superpowers/specs/2026-12-22-f148-loop-range-ui.md` の
-//! 検証項目 U1〜U4 と、実装計画の Review Focus)。
+//! ループ範囲の帯、端のドラッグ、「再生」メニューの画面のテスト (feature doc
+//! `docs/superpowers/specs/2026-12-22-f148-loop-range-ui.md` の検証項目 U1〜U7 と、実装計画の Review Focus)。
 //!
 //! 拡大率 100 px/秒、表示幅 1000 px、表示開始時刻 0。 長さは、断らなければ 20 秒 (歌ってみたボーカル 1 本)。
 //! 期待値の色は literal。
 
+use egui::accesskit::{Role, Toggled};
 use egui::{Modifiers, Rect};
 use vox_core::{Command, FakeOutput};
 
-use super::audio::speakers;
+use super::audio::{read_left, speakers};
 use super::vocal_editor::near;
 use super::*;
 
@@ -704,4 +705,117 @@ fn dragging_an_edge_after_removing_every_track_does_not_move_the_end() {
     let (p100, p200) = (fixture.ruler_pos(100.0), fixture.ruler_pos(200.0));
     fixture.drag(p100, p200);
     fixture.assert_loop_range(0.0, 3.0);
+}
+
+// ---- U5〜U7: 「再生」メニュー ----
+
+const LOOP_SELECTION: &str = "選択範囲をループ範囲にする";
+const CLEAR_LOOP: &str = "ループ範囲を消す";
+
+impl Fixture {
+    /// 「再生」メニューの項目 `item` が無効か。 見た後にメニューを閉じる。
+    fn playback_item_disabled(&mut self, item: &str) -> bool {
+        self.click_menu("再生");
+        let disabled = self.item_disabled(item);
+        self.click_menu("再生");
+        disabled
+    }
+
+    fn toolbar_loop_toggled(&self) -> Option<Toggled> {
+        self.query_part(Role::Button, "ループ再生")
+            .and_then(|node| node.accesskit_node().toggled())
+    }
+}
+
+#[test]
+fn u5_looping_the_selection_shows_the_band_turns_the_loop_on_and_drops_the_selection() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("loop-u5", &fake, None);
+    fixture.load_numbered("カラオケ音源");
+    fixture.drag_ruler(25.0, 75.0);
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(0.25), Seconds(0.75)))
+    );
+    assert!(!fixture.session().is_looping());
+
+    fixture.choose_menu_item_stepping("再生", LOOP_SELECTION);
+    fixture.settle();
+    fixture.assert_loop_range(0.25, 0.75);
+    assert!(fixture.session().is_looping());
+    assert_eq!(fixture.toolbar_loop_toggled(), Some(Toggled::True));
+    assert_eq!(fixture.app().selection(), None);
+    fixture.assert_loop_drawn(Some((25.0, 75.0)), &[25.0, 75.0], true);
+
+    // 続けて再生すると、消した選択範囲ではなくループ範囲に従う。 選択範囲が残っていれば、再生はその始め
+    // (0.25 秒) からになる。 0.74 秒 (フレーム 35520) から再生すると、480 フレーム後に 0.25 秒へ戻る
+    fixture.session_mut().seek(Seconds(0.74));
+    fixture.settle();
+    fixture.press("再生");
+    fixture.settle();
+    let output = read_left(&fake, 1024);
+    // (35520 + 1) / 65536
+    assert_eq!(output[0], 0.5420074462890625);
+    // ループの後の 680 番目は、フレーム 12000 + 200 の (12201) / 65536
+    assert_eq!(output[680], 0.1861724853515625);
+}
+
+#[test]
+fn u6_the_selection_item_is_disabled_without_a_long_enough_selection_inside_the_song() {
+    let mut fixture = one_second_fixture("loop-u6");
+    assert!(
+        fixture.playback_item_disabled(LOOP_SELECTION),
+        "範囲選択がない"
+    );
+    // (始めの x, 終わりの x, 選べないか)。 曲は 1 秒 (x = 100)
+    for (from, to, disabled) in [
+        (50.0, 59.0, true),
+        (150.0, 200.0, true),
+        (91.0, 200.0, true),
+        (90.0, 200.0, false),
+        (50.0, 60.0, false),
+    ] {
+        let (from_pos, to_pos) = (fixture.ruler_pos(from), fixture.ruler_pos(to));
+        fixture.drag(from_pos, to_pos);
+        assert!(fixture.app().selection().is_some(), "x {from}〜{to}");
+        assert_eq!(
+            fixture.playback_item_disabled(LOOP_SELECTION),
+            disabled,
+            "x {from}〜{to}"
+        );
+    }
+
+    // 曲の終わりをまたぐ選択範囲は、曲の終わりで切ってループ範囲にする
+    let (from, to) = (fixture.ruler_pos(90.0), fixture.ruler_pos(200.0));
+    fixture.drag(from, to);
+    fixture.click_menu("再生");
+    fixture.click_button(LOOP_SELECTION);
+    fixture.assert_loop_range(0.9, 1.0);
+}
+
+#[test]
+fn u7_clearing_the_loop_range_keeps_playing_and_the_loop_switch() {
+    for looping in [false, true] {
+        let fake = FakeOutput::new(vec![speakers()]);
+        let mut fixture = Fixture::with_audio("loop-u7", &fake, None);
+        fixture.load_numbered("カラオケ音源");
+        assert!(fixture.playback_item_disabled(CLEAR_LOOP), "範囲がない");
+        assert!(
+            fixture
+                .session_mut()
+                .set_loop_range(Some((Seconds(0.2), Seconds(0.8))))
+        );
+        fixture.session_mut().set_loop(looping);
+        fixture.press("再生");
+        fixture.settle();
+        assert!(fixture.session().is_playing());
+        fixture.assert_loop_drawn(Some((20.0, 80.0)), &[20.0, 80.0], looping);
+
+        fixture.choose_menu_item_stepping("再生", CLEAR_LOOP);
+        fixture.settle();
+        assert_eq!(fixture.loop_range_secs(), None);
+        fixture.assert_loop_drawn(None, &[], looping);
+        assert!(fixture.session().is_playing(), "looping {looping}");
+        assert_eq!(fixture.session().is_looping(), looping);
+    }
 }

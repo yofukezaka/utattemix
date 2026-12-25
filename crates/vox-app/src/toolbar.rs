@@ -118,6 +118,10 @@ pub enum ToolbarCommand {
     PlayPause,
     /// ループ再生を、指定した状態にする。
     SetLoop(bool),
+    /// 選択範囲をループ範囲にして、範囲選択を外す (「再生」メニューだけが返す)。
+    LoopSelection,
+    /// ループ範囲を消す (「再生」メニューだけが返す)。
+    ClearLoopRange,
     /// キーを、指定したキー (`None` は「キーなし」) にする。
     SetKey(Option<MusicalKey>),
     /// キーの手の値を消し、判定値に戻す。

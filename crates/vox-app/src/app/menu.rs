@@ -435,7 +435,15 @@ impl VoxApp {
         if menu_items::check_item(ui, "ループ再生", true, looping) {
             command = Some(ToolbarCommand::SetLoop(!looping));
         }
-        menu_items::disabled_item(ui, "選択範囲をループ範囲にする");
+        let can_loop_selection = self.selection.time.is_some() && self.session.can_loop_selection();
+        if menu_items::item(ui, "選択範囲をループ範囲にする", can_loop_selection, None)
+        {
+            command = Some(ToolbarCommand::LoopSelection);
+        }
+        let has_loop_range = self.session.loop_range().is_some();
+        if menu_items::item(ui, "ループ範囲を消す", has_loop_range, None) {
+            command = Some(ToolbarCommand::ClearLoopRange);
+        }
         ui.separator();
         // 比較の設定はツールバーと同じ値 (`Session`) を読み書きする。 「オリジナル」は Phase 4 まで無効
         let compare_target = self.session.compare_target();
