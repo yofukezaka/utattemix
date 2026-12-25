@@ -6,11 +6,10 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use vox_core::{MIN_LOOP_RANGE_SECONDS, Seconds};
 
+use crate::range_edge::{RangeEdge, edge_at, edge_line_x};
 use crate::theme;
 use crate::time_axis::TimeAxis;
 
-/// 端の線をつかめる距離 (px)。 線から左右にこの距離まで (ちょうどを含む)。
-pub const LOOP_EDGE_GRAB_PX: f64 = 5.0;
 /// 帯の塗りの不透明度 (0〜255。 ループ再生がオン、オフ)。
 const BAND_ALPHA_LOOPING: u8 = 48;
 const BAND_ALPHA_NOT_LOOPING: u8 = 20;
@@ -21,40 +20,17 @@ const LINE_ALPHA_NOT_LOOPING: u8 = 90;
 const LINE_WIDTH: f32 = 1.5;
 
 /// ループ範囲の端。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopEdge {
-    Start,
-    End,
-}
+pub type LoopEdge = RangeEdge;
 
-/// 線の位置と距離の比較で、浮動小数点数の誤差として許す大きさ (px)。 表示の端ちょうどの線と、5 px ちょうど・
-/// 同じ距離の判定を落とさないために使う。
+/// 距離の比較で、浮動小数点数の誤差として許す大きさ (px)。 5 px ちょうどと同じ距離の判定を落とさないために使う。
 const PX_TOLERANCE: f64 = 1e-6;
 /// 止まる所の下限が上限をこの大きさ (秒) まで超えても、動ける所があるとする。 ループ範囲の長さの下限の判定
 /// (vox-core) が許す 1e-9 秒より小さい。
 const STOP_TOLERANCE_SEC: f64 = 5e-10;
 
-/// 端の線の x。 表示の外 (x が 0 未満か表示幅より右) の線は `None`。
-fn edge_line_x(vp: &TimeAxis, time: Seconds) -> Option<f64> {
-    let x = vp.time_to_x(time);
-    (-PX_TOLERANCE..=vp.width_px + PX_TOLERANCE)
-        .contains(&x)
-        .then(|| x.clamp(0.0, vp.width_px))
-}
-
 /// つかめる端。 近い方、同じ距離なら終わり。
 pub fn loop_edge_at(range: (Seconds, Seconds), vp: &TimeAxis, x: f64) -> Option<LoopEdge> {
-    let distance = |time| {
-        edge_line_x(vp, time)
-            .map(|line| (line - x).abs())
-            .filter(|&distance| distance <= LOOP_EDGE_GRAB_PX + PX_TOLERANCE)
-    };
-    match (distance(range.0), distance(range.1)) {
-        (Some(start), Some(end)) if start + PX_TOLERANCE < end => Some(LoopEdge::Start),
-        (_, Some(_)) => Some(LoopEdge::End),
-        (Some(_), None) => Some(LoopEdge::Start),
-        (None, None) => None,
-    }
+    edge_at(range, vp, x, PX_TOLERANCE)
 }
 
 /// `edge` を `time` へ動かした範囲。 止まる所に収める。 動ける所がなければ `range` のまま。

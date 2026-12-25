@@ -1019,7 +1019,8 @@ fn e8_play_that_cannot_start_does_not_try_to_open_the_stream() {
     assert_eq!(fixture.error_messages(), [E1_MESSAGE]);
 
     // (d) 範囲選択を消して「再生」すると、開き直しを試みる
-    fixture.click_ruler(0.0);
+    // x = 0 はトラック一覧の境界の線の上で、押しは境界だけのものになる (f183)。 時間ルーラーは境界のすぐ外側で押す
+    fixture.click_ruler(1.0);
     assert_eq!(fixture.app().selection(), None);
     fixture.press("再生");
     fixture.settle();

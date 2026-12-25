@@ -22,6 +22,7 @@ use crate::interaction::{
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::loop_band::{LoopEdgeDrag, paint_loop_band};
 use crate::ruler::visible_ticks;
+use crate::selection_band::{SelectionDrag, ShownSelection, paint_selection_band};
 use crate::theme;
 use crate::time_axis::{
     RULER_HEIGHT, RULER_TIME_ROW_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, ZOOM_BUTTONS_WIDTH,
@@ -44,8 +45,6 @@ const LANE_NOTE_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
 const SCROLLBAR_GROOVE: Color32 = theme::LANE_BACKGROUND;
 const SCROLLBAR_THUMB: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
 const TICK_LABEL_COLOR: Color32 = theme::WEAK_TEXT;
-/// 範囲選択の帯の色 (強調の色の半透明)。
-const SELECTION_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0x9F, 0x45, 40);
 /// 目盛りの線の長さ (px)。
 const TICK_LENGTH: f32 = 8.0;
 /// 波形の 1 本の線の最小の長さ (px)。 振幅が 0 のところも線にして見えるようにする。
@@ -310,21 +309,25 @@ fn apply_timeline_edit(
     }
 }
 
-/// 時間ルーラーを押す操作。 クリックは再生位置の移動、ドラッグは離したときに範囲選択を作る。 ループ範囲の端を
-/// つかんで始めたドラッグは、範囲選択の代わりにその端を動かし、離したときに 1 回だけループ範囲を変える。
+/// 時間ルーラーを押して始めた操作。
+enum RulerPress {
+    /// ループ範囲の端をつかんだ。
+    LoopEdge(LoopEdgeDrag),
+    /// 範囲選択の端をつかんだか、新しく選ぶ。
+    Selection(SelectionDrag),
+}
+
+/// 時間ルーラーを押す操作。 クリックは再生位置の移動、ドラッグは範囲選択を新しく作るか、つかんだ端を動かす。
+/// どの端をつかむかは押した時点で決め、ループ範囲の端を範囲選択の端より先にする。 範囲選択もループ範囲も、
+/// 値を変えるのは離したときの 1 回だけ。
 pub struct RulerTool {
-    /// 次の押しで、ループ範囲の端をつかんでよいか。 押す前に `TimelineTools::arm_loop_edge` で渡す。
-    edge_allowed: bool,
-    /// つかんでいる端 (押してから離すまで)。 `None` の押しは、再生位置の移動か範囲選択。
-    edge: Option<LoopEdgeDrag>,
+    /// 押してから離すまでの操作。
+    pressed: Option<RulerPress>,
 }
 
 impl RulerTool {
     pub fn new() -> Self {
-        Self {
-            edge_allowed: false,
-            edge: None,
-        }
+        Self { pressed: None }
     }
 }
 
@@ -343,17 +346,24 @@ impl EditTool for RulerTool {
         false
     }
 
-    /// 端の上で押したら、その端をつかむ。
+    /// 端の上で押したら、その端をつかむ。 ほかは、新しく選ぶ操作にする。
     fn on_press(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
-        self.edge = session
+        let x = f64::from(press.x);
+        let vp = &env.timeline.viewport;
+        let loop_edge = session
             .loop_range()
-            .filter(|_| self.edge_allowed)
-            .and_then(|range| {
-                LoopEdgeDrag::press(range, &env.timeline.viewport, f64::from(press.x))
-            });
+            .and_then(|range| LoopEdgeDrag::press(range, vp, x));
+        self.pressed = Some(match loop_edge {
+            Some(drag) => RulerPress::LoopEdge(drag),
+            None => RulerPress::Selection(
+                env.time_selection
+                    .and_then(|selection| SelectionDrag::press_edge(selection, vp, x))
+                    .unwrap_or_else(|| SelectionDrag::press_new(vp, x)),
+            ),
+        });
     }
 
-    /// ドラッグの最中は、つかんでいる端のポインターの位置を覚えるだけ (離したときに反映する)。
+    /// ドラッグの最中は、ポインターの位置を覚えるだけ (離したときに反映する)。
     fn on_drag(
         &mut self,
         _session: &mut Session,
@@ -361,13 +371,16 @@ impl EditTool for RulerTool {
         _press: Pos2,
         now: Pos2,
     ) {
-        if let Some(drag) = &mut self.edge {
-            drag.move_to(f64::from(now.x));
+        let x = f64::from(now.x);
+        match &mut self.pressed {
+            Some(RulerPress::LoopEdge(drag)) => drag.move_to(x),
+            Some(RulerPress::Selection(drag)) => drag.move_to(x),
+            None => {}
         }
     }
 
     fn on_click(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
-        self.edge = None;
+        self.pressed = None;
         let edit = resolve_gesture(
             Surface::Ruler,
             Gesture::Click(f64::from(press.x)),
@@ -380,27 +393,27 @@ impl EditTool for RulerTool {
         &mut self,
         session: &mut Session,
         env: &mut TimelineEnv<'_>,
-        press: Pos2,
-        release: Pos2,
+        _press: Pos2,
+        _release: Pos2,
     ) {
-        if let Some(drag) = self.edge.take() {
-            let pressed = drag.pressed_range();
-            let moved = drag.range(&env.timeline.viewport, env.project_len);
-            // 途中で範囲が消えた・替わったとき (新規プロジェクトなど) と、動かなかったときは何もしない
-            if session.loop_range() == Some(pressed) && moved != pressed {
-                session.set_loop_range(Some(moved));
+        match self.pressed.take() {
+            Some(RulerPress::LoopEdge(drag)) => {
+                let pressed = drag.pressed_range();
+                let moved = drag.range(&env.timeline.viewport, env.project_len);
+                // 途中で範囲が消えた・替わったとき (新規プロジェクトなど) と、動かなかったときは何もしない
+                if session.loop_range() == Some(pressed) && moved != pressed {
+                    session.set_loop_range(Some(moved));
+                }
             }
-            return;
+            Some(RulerPress::Selection(drag)) => {
+                let edit = drag.release(*env.time_selection, &env.timeline.viewport);
+                apply_timeline_edit(session, env.timeline, env.time_selection, edit);
+            }
+            None => {}
         }
-        let gesture = Gesture::Drag {
-            from: f64::from(press.x),
-            to: f64::from(release.x),
-        };
-        let edit = resolve_gesture(Surface::Ruler, gesture, &env.timeline.viewport);
-        apply_timeline_edit(session, env.timeline, env.time_selection, edit);
     }
 
-    /// 取りやめたら、つかんでいた端を捨てる (ループ範囲は元のまま)。
+    /// 取りやめたら、押して始めた操作を捨てる (ループ範囲も範囲選択も元のまま)。
     fn on_cancel(
         &mut self,
         _session: &mut Session,
@@ -408,7 +421,7 @@ impl EditTool for RulerTool {
         _was: ToolState,
         _kind: CancelKind,
     ) {
-        self.edge = None;
+        self.pressed = None;
     }
 }
 
@@ -614,14 +627,13 @@ impl TimelineTools {
             .handle(session, env, ToolEvent::Cancel(CancelKind::Commit));
     }
 
-    /// 次に押すとき、ループ範囲の端をつかんでよいか。 `press` の前に呼ぶ (`LaneTool::arm` と同じ形)。
-    pub fn arm_loop_edge(&mut self, allowed: bool) {
-        self.ruler.tool_mut().edge_allowed = allowed;
-    }
-
-    /// 端をつかんでいるか (押してから離すまで)。
-    pub fn holds_loop_edge(&self) -> bool {
-        self.ruler.tool().edge.is_some()
+    /// ループ範囲か範囲選択の端をつかんでいるか (押してから離すまで)。
+    pub fn holds_edge(&self) -> bool {
+        match &self.ruler.tool().pressed {
+            Some(RulerPress::LoopEdge(_)) => true,
+            Some(RulerPress::Selection(drag)) => drag.holds_edge(),
+            None => false,
+        }
     }
 
     /// 描くループ範囲。 端のドラッグの最中は動かした範囲、ほかは `Session::loop_range`。
@@ -632,9 +644,23 @@ impl TimelineTools {
         project_len: Seconds,
     ) -> Option<(Seconds, Seconds)> {
         let range = session.loop_range()?;
-        match &self.ruler.tool().edge {
-            Some(drag) if drag.pressed_range() == range => Some(drag.range(vp, project_len)),
+        match &self.ruler.tool().pressed {
+            Some(RulerPress::LoopEdge(drag)) if drag.pressed_range() == range => {
+                Some(drag.range(vp, project_len))
+            }
             _ => Some(range),
+        }
+    }
+
+    /// 描く範囲選択。 ドラッグの最中は動かした範囲、ほかは `current` (`SelectionState::time`)。
+    pub fn shown_selection(
+        &self,
+        current: Option<TimeSelection>,
+        vp: &TimeAxis,
+    ) -> Option<ShownSelection> {
+        match &self.ruler.tool().pressed {
+            Some(RulerPress::Selection(drag)) => drag.shown(current, vp),
+            _ => current.map(ShownSelection::resting),
         }
     }
 
@@ -1040,7 +1066,7 @@ fn fill_empty_columns(columns: &mut Vec<Column>) {
 }
 
 /// 時間ルーラー・レーン・ループ範囲・範囲選択・再生位置・スクロールバーを描く。
-/// `time_selection` は範囲選択 (`SelectionState::time`)。 `loop_range` は描くループ範囲、`looping` はループ再生の
+/// `selection` は描く範囲選択 (`TimelineTools::shown_selection`)。 `loop_range` は描くループ範囲、`looping` はループ再生の
 /// オン・オフ (帯の濃さ)。
 /// `grid_lines` は小節と拍の線 (波形の後ろに引く)、`bar_numbers` はルーラーの下の段に出す小節番号の (x, 番号)。
 /// `lane_tops` に、描いた各レーンの上端の y を入れる (表示の外のレーンも含む)。
@@ -1049,7 +1075,7 @@ pub fn paint(
     ui: &egui::Ui,
     rects: &TimelineRects,
     state: &TimelineState,
-    time_selection: Option<&TimeSelection>,
+    selection: Option<ShownSelection>,
     loop_range: Option<(Seconds, Seconds)>,
     looping: bool,
     project_len_sec: Seconds,
@@ -1122,18 +1148,8 @@ pub fn paint(
     }
 
     // 範囲選択 (時間ルーラーとレーンに帯で表示する)
-    if let Some(selection) = time_selection {
-        let start = vp.time_to_x(selection.start_sec).clamp(0.0, vp.width_px) as f32;
-        let end = vp.time_to_x(selection.end_sec).clamp(0.0, vp.width_px) as f32;
-        if end > start {
-            let band = Rect::from_min_max(
-                Pos2::new(left + start, rects.ruler.top()),
-                Pos2::new(left + end, rects.lanes.bottom()),
-            );
-            painter
-                .with_clip_rect(rects.timeline)
-                .rect_filled(band, 0.0, SELECTION_FILL);
-        }
+    if let Some(selection) = selection {
+        paint_selection_band(painter, rects.ruler, rects.lanes, vp, &selection);
     }
 
     // 時間ルーラーの目盛りと小節番号。 帯より上に描く

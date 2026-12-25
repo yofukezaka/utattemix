@@ -25,6 +25,7 @@ use project_flow::{Env, Flow};
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
+use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::correction_result::{checked_notes, correction_applied, hover_text};
 use crate::drop_queue::DropQueue;
@@ -840,7 +841,8 @@ impl VoxApp {
                     ui,
                     &rects,
                     &self.timeline,
-                    self.selection.time.as_ref(),
+                    self.timeline_tools
+                        .shown_selection(self.selection.time, &self.timeline.viewport),
                     self.timeline_tools.shown_loop_range(
                         &self.session,
                         &self.timeline.viewport,
@@ -869,6 +871,16 @@ impl VoxApp {
                 );
 
                 self.show_side_pane(ui, side_pane_visible.then_some(side_pane_rect));
+
+                // 境界の押しを受け止める部品は、ほかの部品の後に置く
+                border_press::show(
+                    ui,
+                    [
+                        self.layout.side_pane_handle,
+                        self.layout.lower_handle,
+                        self.layout.resize_handle,
+                    ],
+                );
             });
     }
 
@@ -931,6 +943,7 @@ impl VoxApp {
                     section_rect,
                     &mut self.vocal_editor.snap_to_semitone,
                     &mut self.vocal_editor.snap_to_beat,
+                    &mut self.vocal_editor.snap_unit,
                     &mut self.vocal_editor.draw_curve,
                     draw_curve_enabled,
                     &mut self.vocal_editor.edit_onsets,
@@ -994,6 +1007,7 @@ impl VoxApp {
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
                         snap_to_beat: &mut self.vocal_editor.snap_to_beat,
+                        snap_unit: &mut self.vocal_editor.snap_unit,
                         scale: &scales,
                         correction: guide::CorrectionView {
                             key: *self.session.document().song_key(),
@@ -1079,10 +1093,8 @@ impl VoxApp {
         let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
         lower_pane::show_tab_row(
             ui,
-            "lower_tabs",
             tab_rects.tabs,
             tab_rects.tab_buttons,
-            tab_rects.tab_border,
             &tabs,
             &mut self.lower_tab,
         );
@@ -1793,6 +1805,13 @@ impl VoxApp {
         self.selection
             .time
             .map(|selection| (selection.start_sec, selection.end_sec))
+    }
+
+    /// テストが、画面の操作を通さずに範囲選択を置く (`Session` の範囲選択にも同じ値を入れる)。
+    #[cfg(test)]
+    pub fn put_selection_for_test(&mut self, start_sec: Seconds, end_sec: Seconds) {
+        self.selection.time = Some(crate::interaction::TimeSelection { start_sec, end_sec });
+        self.session.set_selection(Some((start_sec, end_sec)));
     }
 
     /// ボーカル編集の UI 状態。

@@ -4,7 +4,7 @@
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (カラオケ音源がなければ、次の手順へ進めることの案内の文。 未判定なら `判定する` も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
 //! 進み具合) と、歌い出しの自動補正の行 (進み具合、結果と候補、`歌い出しを合わせる`・`もう一度試す`) を、手順 3 は題の下にキーの選択・補正の強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
-//! 題の下に操作の説明と「半音に合わせる」と「拍に合わせる」と「揺れ」のスライダーを出す。
+//! 題の下に操作の説明と「半音に合わせる」と「拍に合わせる」と合わせる単位の行と「揺れ」のスライダーを出す。
 //! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す (手順 1 は、判定が動いている間は番号。 手順 2 は、歌い出しの探索が動いている間は番号)。 ほかの手順は無効の表示 (番号と題だけ) にし、
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
@@ -14,12 +14,12 @@ use eframe::egui::{
 
 use vox_core::{
     AlignmentOutcome, Document, FrameOffset, KaraokeAnalysisRun, MusicalKey, NoteScaleKind,
-    Session, SongKey, TrackId, TrackRole, VocalPosition, VocalPositionKind,
+    Session, SnapUnit, SongKey, TrackId, TrackRole, VocalPosition, VocalPositionKind,
 };
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength};
 use crate::messages::{alignment_moved_text, shift_text};
-use crate::note_section::{ScaleView, visible_part};
+use crate::note_section::{ScaleView, show_snap_unit_row, visible_part};
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
@@ -522,6 +522,8 @@ pub struct GuideView<'a> {
     pub snap_to_semitone: &'a mut bool,
     /// ① の手順 4 の「拍に合わせる」。 読み書きする。
     pub snap_to_beat: &'a mut bool,
+    /// ① の手順 4 の合わせる単位。 読み書きする。
+    pub snap_unit: &'a mut SnapUnit,
     /// ① の手順 4 の「揺れ」のスライダーに出す値。
     pub scale: &'a ScaleView,
     /// ① の手順 3 に出す値。
@@ -555,7 +557,8 @@ pub struct CorrectionView<'a> {
 /// `view.karaoke` がカラオケ音源があって判定が動いていない状態、`view.correction_done` が真なら、番号の代わりに済みの印を
 /// 同じ位置に描く (手順 3 は題の下の部品を変えない)。
 /// ① の手順 4 は、
-/// 「半音に合わせる」を `view.snap_to_semitone` に、「拍に合わせる」を `view.snap_to_beat` に読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
+/// 「半音に合わせる」を `view.snap_to_semitone` に、「拍に合わせる」を `view.snap_to_beat` に、合わせる単位を `view.snap_unit` に
+/// 読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
 /// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたものを `key_choice`、押されたボタンを
 /// `correction` に返す (強さは `view.correction.strength` に読み書きする)。
@@ -573,6 +576,7 @@ pub fn show(
         load_enabled,
         snap_to_semitone,
         snap_to_beat,
+        snap_unit,
         scale,
         correction,
     } = view;
@@ -642,6 +646,7 @@ pub fn show(
                                     step,
                                     snap_to_semitone,
                                     snap_to_beat,
+                                    snap_unit,
                                     scale,
                                 ));
                             }
@@ -1078,13 +1083,14 @@ fn show_correction_step(
 
 /// ① の手順 4 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、ガイドの内容の左端
 /// (左の `HANDLE_WIDTH` を除いた範囲) から `SIDE_PADDING` 内側、右も `SIDE_PADDING` 内側の幅に、上から説明の文 (折り返す。
-/// 切り詰めない)、チェックボックス「半音に合わせる」、「拍に合わせる」、「揺れ」のスライダーを、項目の間 6 px で並べ、スライダーの下に 8 px を
-/// 空ける。 スライダーの位置 (見えている部分に切る前) を返す。
+/// 切り詰めない)、チェックボックス「半音に合わせる」、「拍に合わせる」、合わせる単位の行、「揺れ」のスライダーを、項目の間 6 px で並べ、
+/// スライダーの下に 8 px を空ける。 スライダーの位置 (見えている部分に切る前) を返す。
 fn show_manual_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
     snap_to_semitone: &mut bool,
     snap_to_beat: &mut bool,
+    snap_unit: &mut SnapUnit,
     scale: &ScaleView,
 ) -> ScaleSliderLayout {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
@@ -1116,6 +1122,7 @@ fn show_manual_step(
     );
     body.checkbox(snap_to_semitone, "半音に合わせる");
     body.checkbox(snap_to_beat, "拍に合わせる");
+    show_snap_unit_row(&mut body, snap_unit);
     let width = body.available_width();
     let slider = show_scale_slider(
         &mut body,

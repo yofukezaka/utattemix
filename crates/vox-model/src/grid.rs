@@ -1,9 +1,9 @@
-//! 小節と拍の格子と、細かさの線。
+//! 小節と拍の格子と、細かさの線と合わせる単位の線。
 //!
 //! 拍は「小節の頭の時刻 + 番号 × 拍の長さ」で、区切りごとに番号の範囲として持つ。 範囲の端は二分探索で求めるので、
 //! 作る手間は区切りの数に比例し、問い合わせの手間は区切りの数と返す数に比例する。 時刻の計算は起点からの秒で行う。
 //!
-//! 細かさの線は、拍の長さを 1 つの線の間隔に置き換えたもので、範囲の決め方は拍と同じ。
+//! 細かさの線と合わせる単位の線は、拍の長さを 1 つの線の間隔に置き換えたもので、範囲の決め方は拍と同じ。
 //!
 //! 4 分音符の長さは 1 ms 以上 1e12 秒以下に収める。 `quarter_at`・`beat_seconds`・`bar_seconds` は収めた長さを返し、
 //! `bpm_at` は区切りの BPM をそのまま返す。
@@ -73,7 +73,43 @@ impl BeatResolution {
     }
 }
 
-/// 細かさの線の 1 本。
+/// 合わせる単位。 手のドラッグが吸い付く線の、最も細かい単位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnapUnit {
+    Quarter,
+    Eighth,
+    EighthTriplet,
+    #[default]
+    Sixteenth,
+    SixteenthTriplet,
+    ThirtySecond,
+}
+
+impl SnapUnit {
+    /// 選べる単位のすべて (表示する順)。
+    pub const ALL: [SnapUnit; 6] = [
+        SnapUnit::Quarter,
+        SnapUnit::Eighth,
+        SnapUnit::EighthTriplet,
+        SnapUnit::Sixteenth,
+        SnapUnit::SixteenthTriplet,
+        SnapUnit::ThirtySecond,
+    ];
+
+    /// 4 分音符 1 つの中の線の数。
+    pub fn lines_per_quarter(self) -> u32 {
+        match self {
+            SnapUnit::Quarter => 1,
+            SnapUnit::Eighth => 2,
+            SnapUnit::EighthTriplet => 3,
+            SnapUnit::Sixteenth => 4,
+            SnapUnit::SixteenthTriplet => 6,
+            SnapUnit::ThirtySecond => 8,
+        }
+    }
+}
+
+/// 細かさの線か、合わせる単位の線の 1 本。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolutionLine {
     /// 出力時刻。
@@ -219,7 +255,12 @@ impl Grid {
 
     /// 細かさ `resolution` の線の列。 線は区切りの `bar_start` から 4 分音符の長さで数え、拍子によらない。
     pub fn resolution_lines(&self, resolution: BeatResolution) -> ResolutionLines {
-        let per_quarter = f64::from(resolution.lines_per_quarter());
+        self.lines_of(resolution.lines_per_quarter())
+    }
+
+    /// 4 分音符 1 つの中に `per_quarter` 本の線がある線の列。
+    fn lines_of(&self, per_quarter: u32) -> ResolutionLines {
+        let per_quarter = f64::from(per_quarter);
         ResolutionLines {
             sections: section_beats(&self.sections, |quarter| quarter / per_quarter),
             origin: self.origin,
@@ -233,6 +274,11 @@ impl Grid {
         resolution: BeatResolution,
     ) -> Vec<ResolutionLine> {
         self.resolution_lines(resolution).lines_in(range)
+    }
+
+    /// `range.start <= at < range.end` の合わせる単位の線を、早い順に返す。
+    pub fn snap_lines_in(&self, range: Range<Seconds>, unit: SnapUnit) -> Vec<ResolutionLine> {
+        self.lines_of(unit.lines_per_quarter()).lines_in(range)
     }
 
     /// `range.start <= at < range.end` の拍を、時刻の順に返す。
@@ -642,6 +688,121 @@ mod tests {
         );
         assert_lines(&lines(0.5, 0.5), &[]);
         assert_lines(&lines(0.75, 0.25), &[]);
+    }
+
+    #[test]
+    fn u1_the_snap_units_and_their_lines_per_quarter() {
+        assert_eq!(
+            SnapUnit::ALL,
+            [
+                SnapUnit::Quarter,
+                SnapUnit::Eighth,
+                SnapUnit::EighthTriplet,
+                SnapUnit::Sixteenth,
+                SnapUnit::SixteenthTriplet,
+                SnapUnit::ThirtySecond,
+            ]
+        );
+        assert_eq!(
+            SnapUnit::ALL.map(SnapUnit::lines_per_quarter),
+            [1, 2, 3, 4, 6, 8]
+        );
+        assert_eq!(SnapUnit::default(), SnapUnit::Sixteenth);
+    }
+
+    #[test]
+    fn u1_the_32nd_lines_are_every_16th_of_a_second_at_120_bpm() {
+        for time_signature in TimeSignature::ALL {
+            let grid = grid_with(&[section(None, 120.0, 0.0)], 0.0, time_signature);
+            assert_lines(
+                &grid.snap_lines_in(range(0.0, 0.25), SnapUnit::ThirtySecond),
+                &[(0.0, 0, 0), (0.0625, 0, 1), (0.125, 0, 2), (0.1875, 0, 3)],
+            );
+        }
+    }
+
+    #[test]
+    fn u1_the_bar_heads_are_always_32nd_lines() {
+        // (拍子, 2 小節目と 3 小節目の頭の秒)
+        for (time_signature, heads) in [
+            (TimeSignature::TwoFour, [1.0, 2.0]),
+            (TimeSignature::ThreeFour, [1.5, 3.0]),
+            (TimeSignature::FourFour, [2.0, 4.0]),
+            (TimeSignature::FiveFour, [2.5, 5.0]),
+            (TimeSignature::SixEight, [1.5, 3.0]),
+        ] {
+            let grid = grid_with(&[section(None, 120.0, 0.0)], 0.0, time_signature);
+            for head in heads {
+                let times: Vec<f64> = grid
+                    .snap_lines_in(range(head - 0.01, head + 0.01), SnapUnit::ThirtySecond)
+                    .iter()
+                    .map(|line| line.at.0)
+                    .collect();
+                assert!(
+                    times.len() == 1 && (times[0] - head).abs() < 1e-9,
+                    "{time_signature:?} {head}: {times:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn u1_a_32nd_line_half_an_interval_before_the_next_section_stays() {
+        let lines = |bar_start: f64| {
+            grid(&[
+                section(None, 120.0, 0.0),
+                section(Some(2.01), 120.0, bar_start),
+            ])
+            .snap_lines_in(range(1.9, 2.05), SnapUnit::ThirtySecond)
+        };
+        // 32 分の線の間隔は 0.0625 秒で、半分は 0.03125 秒
+        assert_lines(
+            &lines(2.03125),
+            &[(1.9375, 0, 31), (2.0, 0, 32), (2.03125, 1, 0)],
+        );
+        assert_lines(&lines(2.031), &[(1.9375, 0, 31), (2.031, 1, 0)]);
+    }
+
+    #[test]
+    fn u1_the_other_units_have_the_same_lines_as_the_resolutions() {
+        let grid = grid(&[section(None, 120.0, 0.0)]);
+        let cases: [(SnapUnit, &[f64]); 5] = [
+            (SnapUnit::Quarter, &[0.0, 0.5]),
+            (SnapUnit::Eighth, &[0.0, 0.25, 0.5, 0.75]),
+            (
+                SnapUnit::EighthTriplet,
+                &[0.0, 1.0 / 6.0, 2.0 / 6.0, 3.0 / 6.0, 4.0 / 6.0, 5.0 / 6.0],
+            ),
+            (
+                SnapUnit::Sixteenth,
+                &[0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
+            ),
+            (
+                SnapUnit::SixteenthTriplet,
+                &[
+                    0.0,
+                    1.0 / 12.0,
+                    2.0 / 12.0,
+                    3.0 / 12.0,
+                    4.0 / 12.0,
+                    5.0 / 12.0,
+                    6.0 / 12.0,
+                    7.0 / 12.0,
+                    8.0 / 12.0,
+                    9.0 / 12.0,
+                    10.0 / 12.0,
+                    11.0 / 12.0,
+                ],
+            ),
+        ];
+        for (unit, times) in cases {
+            let expected: Vec<ExpectedLine> = times
+                .iter()
+                .zip(0..)
+                .map(|(&at, index)| (at, 0, index))
+                .collect();
+            assert_lines(&grid.snap_lines_in(range(0.0, 1.0), unit), &expected);
+        }
     }
 
     #[test]
