@@ -607,6 +607,75 @@ fn b5_a_press_on_the_border_and_a_release_in_the_margin_of_the_guide_does_not_pr
     }
 }
 
+/// 動かす量から押し方を作る。
+type MakeGesture = fn(Vec2) -> Gesture;
+
+/// 部品を押し、同じフレームで境界のすぐ手前 (境界の外で、5 px 以内) まで動いても、部品が押される。
+#[test]
+fn b5_a_part_pressed_and_moved_just_short_of_the_border_is_still_pressed() {
+    let mut fixture = border_scene("bp-b5d");
+    let short_of = |fixture: &mut Fixture, from: Pos2, to: Pos2, gesture: fn(Vec2) -> Gesture| {
+        let before = fixture.border_values();
+        fixture.perform(from, gesture(to - from));
+        (before, fixture.border_values())
+    };
+    let gestures: [(&str, MakeGesture); 2] = [
+        ("離すのが同じフレーム", OneFrameDrag),
+        ("離すのが後のフレーム", OneFrameDragThenRelease),
+    ];
+    for (name, gesture) in gestures {
+        // 「ループ再生」を下端の 1 px 上で押し、トラック一覧の境界の上端の手前まで動く
+        for above in [0.1, 1.5, 1.9] {
+            restore_b5(&mut fixture);
+            let button = fixture.rect_of(Role::Button, "ループ再生");
+            let x = fixture.list_line() - 3.0;
+            let top = must(fixture.app().layout().upper, "upper").top();
+            let from = pos2(x, button.bottom() - 1.0);
+            let (before, after) = short_of(&mut fixture, from, pos2(x, top - above), gesture);
+            let what = format!("境界の上端の {above} px 上、{name}");
+            assert_eq!(after.looping, !before.looping, "{what}");
+        }
+        // 「ミュート」を右ペインの境界の線から 9 px で押し、境界の手前まで動く
+        for offset in [6.1, 7.0, 7.9] {
+            restore_b5(&mut fixture);
+            let y = fixture.rect_of(Role::CheckBox, "ミュート").center().y;
+            let line = fixture.side_line();
+            let (before, after) = short_of(
+                &mut fixture,
+                pos2(line + 9.0, y),
+                pos2(line + offset, y),
+                gesture,
+            );
+            let what = format!("線から {offset} px、{name}");
+            assert_eq!(after.history, before.history + 1, "{what}");
+        }
+    }
+}
+
+/// 右ペインの境界は、上端から下端までのどの高さで押しても、下や近くの部品に届かない。
+#[test]
+fn b4_no_height_of_the_side_pane_border_reaches_a_part() {
+    let mut fixture = detail_scene("bp-b4c");
+    for mode in ["詳細", "ガイド"] {
+        fixture.click_button(mode);
+        let before = fixture.border_values();
+        let pane = must(fixture.app().layout().side_pane, "side_pane");
+        let mut y = pane.top();
+        while y <= pane.bottom() {
+            for offset in OFFSETS {
+                let at = pos2(fixture.side_line() + offset, y);
+                fixture.perform(at, Click);
+                assert_eq!(
+                    fixture.border_values(),
+                    before,
+                    "{mode}、線から {offset} px、y = {y}"
+                );
+            }
+            y += 5.0;
+        }
+    }
+}
+
 // ---- 送ったイベント、浮いたメニュー ----
 
 /// 1 フレームに収まった押し・動き・離しは、新しい入力がなくても次の描画で届き、境界の押しが終わる。
@@ -651,10 +720,17 @@ fn a_menu_over_a_border_is_still_pressable() {
 // ---- B6: 離されずに残っている押し ----
 
 /// 残っている押しを `from` で始めて `to` まで動かし、境界 `border` を押して、右へ 100 px 動かして離す。
-fn press_border_while_holding(fixture: &mut Fixture, from: Pos2, to: Pos2, border: Pos2) {
+/// 境界を押す直前の表示開始時刻を返す。
+fn press_border_while_holding(
+    fixture: &mut Fixture,
+    from: Pos2,
+    to: Pos2,
+    border: Pos2,
+) -> Seconds {
     fixture.hover(from);
     fixture.frame_with(vec![primary_button(from, true)]);
     fixture.frame_with(vec![pointer_moved(to)]);
+    let view_start = fixture.app().viewport().start_sec;
     // 動きを挟まずに、境界の上の押しだけを届ける
     fixture.frame_with(vec![primary_button(border, true)]);
     fixture.harness.run();
@@ -662,6 +738,7 @@ fn press_border_while_holding(fixture: &mut Fixture, from: Pos2, to: Pos2, borde
     fixture.frame_with(vec![pointer_moved(later)]);
     fixture.frame_with(vec![primary_button(later, false)]);
     fixture.harness.run();
+    view_start
 }
 
 /// 残っている押しの x (`x`) の下の、下段の境界の上と、トラック一覧の境界の上の位置。 ペインを既定の大きさに
@@ -706,10 +783,16 @@ fn b6_a_held_scrollbar_press_applies_nothing_after_a_border_press() {
                 fixture.lines(2.0, SHIFT);
                 let before = fixture.border_values();
                 assert_eq!(before.view_start, Seconds(2.0));
-                press_border_while_holding(&mut fixture, pos2(x, y), pos2(x + moved, y), border);
+                let at_border_press = press_border_while_holding(
+                    &mut fixture,
+                    pos2(x, y),
+                    pos2(x + moved, y),
+                    border,
+                );
                 // つまみのドラッグですでに動いた表示の位置は、そのまま。 ほかは何も適用しない
                 let after = fixture.border_values();
                 let what = format!("{part}、{moved} px、{name}");
+                assert_eq!(after.view_start, at_border_press, "{what}");
                 if part == "つまみの下" && moved >= 4.0 {
                     assert!(after.view_start > Seconds(2.0), "{what}: {after:?}");
                     let bar = must(fixture.app().layout().scrollbar, "scrollbar");
@@ -752,7 +835,7 @@ fn b6_a_held_lane_press_is_committed_once_at_the_value_when_the_border_is_presse
             fixture.harness.key_press_modifiers(CTRL, Key::Z);
             fixture.harness.run();
             if pushed == 0 {
-                // 何も確定していないので、直前のループ範囲などの履歴は戻さなくてよい
+                // 何も確定していないときの「元に戻す」は、場面を準備した履歴を戻すので、「やり直す」で元に戻す
                 fixture.harness.key_press_modifiers(CTRL, Key::Y);
                 fixture.harness.run();
             }
@@ -916,6 +999,98 @@ fn b8_the_grab_ranges_and_cursors_are_unchanged() {
     for (pos, cursor) in cases {
         fixture.hover(pos);
         assert_eq!(fixture.cursor_icon(), cursor, "{pos:?}");
+    }
+}
+
+#[test]
+fn b8_the_cursor_stays_while_a_border_is_dragged() {
+    let mut fixture = border_scene("bp-b8f");
+    let y = fixture.lanes_pos(0.0, 120.0).y;
+    let x = fixture.lanes_pos(500.0, 0.0).x;
+    let (list, side, lower) = (
+        fixture.list_line(),
+        fixture.side_line(),
+        fixture.lower_line(),
+    );
+    let top = must(fixture.app().layout().upper, "upper").top();
+    // (押す位置, 少し動いた位置, 限界より先で境界から離れた位置, カーソル)
+    let cases = [
+        (
+            pos2(list - 3.0, y),
+            pos2(list + 7.0, y),
+            pos2(list + 400.0, y),
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            pos2(side + 3.0, y),
+            pos2(side - 7.0, y),
+            pos2(side - 400.0, y),
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            pos2(x, lower + 3.0),
+            pos2(x, lower - 7.0),
+            pos2(x, top + 10.0),
+            CursorIcon::ResizeVertical,
+        ),
+    ];
+    for (at, near, far, cursor) in cases {
+        fixture.reset_panes();
+        fixture.hover(at);
+        fixture.frame_with(vec![primary_button(at, true)]);
+        for to in [near, far] {
+            fixture.frame_with(vec![pointer_moved(to)]);
+            fixture.harness.run();
+            assert_eq!(fixture.cursor_icon(), cursor, "{at:?} から {to:?}");
+        }
+        fixture.frame_with(vec![primary_button(far, false)]);
+        fixture.harness.run();
+    }
+}
+
+#[test]
+fn b8_the_range_edges_are_not_grabbed_on_the_side_pane_border() {
+    // 端を、表示の右端 (境界の線。 12 秒) に置く
+    for (label, is_loop) in [("bp-b8g", true), ("bp-b8h", false)] {
+        let mut fixture = border_scene(label);
+        if is_loop {
+            assert!(
+                fixture
+                    .session_mut()
+                    .set_loop_range(Some((Seconds(10.0), Seconds(12.0))))
+            );
+        } else {
+            fixture
+                .harness
+                .state_mut()
+                .put_selection_for_test(Seconds(8.0), Seconds(12.0));
+        }
+        fixture.harness.run();
+        let before = fixture.border_values();
+        let y = fixture.ruler_pos(0.0).y;
+        for gesture in gestures(&[vec2(-100.0, 0.0)]) {
+            fixture.reset_panes();
+            let at = pos2(fixture.side_line(), y);
+            fixture.hover(at);
+            assert_eq!(fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+            fixture.perform(at, gesture);
+            assert_eq!(fixture.border_values(), before, "{label}、{gesture:?}");
+        }
+        // 境界のすぐ外側 (線の 1 px タイムライン側) では、今までどおりつかめる
+        fixture.reset_panes();
+        let at = pos2(fixture.side_line() - 1.0, y);
+        fixture.drag(at, at + vec2(-100.0, 0.0));
+        if is_loop {
+            assert_eq!(
+                fixture.session().loop_range(),
+                Some((Seconds(10.0), Seconds(11.0)))
+            );
+        } else {
+            assert_eq!(
+                fixture.app().selection(),
+                Some((Seconds(8.0), Seconds(11.0)))
+            );
+        }
     }
 }
 
