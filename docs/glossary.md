@@ -299,13 +299,13 @@
 | 右ペインの表示 | `SidePaneMode` | 右ペインの表示。 ガイド (`Guide`) と詳細 (`Detail`) |
 | ガイド | `Guide` | 4 段階の手順で操作を案内する、右ペインの表示 |
 | ガイドの段階 | `GuideStage` | ① 基本補正、② もっと補正、③ MIX、④ 書き出し |
-| ガイドの手順 | `GuideStep`、`GuideStepKind` | 段階の中の 1 つの操作 (例: ①-2 歌ってみたボーカルを読み込む)。 描き方は番号でなく種類 (`GuideStep::kind`。 `LoadKaraoke`・`LoadCoverVocal`・`Correct`・`EditByHand`・`Unavailable`) で決める |
+| ガイドの手順 | `GuideStep`、`GuideStepKind` | 段階の中の 1 つの操作 (例: ①-2 歌ってみたボーカルを読み込む)。 描き方は番号でなく種類 (`GuideStep::kind`。 `LoadKaraoke`・`LoadCoverVocal`・`Correct`・`EditByHand`・`Export`・`Unavailable`) で決める |
 | ガイドの ①-2 の状態 | `CoverVocalStep`、`cover_vocal_step` | 手順 2 の結果の行に出す内容を決める状態と、それを表示対象のトラックと解析のジョブの有無から決める関数。 歌ってみたボーカルなし (`NoVocal`)、解析中 (`Analyzing { percent }`。 `percent` はそのジョブの進捗で、ステータス表示の行と同じ 0〜100 の整数。 `Session::analysis_percent` が読み、結果の行は `音符に分けています… <percent>%`)、解析済み (`Analyzed { notes }`)、解析前 (`NotAnalyzed`) |
 | ガイドの ①-1 の状態 | `KaraokeStep`、`karaoke_step` | 手順 1 の読み込みのボタンの下に出す内容を決める状態と、それを最後に commit した版と判定のジョブから決める関数 (f134)。 カラオケなし (`NoKaraoke`)、判定中 (`Analyzing { percent }`)、未判定 (`NotAnalyzed { can_start }`。 `判定する` を出す)、判定の結果 (`Result { lines }`。 テンポとキーの 1 行か 2 行) |
 | ガイドの ①-4 | `guide::show` | ① の手順 4 「気になるところを手で直す」の、題の下に並べる内容 (f056)。 説明の文 (折り返して全文を出す)、チェックボックス「半音に合わせる」(`snap_to_semitone` を読み書きする)、「拍に合わせる」(`snap_to_beat` を読み書きする)、合わせる単位の行 (`snap_unit` を読み書きする。 f179)、「揺れ」のスライダー (`show_scale_slider`) を上から並べる。 `guide::show` が返す `GuideOutput` の `modulation_slider` (「揺れ」のスライダーの当たり判定。 ガイドのスクロールの見えている範囲に切る。 ① を開いていないときは `None`) は `Layout::modulation_slider` に入れ、「詳細」の「揺れ」と同じ押下の経路 (`press_scale_slider`) を共有する |
 | ガイドの ①-1・①-3 | `guide::show`、`GuideView`、`CorrectionView`、`GuideOutput` | ① の手順 1 は、題の下にボタン `読み込む…` を置き、その下に ①-1 の状態 (`KaraokeStep`) の文を出し、未判定ならボタン `判定する` も置く (f062、f130、f134)。 手順 3 は、題の下に、キーの選択・補正の強さ (`補正の強さ`)・タイミングの強さ (`タイミングの強さ`。 f141)・ボタン `補正する` と `補正を取り消す`・結果の行・知らせを置く。 `guide::show` の引数は `GuideView` (`cover`・`karaoke`・`alignment` (①-2 の歌い出しの行の `AlignmentRow`)・`correction_done`・`load_enabled`・`snap_to_semitone`・`snap_to_beat`・`snap_unit`・`scale`・`correction`) にまとめ、手順 3 に出す値は `CorrectionView` (`key`・`strength`・`timing_strength`・`can_apply`・`can_clear`・`result` (行の列)・`notices`)。 `GuideOutput` は、`load_requested` (①-2 の読み込みのボタンが押された)、`karaoke_load_requested` (①-1 の読み込みのボタンが押された。 役割はカラオケ音源)、`karaoke_analysis_requested` (①-1 の `判定する` が押された)、`alignment_requested` (①-2 の `歌い出しを合わせる` か `もう一度試す` が押された)、`position_choice` (①-2 の今の位置でない候補が押されたときの開始位置補正)、`modulation_slider`、`key_choice` (①-3 のキーの選択で選ばれた `SongKeyChoice`。 `ToolbarCommand` に直して `run_toolbar_command` で実行する)、`correction` (押された補正の操作 `CorrectionRequest::{Apply, Clear}`。 `VoxApp::run_correction` で実行する) を持つ |
 | ガイドの ①-1・①-3 の済み | `karaoke_step_done`、`correction_step_done`、`GuideView::karaoke`・`correction_done`、`paint_step_marker` | 手順 1・3 に、番号の代わりに済みの印を出すかを決める 2 つの関数と、`guide::show` に渡すフィールド (f073)。 `karaoke_step_done` は、役割がカラオケ音源のトラックが 1 つ以上あるとき真。 ①-1 の済みの印は、これが真で、①-1 の状態が判定中 (`KaraokeStep::Analyzing`) でないときに出す (f134)。 `correction_step_done` は、補正の記録があり、解析結果を持つ歌ってみたボーカルのどれかに `center.auto` を持つ音符が 1 つ以上あるとき真。 どちらも最後に commit した版のドキュメントから求める。 `paint_step_marker` は手順 1〜3 が共有する描画で、済みなら済みの印、でなければ有効の色の番号を描く |
-| ボタンの余白 | `theme::ROOMY_BUTTON_PADDING`、`theme::with_roomy_buttons` | ガイドとダイアログのボタンだけ広げた、文字の周りの余白 (f076)。 `ROOMY_BUTTON_PADDING` は横 14 px・縦 6 px (egui の既定は横 8 px・縦 2 px)。 `with_roomy_buttons(ui, add)` が、`add` の中だけ `Spacing::button_padding` をこの値にする。 対象は、ガイドの ①-1・①-2・①-3 のボタン (手順の題とキーの選択を除く) と、保存の確認・上書きの確認・復旧・エラーの表示のダイアログのボタン |
+| ボタンの余白 | `theme::ROOMY_BUTTON_PADDING`、`theme::with_roomy_buttons` | ガイドとダイアログのボタンだけ広げた、文字の周りの余白 (f076)。 `ROOMY_BUTTON_PADDING` は横 14 px・縦 6 px (egui の既定は横 8 px・縦 2 px)。 `with_roomy_buttons(ui, add)` が、`add` の中だけ `Spacing::button_padding` をこの値にする。 対象は、ガイドの ①-1・①-2・①-3 のボタン (手順の題とキーの選択を除く)、④-1 の `MIX 音源を書き出す…` と `フォルダを開く`、保存の確認・上書きの確認・復旧・エラーの表示のダイアログのボタン |
 | 揺れとふらつきの説明 | `scale_slider::MODULATION_HINT`、`scale_slider::DRIFT_HINT` | 「詳細」の「揺れ」「ふらつき」の名前のラベルのホバーで出す説明の文 (f076)。 `show_scale_slider` の引数 `hint` が真のときだけ出す (「詳細」は真、ガイドの ①-4 は偽)。 スライダーが無効のときも出す。 文は spec.md の `## ボーカル編集` と同じ |
 | 済みの色 | `DONE_GREEN` | ガイドの手順の済みの印 (塗りの丸とチェック) の緑 (`#5FD38D`) |
 | 役割の色 | `role color` | トラックの役割ごとに固定した色 |
@@ -313,6 +313,10 @@
 | テンポと拍子 (の画面) | `TempoWindow` (vox-app の `tempo_window.rs`)、`ToolbarCommand::ToggleTempoWindow`、`VoxApp` の `tempo_window` | ツールバーの BPM か拍子を押すと開くウィンドウ。 再生位置の区切りの BPM・半分と 2 倍・拍子・小節の頭・区切りの追加と削除・判定値への戻しを手で行う (f132)。 開いているかは保存しない |
 | キャッシュ設定 | `CacheSettingsWindow` | メニューの「設定」>「キャッシュ設定…」で開くウィンドウ。 キャッシュの使用量 (`計算中…`、`<小数 1 桁> GB`、`測れませんでした`) を表示し、上限 (1〜1000 GB) を入力して変える。 「オーディオ設定」のウィンドウとは別のもの |
 | ライセンス表記 | `LicenseWindow` | メニューの「ヘルプ」>「ライセンス表記」で開くウィンドウ。 一覧の文書 (`THIRD-PARTY-NOTICES.txt`) を、そのまま出す |
+| 書き出しの設定画面 | `ExportWindow`、`ExportChoices`、`RangeChoice`、`BitDepth`、`ExportView` (vox-app の `export_window.rs`) | 「ファイル」>「MIX 音源を書き出す…」か ④-1 のボタンで開く、モーダルでないウィンドウ。 選んだ値 (`ExportChoices`) はアプリを閉じるまで覚え、保存しない |
+| ④-1 の状態 | `ExportStep` (vox-app の `guide.rs`) | ガイドの ④-1 に出す値。 書き出しの進捗、終わった書き出しの結果の文、ボタンを押せるか。 進捗と結果は同時に出さない。 `GuideView::export` で渡し、ボタンが押されたことは `GuideOutput` の `export_requested` (`MIX 音源を書き出す…`) と `open_export_folder` (`フォルダを開く`) で返る |
+| 書き出しの UI 状態 | `ExportFlow`、`PendingExport`、`ExportResult` (vox-app の `app/export_flow.rs`) | 設定画面、上書きの確認を待つ書き出し (内容と書き出し先)、終わった書き出しの結果 (書き出し先と下げた量)。 保存しない |
+| OS の機能 | `OsFeatures`、`SystemOsFeatures` (vox-app の `os_features.rs`) | 画面が使う OS の機能の口。 今はフォルダを開く (`open_folder`) だけ。 テストでは偽の実装に差し替える |
 
 ## 再生・書き出し
 
@@ -354,14 +358,16 @@
 | 書き出しの合わせるレート | `Session::export_match_rate`、`ExportMatchRate`、`ExportRateSource` | 「ボーカル音源に合わせる」のレートと、何に合わせたか。 並びの最初の歌ってみたボーカルの音源 (`CoverVocal`。 ミュートも見ない)、なければ、音が出るトラックの並びの最初の音源 (`FirstAudible`) |
 | 書き出さない理由 | `ExportRefusal`、`Session::export_refusal` | 書き出しを断る理由。 `AlreadyRunning` → `NoAudibleTrack` → `MissingSources` → `TooManyTracks` → `EmptyRange` → `TooLarge` の順に調べ、最初に当たったもの |
 | 書き出しの内容 | `PreparedExport`、`Session::prepare_export`。 中の版の写しは `ExportContent` (vox-core の内部) | 最後に確定した版と音源から写し取った、書き出すものと、書き出すファイルの内容、範囲、内容を決めた時点の音源の場所。 決めた後の編集やプロジェクトの差し替えで変わらない |
-| 解析の途中のトラック | `Session::analyzing_export_tracks` | 音が出るトラックのうち、解析のジョブが動いているもの。 書き出しは断らない |
+| 解析の途中のトラック | `Session::analyzing_export_tracks` | 音が出るトラックのうち、音符の解析・テンポとキーの判定・歌い出しの探索のどれかが動いているもの。 書き出しは断らない |
 | 書き出し専用の列 | `ExportAudio` (vox-core の `export_audio.rs`。 内部)、`ExportContent::render` | 書き出しの内容の足りない音を作ってそろえた、音が出るトラックの列。 再生中のスナップショット、比較の設定、待ちの間の置き場を使わない。 作れないときは元の音で代えず、`ExportAudioError` を返す |
 | 書き出し用のミックス | `ExportMixer` (vox-engine の `export.rs`)、`ExportMix` (vox-core の内部)、`ExportAudio::mix` | 再生と同じ `Mixer::mix` と `ResamplerBank` をオーディオコールバックの外で動かし、範囲の音を区切り (`ExportBlock`) ごとに作る。 出力は 2 チャンネルの 32 bit float |
 | 書き出しのジョブ | `JobKind::Export`、`ExportJob`、`Session::start_export`、`StartExportError` | 足りない音を作る → 最大を測る (16・24 bit だけ) → 一時ファイルに書く → 置き換える、を進めるバックグラウンドのジョブ。 同時に動くのは 1 つだけで、プロジェクトを差し替えても続ける。 始められない理由は、動いている (`AlreadyRunning`) と、書き出し先が使用中の音源 (`SourceInUse`)。 ステータス表示の行は `書き出しています: <ファイル名> <進捗>%` |
 | 書き出しの完了と失敗 | `SessionEvent::ExportCompleted`・`ExportFailed` | 書き出しの結果の出来事。 完了は書き出し先と下げた量 (`attenuation_tenths_db`)、失敗は書き出し先と原因を持つ。 キャンセルではどちらも出ない (置き換えた後のキャンセルは完了になる) |
 | 書き出しの失敗の原因 | `ExportFailure` | `MissingAnalysis`・`RenderFailed`・`SourceInUse`・`Write`・`Replace`・`Other` の 6 つ。 トラックの名前は内容を決めた時点のもの、位置は曲の頭からの時刻 |
-| 使用中の音源のファイルの一覧 | `FilesInUse`、`ReadingGuard`、`FilesInUse::lock_unless_used` (vox-core の `files_in_use.rs`) | 書き出し先に選べない (上書きしない) ファイルの一覧。 登録した音源の場所、読み込み・再リンクに成功した場所、読み込みの途中の場所を持ち、内容を決めた時点の場所も合わせて調べる。 読み込みの途中の印が `ReadingGuard` |
-| ディザ | `Quantizer` (vox-dsp) の `dither` | 16・24 bit の整数にするとき、丸める前に足す、整数 1 つ分を単位とする ±1 の三角分布の乱数 (TPDF)。 ちょうど表せるサンプルには足さない。 固定の種と、ファイルの中のフレーム番号、チャンネルだけから決まる ([ADR 0048](adr/0048-export-mix-dither-wav.md))。 書き出しの画面はまだない |
+| 使用中の音源のファイルの一覧 | `FilesInUse`、`ReadingGuard`、`FilesInUse::lock_unless_used` (vox-core の `files_in_use.rs`) | 書き出し先に選べない (上書きしない) ファイルの一覧。 登録した音源の場所、読み込み・再リンクに成功した場所、読み込みの途中と読み込みを待つ場所を持ち、内容を決めた時点の場所も合わせて調べる。 読み込みの途中と読み込みを待つ場所の印が `ReadingGuard` |
+| 読み込み待ちの印 | `SourceFileHold`、`Session::hold_source_file` | ドロップして読み込みを待っているファイルを、書き出し先に選べないようにする印。 生きている間、ファイルは使用中で、捨てると外れる。 `DropQueue` がパスごとに持つ |
+| 書き出しの範囲の切り詰め | `Session::clip_export_range` | 範囲を曲の終わりで切った秒を返す。 書き出しのレートのフレームで空なら `None`。 設定画面で範囲を選べるかと、表示する時刻を決める |
+| ディザ | `Quantizer` (vox-dsp) の `dither` | 16・24 bit の整数にするとき、丸める前に足す、整数 1 つ分を単位とする ±1 の三角分布の乱数 (TPDF)。 ちょうど表せるサンプルには足さない。 固定の種と、ファイルの中のフレーム番号、チャンネルだけから決まる ([ADR 0048](adr/0048-export-mix-dither-wav.md)) |
 | 下げる量 | `Attenuation` (vox-dsp)、`tenths_db` | 書き出す範囲の絶対値の最大が 1.0 より大きいときに、全体にかけて音量を下げる量。 0.1 dB 単位で、最大を 1.0 以下にする最も小さいもの。 1.0 以下なら下げない (`Attenuation::for_peak` が `None`)。 32 bit float の書き出しでは下げない |
 | ちょうど表せる | (`Quantizer::quantize` の中の判定) | サンプルの値の 2^(N−1) 倍 (N は書き出しの整数のビット深度) がちょうど整数であること。 そのサンプルにはディザを足さない。 整数の範囲の中なら、読み直すと同じ値になる (+1.0 は範囲に収めるので、整数 1 つ分だけ小さくなる) |
 | トランスポート | `Transport` | 再生・一時停止・停止・ループの操作と再生位置の表示 |
@@ -482,7 +488,7 @@
 | 音符のメニュー | `VoxApp::note_menu`、`NoteMenuOpen`、`note_menu.rs` | 音符の本体を右クリックして開くポップアップ。 選んでいない音符なら、その音符だけを選んでから開く。 開いた位置と「開き直した」の印を `VoxApp::note_menu` が持つ。 項目は「ここで分割」「結合」 (f053)、「後ろのつながった音符も選ぶ」 (f122。 上の行)、「音高を元に戻す」 (f052)、「タイミングを元に戻す」 (f122。 上の行)、「描いたカーブを消す」 (f055。 `NoteMenuAction::ClearCurves`。 選んだ音符のどれかが描いたカーブを持つときだけ有効で、`ClearNoteCurves` を 1 回適用する。 「音高を元に戻す」と同じ組)、「無音にする」「無音を解除」 (f053)。 「ここで分割」の分割の位置は、開くとき (開き直すとき) に 1 回だけ決めて `NoteMenuOpen` に持つ |
 | ショートカットの表 | `ShortcutTable` | キーの割り当てと、それが効く条件、メニューの表記を 1 か所に集めた表 |
 | 編集ツール | `EditTool` | 押す・動かす・離す・取り消しで行う 1 つの操作の定義。 クリックとドラッグを分ける距離の測り方と閾値、トランザクションを使うかを持ち、共通の状態機械 (`ToolMachine`) が動かす |
-| ドロップの待ち行列 | `DropQueue` (`drop_queue.rs`) | ウィンドウにドロップした音声ファイルのパスを、並びの順に 1 つずつ歌ってみたボーカルの読み込みのジョブに渡す待ち行列。 始めたジョブが終わってから次を始める |
+| ドロップの待ち行列 | `DropQueue` (`drop_queue.rs`) | ウィンドウにドロップした音声ファイルのパスを、並びの順に 1 つずつ歌ってみたボーカルの読み込みのジョブに渡す待ち行列。 始めたジョブが終わってから次を始める。 待っているパスには、読み込み待ちの印 (`SourceFileHold`) を持たせる |
 | 音量 | `volume_db` | トラックの音量 (dB) |
 | パン | `pan` | トラックの左右の位置 (-1.0〜1.0) |
 | フェードイン・フェードアウト | `fade_in`、`fade_out` | トラックの頭と終わりで音量を徐々に変える長さ (サンプル数) |

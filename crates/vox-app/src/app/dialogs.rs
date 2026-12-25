@@ -1,5 +1,5 @@
-//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、テンポと拍子、ライセンス表記、確認・復旧の提案のモーダル、音声ファイルの選択、
-//! 再リンクのファイルの選択を、`draw` の最後でまとめて扱う。
+//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、テンポと拍子、ライセンス表記、書き出しの設定画面、確認・復旧の提案の
+//! モーダル、音声ファイルの選択、再リンクのファイルの選択を、`draw` の最後でまとめて扱う。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
     /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、キャッシュ設定、テンポと拍子、
-    /// ライセンス表記、モーダル、音声ファイルの選択 (`pending_role` が選ばれていれば)、再リンクの順。 閉じる途中
+    /// ライセンス表記、書き出しの設定画面、モーダル、音声ファイルの選択 (`pending_role` が選ばれていれば)、再リンクの順。 閉じる途中
     /// (`closing`) のフレームでは、新しいジョブを始めない。 `tempo_window_pos` は「テンポと拍子」を最初に開く位置。
     pub(super) fn show_dialogs(
         &mut self,
@@ -36,6 +36,7 @@ impl VoxApp {
             self.session.apply(command);
         }
         self.license_window.show(env.ctx);
+        self.show_export_window(env, closing);
         self.show_modals(env);
 
         // ファイル選択ダイアログ (メニューの項目を選んだフレームの最後に開く)。
@@ -98,6 +99,22 @@ impl VoxApp {
             self.flow.missing_recent = None;
             if choice == MissingRecentChoice::Remove {
                 self.session.remove_recent_project(&path);
+            }
+            self.sync_hold();
+        } else if let Some(dest) = self
+            .export
+            .pending
+            .as_ref()
+            .map(|pending| pending.dest.clone())
+        {
+            let Some(choice) = confirm_dialog::overwrite_export(env.ctx, &dest) else {
+                return;
+            };
+            // 「キャンセル」では、決めた内容をここで捨てて、設定画面に戻る
+            if let Some(pending) = self.export.pending.take()
+                && choice == OverwriteChoice::Overwrite
+            {
+                self.start_export(pending);
             }
             self.sync_hold();
         } else if !self.shutting_down()

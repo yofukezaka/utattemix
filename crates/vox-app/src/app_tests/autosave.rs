@@ -2760,6 +2760,21 @@ fn a41_a_second_app_does_not_touch_a_session_that_is_being_removed() {
 
 // ---- 終了の待ちの間は編集を受け付けない ----
 
+/// 保存済みのプロジェクトで音量を変え、自動保存の書き込みを止めた場面。 この後の閉じる要求は、返した停止を放すまで
+/// 終了の待ちになる。
+pub(super) fn stopped_write_scene(label: &str) -> (AutoFixture, Arc<StopHandle>) {
+    let fs = AutoFs::new();
+    let mut fixture = AutoFixture::start(label, Opts::new().fs(&fs));
+    fixture.load_a();
+    fixture.click_row(0);
+    fixture.set_volume(2.0);
+    fixture.save_as("p0");
+    let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
+    fixture.at(s(60));
+    stop.wait_arrived();
+    (fixture, stop)
+}
+
 #[test]
 fn input_is_ignored_while_the_shutdown_waits_for_a_stopped_write() {
     let fs = AutoFs::new();

@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-/// 音声ファイルを選ばせるダイアログ、プロジェクトの保存先を決めるダイアログ、プロジェクトのフォルダを選ばせるダイアログ。
+/// 音声ファイルを選ばせるダイアログ、プロジェクトの保存先を決めるダイアログ、プロジェクトのフォルダを選ばせるダイアログ、
+/// 書き出し先を決めるダイアログ。
 pub trait FileDialog {
     /// ダイアログを開いて、選んだファイルのパスを返す。 キャンセルした (閉じた) ときは `None`。
     fn pick_audio(&mut self) -> Option<PathBuf>;
@@ -32,6 +33,20 @@ pub trait FileDialog {
         let _ = parent;
         self.pick_project_folder()
     }
+
+    /// 書き出し先を決める保存用のダイアログ。 最初のファイル名は `default_name`。 決めたパスを返す。
+    /// キャンセルした (閉じた) ときは `None`。
+    fn pick_export_file(&mut self, default_name: &str) -> Option<PathBuf>;
+
+    /// `parent` のウィンドウを親にしたモーダルの書き出し先のダイアログ。 既定は親なしの `pick_export_file`。
+    fn pick_export_file_modal(
+        &mut self,
+        parent: &eframe::Frame,
+        default_name: &str,
+    ) -> Option<PathBuf> {
+        let _ = parent;
+        self.pick_export_file(default_name)
+    }
 }
 
 /// OS のファイル選択ダイアログ (rfd)。
@@ -50,6 +65,13 @@ impl RfdFileDialog {
 
     fn folder_dialog() -> rfd::FileDialog {
         rfd::FileDialog::new().set_title("開くプロジェクトのフォルダを選ぶ")
+    }
+
+    fn export_dialog(default_name: &str) -> rfd::FileDialog {
+        rfd::FileDialog::new()
+            .set_title("MIX 音源の書き出し先を選ぶ")
+            .add_filter("WAV ファイル", &["wav"])
+            .set_file_name(default_name)
     }
 }
 
@@ -76,5 +98,19 @@ impl FileDialog for RfdFileDialog {
 
     fn pick_project_folder_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
         Self::folder_dialog().set_parent(parent).pick_folder()
+    }
+
+    fn pick_export_file(&mut self, default_name: &str) -> Option<PathBuf> {
+        Self::export_dialog(default_name).save_file()
+    }
+
+    fn pick_export_file_modal(
+        &mut self,
+        parent: &eframe::Frame,
+        default_name: &str,
+    ) -> Option<PathBuf> {
+        Self::export_dialog(default_name)
+            .set_parent(parent)
+            .save_file()
     }
 }

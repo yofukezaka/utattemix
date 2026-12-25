@@ -246,7 +246,9 @@ impl VoxApp {
             action = Some(FileAction::SaveAs);
         }
         ui.separator();
-        menu_items::disabled_item(ui, "MIX 音源を書き出す…");
+        if menu_items::item(ui, "MIX 音源を書き出す…", true, None) {
+            action = Some(FileAction::Export);
+        }
         ui.separator();
         if menu_items::item(ui, "終了", true, None) {
             action = Some(FileAction::Quit);

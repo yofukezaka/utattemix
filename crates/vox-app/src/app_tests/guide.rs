@@ -41,6 +41,9 @@ pub(super) const STAGES: [(&str, &[&str]); 4] = [
     ("④ 書き出し", &["MIX 音源を書き出す"]),
 ];
 
+/// ④-1 の説明の文 (手順の題ではない)。
+const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
+
 /// ①-1 の案内の文 (カラオケのトラックが 1 つもないとき)。
 const KARAOKE_OPTIONAL: &str = "カラオケ音源がなくても、次の手順へ進めます";
 
@@ -130,6 +133,7 @@ impl Fixture {
                     && text != KARAOKE_OPTIONAL
                     && !is_alignment_text(text)
                     && !is_manual_step_text(text)
+                    && text != EXPORT_DESCRIPTION
                     && !step_3_body.is_some_and(|(top, bottom)| {
                         rect.center().y > top && rect.center().y < bottom
                     })
@@ -283,7 +287,7 @@ fn p7_clicking_a_heading_opens_only_that_stage() {
     fixture.button_rect(&heading(0, false));
 }
 
-// ---- P8: 開いている段階の手順だけを、無効の表示で ----
+// ---- P8: 開いている段階の手順だけを出し、使えない手順は無効の表示にする ----
 
 #[test]
 fn p8_only_the_open_stage_steps_are_shown_disabled() {
@@ -293,10 +297,12 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             fixture.click_button(&heading(index, false));
         }
         let shown = fixture.guide_step_titles();
-        // ① の手順 1 (f062)・手順 2 (J12)・手順 3 (f062)・手順 4 (f056) はすべて有効。 ほかの段階の手順はすべて無効
+        // ① の手順 1 (f062)・手順 2 (J12)・手順 3 (f062)・手順 4 (f056) と、④ の手順 1 (f149) は有効。 ② と ③ の手順は
+        // すべて無効
+        let enabled = index == 0 || index == 3;
         let expected: Vec<(String, bool)> = titles
             .iter()
-            .map(|t| ((*t).to_string(), index != 0))
+            .map(|t| ((*t).to_string(), !enabled))
             .collect();
         assert_eq!(
             shown, expected,
@@ -305,7 +311,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
         );
         // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 と手順 2 の `読み込む…` が ① の見出しの下に、手順 3 の
         // `キー`・`弱い`・`ふつう`・`強い`・タイミングの強さの 4 つの項目・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`合わせる単位`・`揺れ` が
-        // ② の見出しの上に加わる
+        // ② の見出しの上に加わる。 ④ を開いたときは、④ の見出しの下に `MIX 音源を書き出す…` が加わる
         let mut expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
         if index == 0 {
             for (offset, label) in [
@@ -332,6 +338,9 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
                 expected_pressables.insert(1 + offset, label.to_string());
             }
         }
+        if index == 3 {
+            expected_pressables.push("MIX 音源を書き出す…".to_string());
+        }
         assert_eq!(
             fixture.guide_pressables(),
             expected_pressables,
@@ -348,7 +357,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
         let mut sorted = digits.clone();
         sorted.sort();
         assert_eq!(sorted, expected_digits, "{} の手順の番号", STAGES[index].0);
-        // 丸の数と線の色: 有効の手順 (① の手順 1〜4) だけ `TEXT`、ほかはすべて無効の色 `WEAK_TEXT`
+        // 丸の数と線の色: 有効の手順 (① の手順 1〜4 と ④ の手順 1) だけ `TEXT`、ほかはすべて無効の色 `WEAK_TEXT`
         let colors: Vec<Color32> = fixture
             .guide_circles()
             .into_iter()
@@ -356,7 +365,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             .collect();
         let expected_colors: Vec<Color32> = (0..titles.len())
             .map(|_| {
-                if index == 0 {
+                if enabled {
                     theme::TEXT
                 } else {
                     theme::WEAK_TEXT
@@ -1171,6 +1180,11 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                         snap_to_beat: &mut beat,
                         snap_unit: &mut unit,
                         scale: &scale,
+                        export: crate::guide::ExportStep {
+                            percent: None,
+                            result: None,
+                            enabled: true,
+                        },
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,
@@ -1423,6 +1437,11 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                         snap_to_beat: &mut beat,
                         snap_unit: &mut unit,
                         scale: &scale,
+                        export: crate::guide::ExportStep {
+                            percent: None,
+                            result: None,
+                            enabled: true,
+                        },
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,

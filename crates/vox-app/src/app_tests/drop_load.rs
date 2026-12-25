@@ -43,7 +43,7 @@ struct LoadSnapshot {
 
 impl Fixture {
     /// `paths` を、並びの順にウィンドウへドロップする (1 フレーム進める)。 `pointer` があれば、そこにポインターを置いておく。
-    fn drop_files(&mut self, paths: &[&Path], pointer: Option<Pos2>) {
+    pub(super) fn drop_files(&mut self, paths: &[&Path], pointer: Option<Pos2>) {
         if let Some(pos) = pointer {
             self.harness.hover_at(pos);
         }
@@ -76,7 +76,7 @@ impl Fixture {
     }
 
     /// ジョブを始めた回数が `count` 以上になるまで描画する。
-    fn wait_jobs_started(&mut self, count: usize) {
+    pub(super) fn wait_jobs_started(&mut self, count: usize) {
         let deadline = Instant::now() + WAIT_LIMIT;
         while self.stops.lock().unwrap().len() < count {
             self.harness.step();
@@ -86,7 +86,7 @@ impl Fixture {
     }
 
     /// 偽のファイルを `name` で書く (止まる偽のデコーダーは内容を読まないため、ファイルごとに内容を変えるだけでよい)。
-    fn write_dummy(&self, name: &str) -> PathBuf {
+    pub(super) fn write_dummy(&self, name: &str) -> PathBuf {
         self.tmp.write(name, name.as_bytes())
     }
 }

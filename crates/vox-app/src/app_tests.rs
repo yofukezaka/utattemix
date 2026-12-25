@@ -41,6 +41,7 @@ mod compare;
 mod correction_result;
 mod curve_draw;
 mod drop_load;
+mod export;
 mod extended_source;
 mod guide;
 mod guide_manual_step;
@@ -170,8 +171,8 @@ fn silent_wav(seconds: u32, peaks: &[(usize, i16)]) -> Vec<u8> {
 
 // ---- 偽のファイル選択 ----
 
-/// テストが次の答えを積むファイル選択。 空なら `None` (キャンセル) を返す。 保存用とフォルダの選択は別の列で、
-/// 呼ばれた回数を数える。
+/// テストが次の答えを積むファイル選択。 空なら `None` (キャンセル) を返す。 保存用、フォルダの選択、書き出し先の
+/// 選択は別の列で、呼ばれた回数を数える (書き出し先は、渡されたファイル名を記録する)。
 #[derive(Clone, Default)]
 struct FakeDialog {
     answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
@@ -179,6 +180,8 @@ struct FakeDialog {
     folder_answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
     save_calls: Arc<AtomicUsize>,
     folder_calls: Arc<AtomicUsize>,
+    export_answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+    export_names: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeDialog {
@@ -205,6 +208,21 @@ impl FakeDialog {
     fn folder_calls(&self) -> usize {
         self.folder_calls.load(Ordering::SeqCst)
     }
+
+    /// 書き出し先のダイアログの次の答え。
+    fn push_export(&self, answer: Option<PathBuf>) {
+        self.export_answers.lock().unwrap().push_back(answer);
+    }
+
+    /// 書き出し先のダイアログが呼ばれた回数。
+    fn export_calls(&self) -> usize {
+        self.export_names.lock().unwrap().len()
+    }
+
+    /// 書き出し先のダイアログに渡されたファイル名 (呼ばれた順)。
+    fn export_names(&self) -> Vec<String> {
+        self.export_names.lock().unwrap().clone()
+    }
 }
 
 impl FileDialog for FakeDialog {
@@ -220,6 +238,14 @@ impl FileDialog for FakeDialog {
     fn pick_project_folder(&mut self) -> Option<PathBuf> {
         self.folder_calls.fetch_add(1, Ordering::SeqCst);
         self.folder_answers.lock().unwrap().pop_front().flatten()
+    }
+
+    fn pick_export_file(&mut self, default_name: &str) -> Option<PathBuf> {
+        self.export_names
+            .lock()
+            .unwrap()
+            .push(default_name.to_string());
+        self.export_answers.lock().unwrap().pop_front().flatten()
     }
 }
 
@@ -878,7 +904,7 @@ impl Fixture {
     /// 禁止語 (Phase 2 以降の機能の文言) を探すために集める、ノードの文言。 `texts_outside_toolbar` の範囲から、
     /// さらにメニューのポップアップ、ガイド (`Layout::guide`)、下段 (`Layout::lower`) の内側を除く。
     /// メニューのポップアップは、Phase 2 以降の機能の項目を無効の表示で並べる (メニューは `app_tests/menu.rs` の M2・M7 で
-    /// 確かめる)。 ガイドは `書き出し` や `エフェクトをかける` などの手順を無効の表示で出し、下段の見出しは
+    /// 確かめる)。 ガイドは `エフェクトをかける` などの手順の題と ④ の文を出し、下段の見出しは
     /// Phase 2 以降の機能の名前を持つ。 ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。
     /// メニューバーのボタン、「詳細」のインスペクター、浮動ウィンドウは、ガイドや下段に重なっても集める。
     fn texts_to_scan_for_forbidden_words(&self) -> Vec<String> {
@@ -1211,7 +1237,7 @@ fn u10_no_label_of_out_of_scope_features() {
     // 禁止語を探す範囲からは、メニューのポップアップ (無効の項目を並べる。 M2・M7 で確かめる) と、
     // ツールバー (比較の部品の `左右で比較` など。 B12 で確かめる) を除く。
     // ガイドと下段も除く (右ペインや下段に重なる浮動ウィンドウは走査する)。
-    // ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる
+    // ガイドは `エフェクトをかける` などの手順の題と ④ の文を出す。 ガイドの手順が無効であることは P8 で確かめる
     let mut labels_outside_toolbar = Vec::new();
     // 「ファイル」のメニューを最後まで開いた状態
     let mut file_menu = Fixture::new("u10a");
