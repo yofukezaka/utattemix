@@ -45,7 +45,7 @@ pub struct Prepared {
 }
 
 /// 進捗を受け取らず、キャンセルもしない `AnalysisProgress`。
-struct NoProgress;
+pub(super) struct NoProgress;
 
 impl AnalysisProgress for NoProgress {
     fn report(&self, _fraction: f64) {}

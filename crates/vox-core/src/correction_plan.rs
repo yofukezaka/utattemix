@@ -210,6 +210,23 @@ fn normalized(amount: f64, timing: TimingSettings) -> Option<TimingSettings> {
     })
 }
 
+/// まとまりの狙いの、動く量 (フレーム)。 `at` は先頭の補正前の位置。 無音のまとまりは `None`。
+pub(crate) fn quantize_aim(
+    target: BeatTarget,
+    at: Seconds,
+    strength: f64,
+    timebase: TrackTimebase,
+) -> Option<i64> {
+    match target {
+        BeatTarget::At(goal) => {
+            let offset = Seconds(strength * (goal.0 - at.0));
+            Some(timebase.frame_at(offset).0)
+        }
+        BeatTarget::Stay => Some(0),
+        BeatTarget::NoAim => None,
+    }
+}
+
 /// 1 つのトラックの計画の材料。
 struct TrackInput<'a> {
     analysis: &'a VocalAnalysis,
@@ -333,7 +350,7 @@ impl<'a> TrackInput<'a> {
                     .timebase
                     .seconds_at_source(self.notes[notes.start].src.start);
                 let aim = targets[notes.start]
-                    .then(|| self.aim(found.target, at, timing.strength))
+                    .then(|| quantize_aim(found.target, at, timing.strength, self.timebase))
                     .flatten();
                 QuantizeCluster { notes, aim }
             })
@@ -375,18 +392,6 @@ impl<'a> TrackInput<'a> {
             hand_placed: self.hand_placed(&targets),
             others_moved,
             hand_placed_moved,
-        }
-    }
-
-    /// まとまりの狙いの、動く量 (フレーム)。 `at` は先頭の補正前の位置。 無音のまとまりは `None`。
-    fn aim(&self, target: BeatTarget, at: Seconds, strength: f64) -> Option<i64> {
-        match target {
-            BeatTarget::Line(line) => {
-                let offset = Seconds(strength * (line.0 - at.0));
-                Some(self.timebase.frame_at(offset).0)
-            }
-            BeatTarget::Stay => Some(0),
-            BeatTarget::NoAim => None,
         }
     }
 
