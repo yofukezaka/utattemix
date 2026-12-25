@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{Modifiers, Pos2, Rect};
 use vox_core::{
-    BeatResolution, Cents, Command, Document, Grid, NoteId, Session, SourceFrame, SourceRange,
+    Cents, Command, Document, Grid, NoteId, Session, SnapUnit, SourceFrame, SourceRange,
     TimingEdit, TrackFrame, TrackId, TrackTimebase,
 };
 
@@ -80,8 +80,8 @@ pub struct NoteSelectEnv<'a> {
     pub alt_held: bool,
     /// 「拍に合わせる」の設定 (`VocalEditorState::snap_to_beat`)。
     pub snap_to_beat: bool,
-    /// 拍に合わせる線の細かさ (`VocalEditorState::beat_resolution`)。
-    pub beat_resolution: BeatResolution,
+    /// 吸い付く線の合わせる単位 (`VocalEditorState::snap_unit`)。
+    pub snap_unit: SnapUnit,
     /// 縦軸の換算 (1 px あたりのセント。 上へ動かす向きが正)。
     pub cents_per_px: f64,
     /// 「カーブを描く」が ON か (`VocalEditorState::draw_curve`)。 押す出来事を届けるときだけ読まれる。
@@ -441,7 +441,7 @@ fn timing_step(
         .and_then(|grid| {
             snap(
                 grid,
-                env.beat_resolution,
+                env.snap_unit,
                 drag.edge,
                 dx,
                 timing.pixels_per_second,
@@ -916,7 +916,7 @@ mod tests {
                 snap_to_semitone: true,
                 alt_held: false,
                 snap_to_beat: true,
-                beat_resolution: BeatResolution::Auto,
+                snap_unit: SnapUnit::Sixteenth,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
@@ -1044,7 +1044,7 @@ mod tests {
                 snap_to_semitone: true,
                 alt_held: false,
                 snap_to_beat: true,
-                beat_resolution: BeatResolution::Auto,
+                snap_unit: SnapUnit::Sixteenth,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
@@ -1238,7 +1238,7 @@ mod tests {
                     snap_to_semitone: true,
                     alt_held: false,
                     snap_to_beat: true,
-                    beat_resolution: BeatResolution::Auto,
+                    snap_unit: SnapUnit::Sixteenth,
                     cents_per_px: 100.0 / 19.0,
                     draw_curve: false,
                     draw: None,
@@ -1307,7 +1307,7 @@ mod tests {
                 snap_to_semitone: true,
                 alt_held: false,
                 snap_to_beat: true,
-                beat_resolution: BeatResolution::Auto,
+                snap_unit: SnapUnit::Sixteenth,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: true,
                 draw: Some(CurveDrawEnv {
@@ -1336,7 +1336,7 @@ mod tests {
                 snap_to_semitone: true,
                 alt_held: false,
                 snap_to_beat: true,
-                beat_resolution: BeatResolution::Auto,
+                snap_unit: SnapUnit::Sixteenth,
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: true,
                 draw: Some(CurveDrawEnv {
