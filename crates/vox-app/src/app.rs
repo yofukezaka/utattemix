@@ -2042,6 +2042,10 @@ mod tests {
         fn pick_project_folder(&mut self) -> Option<std::path::PathBuf> {
             None
         }
+
+        fn pick_export_file(&mut self, _default_name: &str) -> Option<std::path::PathBuf> {
+            None
+        }
     }
 
     #[test]

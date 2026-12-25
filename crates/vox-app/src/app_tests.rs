@@ -169,8 +169,8 @@ fn silent_wav(seconds: u32, peaks: &[(usize, i16)]) -> Vec<u8> {
 
 // ---- 偽のファイル選択 ----
 
-/// テストが次の答えを積むファイル選択。 空なら `None` (キャンセル) を返す。 保存用とフォルダの選択は別の列で、
-/// 呼ばれた回数を数える。
+/// テストが次の答えを積むファイル選択。 空なら `None` (キャンセル) を返す。 保存用、フォルダの選択、書き出し先の
+/// 選択は別の列で、呼ばれた回数を数える (書き出し先は、渡されたファイル名を記録する)。
 #[derive(Clone, Default)]
 struct FakeDialog {
     answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
@@ -178,6 +178,8 @@ struct FakeDialog {
     folder_answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
     save_calls: Arc<AtomicUsize>,
     folder_calls: Arc<AtomicUsize>,
+    export_answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+    export_names: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeDialog {
@@ -204,6 +206,24 @@ impl FakeDialog {
     fn folder_calls(&self) -> usize {
         self.folder_calls.load(Ordering::SeqCst)
     }
+
+    /// 書き出し先のダイアログの次の答え。
+    #[expect(dead_code, reason = "書き出しの流れのテスト (#279) がまだない")]
+    fn push_export(&self, answer: Option<PathBuf>) {
+        self.export_answers.lock().unwrap().push_back(answer);
+    }
+
+    /// 書き出し先のダイアログが呼ばれた回数。
+    #[expect(dead_code, reason = "書き出しの流れのテスト (#279) がまだない")]
+    fn export_calls(&self) -> usize {
+        self.export_names.lock().unwrap().len()
+    }
+
+    /// 書き出し先のダイアログに渡されたファイル名 (呼ばれた順)。
+    #[expect(dead_code, reason = "書き出しの流れのテスト (#279) がまだない")]
+    fn export_names(&self) -> Vec<String> {
+        self.export_names.lock().unwrap().clone()
+    }
 }
 
 impl FileDialog for FakeDialog {
@@ -219,6 +239,14 @@ impl FileDialog for FakeDialog {
     fn pick_project_folder(&mut self) -> Option<PathBuf> {
         self.folder_calls.fetch_add(1, Ordering::SeqCst);
         self.folder_answers.lock().unwrap().pop_front().flatten()
+    }
+
+    fn pick_export_file(&mut self, default_name: &str) -> Option<PathBuf> {
+        self.export_names
+            .lock()
+            .unwrap()
+            .push(default_name.to_string());
+        self.export_answers.lock().unwrap().pop_front().flatten()
     }
 }
 
