@@ -19,11 +19,11 @@ use vox_model::{BeatResolution, FrameCount, Phrase, TempoSections, TimeMapParams
 use vox_render::TimeRenderParams;
 
 use super::measure_analysis::load_interleaved;
-use super::measure_timing_correction::finite;
 use super::safe_output::{check_output, create_wav};
 use super::shift_timing::{Analyzed, analyze, render_track};
 use super::timing_correction::{
-    Corrected, CorrectedNote, Shift, SongData, correct, karaoke_grid, shift_aims, shifted_phrases,
+    Corrected, CorrectedNote, Shift, SongData, correct, finite, karaoke_grid, shift_aims,
+    shifted_phrases,
 };
 use crate::analyze_job::to_mono;
 use crate::{EstimateSettings, TargetStatus, TimingSettings};
@@ -433,9 +433,9 @@ fn summary(
 /// # Errors
 ///
 /// 引数が足りないか受け付けられない (ファイルを読む前に調べる)、入力を読めない、音声が空、サンプルレートが解析の
-/// 範囲 (8000 Hz 以上 384000 Hz 以下) の外、出力のファイルがリポジトリの作業ツリーの中・入力と同じ・すでにある・
-/// ネットワークのパス・親のフォルダがない・もう一方の出力と同じ、カラオケのテンポを判定できない、ボーカルに
-/// 音符がない、出力を書けないとき。 文にはファイル名・パス・引数の文字列を入れず、何番目の引数かで示す。
+/// 範囲 (8000 Hz 以上 384000 Hz 以下) の外、カラオケに有限でないサンプルがある、出力のファイルがリポジトリの
+/// 作業ツリーの中・入力と同じ・すでにある・ネットワークのパス・親のフォルダがない・もう一方の出力と同じ、
+/// カラオケのテンポを判定できない、ボーカルに音符がない、出力を書けないとき。 文にはファイル名・パス・引数の文字列を入れず、何番目の引数かで示す。
 pub fn run(args: &[String], workspace_root: &Path) -> Result<String, String> {
     let arguments = parse(args)?;
     let inputs = [
@@ -445,6 +445,10 @@ pub fn run(args: &[String], workspace_root: &Path) -> Result<String, String> {
     let [first, second] = check_outputs(arguments.outputs, &inputs, workspace_root)?;
 
     let karaoke = load_pcm(1, &inputs[0])?;
+    // そのまま重ねると、出力に残る (レートが違えばリサンプラーが 0 にするが、そろえて失敗させる)
+    if karaoke.samples.iter().any(|sample| !sample.is_finite()) {
+        return Err(fail(1, "有限でないサンプルがあります"));
+    }
     let mut vocal = load_pcm(2, &inputs[1])?;
     let mono = to_mono(&karaoke.samples, karaoke.channels);
     let (grid, sections) = karaoke_grid(&mono, karaoke.sample_rate)

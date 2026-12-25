@@ -1,5 +1,5 @@
-//! タイミングの補正の測定と試聴 (f140) が共有する部品。 歌 1 つのデータへの補正と、正解の分かるずらした歌の組み立て。
-//! どれもファイルを読み書きしない。
+//! タイミングの補正の測定と試聴 (f140) が共有する部品。 歌 1 つのデータへの補正、正解の分かるずらした歌の組み立て、
+//! 引数の数の読み取り。 どれもファイルを読み書きしない。
 //!
 //! 補正は `beat_targets`・`plan_quantizes`・`resolve_time_map` を直接つなぐ。 アプリの計画 (`plan_correction`) と
 //! 一致することは、テストで確かめる。 歌の開始位置補正は 0 とする。
@@ -236,6 +236,11 @@ pub(super) fn karaoke_grid(mono: &[f32], sample_rate: u32) -> Option<(Grid, Temp
     };
     let grid = Grid::new(&sections, Seconds(0.0), TimeSignature::default());
     Some((grid, sections))
+}
+
+/// 引数の、有限の数。
+pub(super) fn finite(value: &str) -> Option<f64> {
+    value.parse().ok().filter(|number: &f64| number.is_finite())
 }
 
 /// 全フレーズの音符。

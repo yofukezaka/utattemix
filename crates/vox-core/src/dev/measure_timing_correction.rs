@@ -17,7 +17,7 @@ use vox_model::{BeatResolution, FrameCount, Grid, Note, Phrase, TempoSections};
 use super::measure_analysis::{Audio, load};
 use super::shift_vocal::analyze_base;
 use super::timing_correction::{
-    Corrected, Shift, SongData, correct, karaoke_grid, shift_aims, shifted_song,
+    Corrected, Shift, SongData, correct, finite, karaoke_grid, shift_aims, shifted_song,
 };
 use crate::{BeatEstimate, EstimateSettings, NoteCluster, TimingSettings, note_clusters};
 
@@ -238,11 +238,6 @@ const NUMERIC_ARGUMENTS: [NumericArgument; 11] = [
 /// 1 以上の整数。
 fn count(value: &str) -> Option<usize> {
     value.parse().ok().filter(|&count| count >= 1)
-}
-
-/// 有限の数。
-pub(super) fn finite(value: &str) -> Option<f64> {
-    value.parse().ok().filter(|number: &f64| number.is_finite())
 }
 
 /// コンマで区切った `N` 個の有限の数。
@@ -1169,6 +1164,62 @@ mod tests {
         format!("{:.1}", values.iter().sum::<f64>() / values.len() as f64)
     }
 
+    /// `correct` を直接呼んだ結果から、行の 6 欄目より後ろ (指標の 6 欄と推定の 4 欄) を、回の平均として書く。
+    /// 16000 Hz では、20 ms は 320 フレーム、1 ms は 16 フレーム。
+    fn direct_fields(truth: &[i64], results: &[Corrected]) -> Vec<String> {
+        let share = |result: &Corrected, holds: &dyn Fn(&CorrectedNote, i64) -> bool| {
+            let pairs = result.notes.iter().zip(truth);
+            let count = pairs.filter(|&(note, &at)| holds(note, at)).count();
+            count as f64 * 100.0 / truth.len() as f64
+        };
+        // 正解との外れが増えた量
+        let grown =
+            |note: &CorrectedNote, at: i64| (note.after - at).abs() - (note.before - at).abs();
+        let shares = |holds: &dyn Fn(&CorrectedNote, i64) -> bool| {
+            let values: Vec<f64> = results.iter().map(|result| share(result, holds)).collect();
+            mean_text(&values)
+        };
+        let (befores, afters): (Vec<f64>, Vec<f64>) =
+            results.iter().map(|result| errors(truth, result)).unzip();
+        // 届かなかった割合は、動かす音符のある回だけの平均
+        let unreached: Vec<f64> = results
+            .iter()
+            .filter_map(|result| {
+                let aimed: Vec<&CorrectedNote> =
+                    result.notes.iter().filter(|note| note.aim != 0).collect();
+                let short = aimed
+                    .iter()
+                    .filter(|note| (note.aim - (note.after - note.before)).abs() >= 16)
+                    .count();
+                (!aimed.is_empty()).then(|| short as f64 * 100.0 / aimed.len() as f64)
+            })
+            .collect();
+        // 推定の 4 欄は、推定できた回だけの平均
+        let estimates: Vec<BeatEstimate> = results
+            .iter()
+            .filter_map(|result| result.estimate)
+            .collect();
+        assert!(!estimates.is_empty() && !unreached.is_empty());
+        let average = |value: &dyn Fn(&BeatEstimate) -> f64| {
+            estimates.iter().map(value).sum::<f64>() / estimates.len() as f64
+        };
+        let weights: Vec<String> = (0..4)
+            .map(|at| format!("{:.2}", average(&|estimate| estimate.weights[at])))
+            .collect();
+        vec![
+            mean_text(&befores),
+            mean_text(&afters),
+            shares(&|note, at| grown(note, at) >= 320),
+            shares(&|note, at| grown(note, at) <= -320),
+            shares(&|note, _| note.after != note.before),
+            mean_text(&unreached),
+            weights.join("/"),
+            format!("{:.1}", average(&|estimate| estimate.spread) * 1000.0),
+            format!("{:.1}", average(&|estimate| estimate.bias) * 1000.0),
+            format!("{:.1}", average(&|estimate| estimate.unrelated) * 100.0),
+        ]
+    }
+
     fn all_notes(song: &SongData) -> Vec<Note> {
         song.phrases
             .iter()
@@ -1202,8 +1253,7 @@ mod tests {
         let backing = some(load(1, &karaoke).ok(), "カラオケ");
         let (grid, sections) = some(karaoke_grid(&backing.mono, backing.sample_rate), "テンポ");
         assert_eq!(sections.as_slice().len(), 1);
-        let bpm = format!("BPM: {:.3}", sections.as_slice()[0].bpm);
-        let head = [bpm.as_str(), "音符: 25", "まとまり: 25", HEADER];
+        let head = ["BPM: 119.990", "音符: 25", "まとまり: 25", HEADER];
         assert_eq!(lines.get(..4), Some(&head[..]), "{text}");
         assert_eq!(
             keys_in(&text),
@@ -1256,6 +1306,24 @@ mod tests {
             [mean_text(&befores), mean_text(&afters)],
             "{text}"
         );
+
+        // 自動・50% の行は、指標と推定の全部の欄が一致する
+        let auto = |song: &SongData| {
+            let timing = TimingSettings {
+                strength: 0.5,
+                resolution: BeatResolution::Auto,
+            };
+            let result = correct(song, &grid, timing, &EstimateSettings::default());
+            some(result.ok(), "補正")
+        };
+        let unshifted = [auto(&song)];
+        let runs: Vec<Corrected> = (0..20)
+            .map(|seed| auto(&shifted(0.040, 0.030, seed)))
+            .collect();
+        for (shift, results) in [("0", &unshifted[..]), ("40+30", &runs[..])] {
+            let found = row(&text, ["全体", "1", shift, "自動", "50"]);
+            assert_eq!(found[5..], direct_fields(&truth, results), "{text}");
+        }
 
         // 抜粋は、歌全体をずらした後の歌の、まとまり 10 個ずつ
         let mut values = Vec::new();

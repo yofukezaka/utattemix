@@ -7,7 +7,7 @@
 //! - 手元の曲でタイミングの補正を測るコマンド (`examples/measure_timing_correction.rs`) の本体 (`measure_timing_correction`)
 //! - 手元の曲でタイミングの補正を聴くためのファイルを書くコマンド (`examples/listen_timing_correction.rs`) の本体 (`listen_timing_correction`)
 //! - 試聴のコマンドが共有する、出力の安全の規則 (`safe_output`。 作業ツリーの中・入力と同じ・すでにあるファイルには書かない)
-//! - タイミングの補正の測定と試聴が共有する、歌への補正とずらしの部品 (`timing_correction`)
+//! - タイミングの補正の測定と試聴が共有する、歌への補正とずらし、引数の数の読み取りの部品 (`timing_correction`)
 
 pub mod listen_timing_correction;
 pub mod measure_analysis;

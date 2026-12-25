@@ -497,3 +497,31 @@ fn bad_inputs_are_reported_by_position() {
         assert!(before == fixture.snapshot(), "{expected}: 何も書かない");
     }
 }
+
+#[test]
+fn a_karaoke_with_a_non_finite_sample_is_refused() {
+    let vocal = vocal_signal(RATE, 8);
+    let refused = Err("1 番目の引数: 有限でないサンプルがあります".to_string());
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    // カラオケのレートが歌と同じときと、違うとき
+    for karaoke_rate in [RATE, 24_000] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut karaoke = karaoke_signal(karaoke_rate);
+            karaoke[1000] = bad;
+            let fixture = Fixture::new(
+                "listen-timing-non-finite",
+                (1, karaoke_rate, &karaoke),
+                (1, RATE, &vocal),
+            );
+            let (one, two) = fixture.outputs("bad");
+            let before = fixture.snapshot();
+            let result = fixture.run_paths(["80", "16"], &one, &two, &[]);
+            let case = format!("{karaoke_rate} Hz, {bad}");
+            let unchanged = before == fixture.snapshot();
+            found.push((case.clone(), result.map(|_| ()), unchanged));
+            expected.push((case, refused.clone(), true));
+        }
+    }
+    // 2 つ目の真偽は、何も書かなかったか
+    assert_eq!(found, expected);
+}
