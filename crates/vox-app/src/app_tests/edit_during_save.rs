@@ -12,14 +12,14 @@ use vox_core::{Pyin, TrackId};
 use super::project::{CONFIRM, Op, ScriptFs, accepts_close, make_project};
 use super::*;
 
-const SAVE: &str = "保存する";
+pub(super) const SAVE: &str = "保存する";
 const DISCARD: &str = "保存しない";
-const CANCEL: &str = "キャンセル";
+pub(super) const CANCEL: &str = "キャンセル";
 const OVERWRITE: &str = "上書きする";
 
 /// 続きの操作の入口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Entrance {
+pub(super) enum Entrance {
     New,
     Open,
     Recent,
@@ -56,17 +56,17 @@ impl Dialog {
 
 /// 続きの操作が進んだかを見る値。
 #[derive(Debug, Clone, PartialEq)]
-struct Progress {
-    folder_calls: usize,
-    tracks: usize,
+pub(super) struct Progress {
+    pub(super) folder_calls: usize,
+    pub(super) tracks: usize,
     /// 先頭のトラックの音量。
-    volume: Option<f64>,
-    quitting: bool,
-    opening: bool,
+    pub(super) volume: Option<f64>,
+    pub(super) quitting: bool,
+    pub(super) opening: bool,
 }
 
 /// まだ何も進んでいない (音量が `volume` のトラックが 1 つ)。
-fn stayed(volume: f64) -> Progress {
+pub(super) fn stayed(volume: f64) -> Progress {
     Progress {
         folder_calls: 0,
         tracks: 1,
@@ -78,7 +78,7 @@ fn stayed(volume: f64) -> Progress {
 
 /// 「p0」に保存してから、音量を -3 dB にした場面。 「最近使ったプロジェクト」には、音量 2 dB で保存した
 /// 「other」もある。
-fn saved_scene(label: &str) -> (Fixture, Arc<ScriptFs>) {
+pub(super) fn saved_scene(label: &str) -> (Fixture, Arc<ScriptFs>) {
     let fs = ScriptFs::new();
     let mut fixture = Fixture::with_fs(label, Arc::clone(&fs));
     fixture.load_a();
@@ -91,7 +91,7 @@ fn saved_scene(label: &str) -> (Fixture, Arc<ScriptFs>) {
 
 /// 一度も保存していない、音量 -3 dB のトラックの場面。 別のセッションで作った「other」(音量 2 dB) と
 /// 「song」のフォルダがある。
-fn untitled_scene(label: &str) -> (Fixture, Arc<ScriptFs>, PathBuf) {
+pub(super) fn untitled_scene(label: &str) -> (Fixture, Arc<ScriptFs>, PathBuf) {
     let fs = ScriptFs::new();
     let mut fixture = Fixture::with_fs(label, Arc::clone(&fs));
     let a = fixture.load_a();
@@ -116,7 +116,7 @@ fn edited_vocal_scene(label: &str) -> (Fixture, Arc<ScriptFs>) {
 
 impl Fixture {
     /// 入口 `entrance` の操作を始める。 「開く…」は、後で出るフォルダの選択が「other」を返すようにする。
-    fn choose_entrance(&mut self, entrance: Entrance) {
+    pub(super) fn choose_entrance(&mut self, entrance: Entrance) {
         match entrance {
             Entrance::New => self.file_item("新規プロジェクト"),
             Entrance::Open => {
@@ -134,13 +134,13 @@ impl Fixture {
 
     /// 次の保存を、`project.json.tmp` の `op` の前で止める。 同じ `op` の止める規則は先に加えたものが効くため、
     /// 2 回目の保存は別の操作で止める。
-    fn stop_save(&self, fs: &ScriptFs, op: Op) -> Arc<StopHandle> {
+    pub(super) fn stop_save(&self, fs: &ScriptFs, op: Op) -> Arc<StopHandle> {
         self.guard(fs.stop(op, "project.json.tmp"))
     }
 
     /// 出ている確認で「保存する」を押し、保存を `op` の前で止める。
     #[track_caller]
-    fn press_save_and_stop(&mut self, fs: &ScriptFs, op: Op) -> Arc<StopHandle> {
+    pub(super) fn press_save_and_stop(&mut self, fs: &ScriptFs, op: Op) -> Arc<StopHandle> {
         let stop = self.stop_save(fs, op);
         self.click_button(SAVE);
         stop.wait_arrived();
@@ -150,7 +150,7 @@ impl Fixture {
 
     /// 入口の操作を始め、確認で「保存する」を選んで、保存を書き込みの前で止める。
     #[track_caller]
-    fn save_then(&mut self, fs: &ScriptFs, entrance: Entrance) -> Arc<StopHandle> {
+    pub(super) fn save_then(&mut self, fs: &ScriptFs, entrance: Entrance) -> Arc<StopHandle> {
         self.choose_entrance(entrance);
         assert!(self.has_label(CONFIRM), "{entrance:?}: 始めの確認");
         self.press_save_and_stop(fs, Op::CreateNew)
@@ -158,7 +158,7 @@ impl Fixture {
 
     /// 続きの操作のない保存 (Ctrl+S) を、書き込みの前で止める。
     #[track_caller]
-    fn start_plain_save(&mut self, fs: &ScriptFs) -> Arc<StopHandle> {
+    pub(super) fn start_plain_save(&mut self, fs: &ScriptFs) -> Arc<StopHandle> {
         let stop = self.stop_save(fs, Op::CreateNew);
         self.ctrl_s();
         stop.wait_arrived();
@@ -168,7 +168,7 @@ impl Fixture {
 
     /// 止めた保存を再開して、終わりを待つ。
     #[track_caller]
-    fn finish_save(&mut self, stop: &StopHandle) {
+    pub(super) fn finish_save(&mut self, stop: &StopHandle) {
         stop.release();
         self.wait_saved();
         self.harness.run_steps(3);
@@ -190,7 +190,7 @@ impl Fixture {
         assert!(self.has_label(dialog.question()), "{dialog:?}: 画面が開く");
     }
 
-    fn progress(&self) -> Progress {
+    pub(super) fn progress(&self) -> Progress {
         let tracks = self.session().document().tracks();
         Progress {
             folder_calls: self.dialog.folder_calls(),
@@ -203,7 +203,7 @@ impl Fixture {
 
     /// 入口の操作が進んだことを確かめる。
     #[track_caller]
-    fn assert_went_on(&mut self, entrance: Entrance) {
+    pub(super) fn assert_went_on(&mut self, entrance: Entrance) {
         match entrance {
             Entrance::New => {
                 self.wait_reopen();
@@ -516,7 +516,7 @@ fn d6_closing_asks_before_the_dialogs_and_cancel_returns() {
 // ---- D7: 解析の結果と、元に戻す ----
 
 /// 解析を止める推定器と `ScriptFs` を差し、歌声を読み込んで音符の解析を始めた場面。 次の保存先は「saved」。
-fn analyzing_scene(label: &str) -> (Fixture, Arc<ScriptFs>, Arc<GatedEstimator>) {
+pub(super) fn analyzing_scene(label: &str) -> (Fixture, Arc<ScriptFs>, Arc<GatedEstimator>) {
     let fs = ScriptFs::new();
     let gate = GatedEstimator::new(Pyin::new());
     let estimator = Arc::clone(&gate);

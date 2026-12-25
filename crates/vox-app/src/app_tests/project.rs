@@ -58,6 +58,8 @@ pub(super) enum Op {
     SyncAll,
     Rename,
     RemoveFile,
+    /// ファイルがあるかの確認 (失敗の規則は効かず、止める規則だけが効く)。
+    Exists,
 }
 
 /// 照合するパス。 区切り文字を含まなければファイル名の一致、含めばパスの末尾の一致。
@@ -282,6 +284,12 @@ impl FileOps for ScriptFs {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.apply(Op::RemoveFile, path)?;
         RealFileOps.remove_file(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        // 有無は失敗にできないので、結果は捨てる
+        let _ = self.apply(Op::Exists, path);
+        RealFileOps.exists(path)
     }
 }
 

@@ -12,7 +12,7 @@ use vox_core::{
 use super::VoxApp;
 use super::export_flow::ExportResult;
 use crate::confirm_dialog::ManualOverwriteTarget;
-use crate::edit_tool::{self, CancelKind};
+use crate::edit_tool::CancelKind;
 use crate::export_messages::export_failure_message;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
@@ -236,10 +236,8 @@ impl VoxApp {
 
     /// 閉じる要求 (または「終了」) を扱う本体。 `handle_close_request` を参照。
     fn process_close_request(&mut self, ctx: &egui::Context) -> bool {
-        // 未確定の入力を確定し、トランザクションを commit する (未保存の変更かどうかは、その後に決める)
-        self.commit_pending_input();
-        self.cancel_tools(CancelKind::Commit);
-        edit_tool::commit_open_transaction(&mut self.session);
+        // 入力とドラッグの途中を確定する (未保存の変更かどうかは、その後に決める)
+        self.commit_work_in_progress();
         match self.flow.shutdown {
             Shutdown::Done => return true,
             Shutdown::Waiting => {
@@ -421,8 +419,9 @@ impl VoxApp {
     }
 
     /// 保存の後に続ける元の操作を進める。 続きの操作は 1 つだけで、後から選んだ終了を優先する。 保存の最中と、
-    /// 別のプロジェクトへの上書きの確認の間は進めない。 新規・開くは、ほかのダイアログが閉じるまで待つ (終了は
-    /// 待たない)。 進むときに未保存の変更があれば、確認を出し直す。
+    /// 別のプロジェクトへの上書きの確認の間は進めない。 新規・開くは、確認のダイアログが閉じるまで待つ (終了は
+    /// 待たない。 復旧の提案は待たない)。 進むときは、入力とドラッグの途中を確定してから、未保存の変更があれば確認を
+    /// 出し直す。
     fn continue_after_save(&mut self, env: Env<'_>) {
         if self.session.is_saving() || self.flow.overwrite.is_some() {
             return;
@@ -430,10 +429,12 @@ impl VoxApp {
         if std::mem::take(&mut self.flow.close_waiting) {
             self.flow.after_save = Some(Operation::Close);
         }
-        if self.flow.after_save != Some(Operation::Close) && self.modal_open() {
+        if self.flow.after_save != Some(Operation::Close) && self.confirm_open() {
             return;
         }
         if let Some(operation) = self.flow.after_save.take() {
+            // 保存の最中に始めた入力とドラッグも、未保存の変更に数える
+            self.commit_work_in_progress();
             self.request_operation(operation, env);
         }
     }

@@ -9,7 +9,6 @@ use vox_core::{PreparedExport, Seconds, StartExportError, TrackId};
 
 use super::VoxApp;
 use super::project_flow::Env;
-use crate::edit_tool::{self, CancelKind};
 use crate::export_messages::{
     analyzing_message, default_export_name, export_result_message, open_folder_failed_message,
     refusal_messages, source_in_use_message, with_wav_extension,
@@ -86,9 +85,7 @@ impl VoxApp {
     /// `書き出す…` を押したとき。 押した時点の内容を決めてから、書き出し先を選ばせる。 閉じる途中とモーダルの間は
     /// ボタンが無効なので、呼ばれない。
     fn begin_export(&mut self, env: Env<'_>) {
-        self.commit_pending_input();
-        self.cancel_tools(CancelKind::Commit);
-        edit_tool::commit_open_transaction(&mut self.session);
+        self.commit_work_in_progress();
         // 断る理由は、次の描画で設定画面に出る。 ただし、入力の確定で曲が短くなって、選んでいた範囲が曲の外に出たときは、
         // 次の描画で範囲が `曲全体` に戻り (`show_export_window`)、理由は出ない
         let Ok(prepared) = self

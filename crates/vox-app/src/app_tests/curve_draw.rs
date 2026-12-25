@@ -123,7 +123,7 @@ impl Fixture {
     }
 
     /// 音符 `id` の描いたカーブの、区間ごとの点 (元音源時刻, 有効な中心音高からの相対値)。 描いたカーブがなければ `None`。
-    fn curve_of(&self, id: u64) -> Option<Vec<Vec<(SourceFrame, Cents)>>> {
+    pub(super) fn curve_of(&self, id: u64) -> Option<Vec<Vec<(SourceFrame, Cents)>>> {
         let track = self.track_at(0);
         let analysis = track.analysis.as_ref()?;
         let note = analysis

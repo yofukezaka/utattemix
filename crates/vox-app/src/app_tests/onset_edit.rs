@@ -401,7 +401,7 @@ fn o2_the_line_of_a_note_pushed_by_its_neighbor_is_at_the_moved_start() {
 
 /// 音符 `id` の (始まり, 終わり) (元音源のフレーム)。
 #[track_caller]
-fn src_of(fixture: &Fixture, id: u64) -> (u64, u64) {
+pub(super) fn src_of(fixture: &Fixture, id: u64) -> (u64, u64) {
     let src = note_of(fixture, id).src;
     (src.start.0, src.end.0)
 }
