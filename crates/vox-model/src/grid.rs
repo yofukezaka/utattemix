@@ -109,7 +109,7 @@ impl SnapUnit {
     }
 }
 
-/// 細かさの線の 1 本。
+/// 細かさの線か、合わせる単位の線の 1 本。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolutionLine {
     /// 出力時刻。

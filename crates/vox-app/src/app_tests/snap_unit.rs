@@ -103,6 +103,7 @@ impl Fixture {
     }
 
     /// 合わせる単位の一覧を開き、項目 `name` をポインターで押して選ぶ。
+    /// `audio.rs` の `choose` (accesskit の操作) を使わないのは、一覧の下の部品に押下が漏れないことも通すためである。
     #[track_caller]
     fn choose_unit(&mut self, name: &str) {
         let choices = self.combo_choices(UNIT);
@@ -348,13 +349,19 @@ fn u7_the_chosen_unit_stays_shown_while_a_coarser_unit_is_used() {
     let mut fixture = lone_on_beat("su-u7-zoom");
     fixture.choose_unit("32分");
     assert_eq!(fixture.unit_text().as_deref(), Some("32分"), "100 px/秒");
-    fixture.move_to_x(200.0);
+    fixture.press_x(115.0);
+    fixture.move_to_x(121.0);
     fixture.lines(4.0, CTRL);
     assert_close(
         fixture.app().viewport().pixels_per_second,
         50.0,
         "前提: 横の拡大率",
     );
+    // 50 px/秒の 32分は 8 分 (250 ms おき、距離 12.5 / 3 px)。 開始は 1200 ms で、1250 ms の線まで 2.5 px
+    // (16 分や 32 分の線の距離では、この位置から 1250 ms に合わない)
+    fixture.move_to_x(125.0);
+    assert_eq!(timing_of(&fixture, 1), span(1250, 300));
+    assert_eq!(fixture.snap_lines().len(), 1);
     assert_eq!(fixture.unit_text().as_deref(), Some("32分"), "50 px/秒");
     assert_eq!(fixture.snap_unit(), SnapUnit::ThirtySecond);
 }
