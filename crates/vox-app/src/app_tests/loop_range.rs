@@ -4,6 +4,9 @@
 //! 拡大率 100 px/秒、表示幅 1000 px、表示開始時刻 0。 長さは、断らなければ 20 秒 (歌ってみたボーカル 1 本)。
 //! 期待値の色は literal。
 
+// 番号付きの信号の値 (例: 0.5420074462890625) をそのまま literal で書く。 f32 で正確に表せる値である
+#![allow(clippy::excessive_precision)]
+
 use egui::accesskit::{Role, Toggled};
 use egui::{Modifiers, Rect};
 use vox_core::{Command, FakeOutput};
@@ -175,6 +178,9 @@ fn u1_the_band_follows_the_zoom() {
     fixture.assert_loop_drawn(Some((100.0, 300.0)), &[100.0, 300.0], false);
 }
 
+/// (ループ範囲 (秒), 帯の左右の x, 端の線の x)。
+type Case = ((f64, f64), Option<(f32, f32)>, &'static [f32]);
+
 #[test]
 fn u1_only_the_visible_part_is_drawn_at_the_view_edges() {
     let mut fixture = loop_fixture("loop-u1-edges");
@@ -182,8 +188,8 @@ fn u1_only_the_visible_part_is_drawn_at_the_view_edges() {
     fixture.hover(pointer);
     fixture.lines(1.0, Modifiers::SHIFT);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(1.0));
-    // 表示は 1 秒から 11 秒
-    let cases: [((f64, f64), Option<(f32, f32)>, &[f32]); 6] = [
+    // 表示は 1 秒から 11 秒。 (ループ範囲, 帯の左右の x, 端の線の x)
+    let cases: [Case; 6] = [
         ((1.0, 3.0), Some((0.0, 200.0)), &[0.0, 200.0]),
         ((0.99, 3.0), Some((0.0, 200.0)), &[200.0]),
         ((3.0, 11.0), Some((200.0, 1000.0)), &[200.0, 1000.0]),
