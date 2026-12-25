@@ -16,9 +16,9 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, ViewportCommand};
 use vox_core::test_estimator::GatedVocalAligner;
 use vox_core::{
-    AlignmentPeak, AlignmentSearch, AnalysisFrames, AutosaveFs, AutosaveSession, Cents, Clock,
-    Command, FrameClass, JobKind, LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TimeSignature,
-    TrackId, VocalAnalysis,
+    AlignmentPeak, AlignmentSearch, AnalysisFrames, AutosaveFs, AutosaveSession, BeatResolution,
+    Cents, Clock, Command, FrameClass, JobKind, LockHandle, Note, NoteId, Phrase, RealAutosaveFs,
+    TimeSignature, TrackId, VocalAnalysis,
 };
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
@@ -30,6 +30,7 @@ use super::project::{
     json_field, make_project, newer_version_message, poll_until, set_value,
 };
 use super::*;
+use crate::auto_correction::TimingStrength;
 use crate::local_offset::LocalOffset;
 use crate::startup;
 use vox_testkit::wav_f32;
@@ -2100,6 +2101,26 @@ fn gc8_result_row_is_cleared_by_recovering() {
     fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2, "復旧した");
     assert_eq!(fixture.app().correction_result_text(), None);
+}
+
+/// f141: 復旧しても、①-3 のタイミングの強さ、自動補正の細かさ、「詳細」のタイミングの強さは変わらない (復旧も
+/// `reset_for_replacement` を通る)。 提案のダイアログの表示中は部品を操作できないため、値は直接置く。
+#[test]
+fn f141_recovering_keeps_the_timing_settings() {
+    let (mut fixture, _folder) = a8_start("a-f141-keep", Opts::new());
+    let app = fixture.harness.state_mut();
+    app.set_timing_strengths_for_test(TimingStrength::Weak, 30);
+    app.set_correction_resolution_for_test(BeatResolution::Sixteenth);
+    fixture.harness.run();
+    fixture.recover();
+    fixture.wait_recovered_and_reopen();
+    assert_eq!(fixture.track_count(), 2, "復旧した");
+    assert_eq!(fixture.app().timing_strength(), TimingStrength::Weak);
+    assert_eq!(
+        fixture.app().correction_resolution(),
+        BeatResolution::Sixteenth
+    );
+    assert_eq!(fixture.app().timing_percent(), 30);
 }
 
 /// f064 (ST3): 表示設定の `status` が `false` の自動保存から復旧しても、ステータス表示が描かれる。 その後に「新規プロジェクト」にしても描かれる。

@@ -1269,6 +1269,8 @@ fn corrected_scene(label: &str) -> Fixture {
 /// 拍の線と補正した位置がずれる操作。
 #[derive(Debug, Clone, Copy)]
 enum LineChange {
+    /// 小節の頭 (拍の位置) を、線の間隔の整数倍でない量だけ動かす。
+    BarStart,
     Tempo,
     KaraokeOffset,
     VocalOffset,
@@ -1286,6 +1288,8 @@ impl Fixture {
     #[track_caller]
     fn change_lines(&mut self, change: LineChange) {
         let command = match change {
+            // 50 ms。 この場面の線の間隔は 250 ms (8 分) なので、線がずれる
+            LineChange::BarStart => Command::SetBarStart { at: Seconds(0.05) },
             LineChange::Tempo => Command::SetTempoBpm {
                 at: Seconds(0.0),
                 bpm: 100.0,
@@ -1311,6 +1315,7 @@ enum NoticeDismissal {
 #[test]
 fn z10_the_notice_appears_when_the_lines_move_and_disappears_when_applied_cleared_or_undone() {
     for change in [
+        LineChange::BarStart,
         LineChange::Tempo,
         LineChange::KaraokeOffset,
         LineChange::VocalOffset,

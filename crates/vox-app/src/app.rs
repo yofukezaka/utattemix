@@ -548,7 +548,7 @@ impl VoxApp {
         let notices = self.session.status_notices();
         let project = self.project_status();
         let column_bottom_without_status = ui.available_rect_before_wrap().bottom();
-        // メニューとツールバーの操作の後に比べて、古くなった理由の文は出さずに捨てる
+        // メニューとツールバーの操作の後に比べて、古くなった操作の文は出さずに捨てる
         self.drop_stale_operation_notice();
         let operation_notice = self
             .operation_notice
@@ -1955,6 +1955,14 @@ impl VoxApp {
     #[cfg(test)]
     pub fn set_correction_resolution_for_test(&mut self, resolution: BeatResolution) {
         self.correction_resolution = resolution;
+    }
+
+    /// ①-3 のタイミングの強さと「詳細」のタイミングの強さを、画面の部品を通さずに置く (復旧の提案のダイアログの表示中は
+    /// 部品を操作できないため)。
+    #[cfg(test)]
+    pub fn set_timing_strengths_for_test(&mut self, strength: TimingStrength, percent: u8) {
+        self.timing_strength = strength;
+        self.timing_percent = percent;
     }
 
     /// 線とずれたかを判定した回数。
