@@ -1,4 +1,5 @@
-//! 合わせる単位の画面のテスト (feature doc `docs/superpowers/specs/2026-12-25-f179-snap-unit.md` の検証項目 U4〜U8・U10)。
+//! 合わせる単位の画面のテスト (feature doc `docs/superpowers/specs/2026-12-25-f179-snap-unit.md` の検証項目 U4〜U8・U10 と、
+//! `2026-12-25-f184-snap-coarsen-threshold.md` の検証項目 C2)。
 //!
 //! 場面は `app_tests/timing_drag.rs` の `lone` (音符は x 100〜130) に 120 BPM (起点 0 秒) を置いたもので、合わせる単位は
 //! 起動時の `16分`。 100 px/秒では 16 分の線が 12.5 px (125 ms) おきで、x = 100, 112.5, 125, …。 吸い付く距離は 12.5 / 3 px。
@@ -8,7 +9,7 @@ use std::sync::Arc;
 use super::vocal_editor::near;
 use eframe::egui::{Modifiers, Rect, Shape, Vec2};
 use egui::accesskit::{Role, Toggled};
-use vox_core::SnapUnit;
+use vox_core::{Command, Seconds, SnapUnit};
 
 use super::autosave::recovery_scene;
 use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
@@ -88,6 +89,51 @@ fn u5_zooming_out_during_the_drag_gets_coarser_from_the_next_move() {
     fixture.move_to_x(126.0);
     assert_eq!(timing_of(&fixture, 1), span(1250, 300));
     assert_eq!(fixture.snap_lines().len(), 1);
+}
+
+// ---- f184 の C2: 粗い単位に切り替わる境 ----
+
+#[test]
+fn c2_two_zoom_steps_out_keep_16th_lines_and_the_third_uses_8th_lines() {
+    for (name, label) in [("16分", "su-c2-16th"), ("32分", "su-c2-32nd")] {
+        let mut fixture = lone(label);
+        // 114 BPM の 16 分の線は 131.58 ms、8 分の線は 263.16 ms おき
+        assert!(fixture.session_mut().apply(Command::SetTempoBpm {
+            at: Seconds(0.0),
+            bpm: 114.0,
+            keep_beats: false,
+        }));
+        fixture.harness.run();
+        fixture.choose_unit(name);
+        fixture.press_x(115.0);
+        fixture.move_to_x(121.0);
+        fixture.lines(1.0, CTRL);
+        fixture.lines(1.0, CTRL);
+        assert_close(
+            fixture.app().viewport().pixels_per_second,
+            70.710_678,
+            "前提: 2 段縮めた拡大率",
+        );
+        // 16 分の線の間隔は約 9.3 px。 開始は、16 分だけの線 (1184.21 ms) まで約 2 px (距離は約 3.1 px)
+        fixture.move_to_x(126.0);
+        assert_eq!(timing_of(&fixture, 1), Some((56_842, 14_400)), "{name}");
+        assert_eq!(fixture.snap_lines().len(), 1, "{name}");
+
+        fixture.lines(1.0, CTRL);
+        assert_close(
+            fixture.app().viewport().pixels_per_second,
+            59.460_356,
+            "前提: 3 段縮めた拡大率",
+        );
+        // 16 分の線の間隔は約 7.8 px で 8 分になる。 16 分だけの線のすぐそば (約 0.05 px) だが合わない
+        fixture.move_to_x(126.0);
+        assert_eq!(timing_of(&fixture, 1), Some((56_880, 14_400)), "{name}");
+        assert!(fixture.snap_lines().is_empty(), "{name}");
+        // 8 分の線 (1315.79 ms) まで約 1.8 px
+        fixture.move_to_x(132.0);
+        assert_eq!(timing_of(&fixture, 1), Some((63_158, 14_400)), "{name}");
+        assert_eq!(fixture.snap_lines().len(), 1, "{name}");
+    }
 }
 
 // ---- 画面の部品の操作 ----

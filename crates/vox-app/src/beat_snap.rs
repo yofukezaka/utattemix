@@ -1,6 +1,7 @@
 //! 横のドラッグで、つかんだ端を拍の線に吸い付かせる計算 (feature doc
-//! `docs/superpowers/specs/2026-12-22-f142-beat-snap.md` と `2026-12-25-f179-snap-unit.md`)。 格子、合わせる単位、つかんだ端の
-//! 位置、ポインターの横の差、拡大率、動かせる範囲から、合う線と合わせる量を返す。 egui には依存しない。
+//! `docs/superpowers/specs/2026-12-22-f142-beat-snap.md` と `2026-12-25-f179-snap-unit.md`、
+//! `2026-12-25-f184-snap-coarsen-threshold.md`)。 格子、合わせる単位、つかんだ端の位置、ポインターの横の差、拡大率、
+//! 動かせる範囲から、合う線と合わせる量を返す。 egui には依存しない。
 
 use std::iter::successors;
 use std::ops::RangeInclusive;
@@ -9,8 +10,8 @@ use vox_core::{Grid, Seconds, SnapUnit, TrackFrame, TrackTimebase};
 
 /// 吸い付く距離の上限 (px)。 ちょうどを含む。
 pub const SNAP_DISTANCE_PX: f64 = 8.0;
-/// 吸い付く線の間隔の下限 (px)。 ちょうどは足りる。
-pub const MIN_LINE_SPACING_PX: f64 = 12.0;
+/// 吸い付く線の間隔の下限 (px)。 ちょうどは足りる。 `SNAP_DISTANCE_PX` と値は同じだが、距離ではなく線の間隔で、別の量。
+pub const MIN_LINE_SPACING_PX: f64 = 8.0;
 /// 吸い付く距離が `SNAP_DISTANCE_PX` になる線の間隔の下限 (px)。 ちょうどは足りる。 これより狭い線では、間隔の
 /// 3 分の 1 にする。
 const FULL_DISTANCE_SPACING_PX: f64 = 24.0;
@@ -271,25 +272,27 @@ mod tests {
     }
 
     #[test]
-    fn u2_each_unit_keeps_its_lines_down_to_12_px_and_then_gets_one_step_coarser() {
+    fn u2_each_unit_keeps_its_lines_down_to_8_px_and_then_gets_one_step_coarser() {
         use SnapUnit::{Eighth, EighthTriplet, Quarter, Sixteenth, SixteenthTriplet, ThirtySecond};
         let grid = grid_120();
-        // (単位, 線の間隔が 12 px になる拡大率, その単位だけの線, 1 段粗い単位の線)
-        for (unit, limit, own, coarser) in [
-            (ThirtySecond, 192.0, 1.0625, Some(1.125)),
+        // (単位, 線の間隔が 8 px になる拡大率, その単位だけの線, 1 段粗くなるとその位置で合う線, 1 段粗い単位の線)
+        for (unit, limit, own, at_own, coarser) in [
+            (ThirtySecond, 128.0, 1.0625, None, Some(1.125)),
             (
                 SixteenthTriplet,
-                144.0,
+                96.0,
                 SIXTEENTH_TRIPLET,
+                None,
                 Some(EIGHTH_TRIPLET),
             ),
-            (Sixteenth, 96.0, 1.125, Some(1.25)),
-            (EighthTriplet, 72.0, EIGHTH_TRIPLET, Some(1.5)),
-            (Eighth, 48.0, 1.25, Some(1.5)),
-            (Quarter, 24.0, 1.5, None),
+            (Sixteenth, 64.0, 1.125, None, Some(1.25)),
+            // 4 分の線の間隔は 24 px をわずかに切り、距離 (3 分の 1) が 3 連の線の位置に届く
+            (EighthTriplet, 48.0, EIGHTH_TRIPLET, Some(1.0), Some(1.5)),
+            (Eighth, 32.0, 1.25, None, Some(1.5)),
+            (Quarter, 16.0, 1.5, None, None),
         ] {
             assert_near(&grid, unit, limit, own, Some(own));
-            assert_near(&grid, unit, limit - 0.1, own, None);
+            assert_near(&grid, unit, limit - 0.1, own, at_own);
             if let Some(coarser) = coarser {
                 assert_near(&grid, unit, limit - 0.1, coarser, Some(coarser));
             }
@@ -300,28 +303,28 @@ mod tests {
     fn u2_32nd_and_16th_triplets_get_coarser_step_by_step_down_to_quarters() {
         use SnapUnit::{SixteenthTriplet, ThirtySecond};
         let grid = grid_120();
-        // 32分 → 16分 (96 px/秒以上) → 8分 (48 以上) → 4分 (24 以上) → なし
+        // 32分 → 16分 (64 px/秒以上) → 8分 (32 以上) → 4分 (16 以上) → なし
         for (pixels_per_second, target, expected) in [
-            (96.0, 1.125, Some(1.125)),
-            (96.0, 1.0625, None),
-            (95.9, 1.125, None),
-            (95.9, 1.25, Some(1.25)),
-            (48.0, 1.25, Some(1.25)),
-            (47.9, 1.25, None),
-            (47.9, 1.5, Some(1.5)),
-            (24.0, 1.5, Some(1.5)),
-            (23.9, 1.5, None),
+            (64.0, 1.125, Some(1.125)),
+            (64.0, 1.0625, None),
+            (63.9, 1.125, None),
+            (63.9, 1.25, Some(1.25)),
+            (32.0, 1.25, Some(1.25)),
+            (31.9, 1.25, None),
+            (31.9, 1.5, Some(1.5)),
+            (16.0, 1.5, Some(1.5)),
+            (15.9, 1.5, None),
         ] {
             assert_near(&grid, ThirtySecond, pixels_per_second, target, expected);
         }
-        // 16分3連 → 8分3連 (72 px/秒以上) → 4分 (24 以上。 8分は通らない) → なし
+        // 16分3連 → 8分3連 (48 px/秒以上) → 4分 (16 以上。 8分は通らない) → なし
         for (pixels_per_second, target, expected) in [
-            (72.0, EIGHTH_TRIPLET, Some(EIGHTH_TRIPLET)),
-            (71.9, EIGHTH_TRIPLET, None),
-            (71.9, 1.25, None),
-            (71.9, 1.5, Some(1.5)),
-            (24.0, 1.5, Some(1.5)),
-            (23.9, 1.5, None),
+            (48.0, EIGHTH_TRIPLET, Some(EIGHTH_TRIPLET)),
+            (47.9, EIGHTH_TRIPLET, Some(1.0)),
+            (47.9, 1.25, None),
+            (47.9, 1.5, Some(1.5)),
+            (16.0, 1.5, Some(1.5)),
+            (15.9, 1.5, None),
         ] {
             assert_near(&grid, SixteenthTriplet, pixels_per_second, target, expected);
         }
@@ -332,10 +335,13 @@ mod tests {
         use SnapUnit::{Sixteenth, ThirtySecond};
         // 120 BPM の区切りと、4 秒からの 60 BPM の区切り
         let grid = grid(&[section(None, 120.0, 0.0), section(Some(4.0), 60.0, 4.0)]);
-        // 80 px/秒の 16分: 前は 8 分 (20 px)、後ろは 16 分 (20 px)
-        assert_near(&grid, Sixteenth, 80.0, 1.125, None);
-        assert_near(&grid, Sixteenth, 80.0, 1.25, Some(1.25));
-        assert_near(&grid, Sixteenth, 80.0, 4.25, Some(4.25));
+        // 64 px/秒の 16分: 前 (8 px) も後ろ (16 px) も 16 分
+        assert_near(&grid, Sixteenth, 64.0, 1.125, Some(1.125));
+        assert_near(&grid, Sixteenth, 64.0, 4.25, Some(4.25));
+        // 63.9 px/秒の 16分: 前だけ 8 分になる
+        assert_near(&grid, Sixteenth, 63.9, 1.125, None);
+        assert_near(&grid, Sixteenth, 63.9, 1.25, Some(1.25));
+        assert_near(&grid, Sixteenth, 63.9, 4.25, Some(4.25));
         // 100 px/秒の 32分: 前は 16 分 (12.5 px)、後ろは 32 分 (12.5 px)
         assert_near(&grid, ThirtySecond, 100.0, 1.0625, None);
         assert_near(&grid, ThirtySecond, 100.0, 1.125, Some(1.125));
@@ -343,17 +349,19 @@ mod tests {
     }
 
     #[test]
-    fn u3_16th_lines_attract_down_to_half_the_zoom_of_24_px() {
+    fn u3_16th_lines_attract_down_to_a_third_of_the_zoom_of_24_px() {
         let grid = grid_120();
-        assert_near(&grid, SnapUnit::Sixteenth, 96.0, 1.125, Some(1.125));
-        assert_near(&grid, SnapUnit::Sixteenth, 95.9, 1.125, None);
+        assert_near(&grid, SnapUnit::Sixteenth, 64.0, 1.125, Some(1.125));
+        assert_near(&grid, SnapUnit::Sixteenth, 63.9, 1.125, None);
     }
 
     #[test]
     fn u4_the_distance_is_a_third_of_the_spacing_under_24_px() {
         let grid = grid_120();
-        // (拡大率, 距離 px)。 16 分の線の間隔は 24、18、12 px
-        for (pixels_per_second, reach) in [(192.0, 8.0), (144.0, 6.0), (96.0, 4.0)] {
+        // (拡大率, 距離 px)。 16 分の線の間隔は 24、18、12、8 px
+        for (pixels_per_second, reach) in
+            [(192.0, 8.0), (144.0, 6.0), (96.0, 4.0), (64.0, 8.0 / 3.0)]
+        {
             for side in [-1.0, 1.0] {
                 let at = |distance: f64| 1.125 + side * distance / pixels_per_second;
                 let unit = SnapUnit::Sixteenth;
