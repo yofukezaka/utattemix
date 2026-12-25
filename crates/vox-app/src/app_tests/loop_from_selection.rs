@@ -344,12 +344,16 @@ fn p4_turning_the_loop_on_without_tracks_clears_the_selection() {
     let mut fixture = Fixture::new("lfs-p4-empty");
     fixture.drag_ruler_x(100.0, 300.0);
     assert!(fixture.app().selection().is_some());
+    assert_playhead(&fixture, 0.0);
+    let before = notices(&fixture);
 
     fixture.click_button(LOOP);
 
     assert!(fixture.session().is_looping());
     fixture.assert_selection(None);
     assert_eq!(fixture.loop_range_secs(), None);
+    assert_eq!(notices(&fixture), before);
+    assert_playhead(&fixture, 0.0);
 }
 
 #[test]
