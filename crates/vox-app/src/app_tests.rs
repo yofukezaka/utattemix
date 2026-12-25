@@ -41,6 +41,7 @@ mod compare;
 mod correction_result;
 mod curve_draw;
 mod drop_load;
+mod edit_during_save;
 mod export;
 mod extended_source;
 mod guide;

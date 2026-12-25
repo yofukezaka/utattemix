@@ -63,7 +63,7 @@ impl Fixture {
 
     /// メニューから確認の画面を開く。
     #[track_caller]
-    fn open_overwrite(&mut self) {
+    pub(super) fn open_overwrite(&mut self) {
         self.choose_overwrite();
         assert!(self.overwrite_dialog_shown(), "確認の画面が開く");
     }
@@ -486,7 +486,10 @@ fn f4_the_counts_follow_the_document_and_an_emptied_target_stays_selected() {
 
 /// ファイル操作を止められる `ScriptFs` を通し、手で直した音符を持つボーカルを読み込んだもの (未保存の変更がある)。
 /// `make` は、起動の前に一時フォルダで行う準備。
-fn scripted_fixture(label: &str, make: impl FnOnce(&TempDir)) -> (Fixture, Arc<ScriptFs>) {
+pub(super) fn scripted_fixture(
+    label: &str,
+    make: impl FnOnce(&TempDir),
+) -> (Fixture, Arc<ScriptFs>) {
     let fs = ScriptFs::new();
     let mut fixture = Fixture::with_config(label, |config, tmp| {
         config.fs = fs.clone();
@@ -501,8 +504,8 @@ fn scripted_fixture(label: &str, make: impl FnOnce(&TempDir)) -> (Fixture, Arc<S
 }
 
 #[test]
-fn f4_a_replaced_project_closes_the_dialog() {
-    let (mut fixture, fs) = scripted_fixture("ow-f4-replaced", |_| {});
+fn f4_a_new_project_waits_until_the_dialog_is_closed() {
+    let (mut fixture, fs) = scripted_fixture("ow-f4-new-waits", |_| {});
     let stop = fixture.guard(fs.stop(Op::CreateNew, "project.json.tmp"));
     let saved_dir = fixture.tmp.path().join("saved");
     fixture.dialog.push_save(Some(saved_dir));
@@ -514,8 +517,13 @@ fn f4_a_replaced_project_closes_the_dialog() {
 
     stop.release();
     fixture.wait_saved();
+    fixture.harness.run_steps(3);
+    assert!(fixture.overwrite_dialog_shown(), "画面は閉じない");
+    assert_eq!(fixture.track_count(), 1, "閉じるまで新規にしない");
+
+    fixture.click_button(CANCEL);
     fixture.wait_reopen();
-    assert_eq!(fixture.track_count(), 0, "前提: 新規に差し替わった");
+    assert_eq!(fixture.track_count(), 0, "閉じると新規になる");
     assert!(!fixture.overwrite_dialog_shown());
     assert_eq!(fixture.history(), 0);
 }

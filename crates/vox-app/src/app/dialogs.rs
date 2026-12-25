@@ -164,8 +164,8 @@ impl VoxApp {
         }
     }
 
-    /// 上書きの確認の画面を描き、選ばれた操作を実行する。 `target` は選んでいる対象。 終了の途中になったら (保存の後に
-    /// 閉じる操作が進んだとき)、何もせずに閉じる。
+    /// 上書きの確認の画面を描き、選ばれた操作を実行する。 `target` は選んでいる対象。 終了の途中になったら (保存の後に、
+    /// 未保存の変更がなく終了が進んだとき。 終了はこの画面が閉じるのを待たない)、何もせずに閉じる。
     fn show_manual_overwrite(&mut self, mut target: ManualOverwriteTarget, env: Env<'_>) {
         let choice = if self.shutting_down() {
             Some(ManualOverwriteChoice::Cancel)
