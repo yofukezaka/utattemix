@@ -27,6 +27,7 @@ mod layout_memory;
 mod license_window;
 mod local_offset;
 mod log_bridge;
+mod loop_band;
 mod lower_pane;
 mod menu_items;
 mod messages;
