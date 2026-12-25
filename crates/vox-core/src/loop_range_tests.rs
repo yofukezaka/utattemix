@@ -597,3 +597,59 @@ fn l11_a_range_cleared_during_a_reopen_is_cleared_after_the_reopen() {
     advance(&rig, 12_000);
     assert!(playhead(&rig) > 56_000, "{}", playhead(&rig));
 }
+
+// ---- f181: 直前の操作で決まったループ再生のオン・オフ ----
+
+#[test]
+fn f181_loop_requested_is_the_current_setting_without_a_reopen() {
+    let mut rig = song_rig();
+
+    rig.session.set_loop(true);
+    assert!(rig.session.loop_requested());
+    rig.session.set_loop(false);
+    assert!(!rig.session.loop_requested());
+}
+
+#[test]
+fn f181_loop_requested_follows_the_last_operation_during_a_reopen() {
+    let mut rig = song_rig();
+    rig.session.set_selection(range(1.0, 2.0));
+    rig.fake.block_opens();
+    rig.session.set_sample_rate(RateChoice::Fixed(44_100));
+    rig.fake.wait_until_open_blocked();
+
+    rig.session.set_loop(true);
+    assert!(rig.session.loop_requested());
+    // ボタンの表示が読む値は、開き直しが終わるまで変わらない
+    assert!(!rig.session.is_looping());
+    rig.session.set_loop(false);
+    assert!(!rig.session.loop_requested());
+    // 「選択範囲をループ範囲にする」でもオンになる。 最後に溜めた操作はオン・オフではない
+    assert!(rig.session.loop_selection());
+    assert!(rig.session.loop_requested());
+    assert!(!rig.session.is_looping());
+    rig.fake.release_opens();
+    rig.session.wait_audio_idle();
+
+    assert!(rig.session.loop_requested());
+    assert!(rig.session.is_looping());
+}
+
+#[test]
+fn f181_loop_requested_keeps_the_setting_from_before_a_reopen() {
+    let mut rig = song_rig();
+    rig.session.set_loop(true);
+    rig.fake.block_opens();
+    rig.session.set_sample_rate(RateChoice::Fixed(44_100));
+    rig.fake.wait_until_open_blocked();
+
+    assert!(rig.session.loop_requested());
+    rig.session.set_loop(false);
+    assert!(!rig.session.loop_requested());
+    assert!(rig.session.is_looping());
+    rig.fake.release_opens();
+    rig.session.wait_audio_idle();
+
+    assert!(!rig.session.loop_requested());
+    assert!(!rig.session.is_looping());
+}
