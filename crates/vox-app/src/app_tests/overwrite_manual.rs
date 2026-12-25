@@ -407,8 +407,16 @@ fn f4_other_operations_are_ignored_while_the_dialog_is_open() {
     assert_eq!(fixture.history(), history);
     assert!(fixture.overwrite_dialog_shown());
 
-    // 対照: 閉じれば、同じボタンが働く
+    // 対照: 閉じれば、Delete は選んだ音符を無音にし、Ctrl+Z は版を戻し、同じボタンが働く
     fixture.click_button(CANCEL);
+    assert!(!note_of(&fixture, 1).muted, "前提");
+    fixture.harness.key_press(Key::Delete);
+    fixture.harness.run();
+    assert!(note_of(&fixture, 1).muted, "Delete");
+    assert_eq!(fixture.history(), history + 1, "Delete");
+    fixture.ctrl_z();
+    assert!(**fixture.session().document() == *document, "Ctrl+Z");
+    assert_eq!(fixture.history(), history, "Ctrl+Z");
     fixture.press_step(APPLY);
     assert_eq!(fixture.history(), history + 1);
 }

@@ -531,6 +531,37 @@ fn f8_an_unselected_hand_placed_neighbor_is_not_changed() {
 }
 
 #[test]
+fn f8_overwriting_one_of_two_joined_hand_placed_notes_keeps_the_other_in_place() {
+    // 手で決めた位置が間なくつながった 2 つの音符 (1 の終わりと 2 の始まりが 10600)
+    let joined = || {
+        vec![
+            timed_by_hand(note(1, 8672, 10272), span(9000, 1600)),
+            timed_by_hand(note(2, 10272, 11872), span(10600, 1600)),
+        ]
+    };
+    // (上書きする音符, 隣の音符, 隣の手の値, 隣の聞こえる開始)
+    for (label, target, neighbor, value, heard) in [
+        ("ow-f8-joined-first", 1, 2, span(10600, 1600), 10600),
+        ("ow-f8-joined-second", 2, 1, span(9000, 1600), 9000),
+    ] {
+        let mut song = Song::new(label, vec![joined()]);
+        assert_eq!(song.heard_start(VOCAL, neighbor), heard, "前提 {label}");
+        overwrite_notes(&mut song, VOCAL, &[target], 1.0, 1.0, Sixteenth);
+        assert_eq!(
+            note_of(&song.doc, VOCAL, target).timing.manual,
+            None,
+            "{label}"
+        );
+        assert_eq!(
+            note_of(&song.doc, VOCAL, neighbor).timing.manual,
+            Some(value),
+            "{label}"
+        );
+        assert_eq!(song.heard_start(VOCAL, neighbor), heard, "{label}");
+    }
+}
+
+#[test]
 fn f8_selecting_only_a_trailing_short_note_clears_it_without_moving_it() {
     let mut song = Song::new("ow-f8-tail", vec![cluster_notes()]);
     song.correct(1.0, Sixteenth);
