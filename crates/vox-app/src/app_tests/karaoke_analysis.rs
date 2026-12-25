@@ -276,6 +276,11 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                         snap_to_beat: &mut beat,
                         snap_unit: &mut unit,
                         scale: &scale,
+                        export: crate::guide::ExportStep {
+                            percent: None,
+                            result: None,
+                            enabled: true,
+                        },
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,

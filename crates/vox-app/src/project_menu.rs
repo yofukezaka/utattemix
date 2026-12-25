@@ -9,6 +9,8 @@ pub enum FileAction {
     Open,
     Save,
     SaveAs,
+    /// 「MIX 音源を書き出す…」。 書き出しの設定画面を開く。
+    Export,
     /// 「最近使ったプロジェクト」の項目。 そのフォルダを開く。
     OpenRecent(PathBuf),
     /// 「最近使ったプロジェクト」の「一覧をすべて消す」。

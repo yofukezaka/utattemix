@@ -1,5 +1,5 @@
 //! ステータス表示。 プロジェクトの名前、操作の文 (操作が望んだ量だけできなかった理由と、選んだ音符の補正の結果)、オーディオ設定の知らせ
-//! (フォールバックなど)、保存の最中の行、歌い出しの探索の結果、実行中のジョブを、それぞれ行を分けて出す (操作の文は複数の行になることがある)。
+//! (フォールバックなど)、保存の最中の行、歌い出しの探索の結果、書き出しの結果、実行中のジョブを、それぞれ行を分けて出す (操作の文は複数の行になることがある)。
 
 use eframe::egui;
 use vox_core::{AlignmentReport, JobId, JobKind, JobStatus, Notice};
@@ -50,7 +50,8 @@ pub struct StatusOutput {
 }
 
 /// プロジェクトの行、操作の文の行 (`operation_notice` があるとき)、知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下)、
-/// 保存の最中の行 (「キャンセル」はない)、歌い出しの探索の結果の行 (`reports` の順)、ジョブの行と「キャンセル」ボタンを描く。
+/// 保存の最中の行 (「キャンセル」はない)、歌い出しの探索の結果の行 (`reports` の順)、書き出しの結果の行 (`export_result` があるとき)、
+/// ジョブの行と「キャンセル」ボタンを描く。
 pub fn show(
     ui: &mut egui::Ui,
     notices: &[Notice],
@@ -58,6 +59,7 @@ pub fn show(
     project: &ProjectStatus,
     operation_notice: Option<&str>,
     reports: &[AlignmentReport],
+    export_result: Option<&str>,
 ) -> StatusOutput {
     ui.label(project_line(&project.name, project.dirty));
     // 名前の行だけを置いた時点の中身の高さ (パネルの最小の高さの分を含む)。 後から足す行は、種類によらず
@@ -81,6 +83,9 @@ pub fn show(
     }
     for report in reports {
         ui.label(alignment_report_text(report));
+    }
+    if let Some(text) = export_result {
+        ui.label(text);
     }
     let mut cancelled = Vec::new();
     for job in jobs {
@@ -155,6 +160,18 @@ mod tests {
         assert_eq!(
             job_row_text(&job(JobKind::Export, "mix.wav", 42)),
             "書き出しています: mix.wav 42%"
+        );
+    }
+
+    #[test]
+    fn v8_the_export_job_row_writes_the_percent_as_given() {
+        assert_eq!(
+            job_row_text(&job(JobKind::Export, "mix.wav", 0)),
+            "書き出しています: mix.wav 0%"
+        );
+        assert_eq!(
+            job_row_text(&job(JobKind::Export, "mix.wav", 100)),
+            "書き出しています: mix.wav 100%"
         );
     }
 

@@ -281,7 +281,7 @@ fn m2_file_menu_items() {
             ("MIX 音源を書き出す…", "終了"),
         ])
     );
-    assert_eq!(fixture.popup_disabled_labels(), ["MIX 音源を書き出す…"]);
+    assert_eq!(fixture.popup_disabled_labels(), Vec::<String>::new());
     // 「最近使ったプロジェクト」は、押すとサブメニューが開く (開いたメニューの数が増える)
     let menus = fixture.menu_count();
     fixture
@@ -1117,8 +1117,7 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 9] = [
-    ("ファイル", "MIX 音源を書き出す…"),
+const DISABLED_ITEMS: [(&str, &str); 8] = [
     ("編集", "音符を分割"),
     ("補正", "もっと補正（オリジナル基準）"),
     ("補正", "声の大きさをそろえる"),

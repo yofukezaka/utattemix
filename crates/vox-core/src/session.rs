@@ -38,7 +38,7 @@ use crate::correction_plan::{self, CorrectionPlan, OverwritePlan, TimingSettings
 use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::export_job::{ExportFailure, ExportJob, StartExportError};
 use crate::export_request::PreparedExport;
-use crate::files_in_use::FilesInUse;
+use crate::files_in_use::{FilesInUse, SourceFileHold};
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
@@ -1191,6 +1191,13 @@ impl Session {
         &self.files_in_use
     }
 
+    /// 読み込みを待つファイルを、書き出し先に選べないようにする印。 捨てると外れる。
+    pub fn hold_source_file(&self, path: &Path) -> SourceFileHold {
+        SourceFileHold {
+            _reading: self.files_in_use.reading(path),
+        }
+    }
+
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
     /// 完了すると、`poll` がトラックを加える。
     pub fn start_load(&mut self, role: TrackRole, path: PathBuf) -> JobId {
@@ -2114,7 +2121,8 @@ impl Session {
 
     /// 決めた内容 `prepared` を `dest` に書き出すジョブを始める。 結果は、`poll` が `ExportCompleted`・`ExportFailed`
     /// で返す (キャンセルではどちらも返さない)。 書き出しが動いている間と、`dest` が使用中の音源のファイルのときは、
-    /// 始めない。 使用中かは、登録している音源、読み込みの途中のファイル、内容を決めた時点の音源で調べる。
+    /// 始めない。 使用中かは、登録している音源、読み込みの途中と読み込みを待つ (`hold_source_file`) ファイル、
+    /// 内容を決めた時点の音源で調べる。
     pub fn start_export(
         &mut self,
         prepared: PreparedExport,

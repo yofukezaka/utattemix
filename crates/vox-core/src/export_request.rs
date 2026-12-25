@@ -97,6 +97,9 @@ pub struct ExportMatchRate {
     pub source: ExportRateSource,
 }
 
+/// 合わせるレートが決まらないとき、範囲が空かを判定するレート。
+const FALLBACK_RANGE_RATE: u32 = 48000;
+
 /// 決めた内容。 `Clone` にしない。
 pub struct PreparedExport {
     pub(crate) content: ExportContent,
@@ -180,15 +183,46 @@ impl Session {
         })
     }
 
-    /// 音が出るトラックのうち、解析の途中のもの (並びの順)。 書き出しは断らない。
+    /// 音が出るトラックのうち、音符の解析・テンポとキーの判定・歌い出しの探索のどれかが動いているもの
+    /// (並びの順。 重複なし)。 条件が揃うのを待っているだけのものは含めない。 書き出しは断らない。
     pub fn analyzing_export_tracks(&self) -> Vec<TrackId> {
-        let tracks = self.committed_document().tracks();
+        let document = self.committed_document();
+        let tracks = document.tracks();
         let audible = audible_in(tracks);
+        // テンポとキーを判定するのは、使うカラオケだけ
+        let judged = self
+            .karaoke_analysis_percent()
+            .and(document.used_karaoke())
+            .map(|track| track.id);
         tracks
             .iter()
-            .filter(|track| audible(track) && self.analysis_running(track.id))
+            .filter(|track| audible(track))
             .map(|track| track.id)
+            .filter(|&id| {
+                judged == Some(id)
+                    || self.analysis_running(id)
+                    || self.vocal_alignment_percent(id).is_some()
+            })
             .collect()
+    }
+
+    /// `range` を曲の終わりで切った秒。 書き出しのレートのフレームで空なら `None`。 ほかの断る条件は見ない。
+    /// 合わせるレートが決まらないときは 48000 Hz で判定する。 ファイルは調べないので、画面が描くたびに呼べる。
+    pub fn clip_export_range(
+        &self,
+        rate: RateChoice,
+        range: (Seconds, Seconds),
+    ) -> Option<(Seconds, Seconds)> {
+        let rate = match rate {
+            RateChoice::Fixed(rate) => rate,
+            RateChoice::MatchCoverVocal => self
+                .export_match_rate()
+                .map_or(FALLBACK_RANGE_RATE, |matched| matched.rate),
+        };
+        let end = song_end(self.committed_document(), self.registry(), rate);
+        frames_in(Some(range), end, rate)?;
+        let (from, to) = range;
+        Some((from, Seconds(to.0.min(end as f64 / f64::from(rate)))))
     }
 
     /// 断る条件を順に調べる。 通れば、書き出すファイルの内容と、範囲の始まりのフレーム番号。

@@ -1,0 +1,373 @@
+//! 書き出しの設定画面 (モーダルでないウィンドウ)。 選んだ値を持って描くだけで、書き出しの判定と開始は
+//! `app/export_flow.rs` が行う。 選んだ値はアプリを閉じるまで覚え、保存しない。
+
+use eframe::egui;
+use vox_core::{
+    ExportChannels, ExportFormat, ExportMatchRate, ExportSettings, RATE_CHOICES, RateChoice,
+    Seconds,
+};
+
+use crate::export_messages::{khz_text, match_rate_label, range_label};
+
+/// ウィンドウの題。
+const TITLE: &str = "MIX 音源を書き出す";
+/// 中身の幅 (px)。 「エラー」ウィンドウと同じ。
+const CONTENT_WIDTH: f32 = 480.0;
+/// 選択肢の一覧の欄の幅 (px)。
+const COMBO_WIDTH: f32 = 280.0;
+/// 勧めと理由の欄の高さの上限 (px)。 超える分はスクロールする。
+const NOTICES_MAX_HEIGHT: f32 = 140.0;
+
+const INTRO: &str =
+    "カラオケと歌を合わせた 1 つの WAV ファイルを作ります。 迷ったら、設定はそのままで大丈夫です。";
+const RATE_DESCRIPTION: &str =
+    "1 秒間の音を、どれだけ細かく記録するかです。 投稿先に指定がなければ、そのままで大丈夫です。";
+const DEPTH_DESCRIPTION: &str = "音の大きさを、どれだけ細かく記録するかです。 迷ったら 24 bit のままにしてください。 16 bit は投稿先に指定されたとき、32 bit float はほかの音楽ソフトで続きを作るときに選びます。";
+const DITHER_DESCRIPTION: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
+const DITHER_DESCRIPTION_FLOAT: &str = "32 bit float では必要ありません。";
+
+/// 書き出す範囲の選択。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeChoice {
+    Whole,
+    Selection,
+    Loop,
+}
+
+/// ビット深度の選択。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitDepth {
+    Int16,
+    Int24,
+    Float32,
+}
+
+/// 画面で選んでいる値。 ディザのオンとオフは、16 bit と 24 bit で別々に持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportChoices {
+    pub range: RangeChoice,
+    pub rate: RateChoice,
+    pub depth: BitDepth,
+    pub channels: ExportChannels,
+    pub dither_16: bool,
+    pub dither_24: bool,
+}
+
+impl Default for ExportChoices {
+    fn default() -> Self {
+        Self {
+            range: RangeChoice::Whole,
+            rate: RateChoice::MatchCoverVocal,
+            depth: BitDepth::Int24,
+            channels: ExportChannels::Stereo,
+            dither_16: true,
+            dither_24: false,
+        }
+    }
+}
+
+impl ExportChoices {
+    /// 書き出しの設定。 範囲は含まない。
+    pub fn settings(&self) -> ExportSettings {
+        ExportSettings {
+            rate: self.rate,
+            format: match self.depth {
+                BitDepth::Int16 => ExportFormat::Int16 {
+                    dither: self.dither_16,
+                },
+                BitDepth::Int24 => ExportFormat::Int24 {
+                    dither: self.dither_24,
+                },
+                BitDepth::Float32 => ExportFormat::Float32,
+            },
+            channels: self.channels,
+        }
+    }
+}
+
+/// 画面が描くために読む値。 閉じている間は作らない。
+pub struct ExportView {
+    /// 選択範囲とループ範囲を、曲の終わりで切った秒。 ないとき (切ると空のときを含む) は `None`。
+    pub selection: Option<(Seconds, Seconds)>,
+    pub loop_range: Option<(Seconds, Seconds)>,
+    /// 音源に合わせる項目のレート。 決まらなければ `None`。
+    pub match_rate: Option<ExportMatchRate>,
+    /// 解析の途中の勧めの文。
+    pub analyzing: Vec<String>,
+    /// 書き出せない理由の文。 あれば `書き出す…` を無効にする。
+    pub refusal: Vec<String>,
+    /// 偽なら、ウィンドウの全体を操作できない (モーダルの表示中と、閉じる途中)。
+    pub enabled: bool,
+}
+
+/// ウィンドウの表示状態と、選んでいる値。
+#[derive(Default)]
+pub struct ExportWindow {
+    pub choices: ExportChoices,
+    open: bool,
+}
+
+/// ウィンドウの識別子。 前に出すときに、描くときと同じ層を指せるように固定する。
+fn window_id() -> egui::Id {
+    egui::Id::unique("export_window")
+}
+
+impl ExportWindow {
+    /// 「MIX 音源を書き出す…」を選んだとき。 すでに開いていれば、前に出す (閉じていたウィンドウは、egui が前に出す)。
+    pub fn open(&mut self, ctx: &egui::Context) {
+        if self.open {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, window_id()));
+        }
+        self.open = true;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// 選んだ範囲がなければ `Whole` に戻す。
+    pub fn drop_missing_range(&mut self, selection: bool, loop_range: bool) {
+        let exists = match self.choices.range {
+            RangeChoice::Whole => true,
+            RangeChoice::Selection => selection,
+            RangeChoice::Loop => loop_range,
+        };
+        if !exists {
+            self.choices.range = RangeChoice::Whole;
+        }
+    }
+
+    /// ウィンドウを描く。 閉じていれば何もしない。 `書き出す…` が押されたら `true`。
+    pub fn show(&mut self, ctx: &egui::Context, view: &ExportView) -> bool {
+        if !self.open {
+            return false;
+        }
+        let mut open = true;
+        let mut pressed = Pressed::default();
+        let before = self.choices;
+        egui::Window::new(TITLE)
+            .id(window_id())
+            .open(&mut open)
+            .enabled(view.enabled)
+            .collapsible(false)
+            .resizable(false)
+            // 指定しないと egui の既定の幅が残り、中身の右に余白ができる
+            .default_width(CONTENT_WIDTH)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.set_width(CONTENT_WIDTH);
+                pressed = self.show_rows(ui, view);
+            });
+        // 操作できなくなる前から開いていた選択肢の一覧は、別の層なので押せる。 押しても値を変えない
+        if !view.enabled {
+            self.choices = before;
+        }
+        if !open || pressed.close {
+            self.close();
+        }
+        pressed.export
+    }
+
+    /// 中身を上から順に描く。
+    fn show_rows(&mut self, ui: &mut egui::Ui, view: &ExportView) -> Pressed {
+        ui.label(INTRO);
+        self.range_row(ui, view);
+        self.rate_row(ui, view);
+        description(ui, RATE_DESCRIPTION);
+        self.depth_row(ui);
+        description(ui, DEPTH_DESCRIPTION);
+        self.channels_row(ui);
+        self.dither_row(ui);
+        notices(ui, view);
+        ui.horizontal(|ui| {
+            let export = egui::Button::new("書き出す…");
+            Pressed {
+                export: ui.add_enabled(view.refusal.is_empty(), export).clicked(),
+                close: ui.button("閉じる").clicked(),
+            }
+        })
+        .inner
+    }
+
+    fn range_row(&mut self, ui: &mut egui::Ui, view: &ExportView) {
+        let name = |choice| match choice {
+            RangeChoice::Whole => "曲全体".to_string(),
+            RangeChoice::Selection => range_label("選択範囲", view.selection),
+            RangeChoice::Loop => range_label("ループ範囲", view.loop_range),
+        };
+        egui::ComboBox::from_label("範囲")
+            .width(COMBO_WIDTH)
+            .selected_text(name(self.choices.range))
+            .show_ui(ui, |ui| {
+                for (choice, available) in [
+                    (RangeChoice::Whole, true),
+                    (RangeChoice::Selection, view.selection.is_some()),
+                    (RangeChoice::Loop, view.loop_range.is_some()),
+                ] {
+                    let selected = self.choices.range == choice;
+                    let item = egui::Button::selectable(selected, name(choice));
+                    if ui.add_enabled(available, item).clicked() {
+                        self.choices.range = choice;
+                    }
+                }
+            });
+    }
+
+    fn rate_row(&mut self, ui: &mut egui::Ui, view: &ExportView) {
+        let name = |choice| match choice {
+            RateChoice::MatchCoverVocal => match_rate_label(view.match_rate),
+            RateChoice::Fixed(rate) => khz_text(rate),
+        };
+        egui::ComboBox::from_label("サンプルレート")
+            .width(COMBO_WIDTH)
+            .selected_text(name(self.choices.rate))
+            .show_ui(ui, |ui| {
+                let fixed = RATE_CHOICES.map(RateChoice::Fixed);
+                for choice in std::iter::once(RateChoice::MatchCoverVocal).chain(fixed) {
+                    ui.selectable_value(&mut self.choices.rate, choice, name(choice));
+                }
+            });
+    }
+
+    fn depth_row(&mut self, ui: &mut egui::Ui) {
+        let name = |depth| match depth {
+            BitDepth::Int24 => "24 bit",
+            BitDepth::Int16 => "16 bit",
+            BitDepth::Float32 => "32 bit float",
+        };
+        egui::ComboBox::from_label("ビット深度")
+            .width(COMBO_WIDTH)
+            .selected_text(name(self.choices.depth))
+            .show_ui(ui, |ui| {
+                for depth in [BitDepth::Int24, BitDepth::Int16, BitDepth::Float32] {
+                    ui.selectable_value(&mut self.choices.depth, depth, name(depth));
+                }
+            });
+    }
+
+    fn channels_row(&mut self, ui: &mut egui::Ui) {
+        let name = |channels| match channels {
+            ExportChannels::Stereo => "ステレオ",
+            ExportChannels::Mono => "モノラル（左右を混ぜて 1 つにします）",
+        };
+        egui::ComboBox::from_label("チャンネル")
+            .width(COMBO_WIDTH)
+            .selected_text(name(self.choices.channels))
+            .show_ui(ui, |ui| {
+                for channels in [ExportChannels::Stereo, ExportChannels::Mono] {
+                    ui.selectable_value(&mut self.choices.channels, channels, name(channels));
+                }
+            });
+    }
+
+    /// ディザのチェックと説明。 32 bit float では、チェックを外した見た目で無効にし、覚えた値は変えない。
+    fn dither_row(&mut self, ui: &mut egui::Ui) {
+        let mut unused = false;
+        let (dither, enabled, text) = match self.choices.depth {
+            BitDepth::Int16 => (&mut self.choices.dither_16, true, DITHER_DESCRIPTION),
+            BitDepth::Int24 => (&mut self.choices.dither_24, true, DITHER_DESCRIPTION),
+            BitDepth::Float32 => (&mut unused, false, DITHER_DESCRIPTION_FLOAT),
+        };
+        let checkbox = egui::Checkbox::new(dither, "小さな音のざらつきを抑える（ディザ）");
+        ui.add_enabled(enabled, checkbox);
+        description(ui, text);
+    }
+}
+
+/// このフレームで押されたボタン。
+#[derive(Default)]
+struct Pressed {
+    export: bool,
+    close: bool,
+}
+
+/// 選択肢の下の説明の文。
+fn description(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).small().weak());
+}
+
+/// 解析の途中の勧めと、書き出せない理由。 多くてもボタンが画面の外に出ないように、高さを限ってスクロールする。
+fn notices(ui: &mut egui::Ui, view: &ExportView) {
+    if view.analyzing.is_empty() && view.refusal.is_empty() {
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .max_height(NOTICES_MAX_HEIGHT)
+        .show(ui, |ui| {
+            for line in view.analyzing.iter().chain(&view.refusal) {
+                ui.label(line);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choices(depth: BitDepth, dither_16: bool, dither_24: bool) -> ExportChoices {
+        ExportChoices {
+            depth,
+            dither_16,
+            dither_24,
+            ..ExportChoices::default()
+        }
+    }
+
+    #[test]
+    fn the_default_settings_match_the_cover_vocal_in_24_bit_stereo_without_dither() {
+        assert_eq!(
+            ExportChoices::default().settings(),
+            ExportSettings {
+                rate: RateChoice::MatchCoverVocal,
+                format: ExportFormat::Int24 { dither: false },
+                channels: ExportChannels::Stereo,
+            }
+        );
+    }
+
+    #[test]
+    fn each_integer_depth_uses_its_own_dither_and_float_has_none() {
+        let cases = [
+            (
+                choices(BitDepth::Int16, true, false),
+                ExportFormat::Int16 { dither: true },
+            ),
+            (
+                choices(BitDepth::Int16, false, true),
+                ExportFormat::Int16 { dither: false },
+            ),
+            (
+                choices(BitDepth::Int24, false, true),
+                ExportFormat::Int24 { dither: true },
+            ),
+            (
+                choices(BitDepth::Int24, true, false),
+                ExportFormat::Int24 { dither: false },
+            ),
+            (
+                choices(BitDepth::Float32, true, true),
+                ExportFormat::Float32,
+            ),
+        ];
+        for (choices, format) in cases {
+            assert_eq!(choices.settings().format, format, "{choices:?}");
+        }
+    }
+
+    #[test]
+    fn the_settings_carry_the_rate_and_the_channels() {
+        let choices = ExportChoices {
+            rate: RateChoice::Fixed(96000),
+            channels: ExportChannels::Mono,
+            ..ExportChoices::default()
+        };
+        let settings = choices.settings();
+        assert_eq!(settings.rate, RateChoice::Fixed(96000));
+        assert_eq!(settings.channels, ExportChannels::Mono);
+    }
+}

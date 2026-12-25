@@ -1,11 +1,12 @@
-//! モーダルの確認のダイアログ: 未保存の変更の確認、別のプロジェクトへの上書きの確認、最近使ったプロジェクトが見つからないときの確認、
-//! 手で直した値の上書きの確認。
+//! モーダルの確認のダイアログ: 未保存の変更の確認、別のプロジェクトへの上書きの確認、書き出し先のファイルの上書きの確認、
+//! 最近使ったプロジェクトが見つからないときの確認、手で直した値の上書きの確認。
 //! 題の横に閉じるボタン (×) は置かない。 Esc キーは「キャンセル」と同じ。 背景のクリックでは閉じない。
 
 use std::path::Path;
 
 use eframe::egui::{self, Key, Modifiers};
 
+use crate::export_messages::export_overwrite_question;
 use crate::messages::{
     MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION, UNSAVED_CHANGES_QUESTION,
     manual_overwrite_all_label, manual_overwrite_selected_label, missing_recent_project_question,
@@ -96,9 +97,27 @@ pub fn unsaved_changes(ctx: &egui::Context) -> Option<UnsavedChoice> {
 
 /// `「<パス>」には別のプロジェクトがあります。上書きしますか?` と「上書きする」「キャンセル」のダイアログ。
 pub fn overwrite(ctx: &egui::Context, path: &Path) -> Option<OverwriteChoice> {
+    ask_overwrite(
+        ctx,
+        egui::Id::unique("overwrite_dialog"),
+        overwrite_question(path),
+    )
+}
+
+/// `「<ファイル名>」はすでにあります。 上書きしますか？` と「上書きする」「キャンセル」のダイアログ (書き出し先)。
+pub fn overwrite_export(ctx: &egui::Context, dest: &Path) -> Option<OverwriteChoice> {
+    ask_overwrite(
+        ctx,
+        egui::Id::unique("overwrite_export_dialog"),
+        export_overwrite_question(dest),
+    )
+}
+
+/// `question` と「上書きする」「キャンセル」のダイアログ。
+fn ask_overwrite(ctx: &egui::Context, id: egui::Id, question: String) -> Option<OverwriteChoice> {
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("overwrite_dialog")).show(ctx, |ui| {
-        ui.label(overwrite_question(path));
+    egui::Modal::new(id).show(ctx, |ui| {
+        ui.label(question);
         ui.add_space(8.0);
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {

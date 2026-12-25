@@ -1020,6 +1020,28 @@ fn x8_a_file_loaded_during_the_export_is_not_replaced() {
     wait_idle(&mut rig.session);
 }
 
+#[test]
+fn a_held_file_is_refused_until_the_hold_is_dropped() {
+    let mut rig = Rig::new();
+    rig.add_track(&[0.25; 100]);
+    let old = wav_pcm16(1, 44100, &[1, 2, 3]);
+    let dest = rig.tmp.write("out/queued.wav", &old);
+    let hold = rig.session.hold_source_file(&dest);
+    let content = prepared(&rig.session, &float(), None);
+
+    assert_eq!(
+        rig.session.start_export(content, dest.clone()).err(),
+        Some(StartExportError::SourceInUse)
+    );
+    assert!(std::fs::read(&dest).unwrap() == old, "変わらない");
+
+    assert!(!rig.session.has_running_jobs(), "始めない");
+    drop(hold);
+    let content = prepared(&rig.session, &float(), None);
+    start(&mut rig.session, content, &dest);
+    assert_eq!(wait_idle(&mut rig.session), vec![completed(&dest, None)]);
+}
+
 // ---- X9: 断られた書き出し ----
 
 #[test]

@@ -10,8 +10,10 @@ use vox_core::{
 };
 
 use super::VoxApp;
+use super::export_flow::ExportResult;
 use crate::confirm_dialog::ManualOverwriteTarget;
 use crate::edit_tool::{self, CancelKind};
+use crate::export_messages::export_failure_message;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
     open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
@@ -70,6 +72,8 @@ pub(super) struct Flow {
     pub(super) confirm: Option<Operation>,
     /// 上書きの確認を出している、保存先。
     pub(super) overwrite: Option<PathBuf>,
+    /// 保存の後に続ける元の操作のうち、書き出し先の上書きの確認が閉じるのを待っているもの。
+    after_export_question: Option<Operation>,
     /// 実行中 (または上書きの確認の待ち) の保存の要求。
     pub(super) save: Option<SaveRequest>,
     /// 一覧から開き始めたフォルダ。 開くジョブが「フォルダが見つからない」で終わり、そのフォルダがこれと同じときだけ、
@@ -100,12 +104,14 @@ pub(super) struct Env<'a> {
 }
 
 impl VoxApp {
-    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない、手で直した値の上書き) を出しているか。
+    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない、書き出し先の上書き、手で直した値の上書き)
+    /// を出しているか。
     /// 出している間は、メニュー、パネル、ショートカット、ウィンドウを閉じる操作を受け付けない。
     fn confirm_open(&self) -> bool {
         self.flow.confirm.is_some()
             || self.flow.overwrite.is_some()
             || self.flow.missing_recent.is_some()
+            || self.export.pending.is_some()
             || self.flow.manual_overwrite.is_some()
     }
 
@@ -187,6 +193,8 @@ impl VoxApp {
         self.note_selection_document = None;
         // 補正の結果の行は、差し替える前のドキュメントのもの。 強さと補正率は UI の設定として引き継ぐ
         self.correction_result = None;
+        // 書き出しの結果も消す (差し替えた後に終わった書き出しの結果は、また出る)
+        self.export.result = None;
         // 上書きの確認の対象は、差し替える前のドキュメントの音符。 新しいドキュメントには何もせずに閉じる
         self.flow.manual_overwrite = None;
         // 押している操作は、確定せずに終える (vox-core は差し替えでトランザクションを捨てている)。
@@ -271,6 +279,8 @@ impl VoxApp {
     /// 動いていなければ、2 段目まで済ませて `true` (閉じてよい) を返す。 動いていれば `Waiting` にして `false` を返し、
     /// `advance_shutdown` が終わるのを待つ (2 段目はどちらの完了も UI スレッドで待つため)。
     fn close_or_wait(&mut self) -> bool {
+        // 上書きの確認の途中の書き出しは始めない
+        self.export.pending = None;
         self.session.cancel_all_and_wait();
         self.session.begin_shutdown_autosave();
         if self.shutdown_blocked() {
@@ -322,7 +332,13 @@ impl VoxApp {
                 if let Some(request) = self.flow.save.take()
                     && let Some(operation) = request.then
                 {
-                    self.perform(operation, env);
+                    // 書き出し先の上書きの確認の間は、差し替える操作を待たせる (`after_poll`)。 終了は待たせず、
+                    // 確認を捨てて進める
+                    if self.export.pending.is_some() && operation != Operation::Close {
+                        self.flow.after_export_question = Some(operation);
+                    } else {
+                        self.perform(operation, env);
+                    }
                 }
             }
             SessionEvent::ProjectSaveFailed { path, error } => {
@@ -382,18 +398,35 @@ impl VoxApp {
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice
-            | SessionEvent::OutputUnusable { .. }
-            // 結果の知らせは、書き出しの画面で作る
-            | SessionEvent::ExportCompleted { .. }
-            | SessionEvent::ExportFailed { .. } => {}
+            | SessionEvent::OutputUnusable { .. } => {}
+            SessionEvent::ExportCompleted {
+                path,
+                attenuation_tenths_db,
+            } => {
+                self.export.result = Some(ExportResult {
+                    dest: path,
+                    attenuation_tenths_db,
+                });
+            }
+            SessionEvent::ExportFailed { path, failure } => {
+                self.errors.push(export_failure_message(&path, &failure));
+            }
         }
     }
 
-    /// 出来事を処理した後に、保存の終わりを待っていた閉じる操作を進める。
+    /// 出来事を処理した後に、保存の終わりを待っていた閉じる操作と、確認が閉じるのを待っていた元の操作を進める。
     pub(super) fn after_poll(&mut self, env: Env<'_>) {
         if self.flow.close_waiting && !self.session.is_saving() {
             self.flow.close_waiting = false;
+            // 後から選んだ終了を優先し、書き出しの確認が閉じるのを待っていた操作はやめる
+            self.flow.after_export_question = None;
             self.request_operation(Operation::Close, env);
+        }
+        // 閉じる処理が始まっていれば、`modal_open` が真のままなので、進めない
+        if !self.modal_open()
+            && let Some(operation) = self.flow.after_export_question.take()
+        {
+            self.perform(operation, env);
         }
         self.sync_hold();
     }
@@ -452,6 +485,7 @@ impl VoxApp {
                 }
             }
             FileAction::ClearRecent => self.session.clear_recent_projects(),
+            FileAction::Export => self.open_export_window(env.ctx),
         }
     }
 

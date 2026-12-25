@@ -374,7 +374,7 @@ impl Flow {
     }
 
     /// 探索を放して、すべてのジョブが終わるまで待つ。
-    fn finish_searches(&mut self) {
+    pub(crate) fn finish_searches(&mut self) {
         self.aligner.release();
         let events = wait_idle(&mut self.session);
         self.events.extend(events);
