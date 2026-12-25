@@ -353,9 +353,9 @@ pub struct Session {
     saving: Option<Saving>,
     save_sender: Sender<SaveOutcome>,
     save_receiver: Receiver<SaveOutcome>,
-    /// 開くジョブが完了したが、保存の最中か確認のダイアログの表示中のため、まだ差し替えていない中身。
+    /// 開くジョブが完了したが、保存の最中か差し替えの保留中のため、まだ差し替えていない中身。
     pending_replacement: Option<PendingReplacement>,
-    /// 確認のダイアログの表示中 (`hold_replacement(true)`) は、差し替えを保留する。
+    /// 真の間 (`hold_replacement(true)`) は、差し替えを保留する。
     hold: bool,
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。
     history_lost: bool,
@@ -2688,7 +2688,8 @@ impl Session {
         true
     }
 
-    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 確認のダイアログの表示中に使う。
+    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 確認のダイアログの表示中、
+    /// 保存に続く操作が残っている間、終了を続きの操作にする保存の最中に使う。
     /// 保留をやめると、次の `poll` が (保存の最中でなければ) 差し替える。
     pub fn hold_replacement(&mut self, hold: bool) {
         self.hold = hold;
@@ -3338,7 +3339,7 @@ impl Session {
         }
     }
 
-    /// 開くジョブの完了を反映する: 差し替えを保留する (保存の最中と確認のダイアログの表示中の後に差し替える)。
+    /// 開くジョブの完了を反映する: 差し替えを保留する (保存の最中と差し替えの保留中は、その後に差し替える)。
     /// 復旧のジョブなら、元のプロジェクトのパスを持たせる。
     pub(crate) fn stage_opened_project(
         &mut self,

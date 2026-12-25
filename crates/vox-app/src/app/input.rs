@@ -747,8 +747,8 @@ impl VoxApp {
     }
 
     /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
-    /// `Commit` はその時点の値で確定して終え (フォーカスを失った、閉じる要求)、`Discard` は確定せずに捨てる
-    /// (ドキュメントの差し替え)。 押していない操作には何も起こらない。
+    /// `Commit` はその時点の値で確定して終え (フォーカスを失った、閉じる要求、保存に続く操作を確かめるとき、
+    /// `書き出す…` を押した)、`Discard` は確定せずに捨てる (ドキュメントの差し替え)。 押していない操作には何も起こらない。
     pub(super) fn cancel_tools(&mut self, kind: CancelKind) {
         let project_len = self.project_len_sec();
         let mut env = TimelineEnv {

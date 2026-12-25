@@ -323,12 +323,7 @@ fn d2_discarding_goes_on_and_keeps_the_first_save() {
 
 #[test]
 fn d2_cancel_and_escape_stay_and_nothing_runs_later() {
-    for entrance in [
-        Entrance::New,
-        Entrance::Open,
-        Entrance::MenuQuit,
-        Entrance::WindowClose,
-    ] {
+    for entrance in ENTRANCES {
         for escape in [false, true] {
             let (mut fixture, fs) = saved_scene("es-d2-cancel");
             let stop = fixture.save_then(&fs, entrance);
