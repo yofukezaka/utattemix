@@ -304,7 +304,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             STAGES[index].0
         );
         // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 と手順 2 の `読み込む…` が ① の見出しの下に、手順 3 の
-        // `キー`・`弱い`・`ふつう`・`強い`・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`合わせる単位`・`揺れ` が
+        // `キー`・`弱い`・`ふつう`・`強い`・タイミングの強さの 4 つの項目・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`合わせる単位`・`揺れ` が
         // ② の見出しの上に加わる
         let mut expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
         if index == 0 {
@@ -315,6 +315,10 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
                 "弱い",
                 "ふつう",
                 "強い",
+                "タイミングの強さ: しない",
+                "タイミングの強さ: 弱い",
+                "タイミングの強さ: ふつう",
+                "タイミングの強さ: 強い",
                 "補正する",
                 "補正を取り消す",
                 "半音に合わせる",
@@ -371,11 +375,12 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順 1 と手順 2 の下には、高さ 28 px の行が 1 つずつある (J12、f062)。 手順 1 の下には、さらに案内の文と余白がある
         // (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)
-        // 手順 3 の下には、キー・補正の強さ・ボタンの行と 8 px の余白がある (f062)。 ボタンの余白を広げた (f076) ので、その高さは 122 px
+        // 手順 3 の下には、キー・補正の強さ・タイミングの強さ・ボタンの行と 8 px の余白がある (f062、f141)。 ボタンの余白を広げた
+        // (f076) ので、タイミングの強さが右ペインの既定の幅で 2 行に折り返した高さは 188 px
         let expected = match index {
             0 => f64::from(56.0 + KARAOKE_OPTIONAL_SHIFT),
             1 => f64::from(56.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
-            2 => 122.0,
+            2 => 188.0,
             _ => 28.0,
         };
         assert_close(
@@ -1141,6 +1146,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
         let mut beat = true;
         let mut unit = vox_core::SnapUnit::default();
         let mut strength = crate::auto_correction::CorrectionStrength::default();
+        let mut timing_strength = crate::auto_correction::TimingStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
             modulation_percent: 100,
@@ -1168,9 +1174,10 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,
+                            timing_strength: &mut timing_strength,
                             can_apply: false,
                             can_clear: false,
-                            result: None,
+                            result: Vec::new(),
                             notices: Vec::new(),
                         },
                     },
@@ -1391,6 +1398,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
         let mut beat = true;
         let mut unit = vox_core::SnapUnit::default();
         let mut strength = crate::auto_correction::CorrectionStrength::default();
+        let mut timing_strength = crate::auto_correction::TimingStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
             modulation_percent: 100,
@@ -1418,9 +1426,10 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,
+                            timing_strength: &mut timing_strength,
                             can_apply: false,
                             can_clear: false,
-                            result: None,
+                            result: Vec::new(),
                             notices: Vec::new(),
                         },
                     },
@@ -1605,11 +1614,15 @@ impl Fixture {
             .count()
     }
 
-    /// ガイドの ① の手順 `step` (0 から) の行と下の行のノードのうち、結果の行 (`N 個の音符を…`) を除いたもの。
+    /// ガイドの ① の手順 `step` (0 から) の行と下の行のノードのうち、結果の行 (`N 個の音符の…` と、テンポがないときの 2 行目) を
+    /// 除いたもの。
     fn parts_without_result(&self, step: usize) -> Vec<(Role, String, bool, egui::Rect)> {
         self.guide_step_nodes(step)
             .into_iter()
-            .filter(|(role, text, _, _)| !(*role == Role::Label && text.contains("個の音符")))
+            .filter(|(role, text, _, _)| {
+                !(*role == Role::Label
+                    && (text.contains("個の音符") || text.starts_with("テンポがないため")))
+            })
             .collect()
     }
 }
@@ -2012,7 +2025,11 @@ fn g4_no_description_is_added_to_step_3() {
         fixture
             .guide_step_nodes(2)
             .into_iter()
-            .filter(|(role, text, _, _)| *role == Role::Label && !text.contains("個の音符"))
+            .filter(|(role, text, _, _)| {
+                *role == Role::Label
+                    && !text.contains("個の音符")
+                    && !text.starts_with("テンポがないため")
+            })
             .map(|(_, text, _, _)| text)
             .collect()
     };
@@ -2022,7 +2039,8 @@ fn g4_no_description_is_added_to_step_3() {
         vec![
             "ボーカルを自動補正".to_string(),
             "キー".to_string(),
-            "補正の強さ".to_string()
+            "補正の強さ".to_string(),
+            "タイミングの強さ".to_string()
         ]
     );
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
@@ -2031,7 +2049,10 @@ fn g4_no_description_is_added_to_step_3() {
     assert_eq!(labels(&fixture), before, "印が出ても、題の下のラベルは同じ");
     assert_eq!(
         fixture.step_sentences(),
-        vec!["2 個の音符を補正しました".to_string()],
+        vec![
+            "2 個の音符の音の高さを補正しました".to_string(),
+            "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください".to_string(),
+        ],
         "増えるのは結果の行だけ"
     );
 }

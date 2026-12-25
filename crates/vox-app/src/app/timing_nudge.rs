@@ -1,5 +1,6 @@
-//! ← / → (Shift つきは細かい刻み) で選んだ音符の開始位置を動かす操作と、操作が望んだ量だけできなかった理由の文の持ち方。
-//! 動かせる量と理由は、ドラッグと同じ操作の計画 (`Session::plan_timing`) だけから得る。 理由の文は、出したときの版・
+//! ← / → (Shift つきは細かい刻み) で選んだ音符の開始位置を動かす操作と、ステータス表示の操作の文 (操作が望んだ量だけ
+//! できなかった理由と、選んだ音符の補正の結果) の持ち方。 動かせる量と理由は、ドラッグと同じ操作の計画
+//! (`Session::plan_timing`) だけから得る。 操作の文は、出したときの版・
 //! 表示対象・選んだ音符といっしょに持ち、描く前に今の値と比べて、どれかが違えば捨てる (隠すだけにすると、Undo して
 //! Redo で同じ版に戻ったときに出直すため)。
 
@@ -13,9 +14,10 @@ use crate::messages::timing_stop_message;
 use crate::shortcut_table::ShortcutAction;
 use crate::vocal_editor::vocal_editor_target;
 
-/// ステータス表示に出している理由の文と、出したときの状態。
+/// ステータス表示に出している操作の文と、出したときの状態。
 pub(super) struct OperationNotice {
-    pub(super) text: &'static str,
+    /// 複数の文は、改行でつなぐ。
+    pub(super) text: String,
     /// 版。 `Arc::ptr_eq` で比べる (持っている間は、同じ番地に別の版が作られない)。
     document: Arc<Document>,
     /// 表示対象のトラック。
@@ -59,7 +61,7 @@ impl VoxApp {
             self.session.apply(command);
         }
         // 適用した後の版といっしょに持つ (この操作自身の版の変化では消えない)
-        self.set_operation_notice(step.stop.map(timing_stop_message));
+        self.set_operation_notice(step.stop.map(|stop| timing_stop_message(stop).to_string()));
     }
 
     /// トラック `track` の音源のサンプルレート。 トラックか音源の登録がなければ `None`。
@@ -74,8 +76,8 @@ impl VoxApp {
         Some(self.session.registry().get(&source)?.sample_rate)
     }
 
-    /// ステータス表示の理由の文を `text` にする (`None` は消す)。 今の版・表示対象・選んだ音符といっしょに持つ。
-    pub(super) fn set_operation_notice(&mut self, text: Option<&'static str>) {
+    /// ステータス表示の操作の文を `text` にする (`None` は消す)。 今の版・表示対象・選んだ音符といっしょに持つ。
+    pub(super) fn set_operation_notice(&mut self, text: Option<String>) {
         self.operation_notice = text.map(|text| OperationNotice {
             text,
             document: Arc::clone(self.session.document()),
@@ -84,7 +86,7 @@ impl VoxApp {
         });
     }
 
-    /// 理由の文を出した後に、版・表示対象・選んだ音符のどれかが変わっていたら、文を捨てる。
+    /// 操作の文を出した後に、版・表示対象・選んだ音符のどれかが変わっていたら、文を捨てる。
     pub(super) fn drop_stale_operation_notice(&mut self) {
         let document = self.session.document();
         let target = vocal_editor_target(self.selection.track, document);

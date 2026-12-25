@@ -1100,8 +1100,8 @@ fn the_note_section_is_238_px_and_the_onset_checkbox_is_below_draw_curve() {
     let (Some(heading), Some(draw), Some(onset)) = (heading, draw, onset) else {
         return;
     };
-    // 「自動補正」の欄は 112 px。 その上の「音符」の欄は 238 px で、見出しは欄の上端から 8 px
-    let section_bottom = content.bottom() - 112.0;
+    // 「自動補正」の欄は 164 px。 その上の「音符」の欄は 238 px で、見出しは欄の上端から 8 px
+    let section_bottom = content.bottom() - 164.0;
     assert!(
         near(heading.top(), section_bottom - 238.0 + 8.0),
         "欄の上端: heading {heading:?}, content {content:?}"
