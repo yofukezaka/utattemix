@@ -66,6 +66,7 @@ mod project;
 mod recent;
 mod scale_slider;
 mod scrollbar;
+mod selection_band;
 mod shortcuts;
 mod split_merge_mute;
 mod tempo_window;

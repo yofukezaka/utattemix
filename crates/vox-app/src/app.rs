@@ -840,7 +840,8 @@ impl VoxApp {
                     ui,
                     &rects,
                     &self.timeline,
-                    self.selection.time.as_ref(),
+                    self.timeline_tools
+                        .shown_selection(self.selection.time, &self.timeline.viewport),
                     self.timeline_tools.shown_loop_range(
                         &self.session,
                         &self.timeline.viewport,
@@ -1793,6 +1794,13 @@ impl VoxApp {
         self.selection
             .time
             .map(|selection| (selection.start_sec, selection.end_sec))
+    }
+
+    /// テストが、画面の操作を通さずに範囲選択を置く (`Session` の範囲選択にも同じ値を入れる)。
+    #[cfg(test)]
+    pub fn put_selection_for_test(&mut self, start_sec: Seconds, end_sec: Seconds) {
+        self.selection.time = Some(crate::interaction::TimeSelection { start_sec, end_sec });
+        self.session.set_selection(Some((start_sec, end_sec)));
     }
 
     /// ボーカル編集の UI 状態。
