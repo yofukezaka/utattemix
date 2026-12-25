@@ -26,6 +26,9 @@ use crate::{
     TrackTimingResult,
 };
 
+use BeatResolution::{Auto, Eighth, Sixteenth};
+use TimingStatus::{CannotEstimate, Corrected, NoFrames, NoPlan, NoTempo, ZeroStrength};
+
 const KARAOKE: TrackId = TrackId(1);
 const VOCAL: TrackId = TrackId(2);
 const OTHER: TrackId = TrackId(3);
@@ -349,9 +352,6 @@ fn result(
         hand_placed,
     }
 }
-
-use BeatResolution::{Auto, Eighth, Sixteenth};
-use TimingStatus::{CannotEstimate, Corrected, NoFrames, NoPlan, NoTempo, ZeroStrength};
 
 // ---- V1: 式の位置とフレームへの丸め ----
 

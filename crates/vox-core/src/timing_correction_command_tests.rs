@@ -328,18 +328,32 @@ fn clear_all_removes_every_quantize_and_the_record() {
 
 #[test]
 fn clear_all_is_one_history_step_and_one_undo_for_pitch_and_timing() {
-    let mut fixture = Fixture::new("timing-clear-all");
-    let doc = fixture.install(
-        build_doc(
-            fixture.source,
-            vec![cover(vec![three_kinds(1, true, true)])],
-        )
-        .with_auto_pitch(recorded(&[(T1, Some(old_timing()))], false)),
-    );
-    let after = fixture.assert_one_step_and_one_undo(Command::ClearPitchCorrection, &doc);
-    assert_eq!(auto_of(&after, T1, 1), None);
-    assert_eq!(quantize_of(&after, T1, 1), None);
-    assert_eq!(after.auto_pitch(), None);
+    let entry = || recorded(&[(T1, Some(old_timing()))], false);
+    // (名前, ラベル, 音高の値, タイミングの値, 記録)
+    for (name, label, pitch, timing, record) in [
+        ("両方と記録", "timing-clear-all", true, true, entry()),
+        (
+            "タイミングの値だけ",
+            "timing-clear-values",
+            false,
+            true,
+            None,
+        ),
+        ("記録だけ", "timing-clear-record", false, false, entry()),
+    ] {
+        let mut fixture = Fixture::new(label);
+        let doc = fixture.install(
+            build_doc(
+                fixture.source,
+                vec![cover(vec![three_kinds(1, pitch, timing)])],
+            )
+            .with_auto_pitch(record),
+        );
+        let after = fixture.assert_one_step_and_one_undo(Command::ClearPitchCorrection, &doc);
+        assert_eq!(auto_of(&after, T1, 1), None, "{name}");
+        assert_eq!(quantize_of(&after, T1, 1), None, "{name}");
+        assert_eq!(after.auto_pitch(), None, "{name}");
+    }
 }
 
 // ---- 選んだ音符 ----

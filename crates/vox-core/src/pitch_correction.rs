@@ -17,8 +17,8 @@ use vox_model::{
 };
 
 use crate::command::{
-    NoteTargets, TimingCorrection, TimingRecordChange, cover_vocal_analysis, has_note,
-    replace_notes, selected_note_set, track_sample_rate,
+    NoteTargets, TimingCorrection, TimingRecordChange, cover_vocal_analysis, replace_notes,
+    selected_note_set, track_sample_rate,
 };
 use crate::registry::SourceRegistry;
 
@@ -350,9 +350,12 @@ pub(crate) fn selected_analysis<'a>(
     notes: &BTreeSet<NoteId>,
 ) -> Option<&'a VocalAnalysis> {
     let analysis = cover_vocal_analysis(doc, track)?;
-    if notes.is_empty() || !notes.iter().all(|&id| has_note(analysis, id)) {
+    if notes.is_empty() {
         return None;
     }
+    // 選んだ音符ごとに全体を探さないよう、全音符の識別子は 1 回だけたどる
+    let listed: Vec<NoteId> = notes.iter().copied().collect();
+    selected_note_set(analysis, &listed)?;
     Some(analysis)
 }
 

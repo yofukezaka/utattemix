@@ -789,11 +789,11 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
         let (shortest, longest) = len_range(case, note);
         let (old, new) = (old_home[i].1, new_home[i].1);
         // 今のままの音符は長さの希望を変えないので、上限を超える希望 (P1 とずれた版の値) があれば、隣が離れて
-        // 空いた所へ希望まで伸びる。
+        // 空いた所へ希望まで伸びる。 後ろの間の長さが変わらなければ、長さは次の音符の開始で決まるので、当てない。
         let wished = before[i]
             .timing
             .quantize
-            .filter(|_| plan.notes[i].held)
+            .filter(|_| plan.notes[i].held && !old_solver.gaps()[i + 1].keeps_len())
             .map_or(0, |value| value.len.0);
         if new < shortest.min(old) || new > longest.max(old).max(wished) {
             return fail(
