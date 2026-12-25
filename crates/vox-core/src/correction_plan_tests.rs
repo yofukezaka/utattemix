@@ -5,6 +5,7 @@
 //! 解析のフレームは 1 フレームごとで、音符の中は有声、間は無音。 期待値は literal で書く。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use vox_model::{FrameClass, TimeMapInput, TimeMapParams, VocalAnalysis};
 use vox_testkit::wav_pcm16;
@@ -13,6 +14,7 @@ use crate::analysis_store::AnalysisStore;
 use crate::correction_plan::{
     plan_clear_correction_of_notes, plan_correction, plan_correction_of_notes,
 };
+use crate::history_growth::summarize;
 use crate::pitch_correction_tests::{
     analysis_of, c_major, curved, hash, ids, manual, muted, note_at, note_of, some, track_notes,
 };
@@ -1249,4 +1251,152 @@ fn the_session_has_no_tempo_without_the_karaoke_source() {
     fixture.install(hash(9));
     let plan = some(fixture.session.plan_correction(1.0, TEMPO), "全体の計画");
     assert_eq!(plan.tracks, [result(VOCAL, NoTempo, 0, 0)]);
+}
+
+// ---- V16: 計画の時間 (計測。 release で手で実行する) ----
+
+/// 計測の曲のサンプルレート。 解析のフレームは 40 サンプル (5 ms) ごと。
+const MEASURE_RATE: u32 = 8000;
+const MEASURE_HOP: u32 = 40;
+/// 1 つのフレーズにまとめる音符の数。
+const MEASURE_PHRASE: usize = 8;
+/// 1 つの設定を測る回数。
+const MEASURE_RUNS: usize = 7;
+
+/// xorshift64 の次の値。
+fn next_random(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+/// 計測の曲の音符。 120 BPM の 16 分の線 (1000 サンプルごと) の前後 40 ms に歌い出す 150〜450 ms の音符に、前の
+/// 音符にくっついて続く音符 (100 ms 未満の 2 割と、それ以上の 1 割) を混ぜる。 `hand_tenth` なら 10 個に 1 個を、
+/// 開始を 10 ms 後ろにした手で決めた音符にする。 種は固定で、同じ数なら同じ曲になる。
+fn measured_notes(count: usize, hand_tenth: bool) -> Vec<Note> {
+    let mut state = 0x5EED_F139_0268_0001u64;
+    let mut end = 0u64;
+    (0..count)
+        .map(|index| {
+            let kind = next_random(&mut state) % 10;
+            let (start, len) = match kind {
+                0 | 1 if index > 0 => (end, 400 + next_random(&mut state) % 241),
+                2 if index > 0 => (end, 1200 + next_random(&mut state) % 2400),
+                _ => {
+                    let grid = (end + 400).div_ceil(1000) + next_random(&mut state) % 2;
+                    let jitter = next_random(&mut state) % 641;
+                    (
+                        grid * 1000 + jitter - 320,
+                        1200 + next_random(&mut state) % 2400,
+                    )
+                }
+            };
+            end = start + len;
+            let note = note(index as u64 + 1, start, end);
+            if hand_tenth && index % 10 == 9 {
+                timed_by_hand(note, span(start as i64 + 80, len))
+            } else {
+                note
+            }
+        })
+        .collect()
+}
+
+/// `notes` の中が有声、ほかが無音の、5 ms ごとの解析のフレームの値。
+fn measured_frames(len: u64, notes: &[Note]) -> AnalysisFrames {
+    let hop = u64::from(MEASURE_HOP);
+    let count = usize::try_from(len.div_ceil(hop)).expect("フレームの数");
+    let mut class = vec![FrameClass::Silence; count];
+    for note in notes {
+        let first = note.src.start.0.div_ceil(hop) as usize;
+        let last = count.min(note.src.end.0.div_ceil(hop) as usize);
+        class[first..last].fill(FrameClass::Voiced);
+    }
+    let voiced = |class: &FrameClass| *class == FrameClass::Voiced;
+    let frames = AnalysisFrames::new(
+        MEASURE_RATE,
+        MEASURE_HOP,
+        1,
+        class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(6000.0)))
+            .collect(),
+        vec![None; count],
+        class
+            .iter()
+            .map(|class| if voiced(class) { 1.0 } else { 0.0 })
+            .collect(),
+        class
+            .iter()
+            .map(|class| if voiced(class) { -10.0 } else { -60.0 })
+            .collect(),
+        class,
+    );
+    some(frames, "解析のフレームの値")
+}
+
+/// `plan_correction` (全体の補正の計画) と、全音符を選んだ `plan_correction_of_notes` の時間を測る。 計画を
+/// コマンドとして適用する時間は含まない。 出力の `moved` と `hand` は、結果の K と T。
+#[test]
+#[ignore = "計測。 release で `--ignored` を付けて手で実行する"]
+fn measure_correction_plan() {
+    println!("kind notes resolution hand_percent min_ms median_ms status moved hand");
+    for count in [750usize, 1500, 3000, 6000, 12000] {
+        for hand_tenth in [false, true] {
+            let notes = measured_notes(count, hand_tenth);
+            let len = notes.last().map_or(0, |note| note.src.end.0) + 8000;
+            let reg = registry_with("cp-measure", &[(1, MEASURE_RATE, len)]);
+            let mut store = AnalysisStore::default();
+            let selected: BTreeSet<NoteId> = notes.iter().map(|note| note.id).collect();
+            let mut analysis =
+                analysis_of(notes.chunks(MEASURE_PHRASE).map(<[Note]>::to_vec).collect());
+            analysis.frames = store.insert(measured_frames(len, &notes));
+            let doc = Document::new()
+                .with_track_added(TrackRole::Karaoke, hash(1), "k".to_string())
+                .with_track_added(TrackRole::CoverVocal, hash(1), "v".to_string());
+            let doc = some(doc.with_track_analysis(VOCAL, Some(analysis)), "解析結果");
+            let doc = with_tempo(&doc, Some(0.0)).with_key(Some(c_major()));
+            for (resolution, name) in [(Auto, "auto"), (Sixteenth, "16th")] {
+                let timing = TimingSettings {
+                    strength: 1.0,
+                    resolution,
+                };
+                for kind in ["all", "selected"] {
+                    let mut times = Vec::with_capacity(MEASURE_RUNS);
+                    let mut result = None;
+                    for _ in 0..MEASURE_RUNS {
+                        let start = Instant::now();
+                        let plan = if kind == "all" {
+                            plan_correction(&doc, &reg.registry, &store, 1.0, timing)
+                        } else {
+                            plan_correction_of_notes(
+                                &doc,
+                                &reg.registry,
+                                &store,
+                                VOCAL,
+                                &selected,
+                                1.0,
+                                timing,
+                            )
+                        };
+                        let plan = std::hint::black_box(plan);
+                        times.push(start.elapsed());
+                        result = plan.map(|plan| plan.tracks[0]);
+                    }
+                    let time = summarize(times);
+                    let result = some(result, "計画");
+                    println!(
+                        "{kind} {count} {name} {} {:.3} {:.3} {:?} {} {}",
+                        if hand_tenth { 10 } else { 0 },
+                        time.min.as_secs_f64() * 1000.0,
+                        time.median.as_secs_f64() * 1000.0,
+                        result.status,
+                        result.moved,
+                        result.hand_placed,
+                    );
+                }
+            }
+        }
+    }
 }
