@@ -180,4 +180,4 @@
 
 ## 登録 Issue
 
-未登録
+- f180: [#388](https://github.com/yofukezaka/utattemix/issues/388) (登録済み)
