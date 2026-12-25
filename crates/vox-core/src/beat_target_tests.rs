@@ -292,7 +292,11 @@ fn h5_muted_and_hand_placed_notes_cut_the_cluster_on_both_sides() {
 
 #[test]
 fn h5_a_muted_cluster_has_no_aim_whatever_the_status() {
-    let notes = [long_note(51000), muted(long_note(96000)), long_note(144600)];
+    let notes = [
+        long_note(51000),
+        muted(long_note(96000)),
+        long_note(144_240),
+    ];
     let found = run(&notes, 0, Some(&grid(120.0)), BeatResolution::Sixteenth);
     assert_eq!(found.status, TargetStatus::Found);
     assert_targets(
@@ -311,15 +315,15 @@ fn h5_a_muted_cluster_has_no_aim_whatever_the_status() {
 // ---- H6 ----
 
 #[test]
-fn h6_a_difference_under_20_ms_stays_on_both_sides_of_the_line() {
-    // 1 秒、10 秒、600 秒の線。 20 ms は 960 フレーム
+fn h6_a_difference_under_10_ms_stays_on_both_sides_of_the_line() {
+    // 1 秒、10 秒、600 秒の線。 10 ms は 480 フレーム
     let lines = [(48000_u64, 1.0), (480_000, 10.0), (28_800_000, 600.0)];
     for (frame, seconds) in lines {
         let cases = [
-            (frame - 960, aim_at(seconds)),
-            (frame - 959, BeatTarget::Stay),
-            (frame + 959, BeatTarget::Stay),
-            (frame + 960, aim_at(seconds)),
+            (frame - 480, aim_at(seconds)),
+            (frame - 479, BeatTarget::Stay),
+            (frame + 479, BeatTarget::Stay),
+            (frame + 480, aim_at(seconds)),
         ];
         for (start, expected) in cases {
             assert_targets(
@@ -344,12 +348,20 @@ fn h6_only_the_first_note_of_a_cluster_decides() {
         &aimed(&off_the_line, BeatResolution::Sixteenth),
         &[aim_at(1.0)],
     );
+    // 先頭が 10 ms の境の両側。 後ろの短い音符は、どちらも 1.125 秒の線から約 15 ms
+    let cases = [
+        ([note(48479, 53279), note(53279, 55679)], BeatTarget::Stay),
+        ([note(48480, 53280), note(53280, 55680)], aim_at(1.0)),
+    ];
+    for (notes, expected) in cases {
+        assert_targets(&aimed(&notes, BeatResolution::Sixteenth), &[expected]);
+    }
 }
 
 #[test]
 fn h6_a_hand_placed_note_gets_the_same_target() {
-    // 1.0 秒の線の 959 フレーム後と 960 フレーム後
-    for (start, expected) in [(48959, BeatTarget::Stay), (48960, aim_at(1.0))] {
+    // 1.0 秒の線の 479 フレーム後と 480 フレーム後
+    for (start, expected) in [(48479, BeatTarget::Stay), (48480, aim_at(1.0))] {
         for note in [long_note(start), hand_placed(long_note(start), 90000)] {
             assert_targets(&aimed(&[note], BeatResolution::Sixteenth), &[expected]);
         }
