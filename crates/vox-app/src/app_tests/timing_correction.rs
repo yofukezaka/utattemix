@@ -711,12 +711,12 @@ fn z3_the_resolution_and_the_snap_unit_do_not_change_each_other() {
     fixture.show_detail();
     fixture.choose_resolution("4分");
     assert_eq!(fixture.app().vocal_editor().snap_unit, SnapUnit::Eighth);
-    // 本体を 9 px 右へ (開始 1090 ms)。 吸い付く線は 8 分のまま (1250 ms は遠いので合わず、そのまま動く)
+    // 本体を 24 px 右へ (吸い付かなければ開始は 1240 ms)。 吸い付く線は 8 分のままなので、1250 ms の線に合う
     let press = at(&fixture, 115.0, BODY_Y);
     fixture.press_with(press, NONE);
     let near_eighth = at(&fixture, 139.0, BODY_Y);
     fixture.move_to(near_eighth);
-    // 8 分の線 (1250 ms) に合う。 4 分の線は 1000 ms と 1500 ms
+    // 細かさの 4 分には従わない。 4 分の線は 1000 ms と 1500 ms
     assert_eq!(timing_of(&fixture, 1), span(1250, 300));
     fixture.release_with(near_eighth, NONE);
     fixture.harness.run();
