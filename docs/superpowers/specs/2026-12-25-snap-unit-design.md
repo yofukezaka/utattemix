@@ -142,4 +142,4 @@ f141 とは互いに依存せず、どちらを先にマージしてもよい。
 
 ## 登録 Issue
 
-- f179: 未登録 (登録した後に番号を記録する)
+- f179: [#383](https://github.com/yofukezaka/utattemix/issues/383) (登録済み)
