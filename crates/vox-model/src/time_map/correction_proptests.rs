@@ -1027,7 +1027,7 @@ fn random_scenes_keep_every_condition() {
     assert!(seen.uneven >= 20, "{seen:?}");
     assert!(seen.rerun >= 100, "{seen:?}");
     assert!(seen.rerun_from_case >= 100, "{seen:?}");
-    assert!(seen.rerun_with_hand >= 1, "{seen:?}");
+    assert!(seen.rerun_with_hand >= 8, "{seen:?}");
 }
 
 /// 伸ばせる音符と伸ばせない短い音符がくっついて並び、手で決めた音符がない場面。 前の計画と今とで無音が違うので、

@@ -459,7 +459,7 @@ mod tests {
     use super::super::fixture::*;
     use super::super::layout::layout_track;
     use super::super::params::{TimeMapParams, lengths};
-    use super::super::resolve_quantized_time_map;
+    use super::super::{resolve_quantized_time_map, resolve_time_map};
     use super::*;
     use crate::{AnalysisFrames, FrameClass, FrameCount, Note, Phrase, TrackFrame};
 
@@ -583,6 +583,106 @@ mod tests {
             .iter()
             .map(|x| (x.span.start.0, x.span.len.0))
             .collect()
+    }
+
+    /// 仕上がりの配置の (開始, 長さ)。
+    fn heard(notes: &[Note], n: u64) -> Vec<(i64, u64)> {
+        let frames = frames_of(notes, n);
+        let phrases = phrases(notes.to_vec());
+        let params = TimeMapParams::default();
+        resolve_time_map(&input(&phrases, Some(&frames), n, &params))
+            .notes()
+            .iter()
+            .map(|x| (x.span.start.0, x.span.len.0))
+            .collect()
+    }
+
+    /// (値を消した配置, かけ直す前の配置) の 1 つめの音符と、(かけ直し, 直接) の動く量。
+    type Rerun = ((i64, u64), (i64, u64), Option<Vec<i64>>, Option<Vec<i64>>);
+
+    /// 1 つめの狙い `first` をかけた後で 2 つめの音符を手で `hand` に置き、狙い `second` でかけ直す。
+    fn rerun_after_hand(ranges: &[(u64, u64)], first: &[i64], hand: i64, second: &[i64]) -> Rerun {
+        let fresh = song(ranges);
+        let plan_first = plan(&fresh, 3000, &each(first)).expect("解がある");
+        let mut once = applied(&fresh, &plan_first);
+        placed_by_hand(&mut once, 1, hand, 300);
+        let direct = cleared(&once);
+        (
+            heard(&direct, 3000)[0],
+            heard(&once, 3000)[0],
+            offsets(&plan(&once, 3000, &each(second))),
+            offsets(&plan(&direct, 3000, &each(second))),
+        )
+    }
+
+    #[test]
+    fn a_rerun_matches_up_to_the_longest_length_of_the_cleared_placement() {
+        // 母音 250 の音符の長さは 175〜550。 A につながる B を手で後ろに置くと、A は伸びる。
+        let scene = |hand| rerun_after_hand(&[(1000, 1300), (1300, 1600)], &[40, 0], hand, &[0, 0]);
+        // 値を消した配置の長さが上限ちょうど。 かけ直しと直接の結果は同じ。
+        assert_eq!(
+            scene(1550),
+            ((1000, 550), (1040, 510), Some(vec![0, 0]), Some(vec![0, 0]))
+        );
+        // 1 フレーム外。 直接は今の 0 にとどまり、かけ直しは限界の 1 で止まる。
+        assert_eq!(
+            scene(1551),
+            ((1000, 551), (1040, 511), Some(vec![1, 0]), Some(vec![0, 0]))
+        );
+    }
+
+    #[test]
+    fn a_rerun_matches_down_to_the_shortest_length_before_the_rerun() {
+        // 間 100 の G は 10。 1 度目で A を 20 動かすと、手で置いた B との間で A の聞こえる長さが縮む。
+        let scene =
+            |hand| rerun_after_hand(&[(1000, 1300), (1400, 1700)], &[20, 0], hand, &[100, 0]);
+        // かけ直す前の長さが下限ちょうど。
+        assert_eq!(
+            scene(1205),
+            (
+                (1000, 195),
+                (1020, 175),
+                Some(vec![20, 0]),
+                Some(vec![20, 0])
+            )
+        );
+        // 1 フレーム外。 かけ直しは今の 20 に残り、直接は限界の 19 で止まる。
+        assert_eq!(
+            scene(1204),
+            (
+                (1000, 194),
+                (1020, 174),
+                Some(vec![20, 0]),
+                Some(vec![19, 0])
+            )
+        );
+    }
+
+    #[test]
+    fn a_rerun_matches_up_to_the_longest_length_before_the_rerun() {
+        // 1 度目で A を 40 早めると、手で後ろに置いた B につながる A は、その分も伸びる。
+        let scene =
+            |hand| rerun_after_hand(&[(1000, 1300), (1300, 1600)], &[-40, 0], hand, &[-100, 0]);
+        // かけ直す前の長さが上限ちょうど。
+        assert_eq!(
+            scene(1510),
+            (
+                (1000, 510),
+                (960, 550),
+                Some(vec![-40, 0]),
+                Some(vec![-40, 0])
+            )
+        );
+        // 1 フレーム外。 かけ直しは今の -40 に残り、直接は限界の -39 で止まる。
+        assert_eq!(
+            scene(1511),
+            (
+                (1000, 511),
+                (960, 551),
+                Some(vec![-40, 0]),
+                Some(vec![-39, 0])
+            )
+        );
     }
 
     #[test]
