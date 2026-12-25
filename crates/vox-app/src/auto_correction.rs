@@ -807,6 +807,7 @@ mod tests {
         );
         // 記録がない
         assert_eq!(notices(&document(d, None), false), Vec::<&str>::new());
+        assert_eq!(notices(&document(d, None), true), Vec::<&str>::new());
     }
 
     #[test]
