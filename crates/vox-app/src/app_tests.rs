@@ -76,6 +76,7 @@ mod tempo_window;
 mod theme;
 mod time_map_view;
 mod time_types;
+mod timing_correction;
 mod timing_drag;
 mod timing_menu;
 mod timing_nudge;

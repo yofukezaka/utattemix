@@ -3,13 +3,14 @@
 //! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (カラオケ音源がなければ、次の手順へ進めることの案内の文。 未判定なら `判定する` も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
-//! 進み具合) と、歌い出しの自動補正の行 (進み具合、結果と候補、`歌い出しを合わせる`・`もう一度試す`) を、手順 3 は題の下にキーの選択・補正の強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
+//! 進み具合) と、歌い出しの自動補正の行 (進み具合、結果と候補、`歌い出しを合わせる`・`もう一度試す`) を、手順 3 は題の下にキーの選択・補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
 //! 題の下に操作の説明と「半音に合わせる」と「拍に合わせる」と合わせる単位の行と「揺れ」のスライダーを出す。
 //! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す (手順 1 は、判定が動いている間は番号。 手順 2 は、歌い出しの探索が動いている間は番号)。 ほかの手順は無効の表示 (番号と題だけ) にし、
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
-    self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, vec2,
+    self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, UiBuilder,
+    WidgetInfo, vec2,
 };
 
 use vox_core::{
@@ -17,7 +18,7 @@ use vox_core::{
     Session, SnapUnit, SongKey, TrackId, TrackRole, VocalPosition, VocalPositionKind,
 };
 
-use crate::auto_correction::{CorrectionRequest, CorrectionStrength};
+use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
 use crate::messages::{alignment_moved_text, shift_text};
 use crate::note_section::{ScaleView, show_snap_unit_row, visible_part};
 use crate::panels::HANDLE_WIDTH;
@@ -42,6 +43,8 @@ const CIRCLE_TITLE_GAP: f32 = 8.0;
 const MANUAL_ITEM_GAP: f32 = 6.0;
 /// ① の手順 4 のスライダーと、手順 3 の中身と、手順 1 の文とボタンの、下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
+/// ① の手順 3 の、タイミングの強さの欄の名前。
+const TIMING_STRENGTH_LABEL: &str = "タイミングの強さ";
 /// ① の手順 4 の説明の文。
 const MANUAL_DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
 /// ① の手順 1 の、カラオケ音源のトラックがないときの案内の文。
@@ -536,12 +539,14 @@ pub struct CorrectionView<'a> {
     pub key: SongKey,
     /// 補正の強さ。 読み書きする。
     pub strength: &'a mut CorrectionStrength,
+    /// タイミングの強さ。 読み書きする。
+    pub timing_strength: &'a mut TimingStrength,
     /// `補正する` を押せるか。
     pub can_apply: bool,
     /// `補正を取り消す` を押せるか。
     pub can_clear: bool,
-    /// 結果の行の文。 なければ `None`。
-    pub result: Option<String>,
+    /// 結果の行の文。 なければ空。
+    pub result: Vec<String>,
     /// 結果の行の下に並べる知らせの文 (上から順)。
     pub notices: Vec<&'static str>,
 }
@@ -988,6 +993,8 @@ fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
 /// 同じ左右の余白・項目の間の子の `Ui` に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
 /// - 文字 `キー` とキーの選択 (ツールバーと同じ部品 `toolbar::key_select`)
 /// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景)
+/// - 文字 `タイミングの強さ` と、`しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (見た目は `補正の強さ` と同じ。
+///   読み上げの名前は `タイミングの強さ: 弱い` の形)
 /// - ボタン `補正する` と `補正を取り消す` (`can_apply`・`can_clear` が偽なら無効)
 /// - 結果の行 (あれば) と知らせ。 どれも折り返して全文を出す
 ///
@@ -1001,6 +1008,7 @@ fn show_correction_step(
     let CorrectionView {
         key,
         strength,
+        timing_strength,
         can_apply,
         can_clear,
         result,
@@ -1042,6 +1050,23 @@ fn show_correction_step(
             );
             for choice in CorrectionStrength::ALL {
                 ui.selectable_value(strength, choice, choice.label());
+            }
+        });
+    });
+    theme::with_roomy_buttons(&mut body, |body| {
+        body.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT))
+                    .selectable(false),
+            );
+            for choice in TimingStrength::ALL {
+                let response = ui.selectable_value(timing_strength, choice, choice.label());
+                // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける
+                let name = format!("{TIMING_STRENGTH_LABEL}: {}", choice.label());
+                let enabled = response.enabled();
+                response.widget_info(|| {
+                    WidgetInfo::selected(Role::Button, enabled, *timing_strength == choice, &name)
+                });
             }
         });
     });

@@ -251,6 +251,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
         let mut beat = true;
         let mut unit = vox_core::SnapUnit::default();
         let mut strength = crate::auto_correction::CorrectionStrength::default();
+        let mut timing_strength = crate::auto_correction::TimingStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
             modulation_percent: 100,
@@ -278,9 +279,10 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,
+                            timing_strength: &mut timing_strength,
                             can_apply: false,
                             can_clear: false,
-                            result: None,
+                            result: Vec::new(),
                             notices: Vec::new(),
                         },
                     },

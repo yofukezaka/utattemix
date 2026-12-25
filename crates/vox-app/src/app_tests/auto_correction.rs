@@ -26,6 +26,9 @@ use crate::theme;
 
 const KEY: &str = "キー";
 const STRENGTH: &str = "補正の強さ";
+const TIMING_STRENGTH: &str = "タイミングの強さ";
+/// テンポがないときの、結果の行の 2 行目。 このファイルの場面はテンポがない。
+const NO_TEMPO_ROW: &str = "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください";
 pub(super) const APPLY: &str = "補正する";
 pub(super) const CLEAR: &str = "補正を取り消す";
 /// 手順 3 (① の 3 番目) の番号 (0 から)。
@@ -156,7 +159,7 @@ impl Fixture {
     }
 
     /// ①-3 のボタン `label` が有効か。 ボタンがなければ失敗する。
-    fn step_button_enabled(&self, label: &str) -> bool {
+    pub(super) fn step_button_enabled(&self, label: &str) -> bool {
         !must_part(self.step_part(Role::Button, label)).1
     }
 
@@ -167,13 +170,15 @@ impl Fixture {
         self.harness.run_steps(3);
     }
 
-    /// ①-3 の題の下の、ラベル (役割が `Label`) の文言を、`キー` と `補正の強さ` を除いて上から順に。 結果の行と知らせ。
+    /// ①-3 の題の下の、ラベル (役割が `Label`) の文言を、`キー`・`補正の強さ`・`タイミングの強さ` を除いて上から順に。
+    /// 結果の行と知らせ。
     pub(super) fn step_sentences(&self) -> Vec<String> {
         let mut found: Vec<(f32, String)> = self
             .guide_step_nodes(STEP)
             .into_iter()
             .filter(|(role, text, _, _)| {
-                *role == Role::Label && text != KEY && text != STRENGTH && text != STAGES[0].1[STEP]
+                *role == Role::Label
+                    && ![KEY, STRENGTH, TIMING_STRENGTH, STAGES[0].1[STEP]].contains(&text.as_str())
             })
             .map(|(_, text, _, rect)| (rect.top(), text))
             .collect();
@@ -265,6 +270,19 @@ impl Fixture {
     }
 }
 
+/// テンポがない場面で補正した後の結果の行 (1 行目が `first`)。
+fn applied_rows(first: &str) -> Vec<String> {
+    vec![first.to_string(), NO_TEMPO_ROW.to_string()]
+}
+
+/// 結果の行 `rows` の下に、知らせ `notices` が並ぶ文の列。
+fn followed_by(rows: &[String], notices: &[&str]) -> Vec<String> {
+    rows.iter()
+        .cloned()
+        .chain(notices.iter().map(|notice| notice.to_string()))
+        .collect()
+}
+
 fn key_of(tonic: u8, mode: KeyMode) -> Option<MusicalKey> {
     MusicalKey::new(tonic, mode)
 }
@@ -306,7 +324,7 @@ fn circle_colors(fixture: &Fixture) -> Vec<egui::Color32> {
 }
 
 /// 行ごとに分けた (役割, 文言)。 中心の y が 6 px 以内のノードを同じ行とし、行の中は左から順。
-fn rows_of(nodes: Vec<(Role, String, bool, egui::Rect)>) -> Vec<Vec<(Role, String)>> {
+pub(super) fn rows_of(nodes: Vec<(Role, String, bool, egui::Rect)>) -> Vec<Vec<(Role, String)>> {
     let mut nodes = nodes;
     nodes.sort_by(|a, b| a.3.center().y.total_cmp(&b.3.center().y));
     // (行の中心の y, 行の中の (左端の x, 役割, 文言))
@@ -344,7 +362,8 @@ fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
     );
     assert_eq!(circle_colors(&fixture)[STEP], theme::TEXT);
 
-    // 題の下に、キー → 補正の強さ → 2 つのボタンの順。 結果の行も知らせもない。 タイミングの補正量の部品はない
+    // 題の下に、キー → 補正の強さ → タイミングの強さ (右ペインの幅で 2 行に折り返す) → 2 つのボタンの順。 結果の行も
+    // 知らせもない
     let nodes: Vec<_> = fixture
         .guide_step_nodes(STEP)
         .into_iter()
@@ -362,6 +381,15 @@ fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
                 (Role::Button, "弱い".to_string()),
                 (Role::Button, "ふつう".to_string()),
                 (Role::Button, "強い".to_string()),
+            ],
+            vec![
+                (Role::Label, TIMING_STRENGTH.to_string()),
+                (Role::Button, "タイミングの強さ: しない".to_string()),
+                (Role::Button, "タイミングの強さ: 弱い".to_string()),
+            ],
+            vec![
+                (Role::Button, "タイミングの強さ: ふつう".to_string()),
+                (Role::Button, "タイミングの強さ: 強い".to_string()),
             ],
             vec![
                 (Role::Button, APPLY.to_string()),
@@ -487,11 +515,11 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
         fixture.autos(1),
         vec![(1, Some(6000.0)), (2, Some(6000.0)), (3, Some(6100.0))]
     );
-    let expected = "7 個の音符を補正しました。手で直した 4 個はそのままです";
-    assert_eq!(fixture.step_sentences(), vec![expected.to_string()]);
+    let expected = "7 個の音符の音の高さを補正しました。手で直した 4 個の高さはそのままです";
+    assert_eq!(fixture.step_sentences(), applied_rows(expected));
     assert_eq!(
         fixture.app().correction_result_text().as_deref(),
-        Some(expected)
+        Some(applied_rows(expected).join("\n").as_str())
     );
     assert_eq!(fixture.history(), history + 1);
 
@@ -511,7 +539,7 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
         fixture.autos(1),
         vec![(1, Some(6020.0)), (2, Some(6010.0)), (3, Some(6085.0))]
     );
-    assert_eq!(fixture.step_sentences(), vec![expected.to_string()]);
+    assert_eq!(fixture.step_sentences(), applied_rows(expected));
     assert_eq!(fixture.history(), history + 2);
 }
 
@@ -529,7 +557,7 @@ fn gc5_apply_has_no_second_sentence_without_hand_edited_notes() {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["3 個の音符を補正しました".to_string()]
+        applied_rows("3 個の音符の音の高さを補正しました")
     );
 
     // 揺れの倍率だけを直した音符は手で直した音符 (M に入る)。 手で直した音符が 1 つ: 2 文目は `1 個`
@@ -538,7 +566,7 @@ fn gc5_apply_has_no_second_sentence_without_hand_edited_notes() {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["2 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
+        applied_rows("2 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです")
     );
 
     // 手で音高を直した音符だけでも、N は 1、M は 1
@@ -547,7 +575,7 @@ fn gc5_apply_has_no_second_sentence_without_hand_edited_notes() {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["2 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
+        applied_rows("2 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです")
     );
 }
 
@@ -663,7 +691,7 @@ fn gc6_clear_removes_values_and_shows_the_count() {
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["7 個の音符の補正を取り消しました。手で直した 4 個はそのままです".to_string()]
+        vec!["7 個の音符の補正を取り消しました。手で直した 4 個の高さはそのままです".to_string()]
     );
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(
@@ -698,7 +726,7 @@ fn gc6_clear_counts_only_the_notes_that_keep_their_pitch_as_kept() {
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["3 個の音符の補正を取り消しました。手で直した 1 個はそのままです".to_string()]
+        vec!["3 個の音符の補正を取り消しました。手で直した 1 個の高さはそのままです".to_string()]
     );
     assert_eq!(
         fixture.autos(0),
@@ -769,9 +797,10 @@ fn gc6_clear_after_zero_percent_selected_notes_counts_two() {
 #[test]
 fn gc7_notices_appear_and_disappear() {
     let mut fixture = Fixture::correction_fixture("gc7", &[plain(&[Kind::Plain, Kind::HandPitch])]);
-    let row = "2 個の音符を補正しました。手で直した 1 個はそのままです".to_string();
-    let cleared = "2 個の音符の補正を取り消しました。手で直した 1 個はそのままです".to_string();
-    let key_notice = KEY_CHANGED_NOTICE.to_string();
+    let row =
+        applied_rows("2 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです");
+    let cleared =
+        "2 個の音符の補正を取り消しました。手で直した 1 個の高さはそのままです".to_string();
 
     // 記録がなければ、キーを変えても出ない
     fixture.set_key(d_major());
@@ -779,31 +808,31 @@ fn gc7_notices_appear_and_disappear() {
 
     // 補正すると、結果の行だけ。 キーを変えると、キーの知らせが結果の行の下に出る
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
     fixture.set_key(c_major());
     assert_eq!(
         fixture.step_sentences(),
-        vec![row.clone(), key_notice.clone()]
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
     );
 
     // キーを元に戻すと消える (結果の行は残る)
     fixture.set_key(d_major());
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
 
     // 補正する で消える
     fixture.set_key(c_major());
     assert_eq!(
         fixture.step_sentences(),
-        vec![row.clone(), key_notice.clone()]
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
     );
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
 
     // 補正を取り消す で消える
     fixture.set_key(d_major());
     assert_eq!(
         fixture.step_sentences(),
-        vec![row.clone(), key_notice.clone()]
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
     );
     fixture.press_step(CLEAR);
     assert_eq!(fixture.step_sentences(), vec![cleared]);
@@ -811,7 +840,10 @@ fn gc7_notices_appear_and_disappear() {
     // キーの変更の Undo で消える (Undo は結果の行も消す)
     fixture.press_step(APPLY);
     fixture.set_key(c_major());
-    assert_eq!(fixture.step_sentences(), vec![row.clone(), key_notice]);
+    assert_eq!(
+        fixture.step_sentences(),
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
+    );
     fixture.press("元に戻す");
     assert_eq!(fixture.session().document().key(), d_major());
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
@@ -833,12 +865,12 @@ fn gc7_reanalyzing_shows_the_notice_until_applied_cleared_or_undone() {
     // 補正してから解析し直すと、補正の値が消えて、知らせが出る。 結果の行は残る
     fixture.press_step(APPLY);
     let row = fixture.step_sentences();
-    assert_eq!(row, vec!["2 個の音符を補正しました".to_string()]);
+    assert_eq!(row, applied_rows("2 個の音符の音の高さを補正しました"));
     fixture.choose_notes();
     fixture.wait_jobs();
     assert_eq!(
         fixture.step_sentences(),
-        vec![row[0].clone(), REANALYZED_NOTICE.to_string()]
+        followed_by(&row, &[REANALYZED_NOTICE])
     );
 
     // 補正する で消える
@@ -848,7 +880,7 @@ fn gc7_reanalyzing_shows_the_notice_until_applied_cleared_or_undone() {
     // 補正を取り消す で消える
     fixture.choose_notes();
     fixture.wait_jobs();
-    assert_eq!(fixture.step_sentences().len(), 2);
+    assert_eq!(fixture.step_sentences().len(), 3);
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
@@ -860,7 +892,7 @@ fn gc7_reanalyzing_shows_the_notice_until_applied_cleared_or_undone() {
     fixture.press_step(APPLY);
     fixture.choose_notes();
     fixture.wait_jobs();
-    assert_eq!(fixture.step_sentences().len(), 2);
+    assert_eq!(fixture.step_sentences().len(), 3);
     fixture.press("元に戻す");
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
 }
@@ -883,30 +915,30 @@ fn gc7_all_three_sentences_are_listed_in_order() {
     }));
     assert_eq!(
         fixture.step_sentences(),
-        vec![
-            "1 個の音符を補正しました".to_string(),
-            REANALYZED_NOTICE.to_string()
-        ]
+        followed_by(
+            &applied_rows("1 個の音符の音の高さを補正しました"),
+            &[REANALYZED_NOTICE]
+        )
     );
     fixture.set_key(d_major());
     assert_eq!(
         fixture.step_sentences(),
-        vec![
-            "1 個の音符を補正しました".to_string(),
-            KEY_CHANGED_NOTICE.to_string(),
-            REANALYZED_NOTICE.to_string()
-        ]
+        followed_by(
+            &applied_rows("1 個の音符の音の高さを補正しました"),
+            &[KEY_CHANGED_NOTICE, REANALYZED_NOTICE]
+        )
     );
     // 上から順 (y の昇順)
     let tops: Vec<f32> = [
-        "1 個の音符を補正しました",
+        "1 個の音符の音の高さを補正しました",
+        NO_TEMPO_ROW,
         KEY_CHANGED_NOTICE,
         REANALYZED_NOTICE,
     ]
     .iter()
     .map(|text| must_part(fixture.guide_part(Role::Label, text)).0.top())
     .collect();
-    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
 }
 
 // ---- f129: トラックごとのキーの知らせ ----
@@ -917,40 +949,40 @@ fn f129_the_key_notice_follows_the_track_key_and_the_recorded_tracks() {
         "f129-notice",
         &[plain(&[Kind::Plain]), plain(&[Kind::Plain])],
     );
-    let row = "2 個の音符を補正しました".to_string();
+    let row = applied_rows("2 個の音符の音の高さを補正しました");
     let cleared = "2 個の音符の補正を取り消しました".to_string();
     let key_notice = KEY_CHANGED_NOTICE.to_string();
     let own_d = TrackKey::Own(KeyChoice::from(d_major()));
 
     // 補正の後にトラックのキーを変えると、知らせが出る。 補正の値は変わらない
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
     let autos = [fixture.autos(0), fixture.autos(1)];
     fixture.set_track_key(0, own_d);
     assert_eq!(
         fixture.step_sentences(),
-        vec![row.clone(), key_notice.clone()]
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
     );
     assert_eq!([fixture.autos(0), fixture.autos(1)], autos);
 
     // 元のキーに戻すと消える
     fixture.set_track_key(0, TrackKey::SameAsSong);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
 
     // 補正する で消える
     fixture.set_track_key(0, own_d);
     assert_eq!(
         fixture.step_sentences(),
-        vec![row.clone(), key_notice.clone()]
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
     );
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
 
     // 補正を取り消す で消える
     fixture.set_track_key(0, TrackKey::SameAsSong);
     assert_eq!(
         fixture.step_sentences(),
-        vec![row.clone(), key_notice.clone()]
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
     );
     fixture.press_step(CLEAR);
     assert_eq!(fixture.step_sentences(), vec![cleared]);
@@ -960,12 +992,12 @@ fn f129_the_key_notice_follows_the_track_key_and_the_recorded_tracks() {
     fixture.set_track_key(0, own_d);
     assert_eq!(
         fixture.step_sentences(),
-        vec![row.clone(), key_notice.clone()]
+        followed_by(&row, &[KEY_CHANGED_NOTICE])
     );
     let track = fixture.track_id(0);
     assert!(fixture.session_mut().apply(Command::RemoveTrack { track }));
     fixture.harness.run();
-    assert_eq!(fixture.step_sentences(), vec![row]);
+    assert_eq!(fixture.step_sentences(), row);
     fixture.press("元に戻す");
     assert_eq!(fixture.step_sentences(), vec![key_notice]);
 }
@@ -976,26 +1008,26 @@ fn f129_the_key_notice_follows_the_track_key_and_the_recorded_tracks() {
 fn gc8_result_row_lifetime() {
     let mut fixture = Fixture::correction_fixture("gc8", &[plain(&[Kind::Plain, Kind::Plain])]);
     let track = fixture.track_id(0);
-    let row = "2 個の音符を補正しました".to_string();
+    let row = applied_rows("2 個の音符の音の高さを補正しました");
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
 
     // 履歴が動かなかった Redo (Redo の列は空) では消えない
     let history = fixture.history();
     fixture.harness.key_press_modifiers(CTRL_SHIFT, Key::Z);
     fixture.harness.run();
     assert_eq!(fixture.history(), history, "Redo の列は空");
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
 
     // 選んだ音符への操作 (無音にする) の後も残る
     fixture.set_note_selection(|notes| notes.select_only(track, NoteId(1)));
     let history = fixture.history();
     fixture.edit_menu("音符を無音化");
     assert_eq!(fixture.history(), history + 1);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
     // 手の編集 (音量) の後も残る
     fixture.set_volume(-3.0);
-    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    assert_eq!(fixture.step_sentences(), row.clone());
 
     // Undo で消える。 補正の値は残る
     fixture.press("元に戻す");
@@ -1010,7 +1042,7 @@ fn gc8_result_row_lifetime() {
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["2 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
+        applied_rows("2 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです")
     );
     fixture.press("元に戻す");
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
@@ -1033,7 +1065,7 @@ fn gc8_a_redo_that_moves_the_history_clears_the_result_row() {
     assert_eq!(fixture.history(), history, "ドキュメントは変わらない");
     assert_eq!(
         fixture.step_sentences(),
-        vec!["2 個の音符を補正しました".to_string()]
+        applied_rows("2 個の音符の音の高さを補正しました")
     );
     // 履歴が実際に動く Redo で、行が消える
     fixture.press("やり直す");
@@ -1045,9 +1077,9 @@ fn gc8_a_redo_that_moves_the_history_clears_the_result_row() {
 fn gc8_result_row_is_cleared_by_open() {
     let mut fixture = Fixture::correction_fixture("gc8-open", &[plain(&[Kind::Plain])]);
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences().len(), 1);
+    assert_eq!(fixture.step_sentences().len(), 2);
     let song = fixture.save_as("song");
-    assert_eq!(fixture.step_sentences().len(), 1, "保存では消えない");
+    assert_eq!(fixture.step_sentences().len(), 2, "保存では消えない");
 
     fixture.open_dir(&song);
     assert_eq!(fixture.track_count(), 1, "開けた");
@@ -1059,7 +1091,7 @@ fn gc8_result_row_is_cleared_by_open() {
 fn gc8_result_row_is_cleared_by_new() {
     let mut fixture = Fixture::correction_fixture("gc8-new", &[plain(&[Kind::Plain])]);
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences().len(), 1);
+    assert_eq!(fixture.step_sentences().len(), 2);
     fixture.save_as("song");
 
     fixture.file_item("新規プロジェクト");
@@ -1089,7 +1121,8 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
     fixture.narrow_side_pane();
     let side = must(fixture.app().layout().side_pane, "side_pane");
     let sentences = [
-        "2 個の音符を補正しました。手で直した 1 個はそのままです",
+        "2 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです",
+        NO_TEMPO_ROW,
         KEY_CHANGED_NOTICE,
         REANALYZED_NOTICE,
     ];
@@ -1139,7 +1172,7 @@ const PERSISTED_NEEDLES: [&str; 4] = ["weak", "弱い", "strength", "percent"];
 impl Fixture {
     /// 保存したプロジェクト `saved` のどのファイルにも、アプリの設定のフォルダのどのファイルにも、`eframe::App::save` の
     /// 書き込みにも、強さと補正率の値が書かれていないことを確かめる。
-    fn assert_correction_values_not_persisted(&mut self, saved: &Path) {
+    pub(super) fn assert_correction_values_not_persisted(&mut self, saved: &Path) {
         let project_files = files_under(saved);
         assert!(
             project_files.iter().any(|(name, _)| name == "project.json"),
@@ -1173,7 +1206,7 @@ impl Fixture {
     }
 
     /// 同じ設定のフォルダで、新しいアプリを起動し直す。
-    fn restart_with_same_settings(&self, label: &str) -> Fixture {
+    pub(super) fn restart_with_same_settings(&self, label: &str) -> Fixture {
         let settings_dir = self.tmp.path().join("settings");
         Fixture::with_config(label, move |config, _| {
             config.settings_dir = settings_dir;
@@ -1241,14 +1274,15 @@ fn same_strength_twice_keeps_history_and_shows_the_row() {
     let mut fixture = two_track_fixture("rf1");
     let history = fixture.history();
     fixture.press_step(APPLY);
-    let first = "7 個の音符を補正しました。手で直した 4 個はそのままです".to_string();
-    assert_eq!(fixture.step_sentences(), vec![first.clone()]);
+    let first =
+        applied_rows("7 個の音符の音の高さを補正しました。手で直した 4 個の高さはそのままです");
+    assert_eq!(fixture.step_sentences(), first.clone());
     assert_eq!(fixture.history(), history + 1);
 
     // 同じ強さでもう一度: 履歴は増えず、同じ文が出る
     fixture.press_step(APPLY);
     assert_eq!(fixture.history(), history + 1);
-    assert_eq!(fixture.step_sentences(), vec![first]);
+    assert_eq!(fixture.step_sentences(), first);
 
     // 押す前の結果の行が別の文なら、新しい文に替わる。 印のある無音の音符 (トラック 0 の音符 3) の無音を解除すると、手で直した
     // 音符でなくなって印が外れ (有効な中心音高は補正後の高さに切り替わる)、表の 1 行目の音符になる。 同じ強さで押すと、
@@ -1266,7 +1300,7 @@ fn same_strength_twice_keeps_history_and_shows_the_row() {
     assert_eq!(fixture.history(), history, "ドキュメントは変わらない");
     assert_eq!(
         fixture.step_sentences(),
-        vec!["7 個の音符を補正しました。手で直した 3 個はそのままです".to_string()]
+        applied_rows("7 個の音符の音の高さを補正しました。手で直した 3 個の高さはそのままです")
     );
 }
 
@@ -1727,7 +1761,10 @@ fn gc9_clear_of_selected_notes_keeps_the_result_row() {
     let mut fixture = Fixture::correction_fixture("gc9-row", &[plain(&[Kind::Plain; 3])]);
     fixture.press_step(APPLY);
     let row = fixture.app().correction_result_text();
-    assert_eq!(row.as_deref(), Some("3 個の音符を補正しました"));
+    assert_eq!(
+        row,
+        Some(applied_rows("3 個の音符の音の高さを補正しました").join("\n"))
+    );
     fixture.show_detail();
     fixture.select_notes_of(0, &[1, 2]);
 
@@ -1748,7 +1785,7 @@ fn gc9_clear_of_selected_notes_keeps_the_result_row() {
     fixture.show_guide();
     assert_eq!(
         fixture.step_sentences(),
-        vec!["3 個の音符を補正しました".to_string()]
+        applied_rows("3 個の音符の音の高さを補正しました")
     );
 }
 
@@ -1791,9 +1828,9 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
 
 // ---- GC10: 「補正」メニュー ----
 
-const APPLY_PARENT: &str = "ボーカルを自動補正";
+pub(super) const APPLY_PARENT: &str = "ボーカルを自動補正";
 pub(super) const CLEAR_PARENT: &str = "補正を取り消す";
-const APPLY_ALL: &str = "全体を補正";
+pub(super) const APPLY_ALL: &str = "全体を補正";
 
 impl Fixture {
     /// 開いているメニューをすべて閉じてから、「補正」>`parent` のサブメニューを開く。
@@ -1824,7 +1861,7 @@ impl Fixture {
     }
 
     /// 「補正」>`parent` の子 `child` が有効か。 子がなければ失敗する。
-    fn correction_child_enabled(&mut self, parent: &str, child: &str) -> bool {
+    pub(super) fn correction_child_enabled(&mut self, parent: &str, child: &str) -> bool {
         self.open_correction_submenu(parent);
         let node = self.submenu_child(child);
         assert!(node.is_some(), "「{parent}」の子に「{child}」がある");
@@ -1916,13 +1953,13 @@ fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
         assert_autos_close(fixture.autos(0), &track0, strength);
         assert_autos_close(fixture.autos(1), &track1, strength);
         assert_eq!(fixture.history(), history + 1, "{strength}: 履歴は 1 段");
-        let expected = "7 個の音符を補正しました。手で直した 4 個はそのままです";
+        let expected = "7 個の音符の音の高さを補正しました。手で直した 4 個の高さはそのままです";
         assert_eq!(
             fixture.app().correction_result_text().as_deref(),
-            Some(expected),
+            Some(applied_rows(expected).join("\n").as_str()),
             "{strength}"
         );
-        assert_eq!(fixture.step_sentences(), vec![expected.to_string()]);
+        assert_eq!(fixture.step_sentences(), applied_rows(expected));
     }
 }
 
@@ -1938,7 +1975,7 @@ fn gc10_menu_clear_matches_the_step_3_button() {
     by_menu.choose_correction_child(APPLY_PARENT, CLEAR);
     by_button.press_step(CLEAR);
 
-    let expected = "7 個の音符の補正を取り消しました。手で直した 4 個はそのままです";
+    let expected = "7 個の音符の補正を取り消しました。手で直した 4 個の高さはそのままです";
     assert_eq!(by_menu.step_sentences(), vec![expected.to_string()]);
     assert_eq!(by_button.step_sentences(), vec![expected.to_string()]);
     assert_eq!(
@@ -1982,7 +2019,7 @@ fn gc10_undo_submenu_auto_correction_clears() {
     assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
     assert_eq!(
         fixture.app().correction_result_text().as_deref(),
-        Some("7 個の音符の補正を取り消しました。手で直した 4 個はそのままです")
+        Some("7 個の音符の補正を取り消しました。手で直した 4 個の高さはそのままです")
     );
     // 取り消した後は無効
     assert!(!fixture.correction_child_enabled(CLEAR_PARENT, "自動補正"));
@@ -2076,7 +2113,7 @@ fn l1_the_apply_row_counts_each_row_of_the_table() {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["6 個の音符を補正しました。手で直した 3 個はそのままです".to_string()]
+        applied_rows("6 個の音符の音の高さを補正しました。手で直した 3 個の高さはそのままです")
     );
     let held: Vec<bool> = (1..=6)
         .map(|id| fixture.correction_note(0, id).pitch_correction_held)
@@ -2089,7 +2126,7 @@ fn l1_the_apply_row_counts_each_row_of_the_table() {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["6 個の音符を補正しました。手で直した 4 個はそのままです".to_string()]
+        applied_rows("6 個の音符の音の高さを補正しました。手で直した 4 個の高さはそのままです")
     );
     let first = fixture.correction_note(0, 1);
     assert!(first.center.manual.is_some(), "音符 1 の高さを固定した");
@@ -2106,7 +2143,7 @@ fn l2_the_clear_row_counts_the_notes_that_keep_their_pitch() {
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["6 個の音符の補正を取り消しました。手で直した 3 個はそのままです".to_string()]
+        vec!["6 個の音符の補正を取り消しました。手で直した 3 個の高さはそのままです".to_string()]
     );
 
     // M が 0 のときは 1 文目だけ (手で直していない音符だけが補正の値を持つ)
