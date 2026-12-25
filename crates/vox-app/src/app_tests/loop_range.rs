@@ -26,7 +26,7 @@ fn loop_color(alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(0xFF, 0x6F, 0xB5, alpha)
 }
 
-fn loop_fixture(label: &str) -> Fixture {
+pub(super) fn loop_fixture(label: &str) -> Fixture {
     let mut fixture = Fixture::new(label);
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
@@ -35,7 +35,7 @@ fn loop_fixture(label: &str) -> Fixture {
 
 impl Fixture {
     /// ループ範囲を `Session` に直接決めて、描き直す。
-    fn put_loop_range(&mut self, start: f64, end: f64) {
+    pub(super) fn put_loop_range(&mut self, start: f64, end: f64) {
         assert!(
             self.session_mut()
                 .set_loop_range(Some((Seconds(start), Seconds(end))))
@@ -49,12 +49,12 @@ impl Fixture {
             .map(|(start, end)| (start.0, end.0))
     }
 
-    fn set_looping(&mut self, looping: bool) {
+    pub(super) fn set_looping(&mut self, looping: bool) {
         self.session_mut().set_loop(looping);
         self.harness.run();
     }
 
-    fn timeline_left(&self) -> f32 {
+    pub(super) fn timeline_left(&self) -> f32 {
         must(self.app().layout().timeline, "timeline").left()
     }
 
@@ -336,19 +336,19 @@ fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
 // ---- U3: 端をつかむ所とドラッグ ----
 
 /// 時間ルーラーの上の段と下の段の、上端からの y。
-const UPPER_ROW: f32 = 12.0;
-const LOWER_ROW: f32 = 32.0;
+pub(super) const UPPER_ROW: f32 = 12.0;
+pub(super) const LOWER_ROW: f32 = 32.0;
 
 impl Fixture {
     /// 時間ルーラーの左端から `x`、上端から `dy` の位置。
-    fn ruler_at(&self, x: f32, dy: f32) -> Pos2 {
+    pub(super) fn ruler_at(&self, x: f32, dy: f32) -> Pos2 {
         let ruler = must(self.app().layout().ruler, "ruler");
         Pos2::new(ruler.left() + x, ruler.top() + dy)
     }
 
     /// ループ範囲が (`start`, `end`) である (誤差 1e-9 秒まで)。
     #[track_caller]
-    fn assert_loop_range(&self, start: f64, end: f64) {
+    pub(super) fn assert_loop_range(&self, start: f64, end: f64) {
         let actual = self.loop_range_secs();
         assert!(
             actual.is_some_and(|(a, b)| (a - start).abs() < 1e-9 && (b - end).abs() < 1e-9),
@@ -473,7 +473,7 @@ fn u3_dragging_an_edge_keeps_the_selection_and_clicking_an_edge_clears_it() {
 // ---- U4: 止まる所、離したときの反映、取りやめ ----
 
 /// 長さ 1 秒の歌ってみたボーカル 1 本。
-fn one_second_fixture(label: &str) -> Fixture {
+pub(super) fn one_second_fixture(label: &str) -> Fixture {
     let mut fixture = Fixture::new(label);
     let path = fixture.tmp.write("one.wav", &silent_wav(1, &[]));
     fixture.load(&path);
@@ -823,6 +823,9 @@ fn u6_the_selection_item_is_disabled_without_a_long_enough_selection_inside_the_
         (90.0, 200.0, false),
         (50.0, 60.0, false),
     ] {
+        // 前の範囲選択の端の近くから始めると端のドラッグになるので、先に消す
+        let away = fixture.ruler_pos(500.0);
+        fixture.click_at(away);
         let (from_pos, to_pos) = (fixture.ruler_pos(from), fixture.ruler_pos(to));
         fixture.drag(from_pos, to_pos);
         assert!(fixture.app().selection().is_some(), "x {from}〜{to}");
@@ -834,6 +837,8 @@ fn u6_the_selection_item_is_disabled_without_a_long_enough_selection_inside_the_
     }
 
     // 曲の終わりをまたぐ選択範囲は、曲の終わりで切ってループ範囲にする
+    let away = fixture.ruler_pos(500.0);
+    fixture.click_at(away);
     let (from, to) = (fixture.ruler_pos(90.0), fixture.ruler_pos(200.0));
     fixture.drag(from, to);
     fixture.click_menu("再生");

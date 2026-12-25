@@ -16,13 +16,18 @@ pub const MAX_PANEL_WIDTH: f32 = 480.0;
 /// トラック一覧の幅の既定値 (px)。
 pub const DEFAULT_PANEL_WIDTH: f32 = 200.0;
 
-/// 離した時点の操作の種類。
+/// ポインターの x との比較で、浮動小数点数の誤差として許す大きさ (px)。 ポインターの x は `f32` どうしの
+/// 引き算で求めるので、x が 2048〜4096 px のとき 1 回の丸めは 1.2e-4 px になる。 押す・離すの 2 回を足しても
+/// この値に届かず、画面の 1 物理 px の動き (倍率 5 倍で 0.2 px) よりずっと小さい。
+pub const POINTER_TOLERANCE_PX: f64 = 1e-3;
+
+/// 時間ルーラー・レーンの操作の種類。 ドラッグは、離したときのほかに、途中の範囲を求めるのにも使う。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
     /// クリック。 押した位置の x。
     Click(f64),
-    /// ドラッグ。 押した位置の x と、離した位置の x。
-    Drag { from: f64, to: f64 },
+    /// ドラッグ。 動かない側の時刻と、動かす側の x (表示の中に切り詰める前)。
+    Drag { fixed: Seconds, to: f64 },
 }
 
 /// 範囲選択 (時間ルーラーのドラッグで作る)。 始点 ≦ 終点。 UI 状態でドキュメントには入れない。
@@ -54,23 +59,29 @@ pub enum TimelineEdit {
     ClearSelection,
 }
 
-/// 離したときの操作を、時間ルーラーまたはレーンの規則で結果にする。
+/// x を表示の中 (0 以上、表示幅以下) に切り詰めてから時刻にする。 時刻は 0 未満にしない。
+pub fn clamped_time_at(vp: &TimeAxis, x: f64) -> Seconds {
+    vp.x_to_time(x.clamp(0.0, vp.width_px)).max(Seconds(0.0))
+}
+
+/// 操作を、時間ルーラーまたはレーンの規則で、離したときの結果にする。
 pub fn resolve_gesture(surface: Surface, gesture: Gesture, vp: &TimeAxis) -> TimelineEdit {
-    // x を 0 以上、表示幅以下に切り詰めてから時刻にする。 時刻は 0 未満にしない。
-    let time_at = |x: f64| vp.x_to_time(x.clamp(0.0, vp.width_px)).max(Seconds(0.0));
     match (surface, gesture) {
         (_, Gesture::Click(x)) => TimelineEdit::Seek {
-            time_sec: time_at(x),
+            time_sec: clamped_time_at(vp, x),
         },
         (Surface::LaneArea, Gesture::Drag { .. }) => TimelineEdit::None,
-        (Surface::Ruler, Gesture::Drag { from, to }) => {
-            let (a, b) = (time_at(from), time_at(to));
-            if a == b {
+        (Surface::Ruler, Gesture::Drag { fixed, to }) => {
+            // 長さ 0 は、画面の上で同じ位置にあること。 時刻の完全な一致で比べると、換算の誤差ぶんの見えない
+            // 範囲選択が残る。 動かない側は、表示の外にあっても切り詰めない
+            let to_x = to.clamp(0.0, vp.width_px);
+            if (to_x - vp.time_to_x(fixed)).abs() <= POINTER_TOLERANCE_PX {
                 TimelineEdit::ClearSelection
             } else {
+                let moved = clamped_time_at(vp, to);
                 TimelineEdit::Select(TimeSelection {
-                    start_sec: a.min(b),
-                    end_sec: a.max(b),
+                    start_sec: fixed.min(moved),
+                    end_sec: fixed.max(moved),
                 })
             }
         }
@@ -133,7 +144,7 @@ mod tests {
     fn v10_a_drag_resolves_to_the_range_from_press_to_release() {
         // x = 100 で押し、x = 104 で離したドラッグ (4 px がドラッグになる閾値の確かめは `edit_tool.rs`)
         let gesture = Gesture::Drag {
-            from: 100.0,
+            fixed: Seconds(1.0),
             to: 104.0,
         };
         assert_eq!(
@@ -145,7 +156,7 @@ mod tests {
     #[test]
     fn v11_drag_to_the_left_orders_the_selection() {
         let gesture = Gesture::Drag {
-            from: 300.0,
+            fixed: Seconds(3.0),
             to: 100.0,
         };
         assert_eq!(
@@ -159,7 +170,7 @@ mod tests {
         // x = 100 で押し、x = 104 を経て x = 102 に戻して離したドラッグ (ドラッグのままになることの確かめは
         // `edit_tool.rs`)。 ここは、その `Gesture` が小さな範囲選択になることを確かめる
         let gesture = Gesture::Drag {
-            from: 100.0,
+            fixed: Seconds(1.0),
             to: 102.0,
         };
         assert_eq!(
@@ -172,7 +183,7 @@ mod tests {
     fn v13_b_zero_length_drag_clears_selection_only() {
         // x = 100 で押し、x = 104 を経て x = 100 に戻して離したドラッグ
         let gesture = Gesture::Drag {
-            from: 100.0,
+            fixed: Seconds(1.0),
             to: 100.0,
         };
         assert_eq!(
@@ -184,7 +195,7 @@ mod tests {
     #[test]
     fn v21_a_right_overshoot_clamps_to_width() {
         let gesture = Gesture::Drag {
-            from: 900.0,
+            fixed: Seconds(9.0),
             to: 1200.0,
         };
         assert_eq!(
@@ -196,7 +207,7 @@ mod tests {
     #[test]
     fn v21_b_left_overshoot_clamps_to_zero() {
         let gesture = Gesture::Drag {
-            from: 50.0,
+            fixed: Seconds(0.5),
             to: -100.0,
         };
         assert_eq!(
@@ -208,7 +219,7 @@ mod tests {
     #[test]
     fn v21_c_clamped_zero_length_clears_selection() {
         let gesture = Gesture::Drag {
-            from: 0.0,
+            fixed: Seconds(0.0),
             to: -50.0,
         };
         assert_eq!(
@@ -220,12 +231,61 @@ mod tests {
     #[test]
     fn v21_right_edge_boundary_is_inside() {
         let gesture = Gesture::Drag {
-            from: 900.0,
+            fixed: Seconds(9.0),
             to: 1000.0,
         };
         assert_eq!(
             resolve_gesture(Surface::Ruler, gesture, &viewport()),
             selection(9.0, 10.0)
+        );
+    }
+
+    /// 動かない側 3.0 秒 (x = 300) からのドラッグ。
+    fn drag_from_three_seconds(to: f64) -> TimelineEdit {
+        let gesture = Gesture::Drag {
+            fixed: Seconds(3.0),
+            to,
+        };
+        resolve_gesture(Surface::Ruler, gesture, &viewport())
+    }
+
+    #[test]
+    fn u5_a_moving_side_within_the_rounding_error_of_the_fixed_side_clears_the_selection() {
+        for to in [300.0005, 299.9995] {
+            assert_eq!(
+                drag_from_three_seconds(to),
+                TimelineEdit::ClearSelection,
+                "to {to}"
+            );
+        }
+    }
+
+    #[test]
+    fn u5_a_length_below_one_pixel_beyond_the_rounding_error_stays_selected() {
+        for (to, start, end) in [(300.01, 3.0, 3.0001), (299.99, 2.9999, 3.0)] {
+            let edit = drag_from_three_seconds(to);
+            assert!(
+                matches!(edit, TimelineEdit::Select(range)
+                    if (range.start_sec.0 - start).abs() < 1e-9
+                        && (range.end_sec.0 - end).abs() < 1e-9),
+                "to {to}: {edit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn u7_a_fixed_side_left_of_the_view_is_not_clamped_to_the_view_edge() {
+        let vp = TimeAxis {
+            start_sec: Seconds(5.0),
+            ..viewport()
+        };
+        let gesture = Gesture::Drag {
+            fixed: Seconds(3.0),
+            to: 0.0,
+        };
+        assert_eq!(
+            resolve_gesture(Surface::Ruler, gesture, &vp),
+            selection(3.0, 5.0)
         );
     }
 
@@ -236,7 +296,7 @@ mod tests {
             ..viewport()
         };
         let gesture = Gesture::Drag {
-            from: 100.0,
+            fixed: Seconds(3.0),
             to: 300.0,
         };
         assert_eq!(
@@ -268,7 +328,7 @@ mod tests {
     #[test]
     fn v20_lane_drag_does_nothing() {
         let gesture = Gesture::Drag {
-            from: 100.0,
+            fixed: Seconds(1.0),
             to: 300.0,
         };
         assert_eq!(

@@ -990,6 +990,42 @@ fn b8_the_loop_edge_is_not_grabbed_on_the_track_list_border() {
 }
 
 #[test]
+fn b8_the_selection_edge_is_not_grabbed_on_the_track_list_border() {
+    let mut fixture = border_scene("bp-b8e");
+    // 範囲選択の始めの端を、表示の左端 (境界の線) に置く
+    fixture
+        .harness
+        .state_mut()
+        .put_selection_for_test(Seconds(2.0), Seconds(4.0));
+    fixture.harness.run();
+    let before = fixture.border_values();
+    assert_eq!(before.selection, Some((Seconds(2.0), Seconds(4.0))));
+    let y = fixture.ruler_pos(0.0).y;
+    for offset in OFFSETS {
+        for gesture in gestures(&[vec2(100.0, 0.0)]) {
+            fixture.reset_panes();
+            let at = pos2(fixture.list_line() - offset, y);
+            fixture.hover(at);
+            assert_eq!(fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+            fixture.perform(at, gesture);
+            assert_eq!(
+                fixture.border_values(),
+                before,
+                "線から {offset} px、{gesture:?}"
+            );
+        }
+    }
+    // 境界のすぐ外側 (線の 1 px タイムライン側) では、今までどおりつかめる
+    fixture.reset_panes();
+    let at = pos2(fixture.list_line() + 1.0, y);
+    fixture.drag(at, at + vec2(100.0, 0.0));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(3.0), Seconds(4.0)))
+    );
+}
+
+#[test]
 fn b8_the_tab_key_does_not_stop_on_a_border() {
     let mut fixture = border_scene("bp-b8d");
     for mode in ["ガイド", "詳細"] {
