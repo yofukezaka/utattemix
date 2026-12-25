@@ -68,6 +68,8 @@ pub(super) struct Shift {
 /// 強さが 0、または狙う線が求められない (`NoTempo`・`CannotEstimate`) ときは、計画を通さず、どの音符も動かない結果
 /// (狙い 0、フレーズはそのまま) を返す。
 ///
+/// 前提: `timing.strength` は 0.0 以上 1.0 以下の有限の値。 アプリの計画と違って範囲に寄せないので、呼び出し側が守る。
+///
 /// # Errors
 ///
 /// 補正の計画を求められないとき。
@@ -170,10 +172,14 @@ pub(super) fn shift_aims(song: &SongData, shift: &Shift, seed: u64) -> Vec<i64> 
 ///
 /// # Errors
 ///
-/// 補正の計画を求められないとき。
+/// `aims` の件数がまとまりの数と違うとき、または補正の計画を求められないとき。
 pub(super) fn shifted_phrases(song: &SongData, aims: &[i64]) -> Result<Vec<Arc<Phrase>>, String> {
     let notes = notes_of(&song.phrases);
-    let clusters: Vec<QuantizeCluster> = note_clusters(&notes, song.sample_rate)
+    let clusters = note_clusters(&notes, song.sample_rate);
+    if aims.len() != clusters.len() {
+        return Err("ずらす量の件数がまとまりの数と違います".to_string());
+    }
+    let clusters: Vec<QuantizeCluster> = clusters
         .into_iter()
         .zip(aims)
         .map(|(cluster, &aim)| QuantizeCluster {
@@ -189,7 +195,7 @@ pub(super) fn shifted_phrases(song: &SongData, aims: &[i64]) -> Result<Vec<Arc<P
 ///
 /// # Errors
 ///
-/// 補正の計画を求められないとき。
+/// `shifted_phrases` が返すとき。
 pub(super) fn shifted_song(song: &SongData, aims: &[i64]) -> Result<SongData, String> {
     let shifted = shifted_phrases(song, aims)?;
     let map = time_map(song, &shifted);
@@ -801,18 +807,46 @@ mod tests {
         assert_eq!(values_of(&phrases), [None, Some((2030, 300))]);
     }
 
+    #[test]
+    fn a_wrong_number_of_aims_is_an_error() {
+        let song = song_of(3000, &[(1000, 1300), (2000, 2300)]);
+        let message = Some("ずらす量の件数がまとまりの数と違います".to_string());
+        // 1 つ足りない
+        assert_eq!(shifted_phrases(&song, &[30]).err(), message);
+        // 1 つ余る
+        assert_eq!(shifted_phrases(&song, &[30, 30, 30]).err(), message);
+        assert_eq!(shifted_phrases(&song, &[30, 30]).err(), None);
+    }
+
     // ---- 格子 ----
 
     #[test]
     fn karaoke_grid_reads_the_tempo_of_the_accompaniment() {
-        let pcm = accompaniment(&AccompanimentSpec::new(8000, 12.0, 120.0)).pcm;
-        let found = karaoke_grid(&pcm, 8000);
-        let (grid, sections) = some(found, "判定できる");
-        assert_eq!(sections.as_slice().len(), 1);
-        let bpm = sections.as_slice()[0].bpm;
-        assert!((bpm - 120.0).abs() < 1.0, "{bpm}");
-        let expected = Grid::new(&sections, Seconds(0.0), TimeSignature::FourFour);
-        assert_eq!(format!("{grid:?}"), format!("{expected:?}"));
+        // 対応の範囲の下限と上限のレート。 伴奏は 120 BPM・4/4 で、最初の小節の頭が 0 秒。
+        for rate in [8000, 384_000] {
+            let pcm = accompaniment(&AccompanimentSpec::new(rate, 12.0, 120.0)).pcm;
+            let (grid, sections) = some(karaoke_grid(&pcm, rate), "判定できる");
+            assert_eq!(sections.as_slice().len(), 1, "{rate}");
+            let beat = grid.beat_seconds(0);
+            assert!((beat - 0.5).abs() < 0.005, "{rate}: {beat}");
+            let bar = grid.bar_seconds(0);
+            assert!((bar - 2.0).abs() < 0.02, "{rate}: {bar}");
+            let heads: Vec<(Option<u32>, f64)> = grid
+                .beats_in(Seconds(-0.25)..Seconds(8.25))
+                .iter()
+                .filter(|found| found.beat == 1)
+                .map(|found| (found.bar, found.at.0))
+                .collect();
+            let bars: Vec<Option<u32>> = heads.iter().map(|&(bar, _)| bar).collect();
+            assert_eq!(
+                bars,
+                [Some(1), Some(2), Some(3), Some(4), Some(5)],
+                "{rate}: {heads:?}"
+            );
+            for (&(_, at), expected) in heads.iter().zip([0.0, 2.0, 4.0, 6.0, 8.0]) {
+                assert!((at - expected).abs() < 0.05, "{rate}: {heads:?}");
+            }
+        }
     }
 
     #[test]
