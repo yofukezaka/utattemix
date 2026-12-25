@@ -4,6 +4,7 @@
 use eframe::egui;
 use vox_core::{AlignmentReport, JobId, JobKind, JobStatus, Notice};
 
+use crate::job_row::show_job_row;
 use crate::messages::{HISTORY_LOST_NOTICE, alignment_report_text, notice_message, project_line};
 
 /// ステータス表示に出すプロジェクトの状態。
@@ -20,24 +21,31 @@ pub struct ProjectStatus {
     pub autosave: Option<String>,
 }
 
-/// ジョブの行の文。 読み込みは `読み込み中: <ファイル名> <進捗>%`、プロジェクトを開くジョブは
+/// ジョブの行の文の頭。 ピッチマークだけを求めるジョブは行を出さないので `None` (`Session::jobs` が除くため到達しない)。
+fn job_head(kind: JobKind) -> Option<&'static str> {
+    match kind {
+        JobKind::Load => Some("読み込み中"),
+        JobKind::OpenProject => Some("プロジェクトを開いています"),
+        JobKind::Relink => Some("再リンクしています"),
+        JobKind::Analyze => Some("解析しています"),
+        JobKind::AnalyzeKaraoke => Some("テンポとキーを判定しています"),
+        JobKind::PitchMarks => None,
+        JobKind::AlignVocal => Some("歌い出しの位置を探しています"),
+        JobKind::Export => Some("書き出しています"),
+    }
+}
+
+/// ジョブの行の全文。 読み込みは `読み込み中: <ファイル名> <進捗>%`、プロジェクトを開くジョブは
 /// `プロジェクトを開いています: <名前> <進捗>%`、再リンクは `再リンクしています: <ファイル名> <進捗>%`、
 /// 解析は `解析しています: <名前> <進捗>%`、カラオケの判定は `テンポとキーを判定しています: <トラック名> <進捗>%`、
 /// 歌い出しの探索は `歌い出しの位置を探しています: <トラック名> <進捗>%`、書き出しは `書き出しています: <ファイル名> <進捗>%`。
-/// ピッチマークだけを求めるジョブは行を出さない (`Session::jobs` が除くため到達しない。 到達しても空の文)。
+/// ピッチマークだけを求めるジョブは行を出さない (到達しても空の文)。 画面は、行に収まらないときに短くして描く
+/// (`job_row.rs`) ので、この関数は全文を確かめるテストだけが使う。
+#[cfg(test)]
 pub fn job_row_text(job: &JobStatus) -> String {
-    let head = match job.kind {
-        JobKind::Load => "読み込み中",
-        JobKind::OpenProject => "プロジェクトを開いています",
-        JobKind::Relink => "再リンクしています",
-        JobKind::Analyze => "解析しています",
-        JobKind::AnalyzeKaraoke => "テンポとキーを判定しています",
-        // ステータス表示に出さないジョブ (`Session::jobs` が除く)。 到達しない
-        JobKind::PitchMarks => return String::new(),
-        JobKind::AlignVocal => "歌い出しの位置を探しています",
-        JobKind::Export => "書き出しています",
-    };
-    format!("{head}: {} {}%", job.file_name, job.percent)
+    job_head(job.kind).map_or_else(String::new, |head| {
+        crate::job_row::full_line(head, &job.file_name, job.percent)
+    })
 }
 
 /// ステータス表示を描いた結果。
@@ -61,6 +69,8 @@ pub fn show(
     reports: &[AlignmentReport],
     export_result: Option<&str>,
 ) -> StatusOutput {
+    // ジョブの行に使える幅。 どの行も足す前に取るので、長い行があっても後の行の幅は変わらない
+    let row_width = ui.available_width();
     ui.label(project_line(&project.name, project.dirty));
     // 名前の行だけを置いた時点の中身の高さ (パネルの最小の高さの分を含む)。 後から足す行は、種類によらず
     // `extra_rows_height` に入る
@@ -89,12 +99,12 @@ pub fn show(
     }
     let mut cancelled = Vec::new();
     for job in jobs {
-        ui.horizontal(|ui| {
-            ui.label(job_row_text(job));
-            if ui.button("キャンセル").clicked() {
-                cancelled.push(job.id);
-            }
-        });
+        let Some(head) = job_head(job.kind) else {
+            continue;
+        };
+        if show_job_row(ui, head, &job.file_name, job.percent, row_width) {
+            cancelled.push(job.id);
+        }
     }
     StatusOutput {
         cancelled,
