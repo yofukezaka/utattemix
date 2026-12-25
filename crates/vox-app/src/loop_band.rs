@@ -2,12 +2,22 @@
 //!
 //! x は表示幅の左端を 0 とする px。 端の当たり判定と止まる所は egui の型を持たない計算で、描画はここに 1 つだけ置く。
 
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use vox_core::{MIN_LOOP_RANGE_SECONDS, Seconds};
 
+use crate::theme;
 use crate::time_axis::TimeAxis;
 
 /// 端の線をつかめる距離 (px)。 線から左右にこの距離まで (ちょうどを含む)。
 pub const LOOP_EDGE_GRAB_PX: f64 = 5.0;
+/// 帯の塗りの不透明度 (0〜255。 ループ再生がオン、オフ)。
+const BAND_ALPHA_LOOPING: u8 = 48;
+const BAND_ALPHA_NOT_LOOPING: u8 = 20;
+/// 端の線の不透明度 (0〜255。 ループ再生がオン、オフ)。
+const LINE_ALPHA_LOOPING: u8 = 230;
+const LINE_ALPHA_NOT_LOOPING: u8 = 90;
+/// 端の線の太さ (px)。
+const LINE_WIDTH: f32 = 1.5;
 
 /// ループ範囲の端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +76,48 @@ pub fn move_loop_edge(
     match edge {
         LoopEdge::Start => (moved, end),
         LoopEdge::End => (start, moved),
+    }
+}
+
+/// ループ範囲の帯と両端の線を描く。 `area` は時間ルーラーの上端からレーンの下端まで (左端が表示幅の x = 0)。
+/// 帯は表示の中の部分だけ、線は表示の中にある端だけを描く。 ループ再生がオフ (`looping` が偽) の間は薄くする。
+pub fn paint_loop_band(
+    painter: &egui::Painter,
+    area: Rect,
+    vp: &TimeAxis,
+    range: (Seconds, Seconds),
+    looping: bool,
+) {
+    let (band_alpha, line_alpha) = if looping {
+        (BAND_ALPHA_LOOPING, LINE_ALPHA_LOOPING)
+    } else {
+        (BAND_ALPHA_NOT_LOOPING, LINE_ALPHA_NOT_LOOPING)
+    };
+    let color = |alpha| {
+        let base = theme::LOOP_RANGE;
+        Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
+    };
+    let painter = painter.with_clip_rect(area);
+    let x_on_screen = |x: f64| area.left() + x as f32;
+
+    let start = vp.time_to_x(range.0).clamp(0.0, vp.width_px);
+    let end = vp.time_to_x(range.1).clamp(0.0, vp.width_px);
+    if end > start {
+        let band = Rect::from_min_max(
+            Pos2::new(x_on_screen(start), area.top()),
+            Pos2::new(x_on_screen(end), area.bottom()),
+        );
+        painter.rect_filled(band, 0.0, color(band_alpha));
+    }
+    for x in [range.0, range.1]
+        .into_iter()
+        .filter_map(|time| edge_line_x(vp, time))
+    {
+        let x = x_on_screen(x);
+        painter.line_segment(
+            [Pos2::new(x, area.top()), Pos2::new(x, area.bottom())],
+            Stroke::new(LINE_WIDTH, color(line_alpha)),
+        );
     }
 }
 

@@ -20,6 +20,7 @@ use crate::interaction::{
     resolve_gesture,
 };
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
+use crate::loop_band::paint_loop_band;
 use crate::ruler::visible_ticks;
 use crate::theme;
 use crate::time_axis::{
@@ -965,8 +966,9 @@ fn fill_empty_columns(columns: &mut Vec<Column>) {
     *columns = filled;
 }
 
-/// 時間ルーラー・レーン・範囲選択・再生位置・スクロールバーを描く。
-/// `time_selection` は範囲選択 (`SelectionState::time`)。
+/// 時間ルーラー・レーン・ループ範囲・範囲選択・再生位置・スクロールバーを描く。
+/// `time_selection` は範囲選択 (`SelectionState::time`)。 `loop_range` は描くループ範囲、`looping` はループ再生の
+/// オン・オフ (帯の濃さ)。
 /// `grid_lines` は小節と拍の線 (波形の後ろに引く)、`bar_numbers` はルーラーの下の段に出す小節番号の (x, 番号)。
 /// `lane_tops` に、描いた各レーンの上端の y を入れる (表示の外のレーンも含む)。
 #[allow(clippy::too_many_arguments)]
@@ -975,6 +977,8 @@ pub fn paint(
     rects: &TimelineRects,
     state: &TimelineState,
     time_selection: Option<&TimeSelection>,
+    loop_range: Option<(Seconds, Seconds)>,
+    looping: bool,
     project_len_sec: Seconds,
     lanes: &[Option<LaneSource<'_>>],
     notes: &[Option<String>],
@@ -985,6 +989,10 @@ pub fn paint(
     let painter = ui.painter();
     let vp = &state.viewport;
     let left = rects.timeline.left();
+
+    // 時間ルーラーの背景。 帯 (ループ範囲と範囲選択) が上に出るように、はじめに塗る
+    let ruler_painter = painter.with_clip_rect(rects.ruler);
+    ruler_painter.rect_filled(rects.ruler, 0.0, RULER_BACKGROUND);
 
     // レーン
     let lanes_painter = painter.with_clip_rect(rects.lanes);
@@ -1010,6 +1018,14 @@ pub fn paint(
             Stroke::new(1.0, LANE_SEPARATOR),
         );
         visible_lanes.push((index, lane_rect));
+    }
+    // ループ範囲は、時間ルーラーとレーンの背景の上、中身の下。 範囲選択と同じく、レーンのない下の部分にも出る
+    if let Some(range) = loop_range {
+        let area = Rect::from_min_max(
+            rects.ruler.min,
+            Pos2::new(rects.timeline.right(), rects.lanes.bottom()),
+        );
+        paint_loop_band(painter, area, vp, range, looping);
     }
     // 小節と拍の線は、すべてのレーンの背景と区切り線の上、波形の下。 レーンのない下の部分にも引く
     paint_lines(&lanes_painter, rects.lanes, grid_lines);
@@ -1047,9 +1063,7 @@ pub fn paint(
         }
     }
 
-    // 時間ルーラー
-    let ruler_painter = painter.with_clip_rect(rects.ruler);
-    ruler_painter.rect_filled(rects.ruler, 0.0, RULER_BACKGROUND);
+    // 時間ルーラーの目盛りと小節番号。 帯より上に描く
     let time_row_bottom = rects.ruler.top() + RULER_TIME_ROW_HEIGHT as f32;
     for (x, label) in visible_ticks(vp) {
         let x = left + x as f32;

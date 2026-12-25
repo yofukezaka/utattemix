@@ -829,6 +829,8 @@ impl VoxApp {
                     &rects,
                     &self.timeline,
                     self.selection.time.as_ref(),
+                    self.session.loop_range(),
+                    self.session.is_looping(),
                     project_len,
                     &lanes,
                     &notes,

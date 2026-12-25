@@ -23,6 +23,8 @@ pub const SELECTED_ROW: Color32 = Color32::from_rgb(0x26, 0x2A, 0x34);
 pub const DONE_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
 /// 再生位置の縦線。
 pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+/// ループ範囲の帯と両端の線。 半透明にして描く。
+pub const LOOP_RANGE: Color32 = Color32::from_rgb(0xFF, 0x6F, 0xB5);
 
 /// ガイドとダイアログのボタンの文字の周りの余白 (横 14 px・縦 6 px)。 egui の既定 (横 8 px・縦 2 px) より広い。
 /// 対象のボタンだけを `with_roomy_buttons` で囲んで当てる。

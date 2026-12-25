@@ -51,6 +51,7 @@ mod layout_and_hints;
 mod layout_memory;
 mod license_window;
 mod logging;
+mod loop_range;
 mod loudness_graph;
 mod manual_line;
 mod menu;
