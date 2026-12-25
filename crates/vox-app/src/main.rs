@@ -40,10 +40,6 @@ mod note_section;
 mod note_select_tool;
 mod number_input;
 mod onset_line;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "書き出しの画面 (#279) がまだ使わない")
-)]
 mod os_features;
 mod panels;
 mod pitch_move;

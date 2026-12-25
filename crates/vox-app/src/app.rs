@@ -7,9 +7,9 @@ use std::time::Duration;
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
-    BeatResolution, Command, Document, MergeDecision, MissingKind, Note, NoteId, Seconds, Session,
-    SessionEvent, SourceFrame, TimeMap, TimingSettings, Track, TrackId, TrackRole, TrackTimebase,
-    VocalAnalysis, pitch_correction_counts,
+    BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId, Seconds,
+    Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track, TrackId, TrackRole,
+    TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -52,6 +52,7 @@ use crate::named_button;
 use crate::note_menu::{self, NoteMenuAction, NoteMenuState};
 use crate::note_section::{self, NOTE_SECTION_HEIGHT, ScaleView};
 use crate::note_select_tool::{NoteSelectTool, reference_note, selected_notes};
+use crate::os_features::{OsFeatures, SystemOsFeatures};
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
@@ -275,7 +276,7 @@ pub struct VoxApp {
     cache_settings: CacheSettingsWindow,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
-    /// 書き出しの設定画面と、書き出しの流れの UI 状態。 ドキュメントの差し替えでは変えない。 保存しない。
+    /// 書き出しの設定画面と、書き出しの流れの UI 状態。 ドキュメントの差し替えでは、結果だけを消す。 保存しない。
     export: ExportFlow,
     layout: Layout,
     repaint_after: Option<Duration>,
@@ -290,6 +291,8 @@ pub struct VoxApp {
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
     local_offset: Arc<dyn LocalOffset>,
+    /// フォルダを開くなどの OS の機能。
+    os_features: Box<dyn OsFeatures>,
     /// ダーク基調の配色を egui に設定したか。 最初の `logic_pass` で 1 回だけ設定する。
     theme_applied: bool,
     /// ウィンドウの位置・大きさ・最大化の写し。 保存のときに、eframe が書いた値をこれで置き換える。
@@ -397,6 +400,7 @@ impl VoxApp {
             primary_held: false,
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
+            os_features: Box::new(SystemOsFeatures),
             theme_applied: false,
             window_memory: WindowMemory::new(None),
         }
@@ -406,6 +410,13 @@ impl VoxApp {
     #[cfg(test)]
     pub fn with_local_offset(mut self, local_offset: Arc<dyn LocalOffset>) -> Self {
         self.local_offset = local_offset;
+        self
+    }
+
+    /// OS の機能を差し替える (テストがフォルダを開く呼び出しを受ける)。
+    #[cfg(test)]
+    pub fn with_os_features(mut self, os_features: Box<dyn OsFeatures>) -> Self {
+        self.os_features = os_features;
         self
     }
 
@@ -555,6 +566,11 @@ impl VoxApp {
 
         // ステータス表示は常に表示する (起動直後・トラックのない状態を含む)
         let jobs = self.session.jobs();
+        // ④-1 の進み具合も同じ一覧の値を使う (読み直すと、ステータス表示の行と違う値になることがある)
+        let export_percent = jobs
+            .iter()
+            .find(|job| job.kind == JobKind::Export)
+            .map(|job| job.percent);
         let notices = self.session.status_notices();
         let project = self.project_status();
         let column_bottom_without_status = ui.available_rect_before_wrap().bottom();
@@ -565,8 +581,17 @@ impl VoxApp {
             .as_ref()
             .map(|notice| notice.text.as_str());
         let reports = self.session.alignment_reports();
+        let export_result = self.export_result_text();
         let response = egui::Panel::bottom("status").show(ui, |ui| {
-            status::show(ui, &notices, &jobs, &project, operation_notice, reports)
+            status::show(
+                ui,
+                &notices,
+                &jobs,
+                &project,
+                operation_notice,
+                reports,
+                export_result.as_deref(),
+            )
         });
         self.layout.status = Some(response.response.rect);
         // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
@@ -581,7 +606,7 @@ impl VoxApp {
 
         // タイムラインの再生位置の縦線は、セッションの再生位置 (出力のフレーム番号 ÷ 出力のサンプルレート) に従う
         self.timeline.playhead = self.session.playhead_seconds();
-        self.show_central(ui, project_len, column_bottom_name_only);
+        self.show_central(ui, project_len, column_bottom_name_only, export_percent);
 
         // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
         let guide_role = self.guide_load_requested.take();
@@ -756,6 +781,7 @@ impl VoxApp {
         ui: &mut egui::Ui,
         project_len: Seconds,
         column_bottom_name_only: f32,
+        export_percent: Option<u8>,
     ) {
         let track_list_visible = self.track_list_toggle.visible;
         let side_pane_visible = self.side_pane_toggle.visible;
@@ -916,7 +942,11 @@ impl VoxApp {
                     &grid_lines,
                 );
 
-                self.show_side_pane(ui, side_pane_visible.then_some(side_pane_rect));
+                self.show_side_pane(
+                    ui,
+                    side_pane_visible.then_some(side_pane_rect),
+                    export_percent,
+                );
 
                 // 境界の押しを受け止める部品は、ほかの部品の後に置く
                 border_press::show(
@@ -932,7 +962,12 @@ impl VoxApp {
 
     /// 右ペイン (`side_pane_rect`。 隠していれば `None`) に、切り替えの行と、その下の領域を描く。 「詳細」のときだけ
     /// インスペクターを出し、「ガイド」のときはガイドの枠を出す。 左端の区切り線は、どちらも右ペインの全体の高さに引く。
-    fn show_side_pane(&mut self, ui: &mut egui::Ui, side_pane_rect: Option<Rect>) {
+    fn show_side_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        side_pane_rect: Option<Rect>,
+        export_percent: Option<u8>,
+    ) {
         self.layout.side_pane = None;
         self.layout.side_pane_tabs = None;
         self.layout.side_pane_handle = None;
@@ -1048,6 +1083,11 @@ impl VoxApp {
                 // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
                 let alignment = guide::alignment_row(&self.session, self.selection.track);
                 let alignment_target = alignment.as_ref().and_then(|row| row.target);
+                let export = guide::ExportStep {
+                    percent: export_percent,
+                    result: self.export_result_text(),
+                    enabled: !self.flow.closing,
+                };
                 let output = guide::show(
                     ui,
                     rects.content,
@@ -1062,6 +1102,7 @@ impl VoxApp {
                         snap_to_beat: &mut self.vocal_editor.snap_to_beat,
                         snap_unit: &mut self.vocal_editor.snap_unit,
                         scale: &scales,
+                        export,
                         correction: guide::CorrectionView {
                             key: *self.session.document().song_key(),
                             strength: &mut self.correction_strength,
@@ -1078,6 +1119,13 @@ impl VoxApp {
                         },
                     },
                 );
+                // 閉じる処理の最中は、「ファイル」>「MIX 音源を書き出す…」と同じく開かない
+                if output.export_requested && !self.flow.closing {
+                    self.open_export_window(ui.ctx());
+                }
+                if output.open_export_folder {
+                    self.open_export_folder();
+                }
                 if let Some(choice) = output.key_choice {
                     self.run_toolbar_command(choice.into());
                 }
@@ -1809,6 +1857,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn license_window(&self) -> &LicenseWindow {
         &self.license_window
+    }
+
+    /// 終了の途中か。
+    #[cfg(test)]
+    pub fn shutting_down_for_test(&self) -> bool {
+        self.shutting_down()
     }
 
     /// テストが、セッションの出来事を直接渡す (ファイル操作の偽の実装では起こせない原因を確かめる)。

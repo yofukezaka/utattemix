@@ -122,10 +122,6 @@ pub fn export_failure_message(dest: &Path, failure: &ExportFailure) -> String {
 }
 
 /// 書き出しが終わったときの文。 `attenuation_tenths_db` は、下げた量 (0.1 dB 単位)。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "結果の知らせ (#279) がまだ使わない")
-)]
 pub fn export_result_message(dest: &Path, attenuation_tenths_db: Option<u32>) -> String {
     let written = format!("「{}」に書き出しました。", file_name_of(dest));
     match attenuation_tenths_db {
@@ -139,10 +135,6 @@ pub fn export_result_message(dest: &Path, attenuation_tenths_db: Option<u32>) ->
 }
 
 /// フォルダを開けないときの文。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "結果の知らせ (#279) がまだ使わない")
-)]
 pub fn open_folder_failed_message(folder: &Path) -> String {
     format!(
         "「{}」を開けませんでした。 フォルダが移動または削除されていないか確かめてください。",

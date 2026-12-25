@@ -1,5 +1,6 @@
-//! 書き出しの設定画面、「ファイル」メニューの入口、書き出しの開始と上書きの確認の画面のテスト (feature doc
-//! `docs/superpowers/specs/2026-12-22-f149-export-ui.md` の検証項目 V1〜V7・V10・V11 と、実装計画の Review Focus)。
+//! 書き出しの設定画面、「ファイル」メニューとガイドの ④-1 の入口、書き出しの開始と上書きの確認、進み具合と結果の
+//! 画面のテスト (feature doc `docs/superpowers/specs/2026-12-22-f149-export-ui.md` の検証項目 V1〜V12 と、
+//! 実装計画の Review Focus)。
 //!
 //! 期待値は design doc の `### 文言` の literal。 ただし使用中の音源の文の 1 文目は、実装計画の
 //! 「実装計画で決めたこと」の literal。
@@ -10,16 +11,21 @@ use egui::accesskit::{Role, Toggled};
 use egui::{Key, Rect};
 use vox_core::test_estimator::{GatedKaraokeAnalyzer, GatedVocalAligner};
 use vox_core::{
-    AlignmentSearch, Command, ExportFailure, FrameOffset, KeyAnalysis, KeyCandidate, KeyMode,
-    MusicalKey, NoAlignment, SessionEvent, TempoAnalysis, TempoSection, TempoSections, TrackId,
+    AlignmentReport, AlignmentSearch, Command, ExportFailure, FrameOffset, JobId, JobKind,
+    JobStatus, KeyAnalysis, KeyCandidate, KeyMode, MusicalKey, NoAlignment, ReportOutcome,
+    SessionEvent, TempoAnalysis, TempoSection, TempoSections, TrackId, ViewSettings,
 };
+use vox_testkit::wav_f32;
 
 use super::autosave::stopped_write_scene;
 use super::guide::two_note_wav;
 use super::loop_range::one_second_fixture;
 use super::project::{CONFIRM, Op, ScriptFs, StopSignal, file_names, make_project};
+use super::timing_nudge::rows_below_name;
 use super::*;
 use crate::export_window::{BitDepth, ExportView, ExportWindow};
+use crate::guide::{CoverVocalStep, ExportStep, GuideStage, KaraokeStep};
+use crate::os_features::OsFeatures;
 
 const TITLE: &str = "MIX 音源を書き出す";
 const MENU: &str = "MIX 音源を書き出す…";
@@ -1569,4 +1575,724 @@ fn the_selection_stays_chosen_after_closing_and_reopening() {
     fixture.open_export();
 
     assert_eq!(fixture.selected(RANGE), "選択範囲（0:00.200〜0:00.500）");
+}
+
+// ---- ④-1、ステータス表示、結果 ----
+
+const EXPORT_STAGE: &str = "▸ ④ 書き出し";
+const STEP_TITLE: &str = "MIX 音源を書き出す";
+const GUIDE_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
+const OPEN_FOLDER: &str = "フォルダを開く";
+const EXPORTING: &str = "書き出しています";
+
+fn written_text(name: &str) -> String {
+    format!("「{name}」に書き出しました。")
+}
+
+/// フォルダを開く呼び出しを覚える偽の OS の機能。 `fail` が真なら開けないと答える。
+#[derive(Clone, Default)]
+struct FakeOs {
+    opened: Arc<Mutex<Vec<PathBuf>>>,
+    fail: Arc<AtomicBool>,
+}
+
+impl FakeOs {
+    fn opened(&self) -> Vec<PathBuf> {
+        self.opened.lock().unwrap().clone()
+    }
+}
+
+impl OsFeatures for FakeOs {
+    fn open_folder(&self, folder: &Path) -> bool {
+        self.opened.lock().unwrap().push(folder.to_path_buf());
+        !self.fail.load(Ordering::SeqCst)
+    }
+}
+
+/// 書き出しのファイル操作を差し替えた画面。 長さ 100 フレームの歌ってみたボーカルを読み込み、④ を開く。
+fn export_stage_fixture(label: &str) -> (Fixture, Arc<ExportFs>) {
+    let fs = Arc::new(ExportFs::default());
+    let files = Arc::clone(&fs);
+    let mut fixture = Fixture::with_config(label, move |config, _| config.fs = files);
+    fixture.load_short("歌ってみたボーカル", "v.wav");
+    fixture.click_button(EXPORT_STAGE);
+    (fixture, fs)
+}
+
+impl Fixture {
+    /// ④-1 の手順の行から下の、ラベルの文言 (上から)。 `任意` は ② の見出しの行のものなので除く。
+    #[track_caller]
+    fn export_step_texts(&self) -> Vec<String> {
+        self.guide_nodes()
+            .into_iter()
+            .filter(|(role, text, _, _)| *role == Role::Label && text != "任意")
+            .map(|(_, text, _, _)| text)
+            .collect()
+    }
+
+    /// ④-1 のボタンを、ポインタで押す。
+    #[track_caller]
+    fn press_guide_button(&mut self, label: &str) {
+        let button = self.guide_part(Role::Button, label);
+        assert!(button.is_some(), "ガイドに「{label}」のボタンがある");
+        if let Some((rect, disabled)) = button {
+            assert!(!disabled, "ガイドの「{label}」は押せる");
+            self.click_at(rect.center());
+        }
+        self.harness.run_steps(3);
+    }
+
+    /// `mix` に書き出し始める (ファイルメニューから)。 完了は待たない。
+    #[track_caller]
+    fn start_export_to(&mut self, mix: &Path) {
+        self.open_export();
+        self.export_to(Some(mix.to_path_buf()));
+    }
+
+    /// `mix` に書き出して、完了まで描く。
+    #[track_caller]
+    fn export_and_wait(&mut self, mix: &Path) {
+        self.start_export_to(mix);
+        self.wait_jobs();
+        self.harness.run_steps(3);
+    }
+
+    /// ④-1 とステータス表示の結果の行 (`「` で始まる行) が、どちらも `expected` だけであること。 `None` なら、
+    /// どちらにもなく、`フォルダを開く` もないこと。
+    #[track_caller]
+    fn assert_result(&self, expected: Option<&str>, what: &str) {
+        let guide: Vec<String> = self
+            .export_step_texts()
+            .into_iter()
+            .filter(|text| text.starts_with('「'))
+            .collect();
+        let status: Vec<String> = rows_below_name(self)
+            .into_iter()
+            .filter(|text| text.starts_with('「'))
+            .collect();
+        let expected: Vec<String> = expected.into_iter().map(str::to_string).collect();
+        assert_eq!(guide, expected, "{what}: ④-1");
+        assert_eq!(status, expected, "{what}: ステータス表示");
+        assert_eq!(
+            self.guide_part(Role::Button, OPEN_FOLDER).is_some(),
+            !expected.is_empty(),
+            "{what}: 「{OPEN_FOLDER}」"
+        );
+    }
+
+    /// (④-1 の進み具合の行, ステータス表示の書き出し中の行)。
+    #[track_caller]
+    fn progress_rows(&self) -> (Vec<String>, Vec<String>) {
+        let guide = self
+            .export_step_texts()
+            .into_iter()
+            .filter(|text| text.starts_with(EXPORTING))
+            .collect();
+        let status = rows_below_name(self)
+            .into_iter()
+            .filter(|text| text.starts_with(EXPORTING))
+            .collect();
+        (guide, status)
+    }
+
+    /// ④-1 の番号は 1 のままで、済みの印がないこと。
+    #[track_caller]
+    fn assert_export_step_keeps_the_number(&self, what: &str) {
+        assert_eq!(self.number_text_count(1), 1, "{what}: 番号 1");
+        assert_eq!(self.done_marks(), [], "{what}: 済みの印");
+    }
+}
+
+#[test]
+fn v1_the_guide_button_opens_the_same_window() {
+    let (mut fixture, fs) = export_stage_fixture("ex-v1-guide");
+    assert_eq!(fixture.export_step_texts(), [STEP_TITLE, GUIDE_DESCRIPTION]);
+    fixture.assert_export_step_keeps_the_number("書き出しの前");
+
+    fixture.press_guide_button(MENU);
+    assert_eq!(fixture.export_window_count(), 1);
+    assert!(fixture.export_node(Role::Button, EXPORT).is_some());
+    let front = fixture.harness.ctx.top_layer_id();
+
+    // 別のウィンドウを手前に開いてから、もう一度押すと、1 つのまま前に出る
+    fixture.click_menu("ヘルプ");
+    fixture.press("ライセンス表記");
+    assert_ne!(fixture.harness.ctx.top_layer_id(), front);
+    fixture.press_guide_button(MENU);
+    assert_eq!(fixture.export_window_count(), 1);
+    assert_eq!(fixture.harness.ctx.top_layer_id(), front);
+
+    // 書き出しの途中でも開く
+    let (signal, handle) = StopSignal::new();
+    *fs.stop_create.lock().unwrap() = Some(signal);
+    let stop = fixture.guard(handle);
+    fixture.export_to(Some(fixture.tmp.path().join("mix.wav")));
+    assert_eq!(fixture.export_window_count(), 0);
+    stop.wait_arrived();
+    fixture.harness.run_steps(3);
+    fixture.assert_export_step_keeps_the_number("書き出しの途中");
+    fixture.press_guide_button(MENU);
+    assert_eq!(fixture.export_window_count(), 1);
+    assert!(
+        fixture
+            .export_labels()
+            .contains(&ALREADY_RUNNING.to_string())
+    );
+
+    stop.release();
+    fixture.wait_jobs();
+    fixture.harness.run_steps(3);
+    fixture.assert_result(Some(&written_text("mix.wav")), "完了");
+    fixture.assert_export_step_keeps_the_number("結果が出た後");
+}
+
+#[test]
+fn v8_the_guide_and_the_status_show_the_same_percent() {
+    let (mut fixture, fs) = export_stage_fixture("ex-v8");
+    let (signal, handle) = StopSignal::new();
+    *fs.stop_create.lock().unwrap() = Some(signal);
+    let stop = fixture.guard(handle);
+    let mix = fixture.tmp.path().join("mix.wav");
+    fixture.start_export_to(&mix);
+    stop.wait_arrived();
+    fixture.harness.run_steps(3);
+
+    let (guide, status) = fixture.progress_rows();
+    let percent = guide
+        .first()
+        .and_then(|row| row.strip_prefix("書き出しています… "))
+        .and_then(|rest| rest.strip_suffix('%'))
+        .and_then(|digits| digits.parse::<u8>().ok());
+    // ジョブの進み具合が動いた値 (0 の決め打ちと区別する)
+    assert!(
+        percent.is_some_and(|percent| percent > 0 && percent < 100),
+        "④-1: {guide:?}"
+    );
+    let percent = percent.unwrap_or_default();
+    assert_eq!(guide, [format!("書き出しています… {percent}%")]);
+    assert_eq!(status, [format!("書き出しています: mix.wav {percent}%")]);
+    fixture.assert_result(None, "書き出しの途中");
+
+    fixture.click_button(CANCEL);
+    stop.release();
+    fixture.wait_jobs();
+    fixture.harness.run_steps(3);
+
+    assert_eq!(fixture.progress_rows(), (Vec::new(), Vec::new()));
+    fixture.assert_result(None, "キャンセルの後");
+    assert_eq!(fixture.error_messages(), Vec::<String>::new());
+    assert!(!mix.exists());
+    assert_eq!(top_files(fixture.tmp.path()), ["v.wav"]);
+}
+
+/// `guide::show` に ④-1 の値を直接渡して描く。 返すのは、(画面, `書き出す` が押された回数, `フォルダを開く` が
+/// 押された回数)。
+fn guide_alone(
+    percent: Option<u8>,
+    result: Option<&str>,
+    enabled: bool,
+) -> Harness<'static, (usize, usize)> {
+    let result = result.map(str::to_string);
+    let mut stage = GuideStage::Export;
+    let mut snap = true;
+    let mut beat = true;
+    let mut unit = vox_core::SnapUnit::default();
+    let mut strength = crate::auto_correction::CorrectionStrength::default();
+    let mut timing_strength = crate::auto_correction::TimingStrength::default();
+    let scale = crate::note_section::ScaleView {
+        enabled: false,
+        modulation_percent: 100,
+        drift_percent: 100,
+    };
+    let mut harness = Harness::builder()
+        .with_size(vec2(400.0, 400.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            move |ui, pressed: &mut (usize, usize)| {
+                let rect = ui.max_rect();
+                let output = crate::guide::show(
+                    ui,
+                    rect,
+                    &mut stage,
+                    crate::guide::GuideView {
+                        cover: CoverVocalStep::NoVocal,
+                        karaoke: KaraokeStep::NoKaraoke,
+                        alignment: None,
+                        correction_done: false,
+                        load_enabled: true,
+                        snap_to_semitone: &mut snap,
+                        snap_to_beat: &mut beat,
+                        snap_unit: &mut unit,
+                        scale: &scale,
+                        export: ExportStep {
+                            percent,
+                            result: result.clone(),
+                            enabled,
+                        },
+                        correction: crate::guide::CorrectionView {
+                            key: vox_core::SongKey::default(),
+                            strength: &mut strength,
+                            timing_strength: &mut timing_strength,
+                            can_apply: false,
+                            can_clear: false,
+                            result: Vec::new(),
+                            notices: Vec::new(),
+                        },
+                    },
+                );
+                pressed.0 += usize::from(output.export_requested);
+                pressed.1 += usize::from(output.open_export_folder);
+            },
+            (0, 0),
+        );
+    harness.run();
+    harness
+}
+
+#[test]
+fn v8_the_guide_writes_the_percent_as_given() {
+    for (percent, expected) in [
+        (0_u8, "書き出しています… 0%"),
+        (100, "書き出しています… 100%"),
+    ] {
+        let harness = guide_alone(Some(percent), None, true);
+        assert!(
+            harness.query_by_label(expected).is_some(),
+            "percent = {percent}"
+        );
+        assert!(harness.query_by_label(OPEN_FOLDER).is_none());
+    }
+}
+
+#[test]
+fn the_export_step_buttons_respond_only_when_enabled() {
+    for (enabled, expected) in [(true, 1), (false, 0)] {
+        let mut harness = guide_alone(None, Some("結果"), enabled);
+        for (label, index) in [(MENU, 0), (OPEN_FOLDER, 1)] {
+            let button = harness.query_by_role_and_label(Role::Button, label);
+            assert!(button.is_some(), "「{label}」がある");
+            if let Some(button) = button {
+                assert_eq!(button.accesskit_node().is_disabled(), !enabled, "{label}");
+                button.click();
+            }
+            harness.run();
+            let pressed = [harness.state().0, harness.state().1];
+            assert_eq!(pressed[index], expected, "{label}: enabled = {enabled}");
+        }
+    }
+}
+
+#[test]
+fn v9_the_result_is_shown_until_the_next_export_or_a_replacement() {
+    let (mut fixture, fs) = export_stage_fixture("ex-v9");
+    let saved = fixture.save_as("p0");
+    let first = fixture.tmp.path().join("mix.wav");
+    fixture.export_and_wait(&first);
+    let result = written_text("mix.wav");
+    fixture.assert_result(Some(&result), "完了");
+
+    // 編集と「元に戻す」では残る
+    let track = fixture.track_id(0);
+    fixture.edit_and_draw(Command::SetVolume { track, db: -20.0 });
+    fixture.assert_result(Some(&result), "編集");
+    fixture.click_menu("編集");
+    let undo = fixture.menu_item("元に戻す");
+    assert!(undo.is_some(), "「元に戻す」の項目がある");
+    if let Some(undo) = undo {
+        undo.click();
+    }
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.track_at(0).volume_db, 0.0, "元に戻った");
+    fixture.assert_result(Some(&result), "元に戻す");
+
+    // 次の書き出しの開始で消える
+    let (signal, handle) = StopSignal::new();
+    *fs.stop_create.lock().unwrap() = Some(signal);
+    let stop = fixture.guard(handle);
+    fixture.start_export_to(&fixture.tmp.path().join("second.wav"));
+    stop.wait_arrived();
+    fixture.harness.run_steps(3);
+    fixture.assert_result(None, "次の書き出しの開始");
+    stop.release();
+    fixture.wait_jobs();
+    fixture.harness.run_steps(3);
+    *fs.stop_create.lock().unwrap() = None;
+    fixture.assert_result(Some(&written_text("second.wav")), "2 つ目の完了");
+
+    // 新規で消える
+    fixture.file_item("新規プロジェクト");
+    if fixture.has_label(CONFIRM) {
+        fixture.click_button("保存しない");
+    }
+    fixture.wait_reopen();
+    assert_eq!(fixture.track_count(), 0);
+    fixture.assert_result(None, "新規");
+
+    // 開くで消える
+    fixture.load_short("歌ってみたボーカル", "w.wav");
+    fixture.export_and_wait(&first);
+    fixture.assert_result(Some(&result), "開く前");
+    fixture.dialog.push_folder(Some(saved));
+    fixture.file_item("開く…");
+    if fixture.has_label(CONFIRM) {
+        fixture.click_button("保存しない");
+    }
+    fixture.wait_jobs_and_reopen();
+    assert_eq!(fixture.track_at(0).name, "v", "開いた");
+    fixture.assert_result(None, "開く");
+
+    // 復旧で消える
+    fixture.export_and_wait(&first);
+    fixture.assert_result(Some(&result), "復旧の前");
+    let ctx = fixture.harness.ctx.clone();
+    fixture.harness.state_mut().handle_event_for_test(
+        &ctx,
+        SessionEvent::ProjectRecovered {
+            project_path: None,
+            view: ViewSettings::default(),
+        },
+    );
+    fixture.harness.run_steps(3);
+    fixture.assert_result(None, "復旧");
+
+    // 失敗した後には残らない
+    fixture.export_and_wait(&first);
+    fixture.assert_result(Some(&result), "失敗の前");
+    fs.fail_create.store(true, Ordering::SeqCst);
+    fixture.export_and_wait(&first);
+    assert_eq!(fixture.error_messages().len(), 1, "失敗は「エラー」に出る");
+    fixture.assert_result(None, "失敗の後");
+}
+
+#[test]
+fn v9_the_attenuation_is_shown_only_when_lowered() {
+    let cases = [
+        (1.0_f32, "24 bit", "「mix.wav」に書き出しました。"),
+        (
+            1.01,
+            "24 bit",
+            "「mix.wav」に書き出しました。 音が割れないように、全体の音量を 0.1 dB 下げました。",
+        ),
+        (1.01, "32 bit float", "「mix.wav」に書き出しました。"),
+    ];
+    for (peak, depth, expected) in cases {
+        let mut fixture = Fixture::new("ex-v9-level");
+        let path = fixture.tmp.write("v.wav", &wav_f32(1, 8000, &[peak; 100]));
+        fixture.load(&path);
+        fixture.click_button(EXPORT_STAGE);
+        fixture.open_export();
+        fixture.choose_export(DEPTH, depth);
+        let mix = fixture.tmp.path().join("mix.wav");
+        fixture.export_to(Some(mix));
+        fixture.wait_jobs();
+        fixture.harness.run_steps(3);
+        fixture.assert_result(Some(expected), &format!("{peak} {depth}"));
+    }
+}
+
+#[test]
+fn v9_an_export_that_ends_after_a_replacement_is_shown() {
+    let (mut fixture, fs) = export_stage_fixture("ex-v9-after");
+    let (signal, handle) = StopSignal::new();
+    *fs.stop_create.lock().unwrap() = Some(signal);
+    let stop = fixture.guard(handle);
+    fixture.start_export_to(&fixture.tmp.path().join("mix.wav"));
+    stop.wait_arrived();
+
+    fixture.file_item("新規プロジェクト");
+    fixture.click_button("保存しない");
+    assert_eq!(fixture.track_count(), 0, "差し替わった");
+    fixture.assert_result(None, "終わる前");
+
+    stop.release();
+    fixture.wait_jobs();
+    fixture.wait_reopen();
+    fixture.assert_result(Some(&written_text("mix.wav")), "差し替えた後の完了");
+}
+
+#[test]
+fn v12_the_folder_button_opens_the_folder_of_the_file() {
+    let os = FakeOs::default();
+    let features = os.clone();
+    let mut fixture = Fixture::with_parts(
+        "ex-v12",
+        |_, _| {},
+        |_, _| {},
+        move |app| app.with_os_features(Box::new(features)),
+    );
+    fixture.load_short("歌ってみたボーカル", "v.wav");
+    fixture.click_button(EXPORT_STAGE);
+    let folder = fixture.tmp.path().join("out");
+    std::fs::create_dir(&folder).unwrap();
+    fixture.export_and_wait(&folder.join("mix.wav"));
+    assert_eq!(os.opened(), Vec::<PathBuf>::new(), "押すまで開かない");
+
+    fixture.press_guide_button(OPEN_FOLDER);
+    assert_eq!(os.opened(), std::slice::from_ref(&folder));
+    assert_eq!(fixture.error_messages(), Vec::<String>::new());
+
+    os.fail.store(true, Ordering::SeqCst);
+    fixture.press_guide_button(OPEN_FOLDER);
+    assert_eq!(os.opened(), [folder.clone(), folder.clone()]);
+    assert_eq!(
+        fixture.error_messages(),
+        [format!(
+            "「{}」を開けませんでした。 フォルダが移動または削除されていないか確かめてください。",
+            folder.display()
+        )]
+    );
+    fixture.assert_result(Some(&written_text("mix.wav")), "開けなくても結果は残る");
+}
+
+#[test]
+fn the_narrowest_side_pane_and_a_long_name_keep_the_export_step_complete() {
+    let (mut fixture, _fs) = export_stage_fixture("ex-narrow");
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+    let name = format!("{}.wav", "a".repeat(80));
+    fixture.export_and_wait(&fixture.tmp.path().join(&name));
+
+    let result = written_text(&name);
+    fixture.assert_result(Some(&result), "長い名前");
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    for (role, label) in [
+        (Role::Label, GUIDE_DESCRIPTION),
+        (Role::Button, MENU),
+        (Role::Label, result.as_str()),
+        (Role::Button, OPEN_FOLDER),
+    ] {
+        let part = fixture.guide_part(role, label).map(|(rect, _)| rect);
+        assert!(
+            part.is_some_and(|rect| side.left() <= rect.left() && rect.right() <= side.right()),
+            "{label}: {part:?} は {side:?} の中"
+        );
+    }
+    // 描いた文字も、右ペインの中にあって、省略されない
+    let area = fixture.guide_area();
+    let painted: Vec<(String, Rect, bool)> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if area.contains(text.pos) => Some((
+                text.galley.text().to_string(),
+                text.visual_bounding_rect(),
+                text.galley.elided,
+            )),
+            _ => None,
+        })
+        .collect();
+    for label in [GUIDE_DESCRIPTION, MENU, result.as_str(), OPEN_FOLDER] {
+        let found = painted.iter().find(|(text, _, _)| text == label);
+        assert!(
+            found.is_some_and(|(_, rect, elided)| !elided && rect.right() <= side.right()),
+            "{label}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn the_status_keeps_the_notice_the_result_and_the_job_rows() {
+    let notice = "動かせる所まで動かしました。".repeat(4);
+    let result = written_text(&format!("{}.wav", "a".repeat(60)));
+    let reports = [AlignmentReport {
+        track: TrackId(1),
+        track_name: "歌".to_string(),
+        outcome: ReportOutcome::NotFound,
+    }];
+    let jobs = [JobStatus {
+        id: JobId(1),
+        kind: JobKind::Export,
+        file_name: "mix.wav".to_string(),
+        percent: 42,
+    }];
+    let project = crate::status::ProjectStatus {
+        name: "無題".to_string(),
+        dirty: false,
+        saving: None,
+        history_lost: false,
+        autosave: None,
+    };
+    let report_text = crate::messages::alignment_report_text(&reports[0]);
+    let expected = [
+        "プロジェクト: 無題".to_string(),
+        notice.clone(),
+        report_text,
+        result.clone(),
+        "書き出しています: mix.wav 42%".to_string(),
+        "キャンセル".to_string(),
+    ];
+    let shown = notice.clone();
+    let shown_result = result.clone();
+    let mut harness = Harness::builder()
+        .with_size(vec2(300.0, 600.0))
+        .allow_missing_glyphs()
+        .build_ui(move |ui| {
+            egui::Panel::bottom("status").show(ui, |ui| {
+                crate::status::show(
+                    ui,
+                    &[],
+                    &jobs,
+                    &project,
+                    Some(shown.as_str()),
+                    &reports,
+                    Some(shown_result.as_str()),
+                )
+            });
+        });
+    harness.run();
+
+    let nodes: Vec<(String, Rect)> = expected
+        .iter()
+        .filter_map(|text| {
+            let node = harness.query_by_label(text)?;
+            Some((text.clone(), node.rect()))
+        })
+        .collect();
+    assert_eq!(
+        nodes.iter().map(|(text, _)| text).collect::<Vec<_>>(),
+        expected.iter().collect::<Vec<_>>(),
+        "どの行もある"
+    );
+    let screen = harness.ctx.content_rect();
+    // 名前の行からジョブの行まで、上から順に重ならずに並ぶ (`キャンセル` はジョブの行の中)
+    for pair in nodes[..5].windows(2) {
+        assert!(pair[0].1.bottom() <= pair[1].1.top(), "{pair:?}");
+    }
+    for (text, rect) in &nodes {
+        assert!(screen.contains_rect(*rect), "{text}: {rect:?} は画面の中");
+    }
+}
+
+// ---- 書き出しの流れの残り ----
+
+#[test]
+fn a_range_that_leaves_the_song_on_commit_returns_to_the_whole_song() {
+    // 長さ 1 秒、8000 Hz のボーカル
+    let mut fixture = one_second_fixture("ex-range-gone");
+    fixture.show_detail();
+    fixture.click_row(0);
+    fixture.open_export();
+    fixture.select_range(0.5, 1.0);
+    fixture.choose_export(RANGE, "選択範囲（0:00.500〜0:01.000）");
+    // 曲の終わりが 0.25 秒になる値を、確定しないで入れる
+    fixture.replace_text(OFFSET_SAMPLES, "-6000");
+    assert_eq!(fixture.track_at(0).offset.0, 0, "確定する前");
+
+    fixture.export_to_without_pointer(Some(fixture.tmp.path().join("mix.wav")));
+
+    assert_eq!(fixture.track_at(0).offset.0, -6000, "確定した");
+    assert_eq!(fixture.dialog.export_calls(), 0);
+    assert!(!fixture.session().has_running_jobs());
+    assert_eq!(fixture.selected(RANGE), "曲全体");
+    fixture.assert_can_export("曲全体に戻った後は、理由がない");
+}
+
+/// 保存済みで未保存の変更があるプロジェクトで、`operation` のメニューを選んで「保存する」を押し、保存を書き込みの
+/// 前で止める。 その間に書き出して、上書きの確認を出す。 返すのは、(画面, 保存を再開する手, 書き出し先)。
+fn asking_to_overwrite_while_saving(
+    label: &str,
+    operation: impl FnOnce(&mut Fixture),
+) -> (Fixture, Arc<StopHandle>, PathBuf) {
+    let fs = ScriptFs::new();
+    let mut fixture = Fixture::with_fs(label, Arc::clone(&fs));
+    fixture.load_short("歌ってみたボーカル", "v.wav");
+    fixture.save_as("p0");
+    fixture.set_volume(-3.0);
+    let stop = fixture.guard(fs.stop(Op::CreateNew, "project.json.tmp"));
+    operation(&mut fixture);
+    assert!(fixture.has_label(CONFIRM));
+    fixture.click_button("保存する");
+    stop.wait_arrived();
+    fixture.open_export();
+    let mix = fixture.tmp.write("mix.wav", b"old");
+    fixture.export_to(Some(fixture.tmp.path().join("mix")));
+    assert!(fixture.asks_to_overwrite("mix.wav"));
+    (fixture, stop, mix)
+}
+
+#[test]
+fn a_new_project_after_saving_waits_for_the_overwrite_question() {
+    for overwrite in [false, true] {
+        let (mut fixture, stop, mix) = asking_to_overwrite_while_saving("ex-wait-new", |fixture| {
+            fixture.file_item("新規プロジェクト");
+        });
+
+        stop.release();
+        fixture.wait_saved();
+        fixture.harness.run_steps(3);
+        assert!(fixture.asks_to_overwrite("mix.wav"), "確認は出たまま");
+        assert_eq!(fixture.track_count(), 1, "確認の間は差し替わらない");
+
+        fixture.click_button(if overwrite { OVERWRITE } else { CANCEL });
+        fixture.wait_jobs();
+        fixture.wait_reopen();
+        assert_eq!(fixture.track_count(), 0, "確認を閉じると新規になる");
+        if overwrite {
+            assert_eq!(read_wav(&mix).frames(), 100);
+        } else {
+            assert_eq!(std::fs::read(&mix).unwrap(), b"old");
+        }
+        assert_eq!(fixture.error_messages(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn opening_after_saving_waits_for_the_overwrite_question() {
+    let (mut fixture, stop, _mix) = asking_to_overwrite_while_saving("ex-wait-open", |fixture| {
+        fixture.file_item("開く…");
+    });
+    let calls = fixture.dialog.folder_calls();
+
+    stop.release();
+    fixture.wait_saved();
+    fixture.harness.run_steps(3);
+    assert!(fixture.asks_to_overwrite("mix.wav"), "確認は出たまま");
+    assert_eq!(
+        fixture.dialog.folder_calls(),
+        calls,
+        "確認の間はフォルダの選択を開かない"
+    );
+
+    fixture.click_button(CANCEL);
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.dialog.folder_calls(), calls + 1, "確認の後に開く");
+}
+
+#[test]
+fn a_close_just_after_the_question_closes_drops_the_waiting_new_project() {
+    let (mut fixture, stop, _mix) = asking_to_overwrite_while_saving("ex-wait-race", |fixture| {
+        fixture.file_item("新規プロジェクト");
+    });
+    stop.release();
+    fixture.wait_saved();
+    fixture.harness.run_steps(3);
+
+    // 確認を閉じた次のフレームに、閉じる要求が届く (閉じていなければ、閉じる要求は断られて下の確かめが落ちる)
+    let cancel = fixture.query_part(Role::Button, CANCEL);
+    assert!(cancel.is_some(), "確認の「{CANCEL}」がある");
+    if let Some(cancel) = cancel {
+        cancel.click_accesskit();
+    }
+    fixture.harness.step();
+    fixture.push_close();
+    fixture.harness.step();
+
+    assert!(fixture.app().shutting_down_for_test(), "終了まで進む");
+    assert_eq!(fixture.track_count(), 1, "閉じる途中は差し替えない");
+}
+
+#[test]
+fn closing_after_saving_does_not_leave_the_overwrite_question() {
+    let (mut fixture, stop, mix) = asking_to_overwrite_while_saving("ex-wait-close", |fixture| {
+        fixture.request_close();
+    });
+
+    stop.release();
+    fixture.wait_saved();
+    fixture.harness.run_steps(3);
+
+    assert!(!fixture.asks_to_overwrite("mix.wav"), "閉じると決めた");
+    assert!(fixture.app().shutting_down_for_test(), "終了まで進む");
+    assert_eq!(std::fs::read(&mix).unwrap(), b"old");
 }

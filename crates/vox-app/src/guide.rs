@@ -1,11 +1,13 @@
 //! 右ペインの「ガイド」。 4 段階 (① 基本補正、② もっと補正、③ MIX、④ 書き出し) の見出しと、開いている段階の手順。
 //!
 //! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
-//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
+//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」と、④ の手順 1 「MIX 音源を書き出す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (カラオケ音源がなければ、次の手順へ進めることの案内の文。 未判定なら `判定する` も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
 //! 進み具合) と、歌い出しの自動補正の行 (進み具合、結果と候補、`歌い出しを合わせる`・`もう一度試す`) を、手順 3 は題の下にキーの選択・補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
 //! 題の下に操作の説明と「半音に合わせる」と「拍に合わせる」と合わせる単位の行と「揺れ」のスライダーを出す。
-//! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す (手順 1 は、判定が動いている間は番号。 手順 2 は、歌い出しの探索が動いている間は番号)。 ほかの手順は無効の表示 (番号と題だけ) にし、
+//! ④ の手順 1 は題の下に説明の文と `MIX 音源を書き出す…` を、書き出しの途中は進み具合を、終わったら結果と `フォルダを開く` を
+//! 出し、番号はいつも番号のままにする。
+//! ① の手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す (手順 1 は、判定が動いている間は番号。 手順 2 は、歌い出しの探索が動いている間は番号)。 ほかの手順は無効の表示 (番号と題だけ) にし、
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
@@ -71,6 +73,8 @@ const ALIGNMENT_NOT_YET: &str = "歌い出しは、まだ合わせていませ�
 const ALIGNMENT_UNREADABLE: &str = "カラオケ音源を読み込めないため、歌い出しを合わせられません";
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
+/// ④ の手順 1 の説明の文。
+const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
 
 /// ガイドの段階。 起動時は ① を開く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -108,6 +112,8 @@ pub enum GuideStepKind {
     Correct,
     /// 気になるところを手で直す。
     EditByHand,
+    /// MIX 音源の書き出し。
+    Export,
     /// まだ使えない手順 (番号と題だけを無効の表示にする)。
     Unavailable,
 }
@@ -182,7 +188,7 @@ const MIX_STEPS: [GuideStep; 4] = [
 const EXPORT_STEPS: [GuideStep; 1] = [GuideStep {
     number: 1,
     title: "MIX 音源を書き出す",
-    kind: GuideStepKind::Unavailable,
+    kind: GuideStepKind::Export,
 }];
 
 /// `stage` の手順 (上から順)。
@@ -488,6 +494,16 @@ fn alignment_row_contents(session: &Session, target: Option<TrackId>) -> Option<
     })
 }
 
+/// ④-1 「MIX 音源を書き出す」に出す値。 進み具合と結果は、同時に出さない。
+pub struct ExportStep {
+    /// 書き出しのジョブの進捗 (0〜100)。 動いていなければ `None`。
+    pub percent: Option<u8>,
+    /// 終わった書き出しの結果の文。 なければ `None`。
+    pub result: Option<String>,
+    /// ボタンを押せるか。
+    pub enabled: bool,
+}
+
 /// `show` が返す、描いたガイドの結果。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GuideOutput {
@@ -507,6 +523,10 @@ pub struct GuideOutput {
     pub key_choice: Option<SongKeyChoice>,
     /// ① の手順 3 で押された `補正する` か `補正を取り消す`。
     pub correction: Option<CorrectionRequest>,
+    /// ④-1 の `MIX 音源を書き出す…` が押された。
+    pub export_requested: bool,
+    /// ④-1 の `フォルダを開く` が押された。
+    pub open_export_folder: bool,
 }
 
 /// `show` が読む、ガイドに出す値。
@@ -531,6 +551,8 @@ pub struct GuideView<'a> {
     pub scale: &'a ScaleView,
     /// ① の手順 3 に出す値。
     pub correction: CorrectionView<'a>,
+    /// ④-1 に出す値。
+    pub export: ExportStep,
 }
 
 /// ① の手順 3 「ボーカルを自動補正」に出す値。
@@ -566,7 +588,8 @@ pub struct CorrectionView<'a> {
 /// 読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
 /// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたものを `key_choice`、押されたボタンを
-/// `correction` に返す (強さは `view.correction.strength` に読み書きする)。
+/// `correction` に返す (強さは `view.correction.strength` に読み書きする)。 ④ の手順 1 は `view.export` の値を出し、
+/// `MIX 音源を書き出す…` が押されたら `export_requested`、`フォルダを開く` が押されたら `open_export_folder` が真になる。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -584,6 +607,7 @@ pub fn show(
         snap_unit,
         scale,
         correction,
+        export,
     } = view;
     let mut correction = Some(correction);
     let mut key_choice = None;
@@ -594,6 +618,8 @@ pub fn show(
     let mut align_pressed = false;
     let mut position_choice = None;
     let mut slider = None;
+    let mut export_pressed = false;
+    let mut folder_pressed = false;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     let scroll_rect = Rect::from_min_max(
         Pos2::new((rect.left() + HANDLE_WIDTH).min(rect.right()), rect.top()),
@@ -655,6 +681,11 @@ pub fn show(
                                     scale,
                                 ));
                             }
+                            GuideStepKind::Export => {
+                                let (export, folder) = show_export_step(ui, step, &export);
+                                export_pressed |= export;
+                                folder_pressed |= folder;
+                            }
                             GuideStepKind::Unavailable => show_step(ui, step),
                         }
                     }
@@ -672,6 +703,8 @@ pub fn show(
             .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
         key_choice,
         correction: correction_request,
+        export_requested: export_pressed,
+        open_export_folder: folder_pressed,
     }
 }
 
@@ -927,6 +960,42 @@ fn show_alignment_row(
     }
     allocate_status_body(ui, row, top, &body);
     (pressed, choice)
+}
+
+/// ④ の手順 1 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む (済みの印は出さない)。 中身は題と
+/// 同じ左端から、説明の文、`MIX 音源を書き出す…`、進み具合 (`export.percent`) か結果の文 (`export.result`) と
+/// `フォルダを開く` を上から並べる (進み具合があれば結果は出さない)。 文は折り返す。 `export.enabled` が `false` なら、
+/// ボタンは無効。 押された (`MIX 音源を書き出す…`, `フォルダを開く`) の組を返す。
+fn show_export_step(ui: &mut egui::Ui, step: &GuideStep, export: &ExportStep) -> (bool, bool) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
+    let center = step_center(row);
+    paint_number(ui, center, step.number, theme::TEXT);
+    let mut title_ui = title_ui(ui, row, center);
+    title_ui.add(
+        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
+            .selectable(false)
+            .truncate(),
+    );
+
+    let top = ui.cursor().top();
+    let mut body = status_body_ui(ui, row, center, "guide_export_step");
+    let button = |ui: &mut egui::Ui, label: &str| {
+        theme::with_roomy_buttons(ui, |ui| {
+            ui.add_enabled(export.enabled, egui::Button::new(label))
+                .clicked()
+        })
+    };
+    add_wrapped_sentence(&mut body, EXPORT_DESCRIPTION);
+    let requested = button(&mut body, "MIX 音源を書き出す…");
+    let mut open_folder = false;
+    if let Some(percent) = export.percent {
+        add_wrapped_sentence(&mut body, &format!("書き出しています… {percent}%"));
+    } else if let Some(result) = &export.result {
+        add_wrapped_sentence(&mut body, result);
+        open_folder = button(&mut body, "フォルダを開く");
+    }
+    allocate_status_body(ui, row, top, &body);
+    (requested, open_folder)
 }
 
 /// 手順の行の下の文とボタンを置く子の `Ui`。 題の左端から、右は `SIDE_PADDING` 内側までの幅で、今のカーソルの高さから
