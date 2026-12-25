@@ -139,7 +139,7 @@
 | 細かさの線 | `ResolutionLine`、`ResolutionLines`、`Grid::resolution_lines`、`Grid::lines_in` | タイミングを合わせる先の線。 区切りの小節の頭から、4 分音符を、細かさごとの線の数 (`lines_per_quarter`) で割った間隔で並ぶ (拍子によらない。 `自動` は 16 分と同じ)。 画面の「小節と拍の線」とは別のもの |
 | まとまり | `NoteCluster`、`note_clusters` | タイミングを一緒に動かす音符の組。 先頭の音符と、その後ろにくっついて続く 100 ms 未満の音符。 無音の音符と手で決めた音符 (`timing.manual` を持つ) は、前後でまとまりを切る |
 | 狙う線 | `BeatTarget::Line`、`beat_targets`、`BeatTargets`、`ClusterTarget`、`TargetStatus` | まとまりを合わせる細かさの線。 狙う線がないまとまりは、動かさない (`Stay`) か、狙いなし (`NoAim`。 無音の音符) |
-| 確信 | `ClusterTarget::confidence`、`EstimateSettings::min_confidence` | `自動` の推定で、まとまりがその線を狙って歌われたとみなす確からしさ (0〜1)。 境より低ければ動かさない (境の初期値は 0.7。 f140 で確定する)。 画面には出さない |
+| 確信 | `ClusterTarget::confidence`、`EstimateSettings::min_confidence` | `自動` の推定で、まとまりがその線を狙って歌われたとみなす確からしさ (0〜1)。 境より低ければ動かさない (境は 0.7)。 画面には出さない |
 | 横軸 | `TimeAxis` | 時刻と x 座標の変換を持つ値。 波形のレーンとボーカル編集が共有する |
 | レーンの縦軸 | `LaneAxis` | 波形のレーンの縦方向の座標変換を持つ値 |
 | 音高軸 | `PitchAxis` | ボーカル編集の、セントと y 座標の変換、縦の表示位置 (`scroll_px`)、縦の拡大率 (`px_per_semitone`、1 半音あたりの px) を持つ値。 表示できる音高の範囲は MIDI 21 の段の下端 (2050 セント) から MIDI 108 の段の上端 (10850 セント)。 UI 状態で、保存しない (`vocal_editor.rs`) |
