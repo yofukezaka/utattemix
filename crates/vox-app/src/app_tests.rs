@@ -438,6 +438,52 @@ fn text_row_height(ctx: &egui::Context, size: f32) -> f32 {
     })
 }
 
+// ---- 共通の Style の大きさ ----
+
+/// 全体の Style を、部品を Rhea に合わせた大きさに替える (design doc の `### 大きさと余白`、`### 部品の色と状態`、
+/// `### 文字の大きさ`)。 高さを保つ部品が、共通の値を切り替えても動かないことを確かめるために使う。
+fn apply_rhea_sizes(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        style.spacing.interact_size.y = 32.0;
+        style.spacing.button_padding = vec2(12.0, 6.0);
+        style.spacing.icon_width = 16.0;
+        style.spacing.icon_spacing = 8.0;
+        let widgets = &mut style.visuals.widgets;
+        widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        for state in [
+            &mut widgets.noninteractive,
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+            &mut widgets.open,
+        ] {
+            state.corner_radius = egui::CornerRadius::same(18);
+        }
+        for (text_style, size) in [
+            (egui::TextStyle::Body, 14.0),
+            (egui::TextStyle::Button, 14.0),
+            (egui::TextStyle::Monospace, 14.0),
+            (egui::TextStyle::Small, 12.0),
+            (egui::TextStyle::Heading, 16.0),
+        ] {
+            style
+                .text_styles
+                .entry(text_style)
+                .and_modify(|font| font.size = size);
+        }
+    });
+}
+
+/// 共通の Style の名前と、全体の Style をそれに替える関数。
+type CommonStyle = (&'static str, fn(&egui::Context));
+
+/// 部品の大きさを確かめる共通の Style。 今の値と、部品を Rhea に合わせた値の 2 つ。
+const COMMON_STYLES: [CommonStyle; 2] = [
+    ("今の Style", |_| {}),
+    ("切り替え後の Style", apply_rhea_sizes),
+];
+
 // ---- 画面の準備 ----
 
 /// ウィンドウの最初の大きさ。
@@ -1601,8 +1647,8 @@ fn losing_the_window_focus_ends_a_track_list_border_drag_at_the_current_width() 
 
 #[test]
 fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
-    // 表示幅 1000 px、20 秒のトラック: S = 1000 − 72 = 928、つまみの長さは T = 928 × 10 ÷ 20 = 464 px、
-    // M = 20 − 10 = 10、1 px は 10 ÷ (928 − 464) = 10 ÷ 464 秒
+    // 表示幅 1000 px、20 秒のトラック: S = 1000 − 96 = 904、つまみの長さは T = 904 × 10 ÷ 20 = 452 px、
+    // M = 20 − 10 = 10、1 px は 10 ÷ (904 − 452) = 10 ÷ 452 秒
     let mut fixture = Fixture::new("thumb_threshold");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
@@ -1610,8 +1656,8 @@ fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
     fixture.drag(from, from + vec2(3.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     fixture.drag(from, from + vec2(4.0, 0.0));
-    // 4 px × 10 ÷ 464
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(40.0 / 464.0));
+    // 4 px × 10 ÷ 452
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(40.0 / 452.0));
 }
 
 #[test]
@@ -1623,17 +1669,17 @@ fn losing_the_window_focus_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
-    fixture.hover(from + vec2(232.0, 0.0));
+    // S = 904、T = 452、M = 10: 226 px × 10 ÷ 452 = 5 秒
+    fixture.hover(from + vec2(226.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     fixture.harness.event(egui::Event::WindowFocused(false));
     fixture.harness.run();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(464.0, 0.0));
+    fixture.hover(from + vec2(452.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
-    fixture.harness.drop_at(from + vec2(464.0, 0.0));
+    fixture.harness.drop_at(from + vec2(452.0, 0.0));
     fixture.harness.run();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
@@ -1758,15 +1804,15 @@ fn closing_the_window_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
-    fixture.hover(from + vec2(232.0, 0.0));
+    // S = 904、T = 452、M = 10: 226 px × 10 ÷ 452 = 5 秒
+    fixture.hover(from + vec2(226.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
     fixture.request_close();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(464.0, 0.0));
+    fixture.hover(from + vec2(452.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
-    fixture.harness.drop_at(from + vec2(464.0, 0.0));
+    fixture.harness.drop_at(from + vec2(452.0, 0.0));
     fixture.harness.run();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
@@ -1935,17 +1981,17 @@ fn u13_thumb_drag_moves_the_view() {
     let mut fixture = Fixture::new("u13");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
-    // S = 1000 − 72 = 928、T = 928 × 10 ÷ 20 = 464、M = 10、S − T = 464
+    // S = 1000 − 96 = 904、T = 904 × 10 ÷ 20 = 452、M = 10、S − T = 452
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (0.0, 464.0));
+    assert_eq!((left, length), (0.0, 452.0));
 
-    // 232 px × 10 ÷ 464 = 5 秒。 つまみの左端は 464 × 5 ÷ 10 = 232
+    // 226 px × 10 ÷ 452 = 5 秒。 つまみの左端は 452 × 5 ÷ 10 = 226
     let from = fixture.scrollbar_pos(250.0);
-    fixture.drag(from, from + vec2(232.0, 0.0));
+    fixture.drag(from, from + vec2(226.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (232.0, 464.0));
+    assert_eq!((left, length), (226.0, 452.0));
     let from = fixture.scrollbar_pos(350.0);
     fixture.drag(from, from + vec2(1000.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
@@ -1975,12 +2021,12 @@ fn u17_c_a_wide_thumb_fits_in_the_scrollbar_at_the_upper_limit() {
     fixture.hover(pos);
     fixture.lines(690.0, SHIFT);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(690.0));
-    // S = 928、T = 928 × 10 ÷ 700 = 13.3 (下限の 16 に切り上げ)、左端 = (928 − 16) × 690 ÷ 690 = 912
+    // S = 904、T = 904 × 10 ÷ 700 = 12.9 (下限の 16 に切り上げ)、左端 = (904 − 16) × 690 ÷ 690 = 888
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, left + length), (912.0, 928.0));
+    assert_eq!((left, left + length), (888.0, 904.0));
 
-    let from = fixture.scrollbar_pos(920.0);
-    fixture.drag(from, from - vec2(912.0, 0.0));
+    let from = fixture.scrollbar_pos(896.0);
+    fixture.drag(from, from - vec2(888.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 

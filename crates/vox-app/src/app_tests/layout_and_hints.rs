@@ -43,7 +43,7 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
         fixture.startup_pane_heights,
         expected_startup_pane_heights(&launched),
     );
-    // 直す前の書体 (egui の標準の書体だけ。 行の高さは同じ) では、同じ式が最初の列 697 px の 278.8 px と 404.2 px になる
+    // 直す前の書体 (egui の標準の書体だけ。 行の高さは同じ) では、同じ式が最初の列 689 px の 275.6 px と 399.4 px になる
     let definitions = fonts::font_definitions(fonts::SystemFonts {
         latin: None,
         japanese: None,
@@ -61,10 +61,10 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
         |app| app,
         None,
     );
-    assert_pane_heights(expected_startup_pane_heights(&old), (278.8, 404.2));
+    assert_pane_heights(expected_startup_pane_heights(&old), (275.6, 399.4));
     let upper = must(old.app().layout().upper, "upper");
     let lower = must(old.app().layout().lower, "lower");
-    assert_pane_heights((upper.height(), lower.height()), (278.8, 404.2));
+    assert_pane_heights((upper.height(), lower.height()), (275.6, 399.4));
     let lower = must(fixture.app().layout().lower, "lower");
     let upper = must(fixture.app().layout().upper, "upper");
     let area = must(
@@ -243,7 +243,7 @@ fn b2_other_widgets_keep_the_default_padding() {
     );
     assert_close(f64::from(rect.height()), 32.0, "見出しの高さ");
 
-    // (b) ツールバーのキーの選択の幅 = `推定` を付けた最も長い名前の幅 + 矢印 (`icon_width`) + 矢印との間 (`icon_spacing`) + 2 × 8 (既定の余白の横)
+    // (b) ツールバーのキーの選択の幅 = `推定` を付けた最も長い名前の幅 + 矢印 (`icon_width`) + 矢印との間 (`icon_spacing`) + 2 × 12 (ツールバーの部品の余白の横)
     let widest = std::iter::once("キーなし")
         .chain(vox_core::MusicalKey::ALL.iter().map(|key| key.name()))
         .map(|name| f64::from(button_text_size(&ctx, &format!("{name} 推定")).x))
@@ -254,7 +254,7 @@ fn b2_other_widgets_keep_the_default_padding() {
         .map_or(egui::Rect::NOTHING, |node| node.rect());
     assert_close(
         f64::from(toolbar_key.width()),
-        widest + f64::from(spacing.icon_width) + f64::from(spacing.icon_spacing) + 2.0 * 8.0,
+        widest + f64::from(spacing.icon_width) + f64::from(spacing.icon_spacing) + 2.0 * 12.0,
         "ツールバーのキーの選択の幅",
     );
     // ①-3 のキーの選択は、ツールバーのキーの選択と同じ大きさ
@@ -273,10 +273,10 @@ fn b2_other_widgets_keep_the_default_padding() {
         "キーの選択の高さ",
     );
 
-    // ツールバーの再生のボタンは 28 × 24 px
+    // ツールバーの再生のボタンは 32 × 32 px
     let play = fixture.button_rect("再生");
-    assert_close(f64::from(play.width()), 28.0, "再生のボタンの幅");
-    assert_close(f64::from(play.height()), 24.0, "再生のボタンの高さ");
+    assert_close(f64::from(play.width()), 32.0, "再生のボタンの幅");
+    assert_close(f64::from(play.height()), 32.0, "再生のボタンの高さ");
 
     // 「詳細」のチェックボックス: 幅は 印 (16 px) + 印と文字の間 (8 px) + 文字 (横の余白は足さない)、高さは 24 px
     fixture.show_detail();

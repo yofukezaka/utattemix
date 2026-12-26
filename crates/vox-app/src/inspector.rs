@@ -16,7 +16,7 @@ use crate::number_input::{
     clamp_to_samples, format_millis, format_pan, format_volume, millis_to_samples_clamped,
     parse_number,
 };
-use crate::slider::{SliderLayout, draw_slider};
+use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider};
 use crate::{theme, toolbar};
 
 /// 文字列の入力欄。
@@ -477,17 +477,20 @@ impl Panel<'_> {
         });
 
         ui.label("パン");
-        ui.horizontal(|ui| {
-            let slider_width = (width - 48.0).max(40.0);
-            sliders.pan = Some(draw_slider(
-                ui,
-                slider_width,
-                ratio_of_pan(self.track.pan),
-                self.track.pan,
-                "パンスライダー",
-                true,
-            ));
-            ui.label(format_pan(self.track.pan));
+        // 欄もボタンもない行は、高さをスライダーの高さにする
+        theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
+            ui.horizontal(|ui| {
+                let slider_width = (width - 48.0).max(40.0);
+                sliders.pan = Some(draw_slider(
+                    ui,
+                    slider_width,
+                    ratio_of_pan(self.track.pan),
+                    self.track.pan,
+                    "パンスライダー",
+                    true,
+                ));
+                ui.label(format_pan(self.track.pan));
+            });
         });
 
         let label = ui.label("フェードイン");
@@ -501,25 +504,27 @@ impl Panel<'_> {
             ui.label("ms");
         });
 
-        ui.horizontal_wrapped(|ui| {
-            let mut mute = self.track.mute;
-            if theme::checkbox(ui, &mut mute, "ミュート", true).clicked() {
-                self.apply(Command::SetMute {
-                    track: id,
-                    on: mute,
-                });
-            }
-            let mut solo = self.track.solo;
-            if theme::checkbox(ui, &mut solo, "ソロ", true).clicked() {
-                self.apply(Command::SetSolo {
-                    track: id,
-                    on: solo,
-                });
-            }
-            let mut visible = self.track.visible;
-            if theme::checkbox(ui, &mut visible, "表示", true).clicked() {
-                self.apply(Command::SetVisible { track: id, visible });
-            }
+        theme::with_row_height(ui, theme::CHECK_ROW_HEIGHT, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut mute = self.track.mute;
+                if theme::checkbox(ui, &mut mute, "ミュート", true).clicked() {
+                    self.apply(Command::SetMute {
+                        track: id,
+                        on: mute,
+                    });
+                }
+                let mut solo = self.track.solo;
+                if theme::checkbox(ui, &mut solo, "ソロ", true).clicked() {
+                    self.apply(Command::SetSolo {
+                        track: id,
+                        on: solo,
+                    });
+                }
+                let mut visible = self.track.visible;
+                if theme::checkbox(ui, &mut visible, "表示", true).clicked() {
+                    self.apply(Command::SetVisible { track: id, visible });
+                }
+            });
         });
 
         // 歌ってみたボーカルには、トラックのキーの選択を出す

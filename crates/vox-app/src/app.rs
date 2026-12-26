@@ -84,10 +84,12 @@ const SIDE_PANE_DEFAULT_WIDTH: f32 = 280.0;
 const SIDE_PANE_MIN_WIDTH: f32 = 200.0;
 const SIDE_PANE_MAX_WIDTH: f32 = 480.0;
 
-/// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (72 px) になる (1 か所で定義した値から導く)。
+/// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (96 px) になる (1 か所で定義した値から導く)。
 const ZOOM_BUTTON_WIDTH: f32 = ZOOM_BUTTONS_WIDTH as f32 / 3.0;
 /// 拡大・縮小のボタンの記号の文字の大きさ。
 const ZOOM_BUTTON_FONT_SIZE: f32 = 11.0;
+/// 拡大・縮小のボタンの角 (px)。 高さの半分より大きいので、両端が丸くなる。
+const ZOOM_BUTTON_CORNER_RADIUS: u8 = 18;
 
 /// 「テンポと拍子」の画面を最初に開く位置の、時間ルーラーの下の間 (px)。
 const TEMPO_WINDOW_GAP: f32 = 8.0;
@@ -1659,7 +1661,7 @@ impl VoxApp {
         }
     }
 
-    /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。
+    /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 32 px ずつ置く。
     /// 名前の文字は描かず、記号の文字だけを描く (名前は読み上げとツールチップで出す)。
     fn show_zoom_buttons(&mut self, ui: &mut egui::Ui, zoom_rect: Rect, project_len: Seconds) {
         const BUTTONS: [(&str, &str, ZoomAction); 3] = [
@@ -1667,31 +1669,37 @@ impl VoxApp {
             ("全体", "全体を表示", ZoomAction::FitAll),
             ("＋", "拡大", ZoomAction::ZoomIn),
         ];
-        for (index, (symbol, name, action)) in BUTTONS.into_iter().enumerate() {
-            let slot = Rect::from_min_size(
-                Pos2::new(
-                    zoom_rect.left() + ZOOM_BUTTON_WIDTH * index as f32,
-                    zoom_rect.top(),
-                ),
-                egui::vec2(ZOOM_BUTTON_WIDTH, zoom_rect.height()),
-            )
-            .intersect(zoom_rect);
-            if !slot.is_positive() {
-                continue;
+        let round = |style: &mut egui::Style| {
+            theme::set_corner_radius(style, ZOOM_BUTTON_CORNER_RADIUS);
+        };
+        theme::with_style(ui, round, |ui| {
+            for (index, (symbol, name, action)) in BUTTONS.into_iter().enumerate() {
+                let slot = Rect::from_min_size(
+                    Pos2::new(
+                        zoom_rect.left() + ZOOM_BUTTON_WIDTH * index as f32,
+                        zoom_rect.top(),
+                    ),
+                    egui::vec2(ZOOM_BUTTON_WIDTH, zoom_rect.height()),
+                )
+                .intersect(zoom_rect);
+                if !slot.is_positive() {
+                    continue;
+                }
+                let response =
+                    named_button::show(ui, slot, name, true, |painter, rect, color, _| {
+                        painter.text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            symbol,
+                            egui::FontId::proportional(ZOOM_BUTTON_FONT_SIZE),
+                            color,
+                        );
+                    });
+                if response.clicked() {
+                    self.timeline.apply_zoom(action, project_len);
+                }
             }
-            let response = named_button::show(ui, slot, name, true, |painter, rect, color, _| {
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    symbol,
-                    egui::FontId::proportional(ZOOM_BUTTON_FONT_SIZE),
-                    color,
-                );
-            });
-            if response.clicked() {
-                self.timeline.apply_zoom(action, project_len);
-            }
-        }
+        });
     }
 
     /// 入力中の欄があれば、フォーカスを得たときに選んでいたトラックに確定する。

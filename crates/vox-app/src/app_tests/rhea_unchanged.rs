@@ -7,6 +7,7 @@ use egui::accesskit::Role;
 use egui::epaint::{RectShape, TextShape};
 
 use super::fonts_layout::{SCALES, loaded_fixture, screen_fixture};
+use super::project::make_project;
 use super::vocal_editor::{note_a, note_b, note_fill};
 use super::*;
 
@@ -89,6 +90,16 @@ fn two_jobs_fixture(pixels_per_point: f32) -> Fixture {
 
 #[test]
 fn r3_the_cancel_button_and_its_row_keep_their_heights() {
+    check_cancel_rows(|_| {});
+}
+
+#[test]
+fn r3_the_cancel_button_and_its_row_keep_their_heights_under_the_next_common_style() {
+    check_cancel_rows(apply_rhea_sizes);
+}
+
+/// `restyle` で全体の Style を替えた画面の、「キャンセル」とジョブの行の高さ。
+fn check_cancel_rows(restyle: fn(&egui::Context)) {
     // (表示倍率, 「キャンセル」の高さ, 上下のジョブの行の「キャンセル」の上端の間隔)
     // 値は文字の行の高さで決まり、先頭の書体 (Segoe UI) がある環境で測ったもの
     let expected = [
@@ -97,7 +108,9 @@ fn r3_the_cancel_button_and_its_row_keep_their_heights() {
         (1.5, 21.34375, 25.34375),
     ];
     for (pixels_per_point, height, pitch) in expected {
-        let fixture = two_jobs_fixture(pixels_per_point);
+        let mut fixture = two_jobs_fixture(pixels_per_point);
+        restyle(&fixture.harness.ctx);
+        fixture.harness.run();
         let status = must(fixture.app().layout().status, "status");
         let buttons: Vec<Rect> = fixture
             .harness
@@ -173,6 +186,11 @@ fn assert_tab_heading(
         16.0,
         &format!("{what} の左右の余白の和"),
     );
+    let center = texts[0].pos.y + texts[0].galley.size().y / 2.0;
+    assert!(
+        (center - button.center().y).abs() <= 1.0,
+        "{what} の文の縦の中央: {center} {button:?}"
+    );
     let frames: Vec<_> = shapes_at(fixture, button)
         .iter()
         .map(|shape| (shape.fill, shape.stroke, shape.corner_radius))
@@ -187,12 +205,24 @@ fn assert_tab_heading(
 
 #[test]
 fn r3_the_tabs_and_the_underline_are_unchanged() {
+    check_tabs(|_| {});
+}
+
+#[test]
+fn r3_the_tabs_and_the_underline_are_unchanged_under_the_next_common_style() {
+    check_tabs(apply_rhea_sizes);
+}
+
+/// `restyle` で全体の Style を替えた画面の、タブの見出しと下線。
+fn check_tabs(restyle: fn(&egui::Context)) {
     let selected_fill = Color32::from_rgb(0x5A, 0x3B, 0x1F);
     let hovered_fill = Color32::from_rgb(0x32, 0x37, 0x44);
     let hovered_stroke = egui::Stroke::new(1.0, Color32::from_rgb(0x45, 0x4B, 0x5A));
     let underline = Color32::from_rgb(0xFF, 0x9F, 0x45);
     for pixels_per_point in SCALES {
         let mut fixture = screen_fixture("rhea-tabs", pixels_per_point);
+        restyle(&fixture.harness.ctx);
+        fixture.harness.run();
         let layout = fixture.app().layout();
         let rows = [
             (
@@ -271,6 +301,141 @@ fn r3_the_tabs_and_the_underline_are_unchanged() {
                 );
             }
         }
+    }
+}
+
+// ---- R3: 段階の見出しと、文字だけの行 ----
+
+/// 文が `name` で始まる部品の矩形。
+#[track_caller]
+fn rect_starting_with(fixture: &Fixture, role: Role, name: &str) -> Rect {
+    let found: Vec<Rect> = fixture
+        .harness
+        .query_all_by_role(role)
+        .filter(|node| {
+            let access = node.accesskit_node();
+            access
+                .label()
+                .or_else(|| access.value())
+                .is_some_and(|text| text.starts_with(name))
+        })
+        .map(|node| node.rect())
+        .collect();
+    assert_eq!(found.len(), 1, "{role:?}「{name}」");
+    found[0]
+}
+
+#[test]
+fn r3_the_guide_stage_headings_and_the_step_title_keep_their_places() {
+    for pixels_per_point in SCALES {
+        for (style, restyle) in COMMON_STYLES {
+            let what = format!("表示倍率 {pixels_per_point}、{style}");
+            let mut fixture = screen_fixture("rhea-headings", pixels_per_point);
+            restyle(&fixture.harness.ctx);
+            fixture.harness.run();
+            let headings: Vec<Rect> = ["① 基本補正", "② もっと補正", "③ MIX", "④ 書き出し"]
+                .into_iter()
+                .map(|heading| {
+                    let mark = if heading.starts_with('①') {
+                        "▾"
+                    } else {
+                        "▸"
+                    };
+                    rect_starting_with(&fixture, Role::Button, &format!("{mark} {heading}"))
+                })
+                .collect();
+            for heading in &headings {
+                assert_px(heading.height(), 32.0, &format!("{what}: 見出し"));
+            }
+            // 手順の題の行は 28 px で、題はその中央。 見出しの下端のすぐ下が行で、行の半分の 14 px が中央
+            // 同じ文言がレーンにもあるので、見出しより右にあるものを選ぶ
+            let titles: Vec<Rect> = fixture
+                .harness
+                .query_all_by_role(Role::Label)
+                .filter(|node| {
+                    node.accesskit_node().value().as_deref() == Some("カラオケ音源を読み込む")
+                })
+                .map(|node| node.rect())
+                .filter(|rect| rect.left() >= headings[0].left())
+                .collect();
+            assert_eq!(titles.len(), 1, "{what}: 手順の題");
+            let title = titles[0];
+            let offset = title.center().y - headings[0].bottom();
+            assert!((offset - 14.0).abs() <= 0.5, "{what}: 手順の題 {offset}");
+        }
+    }
+}
+
+/// 役割が `role` で、名前か値が `name` の部品の矩形。
+#[track_caller]
+fn role_rect(fixture: &Fixture, role: Role, name: &str) -> Rect {
+    let found: Vec<Rect> = fixture
+        .harness
+        .query_all_by_role(role)
+        .filter(|node| {
+            let access = node.accesskit_node();
+            access.label().or_else(|| access.value()).as_deref() == Some(name)
+        })
+        .map(|node| node.rect())
+        .collect();
+    assert_eq!(found.len(), 1, "{role:?}「{name}」");
+    found[0]
+}
+
+/// 「詳細」の、欄もボタンもない行 (パン、ミュート・ソロ・表示、揺れ、ふらつき) は、行の高さが 24 px のまま。
+/// 上下の部品との間で確かめるので、文字の大きさには左右されない。
+#[test]
+fn r3_the_slider_and_checkbox_rows_of_the_inspector_keep_their_heights() {
+    for pixels_per_point in SCALES {
+        for (style, restyle) in COMMON_STYLES {
+            let what = |name: &str| format!("表示倍率 {pixels_per_point}、{style} の{name}");
+            let mut fixture = loaded_fixture("rhea-rows", pixels_per_point);
+            fixture.click_row(0);
+            fixture.show_detail();
+            restyle(&fixture.harness.ctx);
+            fixture.harness.run();
+
+            // 「詳細」の部品の間は 6 px。 パン: 文字 → 6 px → スライダーの行 (24 px) → 6 px → 次の文字
+            let pan = role_rect(&fixture, Role::Label, "パン");
+            let next = role_rect(&fixture, Role::Label, "フェードイン");
+            assert_px(next.top() - pan.bottom(), 36.0, &what("パンの行"));
+
+            // ミュート: 欄の行の下端 → 6 px → 高さ 24 px のチェックの行
+            let field = role_rect(&fixture, Role::TextInput, "フェードアウト");
+            let mute = role_rect(&fixture, Role::CheckBox, "ミュート");
+            assert_px(mute.height(), 24.0, &what("チェックの高さ"));
+            assert_px(
+                mute.top() - field.bottom(),
+                6.0,
+                &what("ミュートの行の位置"),
+            );
+
+            // 揺れとふらつき: スライダーの行の間は、欄の部品の間の 6 px
+            let modulation = role_rect(&fixture, Role::Slider, "揺れ");
+            let drift = role_rect(&fixture, Role::Slider, "ふらつき");
+            assert_px(modulation.height(), 24.0, &what("揺れの高さ"));
+            assert_px(drift.top() - modulation.bottom(), 6.0, &what("揺れの行"));
+        }
+    }
+}
+
+/// トラック一覧の参照切れの行は、名前と役割の間が変わらない。
+#[test]
+fn r3_the_missing_track_row_keeps_its_height() {
+    for (style, restyle) in COMMON_STYLES {
+        let mut fixture = Fixture::new("rhea-missing");
+        let source = fixture.write_a();
+        let project = make_project(fixture.tmp.path(), "missing", &[&source], &[]);
+        std::fs::remove_file(&source).unwrap();
+        fixture.open_dir(&project);
+        restyle(&fixture.harness.ctx);
+        fixture.harness.run();
+
+        let name = role_rect(&fixture, Role::Label, "参照切れ");
+        let role = role_rect(&fixture, Role::Label, "歌ってみたボーカル");
+        // 名前の行 (20 px) の中央に文があり、部品の間 4 px の下が役割の行
+        let offset = role.top() - name.center().y;
+        assert!((offset - 14.0).abs() <= 0.5, "{style}: {offset}");
     }
 }
 

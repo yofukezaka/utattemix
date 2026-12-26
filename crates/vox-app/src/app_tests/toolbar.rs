@@ -7,12 +7,20 @@
 #![allow(clippy::excessive_precision)]
 
 use egui::accesskit::{Role, Toggled};
+use egui::epaint::TextShape;
 use egui::{Color32, Shape};
-use vox_core::{Command, KeyMode, MusicalKey, TempoSection, TempoSections, TimeSignature};
+use vox_core::{
+    Command, CompareTarget, KeyMode, MusicalKey, SongKey, TempoSection, TempoSections,
+    TimeSignature,
+};
 
 use super::audio::{read_left, speakers};
+use super::fonts_layout::{SCALES, screen_fixture};
 use super::project::{edit_project, make_project, set_value};
 use super::*;
+use crate::test_shapes::{near, painted_shapes};
+use crate::theme;
+use crate::toolbar::{self, ToolbarState};
 
 impl Fixture {
     /// 役割が `role` で名前が `name` の部品。 なければ失敗する。
@@ -92,7 +100,7 @@ fn b1_toolbar_has_the_parts_in_order() {
     fixture.harness.run_steps(3);
     let toolbar = must(fixture.app().layout().toolbar, "toolbar");
 
-    // 左から、履歴、再生コントローラーのボタン。 大きさは 28 × 24 px
+    // 左から、履歴、再生コントローラーのボタン。 大きさは 32 × 32 px
     let names = [
         "元に戻す",
         "やり直す",
@@ -103,8 +111,8 @@ fn b1_toolbar_has_the_parts_in_order() {
     ];
     let rects: Vec<egui::Rect> = names.iter().map(|name| fixture.button_rect(name)).collect();
     for (name, rect) in names.iter().zip(&rects) {
-        assert_close(f64::from(rect.width()), 28.0, &format!("{name} の幅"));
-        assert_close(f64::from(rect.height()), 24.0, &format!("{name} の高さ"));
+        assert_close(f64::from(rect.width()), 32.0, &format!("{name} の幅"));
+        assert_close(f64::from(rect.height()), 32.0, &format!("{name} の高さ"));
         assert!(
             toolbar.contains_rect(*rect),
             "{name} はツールバーの中: {rect:?}"
@@ -128,10 +136,10 @@ fn b1_toolbar_has_the_parts_in_order() {
     let bpm = fixture.label_rect("— BPM");
     let compare = fixture.label_rect("比較して聴く");
     let side_by_side = fixture.label_rect("左右で比較");
-    // 再生コントローラーと表示の間も 12 px。 表示の枠の左端から文字までは、内側の余白 8 px と枠線 1 px
+    // 再生コントローラーと表示の間も 12 px。 表示の枠の左端から文字までは、内側の余白 11 px と枠線 1 px
     assert_close(
         f64::from(position.left() - rects[5].right()),
-        12.0 + 8.0 + 1.0,
+        12.0 + 11.0 + 1.0,
         "再生コントローラーと表示の間",
     );
     let mut dashes: Vec<egui::Rect> = fixture
@@ -269,6 +277,228 @@ fn the_play_button_changes_its_color_on_hover_and_press() {
     let fills = fixture.fills_at(rect);
     assert!(fills.contains(&PLAY_PRESSED), "押下: {fills:?}");
     assert!(!fills.contains(&PLAY_NORMAL) && !fills.contains(&PLAY_HOVER));
+}
+
+// ---- R1: 部品の大きさ ----
+
+/// 表示倍率と共通の Style の組ごとの画面。
+fn sized_screens(label: &str) -> Vec<(String, Fixture)> {
+    let mut screens = Vec::new();
+    for pixels_per_point in SCALES {
+        for (style, restyle) in COMMON_STYLES {
+            let mut fixture = screen_fixture(label, pixels_per_point);
+            restyle(&fixture.harness.ctx);
+            fixture.harness.run();
+            screens.push((format!("表示倍率 {pixels_per_point}、{style}"), fixture));
+        }
+    }
+    screens
+}
+
+/// 文が `text` で、中心が `area` の中にある、描いた文字。 1 つだけあること。
+#[track_caller]
+fn text_in(shapes: &[Shape], area: egui::Rect, text: &str) -> TextShape {
+    let found: Vec<&TextShape> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(shape)
+                if shape.galley.text() == text
+                    && area.contains(shape.pos + shape.galley.size() / 2.0) =>
+            {
+                Some(shape)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{area:?} の中の「{text}」");
+    found[0].clone()
+}
+
+/// 高さ 32 の部品 `rect` の中の文 `text` が、左の余白 12 で、縦の中央にあること。 描いた文字を返す。
+#[track_caller]
+fn assert_part(shapes: &[Shape], rect: egui::Rect, text: &str, what: &str) -> TextShape {
+    let what = format!("{what} の「{text}」");
+    assert_close(f64::from(rect.height()), 32.0, &format!("{what} の高さ"));
+    let painted = text_in(shapes, rect, text);
+    let left = painted.pos.x - rect.left();
+    assert!((left - 12.0).abs() <= 0.5, "{what}: 左の余白 {left}");
+    let center = painted.pos.y + painted.galley.size().y / 2.0;
+    assert!(
+        (center - rect.center().y).abs() <= 1.0,
+        "{what}: 縦の中央 {center} {rect:?}"
+    );
+    painted
+}
+
+/// 右の余白も 12 であること (幅が文に従う部品)。
+#[track_caller]
+fn assert_right_padding(rect: egui::Rect, painted: &TextShape, what: &str) {
+    let padding = rect.width() - painted.galley.size().x;
+    assert!(
+        (padding - 24.0).abs() <= 0.5,
+        "{what}: 左右の余白の和 {padding}"
+    );
+}
+
+/// `area` の中の、枠線 1 px の `#2A2F3A` の四角 (表示の部品の枠)。 1 つだけあること。
+#[track_caller]
+fn readout_frame(
+    shapes: &[Shape],
+    area: egui::Rect,
+    inside: egui::Rect,
+) -> egui::epaint::RectShape {
+    let border = egui::Stroke::new(1.0, Color32::from_rgb(0x2A, 0x2F, 0x3A));
+    let found: Vec<&egui::epaint::RectShape> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(shape)
+                if shape.stroke == border
+                    && area.contains_rect(shape.rect)
+                    && shape.rect.contains(inside.center()) =>
+            {
+                Some(shape)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{inside:?} を囲む表示の枠");
+    found[0].clone()
+}
+
+#[test]
+fn r1_the_toolbar_icon_buttons_are_32_square() {
+    for (screen, fixture) in sized_screens("tb-r1a") {
+        for name in [
+            "元に戻す",
+            "やり直す",
+            "先頭へ",
+            "停止",
+            "再生",
+            "ループ再生",
+        ] {
+            let rect = fixture.button_rect(name);
+            assert_close(
+                f64::from(rect.width()),
+                32.0,
+                &format!("{screen}: {name} の幅"),
+            );
+            assert_close(
+                f64::from(rect.height()),
+                32.0,
+                &format!("{screen}: {name} の高さ"),
+            );
+        }
+        // 再生のボタンの背景は、両端が丸い形 (角 18)
+        let play = fixture.button_rect("再生");
+        let corners: Vec<egui::CornerRadius> = painted_shapes(&fixture.harness)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(shape) if near(shape.rect, play) && shape.fill == PLAY_NORMAL => {
+                    Some(shape.corner_radius)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            corners,
+            [egui::CornerRadius::same(18)],
+            "{screen}: 再生の角"
+        );
+    }
+}
+
+#[test]
+fn r1_the_readouts_the_tempo_buttons_and_the_selects_are_32_high_with_12_px_margins() {
+    for (screen, fixture) in sized_screens("tb-r1b") {
+        let toolbar = must(fixture.app().layout().toolbar, "toolbar");
+        let shapes = painted_shapes(&fixture.harness);
+
+        // 再生位置と、小節と拍の表示。 枠は角 18
+        for (text, label) in [("0:00.000", "再生位置"), ("—", "小節と拍")] {
+            let frame = readout_frame(&shapes, toolbar, fixture.label_rect(text));
+            assert_part(&shapes, frame.rect, text, &screen);
+            assert_eq!(
+                frame.corner_radius,
+                egui::CornerRadius::same(18),
+                "{screen}: {label} の角"
+            );
+        }
+        // BPM と拍子のボタン
+        for text in ["— BPM", "4/4"] {
+            let rect = fixture.button_rect(text);
+            let painted = assert_part(&shapes, rect, text, &screen);
+            assert_right_padding(rect, &painted, &format!("{screen}: {text}"));
+        }
+        // キーと比較対象の選択
+        for text in ["キーなし", "比較なし"] {
+            let rect = must(fixture.combo_with_value(text).map(|node| node.rect()), text);
+            assert_part(&shapes, rect, text, &screen);
+        }
+    }
+}
+
+#[test]
+fn r1_the_compare_select_has_the_same_width_for_every_target() {
+    for pixels_per_point in SCALES {
+        for (style, restyle) in COMMON_STYLES {
+            let what = format!("表示倍率 {pixels_per_point}、{style}");
+            let builder = with_app_fonts(
+                Harness::builder()
+                    .with_size(vec2(1280.0, 100.0))
+                    .with_pixels_per_point(pixels_per_point),
+            );
+            let mut harness = builder.build_ui_state(
+                |ui, target: &mut CompareTarget| {
+                    toolbar::show(ui, &toolbar_state(*target));
+                },
+                CompareTarget::None,
+            );
+            theme::apply(&harness.ctx);
+            restyle(&harness.ctx);
+            let mut widths = Vec::new();
+            for (target, label) in [
+                (CompareTarget::None, "比較なし"),
+                (CompareTarget::Uncorrected, "補正前"),
+                (CompareTarget::Original, "オリジナル"),
+            ] {
+                *harness.state_mut() = target;
+                harness.run();
+                let rect = harness
+                    .query_all_by_role(Role::ComboBox)
+                    .find(|node| node.accesskit_node().value().as_deref() == Some(label))
+                    .map(|node| node.rect());
+                let rect = must(rect, label);
+                let painted = assert_part(&painted_shapes(&harness), rect, label, &what);
+                assert!(!painted.galley.elided, "{what}: 「{label}」は省かない");
+                // 文の右に、印との間・印・右の余白 12 が残る
+                let rest = rect.right() - (painted.pos.x + painted.galley.size().x);
+                assert!(rest >= 12.0 + 14.0, "{what}: 「{label}」の右の残り {rest}");
+                widths.push(rect.width());
+            }
+            assert!(
+                widths.iter().all(|width| (width - widths[0]).abs() < 0.1),
+                "{what}: 同じ幅 {widths:?}"
+            );
+        }
+    }
+}
+
+/// 何も読み込んでいないときのツールバーの状態で、比較対象が `compare_target` のもの。
+fn toolbar_state(compare_target: CompareTarget) -> ToolbarState {
+    ToolbarState {
+        can_undo: false,
+        can_redo: false,
+        playing: false,
+        looping: false,
+        position: "0:00.000".to_string(),
+        bar_beat: "—".to_string(),
+        bpm: "— BPM".to_string(),
+        time_signature: "4/4",
+        tempo_window_open: false,
+        key: SongKey::default(),
+        compare_target,
+        split_compare: false,
+    }
 }
 
 // ---- B2: 元に戻す・やり直す ----

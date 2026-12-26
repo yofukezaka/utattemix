@@ -63,6 +63,8 @@ impl CacheSettingsWindow {
     fn show_rows(&mut self, ui: &mut egui::Ui, session: &mut Session) {
         egui::Grid::new("cache_settings_rows")
             .num_columns(2)
+            // 指定しないと部品の最小の高さになる。 「使用量」は文字だけの行
+            .min_row_height(theme::TEXT_ROW_HEIGHT)
             .show(ui, |ui| {
                 ui.label("使用量");
                 ui.label(format_cache_usage(session.cache_usage()));

@@ -1,7 +1,7 @@
 //! 画面の配色と、トラックの役割の色と、部品の Style の補助。 ダーク基調に固定し、OS の明暗の設定には従わない。
 //! 共通の部品は `widgets.rs`、別ウィンドウと確認のダイアログの枠は `window_style.rs` に置き、ここから `pub use` で出す。
 
-use eframe::egui::{self, Color32, Style, Ui, Vec2, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Style, Ui, Vec2, vec2};
 use vox_core::TrackRole;
 
 /// ウィンドウの背景。
@@ -37,8 +37,14 @@ pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 /// ループ範囲の帯と両端の線。 半透明にして描く。
 pub const LOOP_RANGE: Color32 = Color32::from_rgb(0xFF, 0x6F, 0xB5);
 
+/// ポインターを重ねている部品の枠線の色。
+pub const HOVERED_OUTLINE: Color32 = Color32::from_rgb(0x45, 0x4B, 0x5A);
+
 /// チェックボックスとラジオボタンの行の高さ (px)。
 pub const CHECK_ROW_HEIGHT: f32 = 24.0;
+/// ボタンも欄もない、文字だけの行の高さ (px)。 こうした行は、部品の最小の高さ (`interact_size.y`) に従わせず、
+/// この値にする。
+pub const TEXT_ROW_HEIGHT: f32 = 20.0;
 /// ツールチップの文字の大きさ (px)。
 pub const SMALL_TEXT_SIZE: f32 = 12.0;
 
@@ -67,6 +73,20 @@ pub fn with_row_height<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) ->
         add(ui)
     })
     .inner
+}
+
+/// `style` の部品の角を、どの状態でも `radius` にする。
+pub fn set_corner_radius(style: &mut Style, radius: u8) {
+    let widgets = &mut style.visuals.widgets;
+    for state in [
+        &mut widgets.noninteractive,
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.corner_radius = CornerRadius::same(radius);
+    }
 }
 
 /// ガイドとダイアログのボタンの文字の周りの余白 (横 14 px・縦 6 px)。 egui の既定 (横 8 px・縦 2 px) より広い。
@@ -123,7 +143,7 @@ fn visuals() -> egui::Visuals {
     widgets.active.fg_stroke.color = TEXT;
     widgets.hovered.bg_fill = CONTROL_HOVERED;
     widgets.hovered.weak_bg_fill = CONTROL_HOVERED;
-    widgets.hovered.bg_stroke.color = Color32::from_rgb(0x45, 0x4B, 0x5A);
+    widgets.hovered.bg_stroke.color = HOVERED_OUTLINE;
     for pressed in [&mut widgets.active, &mut widgets.open] {
         pressed.bg_fill = CONTROL_PRESSED;
         pressed.weak_bg_fill = CONTROL_PRESSED;

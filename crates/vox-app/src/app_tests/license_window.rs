@@ -45,13 +45,15 @@ fn label_rects<State>(harness: &Harness<'_, State>) -> Vec<egui::Rect> {
 
 /// ウィンドウの中で、切り取られずに見えている文字 (上から)。 題と空の行は除く。
 fn visible_rows<State>(harness: &Harness<'_, State>) -> Vec<String> {
-    fn collect(shape: &Shape, clip: egui::Rect, out: &mut Vec<(f32, egui::Rect, String)>) {
+    /// 上端、描いた範囲、切り抜きの範囲、文字。
+    type Painted = (f32, egui::Rect, egui::Rect, String);
+    fn collect(shape: &Shape, clip: egui::Rect, out: &mut Vec<Painted>) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, clip, out)),
             Shape::Text(text) => {
                 let rect = text.visual_bounding_rect();
                 if clip.contains(rect.center()) {
-                    out.push((rect.top(), rect, text.galley.text().to_string()));
+                    out.push((rect.top(), rect, clip, text.galley.text().to_string()));
                 }
             }
             _ => {}
@@ -63,11 +65,17 @@ fn visible_rows<State>(harness: &Harness<'_, State>) -> Vec<String> {
     for clipped in &harness.output().shapes {
         collect(&clipped.shape, clipped.clip_rect, &mut texts);
     }
-    texts.retain(|(_, rect, text)| {
-        windows[0].contains(rect.center()) && !text.is_empty() && text != TITLE
+    // ウィンドウの後ろの画面の文字 (拡大・縮小の記号など) は数えない。 ウィンドウの中の文字は、切り抜きの範囲も
+    // ウィンドウの中にある
+    let inside = windows[0].expand(8.0);
+    texts.retain(|(_, rect, clip, text)| {
+        windows[0].contains(rect.center())
+            && inside.contains_rect(*clip)
+            && !text.is_empty()
+            && text != TITLE
     });
     texts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    texts.into_iter().map(|(_, _, text)| text).collect()
+    texts.into_iter().map(|(_, _, _, text)| text).collect()
 }
 
 /// ウィンドウの上で、手前 (下) に向けて大きくホイールを回し、末尾まで進める。

@@ -418,8 +418,9 @@ fn u7_the_chosen_unit_stays_shown_while_a_coarser_unit_is_used() {
 fn u7_no_text_is_cut_in_the_narrowest_side_pane() {
     for (detail, what) in [(false, "ガイドの ①-4"), (true, "「詳細」")] {
         let mut fixture = lone("su-u7-narrow");
-        // ①-4 のチェックボックス 2 行が 4 px ずつ高くなった分だけ、ウィンドウを高くする
-        let size = fixture.size + Vec2::new(0.0, 8.0);
+        // ①-4 のチェックボックス 2 行が 4 px ずつ高くなった分だけ、ウィンドウを高くする。 ツールバー (8 px) と ①-3 の
+        // キーの行 (11 px) が高くなった (#417) 分も足す
+        let size = fixture.size + Vec2::new(0.0, 27.0);
         fixture.size = size;
         fixture.harness.set_size(size);
         fixture.harness.run();

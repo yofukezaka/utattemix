@@ -119,6 +119,8 @@ pub(crate) fn show_scale_slider(
 ) -> ScaleSliderLayout {
     let (name, accessible_label) = labels(kind);
     ui.add_enabled_ui(enabled, |ui| {
+        // 欄もボタンもない行は、高さをスライダーの高さにする
+        ui.spacing_mut().interact_size.y = SLIDER_HEIGHT;
         ui.horizontal(|ui| {
             let spacing = ui.spacing().item_spacing.x;
             let slider_width = (width - NAME_COLUMN_WIDTH - VALUE_COLUMN_WIDTH - 2.0 * spacing)

@@ -1761,8 +1761,8 @@ fn the_start_offset_fields_are_reached_by_the_wheel_in_the_initial_window() {
 
 #[test]
 fn the_slider_hit_areas_follow_the_scroll_and_stay_in_the_visible_part() {
-    // 高さ 620 px: 音量のスライダーが、上の端で半分隠れるところまで送れる (パンのスライダーは全部見える)
-    let mut fixture = detail_at("i-low-b", vec2(1280.0, 620.0));
+    // 高さ 628 px: 音量のスライダーが、上の端で半分隠れるところまで送れる (パンのスライダーは全部見える)
+    let mut fixture = detail_at("i-low-b", vec2(1280.0, 628.0));
     fixture.load_and_select("a.wav", 44100, 100);
     let view = fixture.inspector_view();
     let before = fixture.node_rect("音量スライダー");

@@ -419,8 +419,8 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     assert_eq!(circles.len(), 4);
     let ctx = &fixture.harness.ctx;
     let button = text_row_height(ctx, BODY_SIZE) + 12.0;
-    // キーのコンボの高さは、文字の行と上下の余白 4 px (下限は 20 px)
-    let key = (text_row_height(ctx, BODY_SIZE) + 4.0).max(20.0);
+    // キーのコンボの高さは、ツールバーのキーの選択と同じ 32 px (#417)
+    let key = 32.0;
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 31 px のボタンの行が 1 つずつある (J12、f062)。
         // 手順 1 の下には、さらに案内の文と余白がある (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)

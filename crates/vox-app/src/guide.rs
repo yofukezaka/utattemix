@@ -1092,9 +1092,12 @@ fn show_correction_step(
     body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
 
     let mut key_choice = None;
-    body.horizontal(|ui| {
-        ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
-        key_choice = toolbar::key_select(ui, &key);
+    // キーの選択はツールバーと同じ大きさにする
+    theme::with_style(&mut body, toolbar::part_style, |body| {
+        body.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
+            key_choice = toolbar::key_select(ui, &key);
+        });
     });
     // 折り返す行は、行ごと余白を広げた `Ui` で描く (ボタンごとの `scope` だと、折り返した先の左端がずれる)
     theme::with_roomy_buttons(&mut body, |body| {

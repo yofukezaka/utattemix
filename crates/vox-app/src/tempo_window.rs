@@ -105,7 +105,7 @@ impl TempoWindow {
     fn show_rows(&mut self, ui: &mut egui::Ui, session: &mut Session) -> Option<Command> {
         // 最上段の行は場所だけを先に空け、BPM の欄の後で描く (欄が入力を始めた・終えた描画でも、欄の区切りを示す)
         let (_, section_rect) =
-            ui.allocate_space(egui::vec2(CONTENT_WIDTH, ui.spacing().interact_size.y));
+            ui.allocate_space(egui::vec2(CONTENT_WIDTH, theme::TEXT_ROW_HEIGHT));
         self.bpm_row(ui, session);
         let at = self
             .edit
