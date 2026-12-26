@@ -45,6 +45,7 @@ mod onset_line;
 mod os_features;
 mod panels;
 mod pitch_move;
+mod playback_paging;
 mod project_menu;
 mod range_edge;
 mod recent_menu;

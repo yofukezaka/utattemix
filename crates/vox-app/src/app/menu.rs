@@ -588,6 +588,10 @@ impl VoxApp {
             self.session.pause();
         } else {
             self.session.play();
+            // 描画と描画の間に止まって、すぐ始めたときも、再生の始まりとして数える
+            if self.session.is_playing() {
+                self.timeline.paging.note_play_started();
+            }
         }
     }
 

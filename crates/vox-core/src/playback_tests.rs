@@ -720,6 +720,25 @@ fn d19_a_failing_reopen_stops_playback_and_keeps_the_position() {
 }
 
 #[test]
+fn the_session_says_whether_the_output_is_reopening() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    assert!(!rig.session.is_output_reopening());
+
+    rig.fake.block_opens();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    let during = rig.session.is_output_reopening();
+    rig.fake.release_opens();
+    rig.pump();
+
+    assert!(during);
+    assert!(!rig.session.is_output_reopening());
+}
+
+#[test]
 fn d20_stopping_during_a_reopen_applies_after_the_reopen() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);

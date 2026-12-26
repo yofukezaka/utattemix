@@ -458,7 +458,7 @@ fn p7_losing_the_window_focus_while_looping_keeps_the_range_and_leaves_no_select
 
 /// 止めている開き直し。 捨てるときに放す (途中で失敗しても、`Session` を捨てる処理がワーカーを待ち続けない)。
 /// `Fixture` より後に作って、先に捨てる。
-struct BlockedReopen(FakeOutput);
+pub(super) struct BlockedReopen(FakeOutput);
 
 impl Drop for BlockedReopen {
     fn drop(&mut self) {
@@ -468,7 +468,7 @@ impl Drop for BlockedReopen {
 
 /// バッファサイズの変更で始まる出力の開き直しを止める。 放すまで `settle` を呼ぶと戻らないので、描画だけ進める。
 #[must_use]
-fn block_reopen(fixture: &mut Fixture, fake: &FakeOutput) -> BlockedReopen {
+pub(super) fn block_reopen(fixture: &mut Fixture, fake: &FakeOutput) -> BlockedReopen {
     fake.block_opens();
     let blocked = BlockedReopen(fake.clone());
     fixture
@@ -480,7 +480,7 @@ fn block_reopen(fixture: &mut Fixture, fake: &FakeOutput) -> BlockedReopen {
 }
 
 /// 開き直しを放して、終わるのを待つ。
-fn finish_reopen(fixture: &mut Fixture, blocked: BlockedReopen) {
+pub(super) fn finish_reopen(fixture: &mut Fixture, blocked: BlockedReopen) {
     drop(blocked);
     fixture.settle();
 }

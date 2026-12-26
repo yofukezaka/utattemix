@@ -182,6 +182,8 @@
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
 | 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の 2 段の欄で、上の段が分・秒の目盛り、下の段が小節番号。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
+| ページ送り | `PlaybackPaging`（vox-app の `playback_paging.rs`）、`PagingInput`、`TimelineState::paging`、`TimelineState::move_view_by_hand` | 再生中に再生位置が表示の外へ出たら、表示の横の位置を動かすこと（右端から出たら 1 画面分、飛んだ先と再生の始まりは左端）。 停止中と一時停止中、ボタンを押している間は動かさない。 「先読み」の「ページ」（ソースキャッシュの単位）とは別のもの |
+| 休む（ページ送り） | `PlaybackPaging` の `resting` | 手で表示を動かして再生位置が見えなくなり、ページ送りを止めている状態。 再生位置が表示の中に入るか、再生を始め直すと解ける |
 | 範囲選択 | `TimeSelection` | タイムライン上で選んだ時間の範囲。 時間ルーラーのドラッグで作り、両端をドラッグで直せる。 値が変わるのは離したとき (「範囲選択の帯」「範囲選択の端」)。 ループ再生がオンの間は、離すとループ範囲になり、範囲選択は残らない。 補正の部分適用 (`selection`) と、ループ範囲 (`loop_range`) とは別のもの |
 | 範囲選択の帯 | `selection_band::paint_selection_band`、`ShownSelection`、`TimelineTools::shown_selection` | 時間ルーラーとタイムラインのレーンに描く、範囲選択の半透明の帯 (f180)。 ドラッグの間は、時間ルーラーの中に両端の縦線も描く。 `shown_selection` は描く範囲で、ドラッグの間は動かした後の範囲 |
 | 範囲選択の端 | `RangeEdge`、`selection_edge_at`、`SelectionDrag`、`EDGE_GRAB_PX`、`TimelineTools::holds_edge` | 範囲選択の始め (`Start`) と終わり (`End`)。 時間ルーラーで端の近くを押してドラッグすると動く (f180)。 反対の端を越えると入れ替わり、長さ 0 で離すと範囲選択が消える。 ループ範囲の端が近い所では、ループ範囲の端が先 |

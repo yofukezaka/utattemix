@@ -21,6 +21,7 @@ use crate::interaction::{
 };
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::loop_band::{LoopEdgeDrag, paint_loop_band};
+use crate::playback_paging::PlaybackPaging;
 use crate::ruler::visible_ticks;
 use crate::selection_band::{SelectionDrag, ShownSelection, paint_selection_band};
 use crate::theme;
@@ -136,6 +137,8 @@ pub struct TimelineState {
     pub viewport: TimeAxis,
     pub lane_axis: LaneAxis,
     pub playhead: Seconds,
+    /// 再生中のページ送り。
+    pub paging: PlaybackPaging,
     wheel: WheelAccumulator,
 }
 
@@ -145,6 +148,7 @@ impl TimelineState {
             viewport: TimeAxis::new(0.0),
             lane_axis: LaneAxis::new(),
             playhead: Seconds(0.0),
+            paging: PlaybackPaging::default(),
             wheel: WheelAccumulator::new(),
         }
     }
@@ -168,13 +172,31 @@ impl TimelineState {
         self.lane_axis.clamp(lanes);
     }
 
+    /// 横軸を手の操作で動かす。 手のスクロールと拡大・縮小は、すべてここを通す。 表示開始時刻か拡大率が変わったら、
+    /// ページ送りに知らせる。 曲の長さの変化などで制限がかかるだけの分と、端で止まった操作は、数えない。
+    pub fn move_view_by_hand(
+        &mut self,
+        project_len_sec: Seconds,
+        change: impl FnOnce(&mut TimeAxis),
+    ) {
+        let mut before = self.viewport;
+        before.clamp(project_len_sec);
+        change(&mut self.viewport);
+        // `change` が何もせずに戻ると、制限の前の表示のままなので、操作の後の値も制限をかけた写しで比べる
+        let mut after = self.viewport;
+        after.clamp(project_len_sec);
+        if after != before {
+            self.paging.note_moved_by_hand();
+        }
+    }
+
     /// 拡大・縮小のボタンの操作を、表示の拡大率と表示開始時刻に反映する。
     pub fn apply_zoom(&mut self, action: ZoomAction, project_len_sec: Seconds) {
-        match action {
-            ZoomAction::ZoomIn => self.viewport.zoom_in(project_len_sec),
-            ZoomAction::ZoomOut => self.viewport.zoom_out(project_len_sec),
-            ZoomAction::FitAll => self.viewport.fit_all(project_len_sec),
-        }
+        self.move_view_by_hand(project_len_sec, |viewport| match action {
+            ZoomAction::ZoomIn => viewport.zoom_in(project_len_sec),
+            ZoomAction::ZoomOut => viewport.zoom_out(project_len_sec),
+            ZoomAction::FitAll => viewport.fit_all(project_len_sec),
+        });
     }
 
     /// ホイールの段数を数える。 手前 (下) が正。 修飾キーの状態ごとの端数は、タイムラインとトラック一覧の上と、
@@ -185,7 +207,9 @@ impl TimelineState {
 
     /// 横のスクロールの 1 段 (表示している時間の 10%)。 `notches` は後ろの時刻へ動かす向きが正。
     pub fn scroll_time_by_notches(&mut self, notches: i32, project_len_sec: Seconds) {
-        self.viewport.scroll_by_notches(notches, project_len_sec);
+        self.move_view_by_hand(project_len_sec, |viewport| {
+            viewport.scroll_by_notches(notches, project_len_sec);
+        });
     }
 
     /// 横ホイール (水平成分) のイベント。 `delta` は後ろの時刻へ動かす向きが正。 修飾キーに依らず、横にスクロールする。
@@ -207,8 +231,9 @@ impl TimelineState {
         project_len_sec: Seconds,
     ) {
         let x = pointer_x.unwrap_or_else(|| self.viewport.center_x());
-        self.viewport
-            .zoom_by_steps_at(x, delta.notches(), project_len_sec);
+        self.move_view_by_hand(project_len_sec, |viewport| {
+            viewport.zoom_by_steps_at(x, delta.notches(), project_len_sec);
+        });
     }
 
     /// タイムラインとトラック一覧の上のホイールのイベント。 `toward_user` は手前 (下) を正にした変化量。
@@ -275,6 +300,7 @@ pub fn seek(
     time_sec: Seconds,
 ) {
     timeline.playhead = time_sec;
+    timeline.paging.note_seek();
     *time_selection = None;
     session.set_selection(None);
     session.seek(time_sec);
@@ -498,19 +524,20 @@ impl EditTool for ScrollbarTool {
         now: Pos2,
     ) {
         if let Grab::Thumb { start_sec } = self.grab {
-            env.timeline.viewport.drag_thumb(
-                start_sec,
-                f64::from(now.x) - f64::from(press.x),
-                env.project_len,
-            );
+            let delta_px = f64::from(now.x) - f64::from(press.x);
+            let project_len = env.project_len;
+            env.timeline.move_view_by_hand(project_len, |viewport| {
+                viewport.drag_thumb(start_sec, delta_px, project_len);
+            });
         }
     }
 
     fn on_click(&mut self, _session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
         if self.grab == Grab::Groove {
-            env.timeline
-                .viewport
-                .click_groove(f64::from(press.x), env.project_len);
+            let project_len = env.project_len;
+            env.timeline.move_view_by_hand(project_len, |viewport| {
+                viewport.click_groove(f64::from(press.x), project_len);
+            });
         }
     }
 }
@@ -1351,5 +1378,43 @@ mod tests {
         assert_eq!(rects.scrollbar.width(), 0.0);
         assert_eq!(rects.zoom_buttons.left(), 0.0);
         assert_eq!(rects.zoom_buttons.right(), 50.0);
+    }
+
+    /// 曲が短くなった直後で、まだ制限をかけていない表示に、何も動かさない操作をしても、手の操作に数えない。
+    #[test]
+    fn an_operation_that_moves_nothing_is_not_a_hand_move_before_the_view_is_clamped() {
+        let input = |playhead: f64, project_len: f64| crate::playback_paging::PagingInput {
+            playhead: Seconds(playhead),
+            playing: true,
+            looping: true,
+            reopening: false,
+            button_down: false,
+            project_len: Seconds(project_len),
+        };
+        for click_in_thumb in [false, true] {
+            // 曲 40 秒の 10〜20 秒を表示して再生し、曲が 15 秒になる (表示開始時刻の上限は 5 秒)
+            let mut timeline = TimelineState::new();
+            timeline.viewport.width_px = 1000.0;
+            timeline.viewport.start_sec = Seconds(10.0);
+            timeline
+                .paging
+                .update(&mut timeline.viewport, input(12.0, 40.0));
+            timeline.move_view_by_hand(Seconds(15.0), |viewport| {
+                if click_in_thumb {
+                    let (left, _) = viewport.thumb(Seconds(15.0));
+                    viewport.click_groove(left + 1.0, Seconds(15.0));
+                }
+            });
+            // 制限をかけた後に、再生位置が 2 秒へ折り返す。 休んでいなければ、そこが左端になる
+            timeline.viewport.clamp(Seconds(15.0));
+            timeline
+                .paging
+                .update(&mut timeline.viewport, input(2.0, 15.0));
+            assert_eq!(
+                timeline.viewport.start_sec,
+                Seconds(2.0),
+                "つまみの中のクリック {click_in_thumb}"
+            );
+        }
     }
 }

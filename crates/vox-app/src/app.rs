@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::emath::GuiRounding as _;
-use eframe::egui::{self, Color32, Pos2, Rect};
+use eframe::egui::{self, Color32, NUM_POINTER_BUTTONS, PointerButton, Pos2, Rect};
 use vox_core::{
     BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId, Seconds,
     Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track, TrackId, TrackRole,
@@ -58,6 +58,7 @@ use crate::note_section::{self, NOTE_SECTION_HEIGHT, ScaleView};
 use crate::note_select_tool::{NoteSelectTool, reference_note, selected_notes};
 use crate::os_features::{OsFeatures, SystemOsFeatures};
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
+use crate::playback_paging::PagingInput;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
@@ -292,6 +293,9 @@ pub struct VoxApp {
     middle_press: Option<Pos2>,
     /// 左ボタンを押しているか (`Press` で真、`Release` と `FocusLost` で偽)。 押している間の中ボタンは無視する。
     primary_held: bool,
+    /// ウィンドウがフォーカスを失い、その後押し直していないボタン (添字は `PointerButton as usize`)。 egui はボタンごとの
+    /// 押した印をフォーカスを失っても消さないので、ページ送りは、これらのボタンを離したとみなす。
+    abandoned_buttons: [bool; NUM_POINTER_BUTTONS],
     /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
@@ -403,6 +407,7 @@ impl VoxApp {
             timeline_tools: TimelineTools::new(),
             middle_press: None,
             primary_held: false,
+            abandoned_buttons: [false; NUM_POINTER_BUTTONS],
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
             os_features: Box::new(SystemOsFeatures),
@@ -545,6 +550,7 @@ impl VoxApp {
         let env = Env { ctx: &ctx, frame };
 
         self.clear_stale_selection();
+        self.update_abandoned_buttons(&ctx);
         if self.shutting_down() {
             // 終了の待ちの間は、確認なしで編集を捨てないよう、入力を受け付けない (メニュー・パネルの部品も操作できない)
             ui.disable();
@@ -636,6 +642,43 @@ impl VoxApp {
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
         self.text_edit_was_focused = ctx.text_edit_focused();
+    }
+
+    /// このフレームの出来事を届いた順に見て、`abandoned_buttons` を更新する。
+    fn update_abandoned_buttons(&mut self, ctx: &egui::Context) {
+        ctx.input(|input| {
+            for event in &input.events {
+                match event {
+                    egui::Event::WindowFocused(false) => {
+                        self.abandoned_buttons = [true; NUM_POINTER_BUTTONS];
+                    }
+                    egui::Event::PointerButton {
+                        button,
+                        pressed: true,
+                        ..
+                    } => self.abandoned_buttons[*button as usize] = false,
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// どれかのマウスのボタンを押しているか。 egui の印が真で、離したとみなしていないボタンがあるかで決める
+    /// (egui の印と合わせるので、描画しない間に離して出来事がなくても直る)。
+    fn any_button_held(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|input| {
+            [
+                PointerButton::Primary,
+                PointerButton::Secondary,
+                PointerButton::Middle,
+                PointerButton::Extra1,
+                PointerButton::Extra2,
+            ]
+            .into_iter()
+            .any(|button| {
+                !self.abandoned_buttons[button as usize] && input.pointer.button_down(button)
+            })
+        })
     }
 
     /// ツールバーが描くために読む、再生と履歴の状態。 再生位置は、描画のたびに読み直す。
@@ -903,6 +946,8 @@ impl VoxApp {
                 );
                 // 拡大・縮小のボタン。 表示の前に置き、押した結果を同じフレームの表示に反映する
                 self.show_zoom_buttons(ui, rects.zoom_buttons, project_len);
+                // 再生中のページ送り。 このフレームの表示幅と手の操作が決まった後で、線と波形を求める前に行う
+                self.page_during_playback(ui, project_len);
 
                 // 参照切れのソースを使うトラック (一覧の `参照切れ` と、レーンの理由の文)
                 let missing: Vec<Option<MissingKind>> = tracks
@@ -1020,6 +1065,22 @@ impl VoxApp {
                     ],
                 );
             });
+    }
+
+    /// 再生中に再生位置が表示の外へ出ていれば、表示をページ送りする。 再生位置は `draw` が読んだ値を使い、再生中かは
+    /// その後に読む (自動で止まる瞬間に、止まった後の再生位置を再生中と読み違えにくくする)。
+    fn page_during_playback(&mut self, ui: &egui::Ui, project_len: Seconds) {
+        let input = PagingInput {
+            playhead: self.timeline.playhead,
+            playing: self.session.is_playing(),
+            looping: self.session.is_looping(),
+            reopening: self.session.is_output_reopening(),
+            button_down: self.any_button_held(ui.ctx()),
+            project_len,
+        };
+        self.timeline
+            .paging
+            .update(&mut self.timeline.viewport, input);
     }
 
     /// 右ペイン (`side_pane_rect`。 隠していれば `None`) に、切り替えの行と、その下の領域を描く。 「詳細」のときだけ

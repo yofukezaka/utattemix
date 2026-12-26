@@ -386,6 +386,11 @@ impl Playback {
         self.view().playing
     }
 
+    /// 出力のストリームの開き直しの最中か。
+    pub(crate) fn is_reopening(&self) -> bool {
+        self.reopen_in_flight > 0
+    }
+
     pub(crate) fn is_looping(&self) -> bool {
         self.shadow.looping
     }
