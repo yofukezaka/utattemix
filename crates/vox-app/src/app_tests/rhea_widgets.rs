@@ -6,6 +6,7 @@ use egui::accesskit::{Role, Toggled};
 use egui::epaint::TextShape;
 use vox_core::{SnapUnit, SongKey};
 
+use super::fonts_layout::report_missing_app_fonts;
 use super::layout_and_hints::{DRIFT_HINT, MODULATION_HINT};
 use super::*;
 use crate::auto_correction::{CorrectionStrength, TimingStrength};
@@ -455,6 +456,7 @@ fn assert_tooltip<State>(harness: &mut Harness<'_, State>, pos: Pos2, text: &str
 
 #[test]
 fn r10_the_tooltips_use_12_px() {
+    report_missing_app_fonts("r10_the_tooltips_use_12_px");
     // アイコンのボタンの名前 (無効と有効)
     let mut fixture = Fixture::new("rhea-tips");
     for name in ["元に戻す", "先頭へ"] {
@@ -512,12 +514,12 @@ fn r10_the_tooltips_use_12_px() {
     let row = harness.get_by_role(Role::Label).rect().center();
     assert_tooltip(&mut harness, row, &full);
 
-    // ガイドの、省略したラベル (手順の題)
+    // ガイドの、省略したラベル (手順の題)。 どの書体でも省くように、右ペインの最小の幅より狭くする
     let title = "歌ってみたボーカルを読み込む";
     let mut harness = guide_scene(
         GuideStage::Basic,
         CoverVocalStep::Analyzed { notes: 123 },
-        200.0,
+        100.0,
     );
     let label = harness
         .get_by_role_and_label(Role::Label, title)

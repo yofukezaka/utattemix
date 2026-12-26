@@ -7,7 +7,7 @@ use egui::accesskit::Role;
 use egui::epaint::{RectShape, TextShape};
 use egui::{CornerRadius, Rect, Stroke};
 
-use super::fonts_layout::{SCALES, loaded_fixture};
+use super::fonts_layout::{SCALES, loaded_fixture, report_missing_app_fonts};
 use super::*;
 use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::test_shapes::{near, painted_shapes};
@@ -149,6 +149,14 @@ const ERROR: Opener = ("エラー", |fixture| {
     fixture.wait_jobs();
 });
 
+/// 「エラー」の幅は中身の文で決まるので、右の余白を確かめるときは、どの書体でも最小の幅を超える長い名前を読み込む。
+const LONG_ERROR: Opener = ("エラー", |fixture| {
+    let name = format!("{}.wav", "a".repeat(100));
+    let path = fixture.tmp.write(&name, b"broken");
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.wait_jobs();
+});
+
 const WINDOWS: [Opener; 6] = [TEMPO, EXPORT, AUDIO, CACHE, LICENSE, ERROR];
 
 /// 題の文字が `title` で、`frame` の中にあるもの。
@@ -276,14 +284,17 @@ fn r8_the_titles_are_16_px_in_the_middle_with_the_close_button_at_the_right() {
 
 #[test]
 fn r8_the_contents_start_16_px_below_the_title_inside_24_px_margins() {
-    // (開き方, 題の下端から、いちばん上の文か部品の上端まで)。 「テンポと拍子」は、いちばん上が区切りの名前の
-    // 空の行 (20 px) と部品の間 4 px なので、16 + 24
-    for ((title, open), top) in [
-        (TEMPO, 40.0),
-        (EXPORT, 16.0),
-        (AUDIO, 16.0),
-        (LICENSE, 16.0),
-        (ERROR, 16.0),
+    report_missing_app_fonts("r8_the_contents_start_16_px_below_the_title_inside_24_px_margins");
+    // (開き方, 題の下端から、いちばん上の文か部品の上端まで, 中身の幅が決まっているウィンドウの幅)。 「テンポと拍子」は、
+    // いちばん上が区切りの名前の空の行 (20 px) と部品の間 4 px なので、16 + 24。 「書き出し」は、中身の幅が 480 px
+    // と決まっていて、文の右端が中身の右端まで届くかは書体で変わるので、ウィンドウの幅 (線 1 px、余白 24 px、中身 480
+    // px、余白 24 px、線 1 px) で右の余白を確かめる
+    for ((title, open), top, fixed_width) in [
+        (TEMPO, 40.0, None),
+        (EXPORT, 16.0, Some(530.0)),
+        (AUDIO, 16.0, None),
+        (LICENSE, 16.0, None),
+        (LONG_ERROR, 16.0, None),
     ] {
         let mut fixture = loaded_fixture("rw-margin", 1.0);
         open(&mut fixture);
@@ -309,10 +320,18 @@ fn r8_the_contents_start_16_px_below_the_title_inside_24_px_margins() {
                 25.0,
                 &format!("{title}: 下"),
             );
-            assert!(
-                (frame.right() - content.right() - 25.0).abs() <= 1.0,
-                "{title}: 右 {content:?} {frame:?}"
-            );
+            if let Some(width) = fixed_width {
+                assert_px(frame.width(), width, &format!("{title}: 幅"));
+                assert!(
+                    content.right() <= frame.right() - 25.0 + 0.5,
+                    "{title}: 右 {content:?} {frame:?}"
+                );
+            } else {
+                assert!(
+                    (frame.right() - content.right() - 25.0).abs() <= 1.0,
+                    "{title}: 右 {content:?} {frame:?}"
+                );
+            }
         }
     }
 }

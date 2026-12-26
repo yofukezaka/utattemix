@@ -10,6 +10,7 @@ use vox_core::{
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
 use super::auto_correction::{APPLY, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, with_auto};
+use super::fonts_layout::report_missing_app_fonts;
 use super::*;
 use crate::guide::{CoverVocalStep, GuideStage, cover_vocal_step};
 use crate::theme;
@@ -898,6 +899,7 @@ fn j12_running_analysis_shows_analyzing_even_when_analysis_exists() {
 
 #[test]
 fn j12_analyzed_shows_the_check_and_note_count() {
+    report_missing_app_fonts("j12_analyzed_shows_the_check_and_note_count");
     // 音符 0 個 (無音) の解析結果
     let (mut fixture, gate) = Fixture::with_gate("j12-zero", false);
     gate.release();
@@ -938,6 +940,10 @@ fn j12_analyzed_shows_the_check_and_note_count() {
     gate.release();
     let path = fixture.tmp.write("two.wav", &two_note_wav());
     fixture.load(&path);
+    // 書体で文の行数が変わらないように、右ペインを広げて文を 1 行にする (既定の幅での折り返しは R14 で確かめる)
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle - vec2(60.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 340.0, "右ペインの幅");
     let before = fixture.guide_circle_centers()[1];
     assert_eq!(fixture.number_text_count(2), 1);
     fixture.choose_notes();
@@ -967,20 +973,19 @@ fn j12_analyzed_shows_the_check_and_note_count() {
     // 2 本線がつながっている (1 本目の終点が 2 本目の始点)
     assert_eq!(segments[0][1], segments[1][0]);
 
-    // 配置: 結果の行は手順 2 の行の下の行。 高さは、ボタンの左の残りの幅で 2 行に折り返した文の高さ (38 px)。
-    // 文は題と同じ左端から、間 8 px を空けてボタン
+    // 配置: 結果の行は手順 2 の行の下の行 (32 px)。 文は題と同じ左端から、間 8 px を空けてボタン
     let (sentence, _) = must_part(fixture.guide_part(Role::Label, "音符に分けました（2 個）"));
     let (button, _) = must_part(fixture.guide_part(Role::Button, "＋ 追加"));
     let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
     assert_close(
         f64::from(sentence.center().y - before.y),
-        33.0,
-        "文の行の中心は手順 2 の行の中心の 33 px 下",
+        30.0,
+        "文の行の中心は手順 2 の行の中心の 30 px 下",
     );
     assert_close(
         f64::from(button.center().y - before.y),
-        33.0,
-        "ボタンの行の中心は手順 2 の行の中心の 33 px 下",
+        30.0,
+        "ボタンの行の中心は手順 2 の行の中心の 30 px 下",
     );
     assert_close(
         f64::from(sentence.left()),

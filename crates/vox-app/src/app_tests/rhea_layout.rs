@@ -15,7 +15,7 @@ use vox_core::{
     VocalPosition, VocalPositionKind,
 };
 
-use super::fonts_layout::{SCALES, screen_fixture};
+use super::fonts_layout::{SCALES, report_missing_app_fonts, screen_fixture};
 use super::guide::must_part;
 use super::vocal_editor::{note_a, note_b};
 use super::*;
@@ -35,6 +35,8 @@ use crate::toolbar::{self, ToolbarState};
 const SCREEN: egui::Vec2 = egui::Vec2::new(1280.0, 720.0);
 /// 位置の比較で許す、浮動小数点の丸め (px)。
 const TOLERANCE: f32 = 0.05;
+/// egui が文字の幅と位置を画素に丸めて、余白の端を超えうる量 (px)。
+const PIXEL_ROUNDING: f32 = 0.5;
 const BORDER: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
 
 const APPLY_SELECTED: &str = "選択中の音符を補正";
@@ -60,7 +62,7 @@ fn clipped_texts<State>(harness: &Harness<'_, State>) -> Vec<(Rect, TextShape)> 
     out
 }
 
-/// 部品 (ボタン、選択、チェック、ラジオ、文) の (役割、名前、矩形)。
+/// 部品 (ボタン、選択、チェック、ラジオ、スライダー、文) の (役割、名前、矩形)。
 fn part_nodes<State>(harness: &Harness<'_, State>) -> Vec<(Role, String, Rect)> {
     harness
         .root()
@@ -70,7 +72,12 @@ fn part_nodes<State>(harness: &Harness<'_, State>) -> Vec<(Role, String, Rect)> 
             let role = access.role();
             let is_part = matches!(
                 role,
-                Role::Label | Role::Button | Role::ComboBox | Role::CheckBox | Role::RadioButton
+                Role::Label
+                    | Role::Button
+                    | Role::ComboBox
+                    | Role::CheckBox
+                    | Role::RadioButton
+                    | Role::Slider
             );
             if !is_part || access.bounding_box().is_none() {
                 return None;
@@ -446,6 +453,7 @@ fn record(output: &GuideOutput, pressed: &mut Vec<&'static str>) {
         (output.position_choice.is_some(), "position"),
         (output.correction == Some(CorrectionRequest::Apply), "apply"),
         (output.correction == Some(CorrectionRequest::Clear), "clear"),
+        (output.key_choice.is_some(), "key"),
         (output.export_requested, "export"),
         (output.open_export_folder, "folder"),
     ];
@@ -532,6 +540,26 @@ fn set_guide_width(harness: &mut Harness<'_, GuideScreen>, width: f32) {
     harness.run_steps(3);
 }
 
+/// 部品の中央を押して離す。
+#[track_caller]
+fn press(harness: &mut Harness<'_, GuideScreen>, role: Role, label: &str) {
+    let center = harness.get_by_role_and_label(role, label).rect().center();
+    harness.hover_at(center);
+    harness.drag_at(center);
+    harness.drop_at(center);
+    harness.run_steps(3);
+}
+
+/// チェックと選択肢の、選ばれているかの状態。
+#[track_caller]
+fn toggled(harness: &Harness<'_, GuideScreen>, role: Role, label: &str) -> Option<bool> {
+    harness
+        .get_by_role_and_label(role, label)
+        .accesskit_node()
+        .toggled()
+        .map(|toggled| toggled == egui::accesskit::Toggled::True)
+}
+
 /// 描いた文が `text` のもの。 ちょうど 1 つ。
 #[track_caller]
 fn painted_text<State>(harness: &Harness<'_, State>, text: &str) -> TextShape {
@@ -566,6 +594,7 @@ fn cover_scene(cover: CoverVocalStep) -> GuideScene {
 
 #[test]
 fn r14_the_longest_sentences_wrap_beside_the_button_without_cutting() {
+    report_missing_app_fonts("r14_the_longest_sentences_wrap_beside_the_button_without_cutting");
     for pixels_per_point in SCALES {
         for width in [280.0, 200.0] {
             for (cover, sentence) in [
@@ -602,7 +631,7 @@ fn r14_the_longest_sentences_wrap_beside_the_button_without_cutting() {
                     );
                 }
                 assert!(
-                    button.right() <= width - 8.0 + TOLERANCE,
+                    button.right() <= width - 8.0 + PIXEL_ROUNDING,
                     "{what}: ボタン {button:?} は右の余白の内側"
                 );
             }
@@ -610,10 +639,14 @@ fn r14_the_longest_sentences_wrap_beside_the_button_without_cutting() {
     }
 }
 
-/// 文の幅が、ボタンの左の残りの幅と同じなら 1 行、1 px 狭いと 2 行になる。 表示倍率 125%・150% では、egui が位置と
-/// 文字の幅を画素 (0.8 px、0.67 px) に丸めるので、ちょうどの幅の 0.5 px 上と 1.5 px 下で確かめる。
+/// 文の幅が、ボタンの左の残りの幅と同じなら 1 行、それより狭いと 2 行になる。 egui は文字の幅が 0.5 px まで超えても
+/// 折り返さず、折り返すかは画素に丸めた字の位置で決める (書体と表示倍率で、画素 1 つ分までずれる) ので、境の両側は、
+/// ちょうどの幅の 0.5 px 上と 1.5 px 下で確かめる。
 #[test]
 fn r14_the_sentence_takes_one_line_when_its_width_equals_the_room_beside_the_button() {
+    report_missing_app_fonts(
+        "r14_the_sentence_takes_one_line_when_its_width_equals_the_room_beside_the_button",
+    );
     let sentence = "音符に分けました（12345 個）";
     for pixels_per_point in SCALES {
         let what = format!("表示倍率 {pixels_per_point}");
@@ -626,12 +659,7 @@ fn r14_the_sentence_takes_one_line_when_its_width_equals_the_room_beside_the_but
             .rect();
         // 左端から文まで、文、間 8 px、ボタン、右の余白 8 px
         let exact = text.pos.x + text.galley.size().x + 8.0 + button.width() + 8.0;
-        let (wider, narrower) = if pixels_per_point == 1.0 {
-            (exact, exact - 1.0)
-        } else {
-            (exact + 0.5, exact - 1.5)
-        };
-        for (width, rows) in [(wider, 1), (narrower, 2)] {
+        for (width, rows) in [(exact + 0.5, 1), (exact - 1.5, 2)] {
             set_guide_width(&mut harness, width);
             let text = painted_text(&harness, sentence);
             assert_eq!(text.galley.rows.len(), rows, "{what}: 幅 {width}");
@@ -697,8 +725,11 @@ fn narrowest_scenes() -> [GuideScene; 2] {
     ]
 }
 
-/// egui が文字の幅と位置を画素に丸めて、余白の端を超えうる量 (px)。
-const PIXEL_ROUNDING: f32 = 0.5;
+/// 文字を組んだ領域の矩形。 描いた形 (`visual_bounding_rect`) は、書体の字の形の分だけ、この領域から画素 1 つ分まで
+/// はみ出すので、ボタンの余白とはこの矩形を比べる。
+fn layout_rect(text: &TextShape) -> Rect {
+    text.galley.rect.translate(text.pos.to_vec2())
+}
 
 /// 右ペインの中の文と部品が、左右の余白の内側にあること。 文字は省かれず (手順の題を除く)、右ペインの中にある。
 /// ボタンの文字は、左右 12 px の内側にある (両端の丸にかからない)。
@@ -735,11 +766,11 @@ fn assert_inside_the_narrowest_pane<State>(harness: &Harness<'_, State>, what: &
             continue;
         }
         for (_, text) in clipped_texts(harness) {
-            let rect = text.visual_bounding_rect();
+            let rect = layout_rect(&text);
             if text.galley.text() == name && button.contains(rect.center()) {
                 assert!(
-                    rect.left() >= button.left() + 12.0 - 0.5
-                        && rect.right() <= button.right() - 12.0 + 0.5,
+                    rect.left() >= button.left() + 12.0 - PIXEL_ROUNDING
+                        && rect.right() <= button.right() - 12.0 + PIXEL_ROUNDING,
                     "{what}: 「{name}」の文字 {rect:?} は、ボタン {button:?} の丸にかからない"
                 );
             }
@@ -749,6 +780,7 @@ fn assert_inside_the_narrowest_pane<State>(harness: &Harness<'_, State>, what: &
 
 #[test]
 fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
+    report_missing_app_fonts("r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed");
     for pixels_per_point in SCALES {
         let mut pressed = Vec::new();
         for scene in narrowest_scenes() {
@@ -798,10 +830,77 @@ fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
     }
 }
 
+/// 最小の幅の ① 基本補正で、チェックボックス、強さの選択肢、キーと合わせる単位の選択、段階の見出しを押せる。
+#[test]
+fn r15_the_checks_and_selections_in_the_narrowest_side_pane_can_be_pressed() {
+    report_missing_app_fonts(
+        "r15_the_checks_and_selections_in_the_narrowest_side_pane_can_be_pressed",
+    );
+    for pixels_per_point in SCALES {
+        let what = format!("表示倍率 {pixels_per_point}");
+        let mut harness = guide_screen(pixels_per_point, 200.0, GuideScene::default());
+        assert_inside_the_narrowest_pane(&harness, &what);
+
+        // チェックボックス: 押すと外れる
+        for label in ["半音に合わせる", "拍に合わせる"] {
+            assert_eq!(toggled(&harness, Role::CheckBox, label), Some(true));
+            press(&mut harness, Role::CheckBox, label);
+            assert_eq!(
+                toggled(&harness, Role::CheckBox, label),
+                Some(false),
+                "{what}: 「{label}」を押せる"
+            );
+        }
+
+        // 強さの選択肢: 押したものが選ばれる。 はじめから選ばれている `ふつう` は、ほかを選んだ後に押す
+        for label in [
+            "弱い",
+            "強い",
+            "ふつう",
+            "タイミングの強さ: しない",
+            "タイミングの強さ: 弱い",
+            "タイミングの強さ: 強い",
+            "タイミングの強さ: ふつう",
+        ] {
+            assert_eq!(toggled(&harness, Role::Button, label), Some(false));
+            press(&mut harness, Role::Button, label);
+            assert_eq!(
+                toggled(&harness, Role::Button, label),
+                Some(true),
+                "{what}: 「{label}」を押せる"
+            );
+        }
+
+        // 選択: 押すと一覧が開き、選べる
+        press(&mut harness, Role::ComboBox, "キー");
+        // 一覧は高さの上限でスクロールするので、上の方の項目を選ぶ
+        press(&mut harness, Role::Button, "キーなし");
+        assert_eq!(
+            harness.state().pressed.borrow().as_slice(),
+            ["key"],
+            "{what}: キーを選べる"
+        );
+        press(&mut harness, Role::ComboBox, "合わせる単位");
+        press(&mut harness, Role::Button, "4分");
+        let unit = harness
+            .get_by_role_and_label(Role::ComboBox, "合わせる単位")
+            .accesskit_node()
+            .value();
+        assert_eq!(unit.as_deref(), Some("4分"), "{what}: 合わせる単位を選べる");
+
+        press(&mut harness, Role::Button, "▸ ② もっと補正");
+        assert!(
+            harness.query_by_label("▾ ② もっと補正").is_some(),
+            "{what}: 段階の見出しを押せる"
+        );
+    }
+}
+
 /// ボタンの文字の幅が使える幅より広くなると、ボタンの中で折り返して高くなる。 egui は文字の幅が 0.5 px まで超えても
 /// 折り返さず、位置を画素に丸めるので、境の両側は、ちょうどの幅の 1 px 広い方と 2 px 狭い方で確かめる。
 #[test]
 fn r15_a_button_wraps_and_grows_when_its_text_is_wider_than_the_room() {
+    report_missing_app_fonts("r15_a_button_wraps_and_grows_when_its_text_is_wider_than_the_room");
     for pixels_per_point in SCALES {
         let what = format!("表示倍率 {pixels_per_point}");
         let scene = GuideScene {
@@ -832,10 +931,10 @@ fn r15_a_button_wraps_and_grows_when_its_text_is_wider_than_the_room() {
             narrow.height() > wide.height() && narrow.right() <= exact - 2.0 - 8.0 + TOLERANCE,
             "{what}: {wide:?} → {narrow:?}"
         );
-        let rect = text.visual_bounding_rect();
+        let rect = layout_rect(&text);
         assert!(
-            rect.left() >= narrow.left() + 12.0 - 0.5
-                && rect.right() <= narrow.right() - 12.0 + 0.5,
+            rect.left() >= narrow.left() + 12.0 - PIXEL_ROUNDING
+                && rect.right() <= narrow.right() - 12.0 + PIXEL_ROUNDING,
             "{what}: 文字 {rect:?} はボタン {narrow:?} の丸にかからない"
         );
     }

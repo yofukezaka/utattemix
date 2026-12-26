@@ -742,24 +742,26 @@ fn check_menus(pixels_per_point: f32) {
     }
 }
 
-fn report_missing_fonts_of_s10(test: &str) {
+/// アプリの画面の書体 (欧文、日本語の第 1 候補、記号) のうち、この環境にないものを知らせる。 文字の幅で結果が
+/// 変わりうるテストが呼ぶ。
+pub(super) fn report_missing_app_fonts(test: &str) {
     report_missing_fonts(test, &["segoeui.ttf", "NotoSansJP-VF.ttf", "seguisym.ttf"]);
 }
 
 #[test]
 fn s10_nothing_is_cut_on_the_main_screen() {
-    report_missing_fonts_of_s10("s10_nothing_is_cut_on_the_main_screen");
+    report_missing_app_fonts("s10_nothing_is_cut_on_the_main_screen");
     SCALES.into_iter().for_each(check_main_screen);
 }
 
 #[test]
 fn s10_nothing_is_cut_in_the_windows_and_dialogs() {
-    report_missing_fonts_of_s10("s10_nothing_is_cut_in_the_windows_and_dialogs");
+    report_missing_app_fonts("s10_nothing_is_cut_in_the_windows_and_dialogs");
     SCALES.into_iter().for_each(check_windows);
 }
 
 #[test]
 fn s10_nothing_is_cut_in_the_menus() {
-    report_missing_fonts_of_s10("s10_nothing_is_cut_in_the_menus");
+    report_missing_app_fonts("s10_nothing_is_cut_in_the_menus");
     SCALES.into_iter().for_each(check_menus);
 }
