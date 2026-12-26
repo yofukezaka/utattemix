@@ -135,4 +135,4 @@
 
 ## 登録 Issue
 
-登録後に、オーケストレーターが記録する。
+- f192: [#423](https://github.com/yofukezaka/utattemix/issues/423)
