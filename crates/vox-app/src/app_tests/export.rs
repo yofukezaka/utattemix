@@ -589,6 +589,29 @@ fn v5_the_matched_rate_shows_its_value() {
     }
 }
 
+// f193 の T9: 合わせるレートは、一覧の一番上の行でなく、読み込んだ順 (ドキュメントの順) で決まる
+#[test]
+fn t9_the_first_loaded_track_decides_the_rate_not_the_top_row() {
+    let mut fixture = Fixture::new("ex-t9");
+    fixture.load_short("オリジナル音源", "original.wav");
+    let karaoke = fixture
+        .tmp
+        .write("karaoke.wav", &wav_pcm16(1, 16_000, &[1000; 200]));
+    fixture.start_load("カラオケ音源", &karaoke);
+    fixture.wait_jobs_and_reopen();
+    assert_eq!(
+        fixture.app().layout().track_rows[0].0,
+        fixture.track_id(1),
+        "前提: 一番上の行はカラオケ音源"
+    );
+
+    fixture.open_export();
+    assert_eq!(
+        fixture.selected(RATE),
+        "最初のトラックの音源に合わせる（8 kHz）"
+    );
+}
+
 // ---- V7: 書き出せない理由 ----
 
 #[test]

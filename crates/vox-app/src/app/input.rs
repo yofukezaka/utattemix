@@ -30,7 +30,6 @@ use crate::selection_band::selection_edge_at;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{self, TimelineEnv, TimelineRects, TimelineRegion};
 use crate::timing_drag::right_edge_at;
-use crate::track_list;
 use crate::vocal_editor::vocal_editor_target;
 use crate::wheel::{WheelDelta, WheelModifiers};
 
@@ -101,12 +100,7 @@ impl VoxApp {
             (events, i.pointer.latest_pos())
         });
 
-        // レーンは表示の順に並ぶ (歌ってみたボーカルが先)
-        let track_ids: Vec<TrackId> = track_list::display_order(self.session.document().tracks())
-            .iter()
-            .map(|track| track.id)
-            .collect();
-        let tracks = track_ids.len();
+        let tracks = self.session.document().tracks().len();
         let project_len = self.project_len_sec();
         let timeline_rects = self.timeline_rects();
         let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
@@ -198,9 +192,18 @@ impl VoxApp {
                         && let Some(rects) = timeline_rects
                         && let Some(region) = rects.region_at(pos)
                     {
+                        // 押した位置のレーンは、画面に見えている (前のフレームに描いた) 順で引く。 引いたトラックが
+                        // ドキュメントにもうなければ、レーンのない領域と同じに扱う
                         let track = (region == TimelineRegion::Lanes)
-                            .then(|| self.timeline.track_at(&rects, pos, &track_ids))
-                            .flatten();
+                            .then(|| {
+                                self.timeline
+                                    .track_at(&rects, pos, &self.layout.lane_tracks)
+                            })
+                            .flatten()
+                            .filter(|id| {
+                                let tracks = self.session.document().tracks();
+                                tracks.iter().any(|track| track.id == *id)
+                            });
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
                             time_selection: &mut self.selection.time,

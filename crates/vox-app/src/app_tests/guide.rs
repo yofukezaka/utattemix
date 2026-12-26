@@ -1086,27 +1086,27 @@ fn j12_state_follows_the_display_target() {
     fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 3);
 
-    // 下の行 (解析結果あり) を選んでいる
-    fixture.click_row(1);
+    // 下の行 (解析結果あり) を選んでいる (一番上の行はカラオケ音源)
+    fixture.click_row(2);
     assert_eq!(
         fixture.guide_result_text().as_deref(),
         Some("音符に分けました（1 個）")
     );
     // 上の行 (解析結果なし) を選ぶ
-    fixture.click_row(0);
+    fixture.click_row(1);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(1)));
     assert_eq!(
         fixture.guide_result_text().as_deref(),
         Some("まだ音符に分けていません")
     );
     // 下の行に戻す
-    fixture.click_row(1);
+    fixture.click_row(2);
     assert_eq!(
         fixture.guide_result_text().as_deref(),
         Some("音符に分けました（1 個）")
     );
-    // カラオケ音源 (表示順で最も下) を選ぶと、表示順で最も上の歌ってみたボーカル (解析結果なし) の状態
-    fixture.click_row(2);
+    // カラオケ音源 (表示順で最も上) を選ぶと、表示順で最も上の歌ってみたボーカル (解析結果なし) の状態
+    fixture.click_row(0);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(3)));
     assert_eq!(
         fixture.guide_result_text().as_deref(),
@@ -2477,7 +2477,7 @@ fn f130_g5_the_note_wraps_inside_the_narrowest_side_pane() {
 }
 
 #[test]
-fn f130_g6_the_cover_vocal_is_on_top_whichever_is_loaded_first() {
+fn f130_g6_the_karaoke_is_on_top_whichever_is_loaded_first() {
     for karaoke_first in [true, false] {
         let mut fixture = Fixture::new("f130-g6");
         let karaoke = fixture.tmp.write("karaoke.wav", &one_note_wav());
@@ -2492,7 +2492,7 @@ fn f130_g6_the_cover_vocal_is_on_top_whichever_is_loaded_first() {
         assert_eq!(fixture.track_count(), 2);
         assert_eq!(
             fixture.top_row_role(),
-            TrackRole::CoverVocal,
+            TrackRole::Karaoke,
             "karaoke_first = {karaoke_first}"
         );
     }

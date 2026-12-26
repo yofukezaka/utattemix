@@ -361,7 +361,7 @@
 | 音が出るトラック | `audible_in` (vox-core の `audible.rs`) | ソロが 1 つでもあればソロでミュートでないトラック、なければミュートでないトラック。 再生の `rebuild` と書き出しで共有する。 書き出しはこのトラックだけを混ぜる (再生は、ほかのトラックも係数 0 で持つ) |
 | トラックの計画 | `plan_track_elements`、`TrackPlanInput` (vox-core の `track_plan.rs`) | 解析結果を持つ歌ってみたボーカルのトラックの、計画の要素 (`PlanElement`) とキーを作る、状態を持たない関数と、その入力。 再生の `SegmentPlanner` と書き出しで共有し、同じ版の同じ入力からは同じキー・同じ要素になる |
 | 書き出しの設定 | `ExportSettings`、`ExportFormat` (`Int16`・`Int24`・`Float32`)、`ExportChannels` (`Mono`・`Stereo`)、`RateChoice` | 書き出すファイルのレート、サンプルの形式、チャンネル。 ディザのオン・オフは整数の形式 (`Int16`・`Int24`) だけが持つ。 範囲は設定に含めず、秒で別に渡す (`None` は曲全体) |
-| 書き出しの合わせるレート | `Session::export_match_rate`、`ExportMatchRate`、`ExportRateSource` | 「ボーカル音源に合わせる」のレートと、何に合わせたか。 並びの最初の歌ってみたボーカルの音源 (`CoverVocal`。 ミュートも見ない)、なければ、音が出るトラックの並びの最初の音源 (`FirstAudible`) |
+| 書き出しの合わせるレート | `Session::export_match_rate`、`ExportMatchRate`、`ExportRateSource` | 「ボーカル音源に合わせる」のレートと、何に合わせたか。 ドキュメントの順 (読み込んだ順) で最初の歌ってみたボーカルの音源 (`CoverVocal`。 ミュートも見ない)、なければ、音が出るトラックのドキュメントの順 (読み込んだ順) で最初の音源 (`FirstAudible`) |
 | 書き出さない理由 | `ExportRefusal`、`Session::export_refusal` | 書き出しを断る理由。 `AlreadyRunning` → `NoAudibleTrack` → `MissingSources` → `TooManyTracks` → `EmptyRange` → `TooLarge` の順に調べ、最初に当たったもの |
 | 書き出しの内容 | `PreparedExport`、`Session::prepare_export`。 中の版の写しは `ExportContent` (vox-core の内部) | 最後に確定した版と音源から写し取った、書き出すものと、書き出すファイルの内容、範囲、内容を決めた時点の音源の場所。 決めた後の編集やプロジェクトの差し替えで変わらない |
 | 解析の途中のトラック | `Session::analyzing_export_tracks` | 音が出るトラックのうち、音符の解析・テンポとキーの判定・歌い出しの探索のどれかが動いているもの。 書き出しは断らない |
