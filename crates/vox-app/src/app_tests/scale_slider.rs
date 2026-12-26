@@ -170,8 +170,8 @@ impl Fixture {
     }
 
     /// 右ペインの中身から、下に置いた「自動補正」の欄 (f062。 高さは固定) を除いた四角。 「音符」の欄とインスペクターが入る範囲。
-    /// 前提: 右ペインの中身の高さが `AUTO_CORRECTION_SECTION_HEIGHT` (164 px) 以上であること。 それより低いと、アプリは「自動補正」の欄の高さを
-    /// 中身の高さまでに抑える (`app.rs` の `auto_height`) ため、ここで引く 164 px とずれる。
+    /// 前提: 右ペインの中身の高さが `AUTO_CORRECTION_SECTION_HEIGHT` (169 px) 以上であること。 それより低いと、アプリは「自動補正」の欄の高さを
+    /// 中身の高さまでに抑える (`app.rs` の `auto_height`) ため、ここで引く 169 px とずれる。
     fn side_content_above_auto_section(&self) -> egui::Rect {
         let content = self.inspector_rect();
         egui::Rect::from_min_max(

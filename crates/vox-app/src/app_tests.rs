@@ -937,17 +937,26 @@ impl Fixture {
             .collect()
     }
 
-    /// 描いた文字のうち、領域 `area` の中にあるもの。
+    /// 描いた文字のうち、領域 `area` の中にあるもの。 切り抜きで全部が消える文字は、画面に出ないので含めない
+    /// (スクロールする領域の下に隠れた文字は、座標だけがステータス表示などに重なる)。
     fn painted_texts_in(&self, area: egui::Rect) -> Vec<String> {
-        self.shapes()
-            .into_iter()
-            .filter_map(|shape| match shape {
-                Shape::Text(text) if area.contains_rect(text.visual_bounding_rect()) => {
-                    Some(text.galley.text().to_string())
+        fn collect(shape: &Shape, clip: egui::Rect, area: egui::Rect, out: &mut Vec<String>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, clip, area, out)),
+                Shape::Text(text) => {
+                    let rect = text.visual_bounding_rect();
+                    if area.contains_rect(rect) && clip.intersect(rect).is_positive() {
+                        out.push(text.galley.text().to_string());
+                    }
                 }
-                _ => None,
-            })
-            .collect()
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &self.harness.output().shapes {
+            collect(&clipped.shape, clipped.clip_rect, area, &mut out);
+        }
+        out
     }
 }
 

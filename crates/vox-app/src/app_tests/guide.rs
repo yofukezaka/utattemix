@@ -382,13 +382,13 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     let circles = fixture.guide_circle_centers();
     assert_eq!(circles.len(), 4);
     for (index, pair) in circles.windows(2).enumerate() {
-        // 手順 1 と手順 2 の下には、高さ 28 px の行が 1 つずつある (J12、f062)。 手順 1 の下には、さらに案内の文と余白がある
-        // (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)
+        // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 31 px のボタンの行が 1 つずつある (J12、f062)。
+        // 手順 1 の下には、さらに案内の文と余白がある (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)
         // 手順 3 の下には、キー・補正の強さ・タイミングの強さ・ボタンの行と 8 px の余白がある (f062、f141)。 ボタンの余白を広げた
         // (f076) ので、タイミングの強さが右ペインの既定の幅で 2 行に折り返した高さは 188 px
         let expected = match index {
-            0 => f64::from(56.0 + KARAOKE_OPTIONAL_SHIFT),
-            1 => f64::from(56.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
+            0 => f64::from(28.0 + 31.0 + KARAOKE_OPTIONAL_SHIFT),
+            1 => f64::from(28.0 + 31.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
             2 => 188.0,
             _ => 28.0,
         };
@@ -773,24 +773,24 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
         _ => None,
     });
     assert_eq!(step_2_circle_color, Some(theme::TEXT));
-    // 配置: ボタンは手順 2 の行の下の行 (28 px) で、題と同じ左端から始まる
+    // 配置: ボタンは手順 2 の行の下の行 (31 px) で、題と同じ左端から始まる
     let (button, _) = must_part(fixture.guide_step_part(1, Role::Button, "読み込む…"));
     let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
     assert_close(
         f64::from(button.center().y - circles[1].y),
-        28.0,
-        "ボタンの行は手順 2 の行の 28 px 下",
+        29.5,
+        "ボタンの行の中心は手順 2 の行の中心の 29.5 px 下 (28 / 2 + 31 / 2)",
     );
     assert_close(
         f64::from(button.left()),
         f64::from(title.left()),
         "ボタンの左端は題の左端",
     );
-    // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 28 px + 歌い出しの文と余白 38 px)
+    // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 31 px + 歌い出しの文と余白 38 px)
     assert_close(
         f64::from(circles[2].y - circles[1].y),
-        f64::from(56.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
-        "手順 3 の丸は手順 2 の丸の 94 px 下",
+        f64::from(28.0 + 31.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
+        "手順 3 の丸は手順 2 の丸の 97 px 下",
     );
 }
 
@@ -918,19 +918,19 @@ fn j12_analyzed_shows_the_check_and_note_count() {
     // 2 本線がつながっている (1 本目の終点が 2 本目の始点)
     assert_eq!(segments[0][1], segments[1][0]);
 
-    // 配置: 結果の行は手順 2 の行の 28 px 下。 文は題と同じ左端から、間 8 px を空けてボタン
+    // 配置: 結果の行は手順 2 の行の下の行 (31 px)。 文は題と同じ左端から、間 8 px を空けてボタン
     let (sentence, _) = must_part(fixture.guide_part(Role::Label, "音符に分けました（2 個）"));
     let (button, _) = must_part(fixture.guide_part(Role::Button, "＋ 追加"));
     let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
     assert_close(
         f64::from(sentence.center().y - before.y),
-        28.0,
-        "文の行は手順 2 の行の 28 px 下",
+        29.5,
+        "文の行の中心は手順 2 の行の中心の 29.5 px 下",
     );
     assert_close(
         f64::from(button.center().y - before.y),
-        28.0,
-        "ボタンの行は手順 2 の行の 28 px 下",
+        29.5,
+        "ボタンの行の中心は手順 2 の行の中心の 29.5 px 下",
     );
     assert_close(
         f64::from(sentence.left()),
@@ -1507,8 +1507,8 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     assert!(!disabled, "ボタンは有効");
     assert_close(
         f64::from(button.center().y - circles[0].0.y),
-        28.0,
-        "ボタンの行は手順 1 の行の 28 px 下",
+        29.5,
+        "ボタンの行の中心は手順 1 の行の中心の 29.5 px 下",
     );
     assert_close(
         f64::from(button.left()),
@@ -1517,7 +1517,7 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     );
     assert_close(
         f64::from(circles[1].0.y - circles[0].0.y),
-        f64::from(56.0 + KARAOKE_OPTIONAL_SHIFT),
+        f64::from(28.0 + 31.0 + KARAOKE_OPTIONAL_SHIFT),
         "手順 2 の丸は手順 1 の丸から、行 2 つと案内の文の分だけ下",
     );
 
@@ -2313,8 +2313,8 @@ fn f130_g5_the_note_is_shown_only_without_a_karaoke_track() {
     );
     assert_close(
         f64::from(sentence.top() - title.center().y),
-        42.0,
-        "文は題の行 (下端は +14) とボタンの行 (28) の下",
+        45.0,
+        "文は題の行 (下端は +14) とボタンの行 (31) の下",
     );
     assert!(button.bottom() <= sentence.top(), "{button:?} {sentence:?}");
     assert_close(
