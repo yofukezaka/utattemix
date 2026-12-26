@@ -343,8 +343,8 @@ fn u7_the_row_is_right_below_the_beat_checkbox_with_six_units_in_order() {
                 && near(name.left(), beat.left()),
             "{what}: 「拍に合わせる」のすぐ下 {beat:?} {name:?} {select:?}"
         );
-        // 選択 (21 px) を 18 px の行の中央に置くと上端が半端な px になり、画素の境に丸まるので、中心は 0.5 px まで
-        // ずれる (名前は 17 px で、行の中央に置かれる)
+        // 選択は 32 px の高さ。 名前の矩形は、「詳細」では 14 px の文字の 1 行 (約 19 px)、ガイドでは行の高さと同じ
+        // 32 px で、どちらも行の中央に置かれる。 画素の境に丸まるので、中心は 0.5 px まで許す
         assert!(
             name.right() < select.left() && (name.center().y - select.center().y).abs() <= 0.5,
             "{what}: 名前と選択が 1 行に並ぶ {name:?} {select:?}"

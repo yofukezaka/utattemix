@@ -585,17 +585,25 @@ impl VoxApp {
             .map(|notice| notice.text.as_str());
         let reports = self.session.alignment_reports();
         let export_result = self.export_result_text();
-        let response = egui::Panel::bottom("status").show(ui, |ui| {
-            status::show(
-                ui,
-                &notices,
-                &jobs,
-                &project,
-                operation_notice,
-                reports,
-                export_result.as_deref(),
-            )
-        });
+        // egui は、前のフレームの記録がないパネルの高さを、部品の最小の高さと枠の余白にする。 上段の元の高さは最初の
+        // フレームの列の高さで決まるので、文字だけの行の高さにして、部品の高さの分だけ列を低くしない
+        let response = theme::with_style(
+            ui,
+            |style| style.spacing.interact_size.y = theme::TEXT_ROW_HEIGHT,
+            |ui| {
+                egui::Panel::bottom("status").show(ui, |ui| {
+                    status::show(
+                        ui,
+                        &notices,
+                        &jobs,
+                        &project,
+                        operation_notice,
+                        reports,
+                        export_result.as_deref(),
+                    )
+                })
+            },
+        );
         self.layout.status = Some(response.response.rect);
         // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
         // このフレームのパネルは前のフレームの高さで置かれるため、今の中央の高さからは求めない。 丸めはパネルの矩形と同じ

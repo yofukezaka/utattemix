@@ -58,9 +58,9 @@ const HEADING_TEXT_SIZE: f32 = 16.0;
 /// ボタン、入力欄、ドロップダウンの高さ (px)。
 const PART_HEIGHT: f32 = 32.0;
 /// 部品の文字の周りの余白 (px)。 左右が 12、上下が 6。
-const PART_PADDING: Vec2 = vec2(12.0, 6.0);
+pub(crate) const PART_PADDING: Vec2 = vec2(12.0, 6.0);
 /// 部品の角 (px)。 高さの半分より大きい部品は、両端が丸くなる。
-const PART_CORNER_RADIUS: u8 = 18;
+pub(crate) const PART_CORNER_RADIUS: u8 = 18;
 /// ツールチップの枠の余白と角 (px)。 メニューと一覧の枠は、`menu_style::popup_style` が別の値にする。
 const TOOLTIP_MARGIN: Margin = Margin::symmetric(12, 6);
 const TOOLTIP_CORNER_RADIUS: u8 = 14;

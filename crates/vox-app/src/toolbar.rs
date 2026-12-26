@@ -21,14 +21,10 @@ use crate::{menu_style, named_button, theme};
 /// アイコンのボタンの大きさ (px)。 高さは、表示の部品、BPM と拍子のボタン、選択も同じ。
 const BUTTON_WIDTH: f32 = 32.0;
 const BUTTON_HEIGHT: f32 = 32.0;
-/// ボタンと選択の左右の余白 (px)。 全体の Style の値と同じで、表示の部品の余白をそろえるために使う。
-const PART_PADDING_X: f32 = 12.0;
-/// 表示の部品と再生のボタンの塗りの角 (px)。 ボタンと選択の角は、全体の Style の同じ値。 高さの半分より大きいので、両端が丸くなる。
-const PART_CORNER_RADIUS: u8 = 18;
 /// 表示の部品の枠線の太さ (px)。
 const READOUT_STROKE_WIDTH: i8 = 1;
 /// 表示の部品の、枠線の内側の左右の余白 (px)。 枠線と合わせて、ボタンの左右の余白と同じにする。
-const READOUT_MARGIN: i8 = PART_PADDING_X as i8 - READOUT_STROKE_WIDTH;
+const READOUT_MARGIN: i8 = theme::PART_PADDING.x as i8 - READOUT_STROKE_WIDTH;
 /// 同じ区分のボタンの間 (px)。
 const BUTTON_GAP: f32 = 4.0;
 /// 区分の間 (px)。 ボタンの端どうしの間隔 (直前のボタンの後ろの間隔 `BUTTON_GAP` を含む)。
@@ -446,7 +442,7 @@ fn paint_button_icon(
         } else {
             theme::ACCENT
         };
-        painter.rect_filled(rect, CornerRadius::same(PART_CORNER_RADIUS), fill);
+        painter.rect_filled(rect, CornerRadius::same(theme::PART_CORNER_RADIUS), fill);
         paint_icon(painter, rect, theme::ON_ACCENT, icon);
     } else {
         paint_icon(painter, rect, color, icon);
@@ -458,7 +454,7 @@ fn paint_button_icon(
 fn readout(ui: &mut Ui, text: &str, min_width: f32) {
     egui::Frame::NONE
         .stroke(Stroke::new(f32::from(READOUT_STROKE_WIDTH), theme::BORDER))
-        .corner_radius(CornerRadius::same(PART_CORNER_RADIUS))
+        .corner_radius(CornerRadius::same(theme::PART_CORNER_RADIUS))
         .inner_margin(Margin::symmetric(READOUT_MARGIN, 0))
         .show(ui, |ui| {
             let height = BUTTON_HEIGHT - 2.0 * f32::from(READOUT_STROKE_WIDTH);

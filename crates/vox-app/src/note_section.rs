@@ -35,20 +35,19 @@ fn snap_unit_text(unit: SnapUnit) -> &'static str {
 /// `wrap` なら、部品が横に入らないときに次の行に置く (高さの決まった「音符」の欄では折り返さない)。
 pub(crate) fn show_snap_unit_row(ui: &mut Ui, unit: &mut SnapUnit, wrap: bool) {
     let items = SnapUnit::ALL.map(|unit| (unit, snap_unit_text(unit)));
-    let layout = if wrap {
-        Layout::left_to_right(Align::Center).with_main_wrap(true)
-    } else {
-        Layout::left_to_right(Align::Center)
-    };
-    let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
-    ui.allocate_ui_with_layout(size, layout, |ui| {
+    let row = |ui: &mut Ui| {
         ui.add(Label::new(RichText::new(SNAP_UNIT_NAME).color(theme::TEXT)).selectable(false));
         let (chosen, response) = list_select(ui, "snap_unit_select", *unit, &items);
         response.accessible_name(SNAP_UNIT_NAME);
         if let Some(chosen) = chosen {
             *unit = chosen;
         }
-    });
+    };
+    if wrap {
+        ui.horizontal_wrapped(row);
+    } else {
+        ui.horizontal(row);
+    }
 }
 
 /// 揺れとふらつきのスライダーに出す値。

@@ -69,7 +69,8 @@ struct Plain {
     button: Rect,
 }
 
-/// 文とボタン (左右の余白 12 px) を横に並べただけの画面。
+/// 文とボタン (左右の余白 12 px、上下の余白なし、高さは 13 px の文字の行に上下 2 px ずつを足した値) を、
+/// 高さ 20 px の行に横に並べただけの画面。
 struct Reference {
     harness: Harness<'static, Plain>,
 }
@@ -85,10 +86,13 @@ impl Reference {
             |ui, state: &mut Plain| {
                 status_panel(ui, |ui| {
                     ui.label(PROJECT_LINE);
+                    let height = text_row_height(ui.ctx(), 13.0) + 4.0;
+                    ui.spacing_mut().interact_size.y = 20.0;
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().button_padding.x = 12.0;
+                        ui.spacing_mut().button_padding = vec2(12.0, 0.0);
                         state.label = ui.label(&state.text).rect;
-                        state.button = ui.button(CANCEL).rect;
+                        let button = egui::Button::new(CANCEL).min_size(vec2(0.0, height));
+                        state.button = ui.add(button).rect;
                     });
                 });
             },
@@ -625,8 +629,6 @@ fn r3_the_cancel_button_has_12_px_margins_round_ends_and_the_whole_text() {
     for pixels_per_point in SCALES {
         let what = format!("表示倍率 {pixels_per_point}");
         let mut rows = Rows::new(pixels_per_point);
-        // 角は、アプリと同じ全体の Style で決まる
-        crate::theme::apply(&rows.harness.ctx);
         rows.set_jobs(vec![job(1, JobKind::Export, "mix.wav", 42)]);
         rows.resize(1280.0);
         let button = rows.buttons()[0];

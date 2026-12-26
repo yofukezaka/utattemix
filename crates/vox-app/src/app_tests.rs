@@ -415,12 +415,24 @@ impl FileOps for FlakyFs {
 
 // ---- 書体 ----
 
-/// アプリと同じ書体を読むように組み立てる。 日本語と記号の書体の両方がある環境では、足りない文字を失敗にする。
+/// アプリと同じ書体と Style (`theme::apply`) を、最初のフレームの前に当てるように組み立てる (`VoxApp::new` と同じ)。
+/// 日本語と記号の書体の両方がある環境では、足りない文字を失敗にする。
 fn with_app_fonts<State>(builder: HarnessBuilder<State>) -> HarnessBuilder<State> {
+    with_fonts_and_setup(builder, crate::theme::apply)
+}
+
+/// アプリと同じ書体を読み、`setup` を最初のフレームの前に呼ぶように組み立てる。
+fn with_fonts_and_setup<State>(
+    builder: HarnessBuilder<State>,
+    setup: impl FnOnce(&egui::Context) + 'static,
+) -> HarnessBuilder<State> {
     let fonts = fonts::read_system_fonts(&fonts::default_font_dir());
     let has_font = fonts.japanese.is_some() && fonts.symbol.is_some();
     let definitions = fonts::font_definitions(fonts);
-    let builder = builder.with_context_setup(move |ctx| ctx.set_fonts(definitions));
+    let builder = builder.with_context_setup(move |ctx| {
+        ctx.set_fonts(definitions);
+        setup(ctx);
+    });
     if has_font {
         builder
     } else {
@@ -524,9 +536,15 @@ impl Fixture {
         customize_app: impl FnOnce(VoxApp) -> VoxApp,
         system_theme: Option<egui::Theme>,
     ) -> Fixture {
+        // OS のテーマを指定するテストは、アプリが自分で Style を当てることを確かめるので、先に当てない
+        let builder = if system_theme.is_some() {
+            with_fonts_and_setup(Harness::builder(), |_| {})
+        } else {
+            with_app_fonts(Harness::builder())
+        };
         Self::launch_built(
             label,
-            with_app_fonts(Harness::builder()),
+            builder,
             size,
             setup,
             prepare_session,
