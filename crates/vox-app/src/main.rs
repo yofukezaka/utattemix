@@ -45,6 +45,9 @@ mod onset_line;
 mod os_features;
 mod panels;
 mod pitch_move;
+// 画面への配線は次のコミットで加える
+#[cfg_attr(not(test), expect(dead_code))]
+mod playback_paging;
 mod project_menu;
 mod range_edge;
 mod recent_menu;
