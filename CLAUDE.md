@@ -19,6 +19,7 @@ CLAUDE.md では `@` インポートを使わず、通常のリンクで参照�
 - [docs/tech-stack.md](docs/tech-stack.md) ：技術スタックとライブラリ選定基準。依存ライブラリを追加・変更するときに読む。
 - [docs/tech-spec.md](docs/tech-spec.md) ：内部仕様（クレート構成、データモデル、レンダリング、スレッド設計、テスト戦略など）。設計に関わる実装や、新しいクレート・モジュールを作るときに読む。
 - [docs/glossary.md](docs/glossary.md) ：用語とコード上の名前の対応表。新しい型・関数・UI の文言に名前を付けるときに読む。
+- [docs/design-system.md](docs/design-system.md) ：GUI のデザインシステム（色、文字、余白、部品、文言の書き方）。画面の見た目や文言を作る・変えるときに読む。
 - [docs/test-audio.md](docs/test-audio.md) ：テスト用音源の方針。音声ファイルをリポジトリに追加する前、音源を使うテストを書く前に必ず読む。
 - [docs/release.md](docs/release.md) ：公開の手順。版を上げるとき、公開の準備をするとき、配布物の作り方を変えるときに読む。
 
