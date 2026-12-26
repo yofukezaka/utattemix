@@ -264,6 +264,15 @@ mod tests {
         scene.looping = true;
         assert_eq!(scene.at(55.5), 50.0);
         assert_eq!(scene.at(49.0), 49.0);
+        // 曲の終わりから 1 画面分より後ろへの折り返し。 表示の中から戻る折り返しでは表示の外にならないので、
+        // ボタンを押している間に右端を大きく越えてから折り返す
+        let mut scene = Scene::playing_at(0.0, 5.0);
+        scene.looping = true;
+        scene.button_down = true;
+        assert_eq!(scene.at(55.0), 0.0);
+        assert_eq!(scene.at(51.0), 0.0);
+        scene.button_down = false;
+        assert_eq!(scene.at(51.0), 50.0);
     }
 
     // ---- P3: 1 画面分で足りないとき ----
