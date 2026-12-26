@@ -53,7 +53,7 @@ fn shapes_at(fixture: &Fixture, rect: Rect) -> Vec<RectShape> {
 }
 
 /// `rect` に描いた四角の塗り。
-fn fills_at(fixture: &Fixture, rect: Rect) -> Vec<Color32> {
+fn exact_fills_at(fixture: &Fixture, rect: Rect) -> Vec<Color32> {
     shapes_at(fixture, rect)
         .iter()
         .map(|shape| shape.fill)
@@ -90,6 +90,7 @@ fn two_jobs_fixture(pixels_per_point: f32) -> Fixture {
 #[test]
 fn r3_the_cancel_button_and_its_row_keep_their_heights() {
     // (表示倍率, 「キャンセル」の高さ, 上下のジョブの行の「キャンセル」の上端の間隔)
+    // 値は文字の行の高さで決まり、先頭の書体 (Segoe UI) がある環境で測ったもの
     let expected = [
         (1.0, 21.0, 25.0),
         (1.25, 21.59375, 25.59375),
@@ -324,7 +325,11 @@ fn r11_the_hover_text_and_the_lane_are_unchanged() {
 
         // タイムラインのレーンの背景と、1 つおきのレーンの背景
         let lanes = must(fixture.app().layout().lanes, "lanes");
-        assert_eq!(fills_at(&fixture, lanes), [lane], "{what}: レーンの背景");
+        assert_eq!(
+            exact_fills_at(&fixture, lanes),
+            [lane],
+            "{what}: レーンの背景"
+        );
         assert!(
             fixture
                 .rect_shapes()
@@ -337,7 +342,7 @@ fn r11_the_hover_text_and_the_lane_are_unchanged() {
         let lower = must(fixture.app().layout().lower, "lower");
         let region = area.with_max_y(lower.bottom());
         assert_eq!(
-            fills_at(&fixture, region),
+            exact_fills_at(&fixture, region),
             [lane],
             "{what}: ボーカル編集の背景"
         );
