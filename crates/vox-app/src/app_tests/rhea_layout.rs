@@ -416,8 +416,12 @@ fn show_notices(
 /// ボタンの行の上は、文の有無と量によらず 24 px。 欄の中がスクロールするときは、欄の下端から測る。
 #[test]
 fn t6_the_buttons_of_the_export_window_are_24_px_below_whatever_is_above() {
+    report_missing_app_fonts(
+        "t6_the_buttons_of_the_export_window_are_24_px_below_whatever_is_above",
+    );
     // (表示倍率, 欄の中身が 140 px のすぐ下になる文の行の数, すぐ上になる文の行の数)。 1 行の高さは 19 px、
-    // 18.40625 px、18.65625 px で、文の間は 4 px。 中身はどの表示倍率でも 140 px と等しくできない
+    // 18.40625 px、18.65625 px で、文の間は 4 px。 中身はどの表示倍率でも 140 px と等しくできない。
+    // 行の数の組み合わせは、先頭の書体が Segoe UI のときの行の高さを前提にする
     let limits: [(f32, &[usize], &[usize]); 3] = [
         (1.0, &[4, 3], &[3, 2, 2]),
         (1.25, &[3, 2, 2], &[2, 2, 2, 1]),
