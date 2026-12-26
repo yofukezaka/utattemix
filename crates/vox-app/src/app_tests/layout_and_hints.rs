@@ -1,4 +1,4 @@
-//! 上段と下段の初期の高さ・ボタンの余白・揺れの説明のテスト (feature doc f076 の L1・L2・B1・B2・T1・T2)。
+//! 上段と下段の初期の高さ・ボタンの大きさ・揺れの説明のテスト (feature doc f076 の L1・L2・B1・B2・T1・T2)。
 //!
 //! 期待値は feature doc の literal。 ウィンドウの大きさは `Fixture` の既定 (表示の高さ 400 px になる大きさ)。
 
@@ -113,7 +113,7 @@ fn l2_a_dragged_height_survives_new_and_open_and_is_not_saved() {
     assert_close(upper_height(&fixture), 406.0, "開いたあと");
 }
 
-// ---- B1・B2: ボタンの余白 ----
+// ---- B1・B2: どのボタンも同じ余白と高さ ----
 
 /// ボタンの文字 (`TextStyle::Button`) の大きさ。 ボタンの矩形の期待値を、文字の大きさから求めるために使う。
 fn button_text_size(ctx: &egui::Context, label: &str) -> egui::Vec2 {

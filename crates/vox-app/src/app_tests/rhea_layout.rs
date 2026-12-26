@@ -726,7 +726,7 @@ fn narrowest_scenes() -> [GuideScene; 2] {
 }
 
 /// 文字を組んだ領域の矩形。 描いた形 (`visual_bounding_rect`) は、書体の字の形の分だけ、この領域から画素 1 つ分まで
-/// はみ出すので、ボタンの余白とはこの矩形を比べる。
+/// はみ出すので、左右の余白はこの矩形で確かめる。
 fn layout_rect(text: &TextShape) -> Rect {
     text.galley.rect.translate(text.pos.to_vec2())
 }
