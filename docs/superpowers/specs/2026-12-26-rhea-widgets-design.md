@@ -279,4 +279,4 @@ f189 は Phase 3 の Issue なので、#288 ([f158](2026-12-22-f158-release-0-1-
 
 ## 登録 Issue
 
-- f189: 登録後に番号を記録する
+- f189: [#417](https://github.com/yofukezaka/utattemix/issues/417)
