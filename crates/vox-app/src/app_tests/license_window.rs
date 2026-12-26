@@ -94,20 +94,7 @@ fn scroll_down<State>(harness: &mut Harness<'_, State>, distance: f32) {
 
 /// ウィンドウだけを開いた画面。 フォントはアプリと同じものを使う。
 fn window_harness(text: &'static str) -> Harness<'static, LicenseWindow> {
-    let font = fonts::select_system_font(&fonts::default_font_dir());
-    let symbol_font = fonts::read_symbol_font(&fonts::default_font_dir());
-    let has_font = font.is_some() && symbol_font.is_some();
-    let mut builder = Harness::builder()
-        .with_size(INITIAL_SIZE)
-        .with_context_setup(move |ctx| {
-            let mut definitions = egui::FontDefinitions::default();
-            fonts::add_system_font(&mut definitions, font.map(|f| f.bytes));
-            fonts::add_symbol_font(&mut definitions, symbol_font);
-            ctx.set_fonts(definitions);
-        });
-    if !has_font {
-        builder = builder.allow_missing_glyphs();
-    }
+    let builder = with_app_fonts(Harness::builder().with_size(INITIAL_SIZE));
     let mut window = LicenseWindow::new(text);
     window.open();
     let mut harness = builder.build_ui_state(
@@ -232,6 +219,75 @@ fn n7_no_row_is_wider_than_the_body() {
         fixture.harness.run();
         fixture.assert_rows_fit_the_wrap_width();
     }
+}
+
+/// 1 文字ずつの幅の和は折り返しの幅に収まるが、組むと超える行。 組むと和より広くなる 2 文字 (正のカーニング) を並べ、
+/// 残りを `.` で埋める。 本文の書体にそのような組がなければ `None`。
+fn line_shaped_wider_than_the_body(ctx: &egui::Context) -> Option<String> {
+    let font_id = egui::TextStyle::Body.resolve(&ctx.global_style());
+    // 空白は含めない (空白の後で切る扱いが入らないように)
+    let characters: Vec<char> = ('!'..='~').chain('¡'..='ÿ').collect();
+    ctx.fonts_mut(|fonts| {
+        let width_of = |fonts: &mut egui::epaint::FontsView<'_>, text: &str| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font_id.clone(), Color32::WHITE)
+                .size()
+                .x
+        };
+        let sum_of = |fonts: &mut egui::epaint::FontsView<'_>, text: &str| -> f32 {
+            text.chars().map(|c| fonts.glyph_width(&font_id, c)).sum()
+        };
+        for &first in &characters {
+            for &second in &characters {
+                let pair: String = [first, second].iter().collect();
+                let sum = sum_of(fonts, &pair);
+                if sum <= 0.0 || width_of(fonts, &pair) <= sum + 0.1 {
+                    continue;
+                }
+                let mut line = pair.repeat((WRAP_WIDTH / sum) as usize);
+                loop {
+                    let longer = format!("{line}.");
+                    if sum_of(fonts, &longer) > WRAP_WIDTH {
+                        break;
+                    }
+                    line = longer;
+                }
+                if sum_of(fonts, &line) <= WRAP_WIDTH && width_of(fonts, &line) > WRAP_WIDTH {
+                    return Some(line);
+                }
+            }
+        }
+        None
+    })
+}
+
+#[test]
+fn n7_a_line_that_is_wider_when_shaped_is_wrapped_within_the_body() {
+    const TEST: &str = "n7_a_line_that_is_wider_when_shaped_is_wrapped_within_the_body";
+    if !fonts::default_font_dir().join("segoeui.ttf").is_file() {
+        eprintln!("SKIP {TEST}: segoeui.ttf がない");
+        return;
+    }
+    let Some(line) = line_shaped_wider_than_the_body(&window_harness("").ctx) else {
+        eprintln!("SKIP {TEST}: segoeui.ttf に、組むと広くなる 2 文字の組がない");
+        return;
+    };
+    let harness = window_harness(Box::leak(line.clone().into_boxed_str()));
+    let rows = harness.state().rows();
+    assert_eq!(rows.concat(), line);
+    let font_id = egui::TextStyle::Body.resolve(&harness.ctx.global_style());
+    let widths: Vec<f32> = harness.ctx.fonts_mut(|fonts| {
+        rows.iter()
+            .map(|row| {
+                let galley = fonts.layout_no_wrap(row.to_string(), font_id.clone(), Color32::WHITE);
+                galley.size().x
+            })
+            .collect()
+    });
+    assert!(
+        widths.iter().all(|width| *width <= WRAP_WIDTH),
+        "行の幅 {widths:?} は {WRAP_WIDTH} px 以下 (行: {rows:?})"
+    );
 }
 
 #[test]

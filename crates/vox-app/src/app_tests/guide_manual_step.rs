@@ -641,6 +641,8 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
     let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
     fixture.drag(handle, handle + vec2(100.0, 0.0));
     assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+    // 最小の幅では手順の下の文が何行にも折り返すので、①-4 のスライダーの行まで見える高さのウィンドウにする
+    fixture.resize_keeping_lower_height(fixture.size + vec2(0.0, 200.0));
     let area = fixture.guide_area();
 
     // 読み上げの文言は全文

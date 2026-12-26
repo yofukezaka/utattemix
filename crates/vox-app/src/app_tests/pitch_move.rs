@@ -255,8 +255,8 @@ fn pm9_the_section_is_below_the_inspector_and_inside_the_detail_area() {
 /// 112 px) が加わったので、436 にした。 「音符」の欄に「発音位置を直す」(f123) が加わって 28 px 高くなったので、464 にした。
 /// 「音符」の欄に「拍に合わせる」(f142) が加わって 28 px 高くなったので、492 にした。 「音符」の欄に「合わせる単位」(f179)
 /// の行が加わって 26 px 高くなったので、518 にした。 「自動補正」の欄に細かさとタイミングの強さの行 (f141) が加わって
-/// 52 px 高くなったので、570 にした。
-const LOW_WINDOW_HEIGHT: f32 = 570.0;
+/// 52 px 高くなったので、570 にした。 書体の統一 (f188) に向けて「自動補正」の欄が 5 px 高くなったので、575 にした。
+const LOW_WINDOW_HEIGHT: f32 = 575.0;
 
 #[test]
 fn pm9_pressing_the_checkbox_in_a_low_window_does_not_move_a_hidden_slider() {

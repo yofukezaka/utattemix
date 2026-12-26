@@ -1181,8 +1181,8 @@ fn l9_line_is_aligned_to_the_pixel_boundaries_of_the_rounded_body() {
 
 #[test]
 fn l7_line_touching_the_bottom_of_the_note_area_is_hidden_at_pixels_per_point_2() {
-    // 表示倍率 1.0 では、線の端が整数に丸まり、領域の下端 (x.5) にちょうど置けない。 表示倍率 2.0 で、ウィンドウの高さ 800 (点)
-    // のとき、領域の下端が 0.5 px 刻みの画素の境 (y 715) に乗る。 位置は、画面の座標 (領域の上端は y 568.75)
+    // 表示倍率 1.0 では、線の端が整数に丸まり、領域の下端 (x.5) にちょうど置けない。 表示倍率 2.0 で、領域の下端が
+    // 0.5 px 刻みの画素の境 (y 715) に乗る高さのウィンドウにする。 位置は、画面の座標 (領域の上端は y 568.75)
     let mut fixture = Fixture::vocal_fixture("l7-ppp2");
     fixture.harness.ctx.set_pixels_per_point(2.0);
     // 表示倍率を変えたあとの配置は、画面の大きさを 2 回入れて落ち着かせる (1 回目では領域の大きさが変わらない)
@@ -1190,7 +1190,15 @@ fn l7_line_touching_the_bottom_of_the_note_area_is_hidden_at_pixels_per_point_2(
         fixture.harness.set_size(egui::vec2(1400.0, 800.0));
         fixture.harness.run();
     }
-    // 領域の位置の literal は、下段が 231.25 px (表示倍率を変えた直後の、低い画面の列の高さから上段の 120 px を引いた値) の配置
+    // 領域の位置の literal は、下段が 231.25 px (直す前の書体で、表示倍率を変えた直後の低い画面の列の高さから上段の
+    // 120 px を引いた値) の配置
+    fixture.prepare_lower_height(231.25);
+    // 領域の下端はステータス表示の行の高さ (書体で変わる) で決まるので、その分だけウィンドウの高さを変える
+    let height = 800.0 + 715.0 - fixture.vocal_area().bottom();
+    for _ in 0..2 {
+        fixture.harness.set_size(egui::vec2(1400.0, height));
+        fixture.harness.run();
+    }
     fixture.prepare_lower_height(231.25);
     let area = fixture.vocal_area();
     assert_eq!(fixture.harness.ctx.pixels_per_point(), 2.0);

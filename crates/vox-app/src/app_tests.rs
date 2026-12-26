@@ -14,8 +14,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Event, Modifiers, MouseWheelUnit, Pos2, Shape, vec2};
-use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, HarnessBuilder};
 use vox_core::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FakeOutput, FileOps, Flow,
     JobId, LoadObserver, ObserverHook, ReadSeek, RealFileOps, Seconds, Session, SessionConfig,
@@ -46,6 +46,7 @@ mod drop_load;
 mod edit_during_save;
 mod export;
 mod extended_source;
+mod fonts_layout;
 mod guide;
 mod guide_manual_step;
 mod inspector;
@@ -407,6 +408,32 @@ impl FileOps for FlakyFs {
     }
 }
 
+// ---- 書体 ----
+
+/// アプリと同じ書体を読むように組み立てる。 日本語と記号の書体の両方がある環境では、足りない文字を失敗にする。
+fn with_app_fonts<State>(builder: HarnessBuilder<State>) -> HarnessBuilder<State> {
+    let fonts = fonts::read_system_fonts(&fonts::default_font_dir());
+    let has_font = fonts.japanese.is_some() && fonts.symbol.is_some();
+    let definitions = fonts::font_definitions(fonts);
+    let builder = builder.with_context_setup(move |ctx| ctx.set_fonts(definitions));
+    if has_font {
+        builder
+    } else {
+        builder.allow_missing_glyphs()
+    }
+}
+
+/// `size` px の文字 1 行の高さ。 先頭の書体 (Segoe UI があるかどうか) で変わる。
+fn text_row_height(ctx: &egui::Context, size: f32) -> f32 {
+    ctx.fonts_mut(|fonts| {
+        let font_id = egui::FontId::proportional(size);
+        fonts
+            .layout_no_wrap("0".to_owned(), font_id, Color32::WHITE)
+            .size()
+            .y
+    })
+}
+
 // ---- 画面の準備 ----
 
 /// ウィンドウの最初の大きさ。
@@ -425,7 +452,7 @@ struct Fixture {
     startup_pane_heights: (f32, f32),
 }
 
-/// 位置の literal が前提にする、下段の高さ (px)。 最初の描画の左の列の高さ (705 px) の 0.6 倍。
+/// 位置の literal が前提にする、下段の高さ (px)。 直す前の書体で、最初の描画の左の列の高さ (705 px) の 0.6 倍。
 const PREPARED_LOWER_HEIGHT: f32 = 423.0;
 
 impl Fixture {
@@ -491,6 +518,27 @@ impl Fixture {
         customize_app: impl FnOnce(VoxApp) -> VoxApp,
         system_theme: Option<egui::Theme>,
     ) -> Fixture {
+        Self::launch_built(
+            label,
+            with_app_fonts(Harness::builder()),
+            size,
+            setup,
+            prepare_session,
+            customize_app,
+            system_theme,
+        )
+    }
+
+    /// `launch` と同じ。 書体と表示倍率は `builder` に指定する。
+    fn launch_built(
+        label: &str,
+        builder: HarnessBuilder<VoxApp>,
+        size: egui::Vec2,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        prepare_session: impl FnOnce(&mut Session, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+        system_theme: Option<egui::Theme>,
+    ) -> Fixture {
         let tmp = TempDir::new(label);
         // 偽のデバイスと一時フォルダの設定で動かす (実デバイスと利用者の設定には触れない)
         let mut config = SessionConfig {
@@ -505,21 +553,7 @@ impl Fixture {
         let mut session = Session::new(config);
         prepare_session(&mut session, &tmp);
         let app = customize_app(VoxApp::with_parts(session, Box::new(dialog.clone())));
-        let font = fonts::select_system_font(&fonts::default_font_dir());
-        let symbol_font = fonts::read_symbol_font(&fonts::default_font_dir());
-        let has_font = font.is_some() && symbol_font.is_some();
-        let mut builder = Harness::builder()
-            .with_size(size)
-            .with_max_steps(30)
-            .with_context_setup(move |ctx| {
-                let mut definitions = egui::FontDefinitions::default();
-                fonts::add_system_font(&mut definitions, font.map(|f| f.bytes));
-                fonts::add_symbol_font(&mut definitions, symbol_font);
-                ctx.set_fonts(definitions);
-            });
-        if !has_font {
-            builder = builder.allow_missing_glyphs();
-        }
+        let mut builder = builder.with_size(size).with_max_steps(30);
         if let Some(theme) = system_theme {
             builder = builder.with_theme(theme);
         }
@@ -937,15 +971,18 @@ impl Fixture {
             .collect()
     }
 
-    /// 描いた文字のうち、領域 `area` の中にあるもの。
+    /// 描いた文字のうち、領域 `area` の中にあるもの。 切り抜きで全部が消える文字は、画面に出ないので含めない
+    /// (スクロールする領域の下に隠れた文字は、座標だけがステータス表示などに重なる)。
     fn painted_texts_in(&self, area: egui::Rect) -> Vec<String> {
-        self.shapes()
+        self.clipped_shapes()
             .into_iter()
-            .filter_map(|shape| match shape {
-                Shape::Text(text) if area.contains_rect(text.visual_bounding_rect()) => {
-                    Some(text.galley.text().to_string())
-                }
-                _ => None,
+            .filter_map(|(clip, shape)| {
+                let Shape::Text(text) = shape else {
+                    return None;
+                };
+                let rect = text.visual_bounding_rect();
+                (area.contains_rect(rect) && clip.intersect(rect).is_positive())
+                    .then(|| text.galley.text().to_string())
             })
             .collect()
     }

@@ -5,20 +5,65 @@
 use super::guide::must_part;
 use super::*;
 
-/// `Fixture` の準備が与える下段の高さ (px。 タブの見出しを含む)。 最初の描画の左の列の高さ (705 px。 800 px の
-/// ウィンドウからメニュー・ツールバー・ステータス表示の行を除いたもの) の 0.6 倍。
+/// `Fixture` の準備が与える下段の高さ (px。 タブの見出しを含む)。 直す前の書体で、最初の描画の左の列の高さ (705 px。
+/// 800 px のウィンドウからメニュー・ツールバー・ステータス表示の行を除いたもの) の 0.6 倍。
 const PREPARED_LOWER: f64 = 423.0;
 /// 表示の高さ 400 px の上段の高さ (px)。 時間ルーラー 40 px + 表示の高さ 400 px + 横スクロールバー 16 px。
 const STARTUP_UPPER_HEIGHT: f64 = 456.0;
 
 // ---- L1: 起動時の高さ ----
 
+/// 最初の描画のステータス表示の高さ (px)。 名前の行だけで、パネルの最小の高さになるため、書体によらない。
+const FIRST_STATUS_HEIGHT: f32 = 25.0;
+
+/// 起動して落ち着いた時点 (大きさを合わせ直す前) の (上段, 下段) の高さを、ツールバーとステータス表示の位置から求める。
+/// 上段の元の高さは、最初の描画の列の 4 割。 次の描画でステータス表示の行が増えて列が低くなっても決め直さず、下段が
+/// 受ける。 ツールバーとステータス表示の行の高さは、書体で変わる。
+fn expected_startup_pane_heights(fixture: &Fixture) -> (f32, f32) {
+    let layout = fixture.app().layout();
+    let toolbar_bottom = must(layout.toolbar, "toolbar").bottom();
+    let status = must(layout.status, "status");
+    let upper = (status.bottom() - toolbar_bottom - FIRST_STATUS_HEIGHT) * 4.0 / 10.0;
+    (upper, status.top() - toolbar_bottom - upper)
+}
+
 #[test]
 fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
     let fixture = Fixture::new("f076-l1");
-    // 上段の元の高さは、最初の描画の列 (705 px) の 4 割の 282 px。 次の描画でステータス表示の行が増えて列が 691 px に
-    // なっても決め直さず、下段が 409 px になる
-    assert_eq!(fixture.startup_pane_heights, (282.0, 409.0));
+    let launched = Fixture::launch(
+        "f076-l1-launched",
+        INITIAL_SIZE,
+        |_, _| {},
+        |_, _| {},
+        |app| app,
+        None,
+    );
+    assert_pane_heights(
+        fixture.startup_pane_heights,
+        expected_startup_pane_heights(&launched),
+    );
+    // 直す前の書体 (egui の標準の書体だけ。 行の高さは同じ) では、同じ式が最初の列 705 px の 282 px と 409 px になる
+    let definitions = fonts::font_definitions(fonts::SystemFonts {
+        latin: None,
+        japanese: None,
+        symbol: None,
+    });
+    let builder = Harness::builder()
+        .with_context_setup(move |ctx| ctx.set_fonts(definitions))
+        .allow_missing_glyphs();
+    let old = Fixture::launch_built(
+        "f076-l1-old",
+        builder,
+        INITIAL_SIZE,
+        |_, _| {},
+        |_, _| {},
+        |app| app,
+        None,
+    );
+    assert_pane_heights(expected_startup_pane_heights(&old), (282.0, 409.0));
+    let upper = must(old.app().layout().upper, "upper");
+    let lower = must(old.app().layout().lower, "lower");
+    assert_pane_heights((upper.height(), lower.height()), (282.0, 409.0));
     let lower = must(fixture.app().layout().lower, "lower");
     let upper = must(fixture.app().layout().upper, "upper");
     let area = must(
@@ -33,6 +78,12 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
     );
     // 音符の領域は、下段 423 px から見出しの行 (28 px) と声の大きさのグラフの欄 (57 px) を除いた 338 px
     assert_close(f64::from(area.height()), 338.0, "音符の領域の高さ");
+}
+
+/// 上段と下段の高さが一致することを確かめる (浮動小数点の丸めの分だけ許す)。
+fn assert_pane_heights(actual: (f32, f32), expected: (f32, f32)) {
+    assert_close(f64::from(actual.0), f64::from(expected.0), "上段の元の高さ");
+    assert_close(f64::from(actual.1), f64::from(expected.1), "下段の高さ");
 }
 
 // ---- L2: 決めた高さは保つ ----

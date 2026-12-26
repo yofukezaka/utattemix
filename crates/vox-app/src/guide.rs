@@ -33,6 +33,8 @@ use crate::vocal_editor::vocal_editor_target;
 const HEADING_HEIGHT: f32 = 32.0;
 /// 手順の行の高さ (px)。
 const STEP_HEIGHT: f32 = 28.0;
+/// 手順の下の、結果の文とボタンを置く行の高さ (px)。 余白を広げたボタンが、行の上下からはみ出さない大きさ。
+const RESULT_ROW_HEIGHT: f32 = 31.0;
 /// 手順の番号を囲む丸の半径 (px)。 線の太さは 1 px。
 const NUMBER_CIRCLE_RADIUS: f32 = 9.0;
 /// 手順の番号の文字の大きさ。
@@ -636,7 +638,7 @@ pub fn show(
         .id_salt("guide_scroll")
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
-            // 行どうしに隙間を置かない (行の高さは 32 px と 28 px のまま並ぶ)
+            // 行どうしに隙間を置かない (行の高さは 32 px、28 px、31 px のまま並ぶ)
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for stage in GuideStage::ALL {
                 let is_open = stage == *open;
@@ -799,7 +801,7 @@ fn title_left(center: Pos2) -> f32 {
 /// ① の手順 2 の行と、その下の結果の行と、歌い出しの行を描く。 手順 2 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
 /// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。 ただし、
 /// 歌い出しの探索が動いている (`alignment` の `searching`) 間は番号にする。
-/// 結果の行は高さ 28 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
+/// 結果の行は高さ 31 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
 /// ボタンは `読み込む…`、それ以外は `＋ 追加`。 `load_enabled` が `false` なら、このボタンは無効。 その下に `alignment` の行
 /// (`show_alignment_row`) を出す。 (読み込みのボタンが押されたか, 歌い出しの行のボタンが押されたか, 押された候補の位置) を返す。
 fn show_cover_vocal_step(
@@ -858,7 +860,7 @@ fn show_cover_vocal_step(
 }
 
 /// ① の手順 1 の行と、その下のボタンの行と、判定の状態を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 カラオケ音源が
-/// あって判定が動いていないときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 28 px で、題と同じ左端に
+/// あって判定が動いていないときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 31 px で、題と同じ左端に
 /// `読み込む…` を置く。 その下に `karaoke` の状態の文とボタン (`show_karaoke_status`) を出す。 押された (`読み込む…`,
 /// `判定する`) の組を返す。 `load_enabled` が `false` なら、`読み込む…` は無効。
 fn show_karaoke_step(
@@ -1040,11 +1042,13 @@ fn allocate_status_body(ui: &mut egui::Ui, row: Rect, top: f32, body: &egui::Ui)
     );
 }
 
-/// 結果の行 (高さ 28 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。
+/// 結果の行 (高さ 31 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。
 /// `center` は、直前の手順の行の番号の丸の中心。
 fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
-    let (result_row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
+    let (result_row, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), RESULT_ROW_HEIGHT),
+        Sense::hover(),
+    );
     let mut result_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(Rect::from_min_max(

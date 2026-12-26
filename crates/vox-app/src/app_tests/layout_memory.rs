@@ -159,7 +159,8 @@ fn fake_app(tmp: &TempDir) -> VoxApp {
 }
 
 /// 高さ `height` のウィンドウで起動し、描画が落ち着くまで進める。 最初の描画の左の列の高さは `height - 95` px で、
-/// 後の描画はステータス表示の行が増えて列が低くなる (上段の元の高さは、最初の描画の列で決まる)。
+/// 後の描画はステータス表示の行が増えて列が低くなる (上段の元の高さは、最初の描画の列で決まる)。 この画面はシステムの
+/// 書体を読まず、egui の標準の書体で描くので、列の高さはアプリの書体によらない。
 fn launch(label: &str, height: f32, panes: PaneSizes) -> Launched {
     let tmp = TempDir::new(label);
     let mut app = fake_app(&tmp);

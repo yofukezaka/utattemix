@@ -3,6 +3,8 @@
 //! 文書は長いので、本文の幅に合わせた折り返しは開いたときに 1 度だけ計算して持ち続け、見えている行だけを描く。
 //! 折り返しは、egui を持たない純粋な関数 (`wrap_line`) で行う。
 
+use std::cell::RefCell;
+
 use eframe::egui::{self, emath::GuiRounding as _};
 
 /// ウィンドウの題。
@@ -70,12 +72,28 @@ impl LicenseWindow {
         let pixels_per_point = ui.pixels_per_point();
         let text = self.text;
         let (rows, row_height) = ui.fonts_mut(|fonts| {
-            let rows = self
-                .wrapped
-                .rows(text, pixels_per_point, |c| fonts.glyph_width(&font_id, c));
+            // 1 文字の幅を測る関数と、組んだ行の幅を測る関数の両方が `fonts` を書き換えるので、`RefCell` で貸し分ける
+            let fonts = RefCell::new(fonts);
+            let rows = self.wrapped.rows(
+                text,
+                pixels_per_point,
+                |c| fonts.borrow_mut().glyph_width(&font_id, c),
+                |row| {
+                    let galley = fonts.borrow_mut().layout_no_wrap(
+                        row.to_owned(),
+                        font_id.clone(),
+                        egui::Color32::WHITE,
+                    );
+                    galley.size().x
+                },
+            );
             // `show_rows` に渡す高さは、ラベルが実際に取る高さにそろえる。 書体の行の高さは、置くときに物理ピクセルと
             // 画面の座標の刻みに丸められ、そのまま渡すと、先頭から遠い行ほど位置がずれる
-            let empty = fonts.layout_no_wrap(String::new(), font_id.clone(), egui::Color32::WHITE);
+            let empty = fonts.into_inner().layout_no_wrap(
+                String::new(),
+                font_id.clone(),
+                egui::Color32::WHITE,
+            );
             (rows, empty.size().y.round_ui())
         });
         egui::ScrollArea::vertical()
@@ -95,32 +113,66 @@ impl LicenseWindow {
     }
 }
 
-/// `line` を、幅の合計が `max_width` を超えない行に分ける。 `width` は 1 文字の幅。 行の中の最後の空白の後で切り、
-/// 空白がなければ文字の間で切る。 分けた行をつなぐと `line` に戻る。 1 文字で `max_width` を超える文字は、
-/// その文字だけで 1 行にする。
-pub fn wrap_line(line: &str, max_width: f32, mut width: impl FnMut(char) -> f32) -> Vec<&str> {
+/// `line` を、組んだ幅が `max_width` を超えない行に分ける。 `char_width` は 1 文字の幅、`row_width` は組んだ行の幅。
+/// 行の中の最後の空白の後で切り、空白がなければ文字の間で切る。 分けた行をつなぐと `line` に戻る。
+/// 1 文字で `max_width` を超える文字は、その文字だけで 1 行にする。
+///
+/// 字の組み合わせによって、組んだ行は 1 文字ずつの幅の和より広くなることがある。 和で切った行が超えたら、
+/// 超えた分だけ和の上限を下げて、同じ行を切り直す。
+pub fn wrap_line(
+    line: &str,
+    max_width: f32,
+    mut char_width: impl FnMut(char) -> f32,
+    mut row_width: impl FnMut(&str) -> f32,
+) -> Vec<&str> {
     let mut rows = Vec::new();
-    // 今の行の始めのバイト位置と、そこからの幅
-    let mut start = 0;
-    let mut row_width = 0.0;
-    // 今の行の最後の空白の後のバイト位置と、そこまでの幅
-    let mut after_space = None;
-    for (index, c) in line.char_indices() {
-        let char_width = width(c);
-        // 空白の後で切った残りに `c` が入らないときは、続けて文字の間でも切る
-        while row_width + char_width > max_width && index > start {
-            let (end, used) = after_space.take().unwrap_or((index, row_width));
-            rows.push(&line[start..end]);
-            start = end;
-            row_width -= used;
-        }
-        row_width += char_width;
-        if c == ' ' {
-            after_space = Some((index + c.len_utf8(), row_width));
+    let mut rest = line;
+    loop {
+        let mut limit = max_width;
+        let mut max_end = rest.len();
+        let end = loop {
+            let end = first_row_end(rest, limit, max_end, &mut char_width);
+            let row = &rest[..end];
+            let excess = row_width(row) - max_width;
+            let last_char_start = row.char_indices().next_back().map_or(0, |(index, _)| index);
+            // 1 文字の行は、これ以上短くできない
+            if excess <= 0.0 || last_char_start == 0 {
+                break end;
+            }
+            limit -= excess;
+            // 上限を下げた量が小さくても、切り直すたびに 1 文字以上短くして、必ず終わらせる
+            max_end = last_char_start;
+        };
+        let (row, remainder) = rest.split_at(end);
+        rows.push(row);
+        rest = remainder;
+        if rest.is_empty() {
+            return rows;
         }
     }
-    rows.push(&line[start..]);
-    rows
+}
+
+/// `text` の最初の行の終わりのバイト位置。 行は、1 文字の幅の和が `max_width` を超えず、`max_end` バイトより
+/// 長くならない。 最初の 1 文字は、どちらを超えても行に入れる。
+fn first_row_end(
+    text: &str,
+    max_width: f32,
+    max_end: usize,
+    char_width: &mut impl FnMut(char) -> f32,
+) -> usize {
+    let mut sum = 0.0;
+    // 最後の空白の後のバイト位置
+    let mut after_space = None;
+    for (index, c) in text.char_indices() {
+        sum += char_width(c);
+        if index > 0 && (sum > max_width || index >= max_end) {
+            return after_space.unwrap_or(index);
+        }
+        if c == ' ' {
+            after_space = Some(index + c.len_utf8());
+        }
+    }
+    text.len()
 }
 
 /// 文書を折り返した行と、計算したときの `pixels_per_point`。
@@ -138,13 +190,14 @@ impl WrappedText {
         &mut self,
         text: &'static str,
         pixels_per_point: f32,
-        mut width: impl FnMut(char) -> f32,
+        mut char_width: impl FnMut(char) -> f32,
+        mut row_width: impl FnMut(&str) -> f32,
     ) -> &[&'static str] {
         if self.pixels_per_point != Some(pixels_per_point) {
             self.pixels_per_point = Some(pixels_per_point);
             self.rows = text
                 .lines()
-                .flat_map(|line| wrap_line(line, WRAP_WIDTH, &mut width))
+                .flat_map(|line| wrap_line(line, WRAP_WIDTH, &mut char_width, &mut row_width))
                 .collect();
         }
         &self.rows
@@ -155,9 +208,23 @@ impl WrappedText {
 mod tests {
     use super::*;
 
+    /// 組んだ行の幅が、1 文字の幅の和と同じ場合の `row_width`。
+    fn sum_of(char_width: impl Fn(char) -> f32) -> impl Fn(&str) -> f32 {
+        move |row| row.chars().map(&char_width).sum()
+    }
+
+    /// 組んだ行の幅が、どの文字も幅 10 とした和より 1 広い場合の `row_width`。 空の行は 0。
+    fn one_wider_than_the_sum(row: &str) -> f32 {
+        if row.is_empty() {
+            0.0
+        } else {
+            row.chars().count() as f32 * 10.0 + 1.0
+        }
+    }
+
     /// どの文字も幅 10 として、幅 50 で折り返す。
     fn wrap_at_50(line: &str) -> Vec<&str> {
-        wrap_line(line, 50.0, |_| 10.0)
+        wrap_line(line, 50.0, |_| 10.0, sum_of(|_| 10.0))
     }
 
     #[test]
@@ -184,12 +251,71 @@ mod tests {
             'w' => 40.0,
             _ => 10.0,
         };
-        assert_eq!(wrap_line(" abcw", 50.0, width), [" ", "abc", "w"]);
+        assert_eq!(
+            wrap_line(" abcw", 50.0, width, sum_of(width)),
+            [" ", "abc", "w"]
+        );
     }
 
     #[test]
     fn a_character_wider_than_the_width_gets_its_own_row() {
-        assert_eq!(wrap_line("ab", 50.0, |_| 100.0), ["a", "b"]);
+        assert_eq!(
+            wrap_line("ab", 50.0, |_| 100.0, sum_of(|_| 100.0)),
+            ["a", "b"]
+        );
+    }
+
+    #[test]
+    fn a_row_that_is_shaped_wider_than_its_characters_is_cut_shorter() {
+        let rows = wrap_line("abcdefgh", 50.0, |_| 10.0, one_wider_than_the_sum);
+        assert_eq!(rows, ["abcd", "efgh"]);
+        assert_eq!(rows.concat(), "abcdefgh");
+    }
+
+    #[test]
+    fn a_row_shaped_to_exactly_the_width_is_kept() {
+        let rows = wrap_line("abcdefgh", 50.0, |_| 10.0, sum_of(|_| 10.0));
+        assert_eq!(rows, ["abcde", "fgh"]);
+        assert_eq!(rows.concat(), "abcdefgh");
+    }
+
+    #[test]
+    fn a_shorter_cut_still_prefers_the_last_space() {
+        let cases: [(&str, &[&str]); 2] =
+            [("ab cdef", &["ab ", "cdef"]), ("ab cd", &["ab ", "cd"])];
+        for (line, expected) in cases {
+            let rows = wrap_line(line, 50.0, |_| 10.0, one_wider_than_the_sum);
+            assert_eq!(rows, expected, "入力: {line:?}");
+            assert_eq!(rows.concat(), line, "入力: {line:?}");
+        }
+    }
+
+    #[test]
+    fn a_single_character_is_a_row_even_when_it_is_shaped_too_wide() {
+        let rows = wrap_line("ab", 50.0, |_| 10.0, |_| 100.0);
+        assert_eq!(rows, ["a", "b"]);
+        assert_eq!(rows.concat(), "ab");
+    }
+
+    #[test]
+    fn each_recut_measures_a_shorter_row() {
+        // 空白で終わる行だけが 0.5 超える。 超えた分だけ和の上限を下げても同じ行が切り出されるので、長さでも縮める
+        let mut measured = Vec::new();
+        let rows = wrap_line(
+            "ab cdef",
+            50.0,
+            |_| 10.0,
+            |row: &str| {
+                measured.push(row.to_owned());
+                if row.ends_with(' ') {
+                    50.5
+                } else {
+                    row.len() as f32 * 10.0
+                }
+            },
+        );
+        assert_eq!(rows, ["ab", " cdef"]);
+        assert_eq!(measured, ["ab ", "ab", " cdef"]);
     }
 
     #[test]
@@ -197,7 +323,7 @@ mod tests {
         for text in ["abcdef\n\ngh\n", "abcdef\r\n\r\ngh\r\n"] {
             let mut wrapped = WrappedText::default();
             // 折り返しの幅 628 の中に、1 文字 125 で 5 文字入る
-            let rows = wrapped.rows(text, 1.0, |_| 125.0);
+            let rows = wrapped.rows(text, 1.0, |_| 125.0, sum_of(|_| 125.0));
             assert_eq!(rows, ["abcde", "f", "", "gh"], "入力: {text:?}");
         }
     }
@@ -206,22 +332,49 @@ mod tests {
     fn the_document_is_wrapped_at_628_px() {
         // 4 文字でちょうど 628 は入る
         let mut wrapped = WrappedText::default();
-        assert_eq!(wrapped.rows("abcde", 1.0, |_| 157.0), ["abcd", "e"]);
+        assert_eq!(
+            wrapped.rows("abcde", 1.0, |_| 157.0, sum_of(|_| 157.0)),
+            ["abcd", "e"]
+        );
         // 6 文字で 630 は、本文の幅 640 には収まるが、折り返しの幅には入らない
         let mut wrapped = WrappedText::default();
-        assert_eq!(wrapped.rows("abcdef", 1.0, |_| 105.0), ["abcde", "f"]);
+        assert_eq!(
+            wrapped.rows("abcdef", 1.0, |_| 105.0, sum_of(|_| 105.0)),
+            ["abcde", "f"]
+        );
     }
 
     #[test]
     fn the_rows_are_computed_again_only_when_pixels_per_point_changes() {
         let mut wrapped = WrappedText::default();
         let mut measured = 0;
-        for (pixels_per_point, expected) in [(1.0, 3), (1.0, 3), (2.0, 6), (2.0, 6), (1.0, 9)] {
-            wrapped.rows("abc", pixels_per_point, |_| {
-                measured += 1;
-                10.0
-            });
-            assert_eq!(measured, expected, "pixels_per_point: {pixels_per_point}");
+        let mut shaped = 0;
+        // (pixels_per_point, 1 文字の幅を測った回数, 組んだ行の幅を測った回数)。 1 行だけなので、計算のたびに 3 回と 1 回
+        for (pixels_per_point, characters, rows) in [
+            (1.0, 3, 1),
+            (1.0, 3, 1),
+            (2.0, 6, 2),
+            (2.0, 6, 2),
+            (1.0, 9, 3),
+        ] {
+            let width_of = sum_of(|_| 10.0);
+            wrapped.rows(
+                "abc",
+                pixels_per_point,
+                |_| {
+                    measured += 1;
+                    10.0
+                },
+                |row| {
+                    shaped += 1;
+                    width_of(row)
+                },
+            );
+            assert_eq!(
+                (measured, shaped),
+                (characters, rows),
+                "pixels_per_point: {pixels_per_point}"
+            );
         }
     }
 }

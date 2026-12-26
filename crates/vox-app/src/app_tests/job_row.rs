@@ -44,23 +44,11 @@ fn line(head: &str, name: &str, percent: u8) -> String {
 
 /// アプリと同じフォントを読む `Harness` の組み立て。
 fn builder<State>(pixels_per_point: f32) -> HarnessBuilder<State> {
-    let font = fonts::select_system_font(&fonts::default_font_dir());
-    let symbol_font = fonts::read_symbol_font(&fonts::default_font_dir());
-    let has_font = font.is_some() && symbol_font.is_some();
-    let builder = Harness::builder()
-        .with_size(vec2(WIDE, HEIGHT))
-        .with_pixels_per_point(pixels_per_point)
-        .with_context_setup(move |ctx| {
-            let mut definitions = egui::FontDefinitions::default();
-            fonts::add_system_font(&mut definitions, font.map(|f| f.bytes));
-            fonts::add_symbol_font(&mut definitions, symbol_font);
-            ctx.set_fonts(definitions);
-        });
-    if has_font {
-        builder
-    } else {
-        builder.allow_missing_glyphs()
-    }
+    with_app_fonts(
+        Harness::builder()
+            .with_size(vec2(WIDE, HEIGHT))
+            .with_pixels_per_point(pixels_per_point),
+    )
 }
 
 /// アプリと同じく、画面いっぱいの根の `Ui` に下のパネルを置く (`Harness` の周りの余白を避ける)。
