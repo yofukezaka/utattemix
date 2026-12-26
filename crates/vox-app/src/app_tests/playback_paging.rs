@@ -553,16 +553,15 @@ fn p6_showing_and_hiding_the_panels_does_not_stop_the_paging() {
 fn p6_a_change_of_the_song_length_does_not_stop_the_paging() {
     let (mut fixture, _fake) = paging_scene("pg-p6-len", 40);
     fixture.play_at(5.0);
+    fixture.session_mut().set_loop(true);
     fixture.advance_to(12.0);
     fixture.assert_start(10.0, "1 画面先");
-    // 曲を 15 秒にする。 表示開始時刻は 5 秒に縮む
+    // 曲を 15 秒にし、同じ描画で再生位置を 2 秒へ戻す。 表示開始時刻は 5 秒に縮み、再生位置は表示の外になるので、
+    // 手の操作と数えていれば休んで 5 秒のままになる
     fixture.set_first_offset(-25 * 48000);
+    fixture.session_mut().seek(Seconds(2.0));
     fixture.harness.step();
-    fixture.assert_start(5.0, "縮んだ");
-    fixture.set_first_offset(0);
-    fixture.harness.step();
-    fixture.advance_to(15.001);
-    fixture.assert_start(15.0, "休んでいない");
+    fixture.assert_start(2.0, "戻った先が左端");
 }
 
 /// 端で止まって表示が動かなかった手の操作では、休まない。 同じ描画で再生位置が右端を越える。
@@ -1028,6 +1027,10 @@ fn play_numbered(zoom_lines: f32) -> (Vec<f32>, f64) {
         let pos = fixture.lanes_pos(0.0, 10.0);
         fixture.wheel_at(pos, wheel_lines(-zoom_lines, Modifiers::CTRL));
     }
+    // 表示幅 1000 px。 拡大率は既定の 100 px/秒の 2 の (行数 ÷ 4) 乗倍
+    assert_close(fixture.app().timeline_width(), 1000.0, "表示幅");
+    let scale = 100.0 * f64::from(zoom_lines / 4.0).exp2();
+    assert_eq!(fixture.shown_scale(), scale, "拡大率");
     fixture.press(PLAY);
     let document = Arc::clone(fixture.session().document());
     let can_undo = fixture.session().can_undo();
@@ -1049,7 +1052,8 @@ fn p13_paging_changes_neither_the_document_nor_the_sound() {
     // 16 行で 16 倍 (1600 px/秒)。 1 画面は 0.625 秒
     let (paged_output, paged_start) = play_numbered(16.0);
     assert_eq!(still_start, 0.0, "ページ送りのない場面");
-    assert!(paged_start > 0.0, "ページ送りのある場面: {paged_start}");
+    // 曲 1 秒 − 1 画面 0.625 秒
+    assert_eq!(paged_start, 0.375, "ページ送りのある場面");
     assert_eq!(still_output.len(), 48000);
     assert_eq!(still_output, paged_output);
 }
