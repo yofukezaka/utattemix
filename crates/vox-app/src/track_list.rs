@@ -29,14 +29,23 @@ pub fn role_label(role: TrackRole) -> &'static str {
 /// 行の左端の役割の色の帯の幅 (px)。
 pub const ROLE_STRIP_WIDTH: f32 = 4.0;
 
-/// 表示の順のトラック。 歌ってみたボーカル (`CoverVocal`) を先に、ほかの役割を後にする。 それぞれの区分の中は
-/// ドキュメントの順。 トラック一覧・レーン・入力処理はこの順だけを使う。
+/// 表示の順の段。 小さい段ほど上に並ぶ。 オリジナル音源とオリジナルボーカルは同じ段にする。
+fn display_tier(role: TrackRole) -> u8 {
+    match role {
+        TrackRole::Karaoke => 0,
+        TrackRole::CoverVocal => 1,
+        TrackRole::OriginalMix | TrackRole::OriginalVocal => 2,
+    }
+}
+
+/// 表示の順のトラック。 カラオケ音源、歌ってみたボーカル、オリジナル (オリジナル音源とオリジナルボーカル) の順に
+/// 並べる。 同じ段の中はドキュメントの順。 トラック一覧とレーンはこの順で描く。 入力処理は、描いたときのこの順の
+/// 写し (`Layout::lane_tracks`) で、押したレーンのトラックを引く。
 pub fn display_order(tracks: &[Arc<Track>]) -> Vec<Arc<Track>> {
-    let (cover_vocals, others): (Vec<_>, Vec<_>) = tracks
-        .iter()
-        .cloned()
-        .partition(|track| track.role == TrackRole::CoverVocal);
-    cover_vocals.into_iter().chain(others).collect()
+    let mut ordered = tracks.to_vec();
+    // `sort_by_key` は安定ソートなので、同じ段の中はドキュメントの順が残る
+    ordered.sort_by_key(|track| display_tier(track.role));
+    ordered
 }
 
 const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
@@ -184,22 +193,36 @@ mod tests {
     }
 
     #[test]
-    fn display_order_puts_cover_vocals_first_in_document_order() {
+    fn display_order_sorts_by_tier_and_keeps_document_order() {
         let tracks = [
-            track(1, TrackRole::Karaoke),
+            track(1, TrackRole::OriginalVocal),
             track(2, TrackRole::CoverVocal),
             track(3, TrackRole::OriginalMix),
-            track(4, TrackRole::CoverVocal),
+            track(4, TrackRole::Karaoke),
+            track(5, TrackRole::CoverVocal),
+            track(6, TrackRole::Karaoke),
+            track(7, TrackRole::OriginalVocal),
         ];
-        assert_eq!(ids(&display_order(&tracks)), [2, 4, 1, 3]);
+        assert_eq!(ids(&display_order(&tracks)), [4, 6, 2, 5, 1, 3, 7]);
     }
 
     #[test]
-    fn display_order_keeps_document_order_without_cover_vocals() {
+    fn display_order_closes_up_empty_tiers() {
+        // カラオケ音源がない
         let tracks = [
-            track(1, TrackRole::Karaoke),
-            track(2, TrackRole::OriginalVocal),
+            track(1, TrackRole::OriginalMix),
+            track(2, TrackRole::CoverVocal),
+            track(3, TrackRole::OriginalVocal),
         ];
-        assert_eq!(ids(&display_order(&tracks)), [1, 2]);
+        assert_eq!(ids(&display_order(&tracks)), [2, 1, 3]);
+        // 歌ってみたボーカルがない
+        let tracks = [
+            track(1, TrackRole::OriginalMix),
+            track(2, TrackRole::OriginalVocal),
+            track(3, TrackRole::Karaoke),
+        ];
+        assert_eq!(ids(&display_order(&tracks)), [3, 1, 2]);
+        // トラックがない
+        assert_eq!(ids(&display_order(&[])), Vec::<u64>::new());
     }
 }

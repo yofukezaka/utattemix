@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn target_falls_back_to_the_top_cover_vocal_in_display_order() {
-        // ドキュメントの順では Karaoke(1) が先頭だが、表示順は歌ってみたボーカルが先。
+        // 表示順で最も上の行は Karaoke(1) だが、表示対象は歌ってみたボーカルの段の 1 つ目にする。
         let doc = document(&[
             TrackRole::Karaoke,
             TrackRole::CoverVocal,

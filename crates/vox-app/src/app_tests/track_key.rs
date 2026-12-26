@@ -114,10 +114,11 @@ fn a1_only_a_cover_vocal_has_the_key_select_with_26_items() {
     fixture.harness.key_press(egui::Key::Escape);
     fixture.harness.run_steps(3);
 
-    for (index, (item, role)) in [
-        ("カラオケ音源", TrackRole::Karaoke),
-        ("オリジナル音源", TrackRole::OriginalMix),
-        ("オリジナルボーカル", TrackRole::OriginalVocal),
+    // `row` は読み込んだ後の行 (カラオケ音源は一番上、オリジナルは歌ってみたボーカルの下)
+    for (index, (item, role, row)) in [
+        ("カラオケ音源", TrackRole::Karaoke, 0),
+        ("オリジナル音源", TrackRole::OriginalMix, 2),
+        ("オリジナルボーカル", TrackRole::OriginalVocal, 3),
     ]
     .into_iter()
     .enumerate()
@@ -125,7 +126,7 @@ fn a1_only_a_cover_vocal_has_the_key_select_with_26_items() {
         let path = fixture.tmp.write(&format!("other{index}.wav"), &l1_wav());
         fixture.start_load(item, &path);
         fixture.wait_jobs_and_reopen();
-        fixture.click_row(index + 1);
+        fixture.click_row(row);
         assert_eq!(fixture.track_at(index + 1).role, role, "{item}");
         assert_eq!(
             fixture.app().selected_track(),
