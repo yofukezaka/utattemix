@@ -38,6 +38,8 @@ fn scene(mut show: impl FnMut(&mut egui::Ui) + 'static) -> Harness<'static, ()> 
     let mut harness = builder.build_ui(move |ui| show(ui));
     theme::apply(&harness.ctx);
     harness.run();
+    // 大きさを切り替えた後の描画で、ウィンドウの位置が落ち着くまで進める
+    harness.run_steps(2);
     harness
 }
 
@@ -393,12 +395,6 @@ fn the_fields_on_the_screens_center_their_text() {
     let mut fixture = Fixture::new("rhea-fields");
     fixture.load_and_select("a.wav", 44100, 44100);
     fixture.set_tempo_120();
-    // 欄の高さに余りがある状態にする (共通の値が 32 px になる前)
-    fixture
-        .harness
-        .ctx
-        .all_styles_mut(|style| style.spacing.interact_size.y = 32.0);
-    fixture.harness.run();
     fixture.show_detail();
     let in_detail = assert_fields_centered(&fixture, "「詳細」");
     assert!(

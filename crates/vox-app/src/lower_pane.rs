@@ -325,7 +325,6 @@ fn heading_style(style: &mut egui::Style) {
     style.spacing.interact_size.y = 0.0;
     theme::set_corner_radius(style, HEADING_CORNER_RADIUS);
     let widgets = &mut style.visuals.widgets;
-    widgets.inactive.bg_stroke = egui::Stroke::NONE;
     widgets.hovered.bg_stroke = egui::Stroke::new(1.0, theme::HOVERED_OUTLINE);
 }
 

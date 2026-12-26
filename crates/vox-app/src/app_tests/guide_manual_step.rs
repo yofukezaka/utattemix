@@ -837,14 +837,15 @@ fn dg7_switching_to_detail_mid_drag_leaves_no_transaction() {
     fixture.press_with(start, NONE);
     fixture.move_to(moved);
     assert!(fixture.session().in_transaction(), "ドラッグの最中");
-    let tab = fixture.button_rect("詳細").center();
+    // タブの文字が大きくなり (#417) 中央はレールの左端より右になったので、ボタンの左寄りを押す
+    let tab = fixture.button_rect("詳細").left_center() + vec2(4.0, 0.0);
     assert!(
         tab.x < fixture.guide_slider().x0,
         "「詳細」はレールの左にある"
     );
 
     let guide_rect = fixture.guide_slider().rect;
-    fixture.show_detail();
+    fixture.click_at(tab);
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.modulation_of(1), Some(0.0));
     assert_eq!(fixture.history(), history + 1);

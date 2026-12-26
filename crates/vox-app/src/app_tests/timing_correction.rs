@@ -1119,14 +1119,15 @@ fn the_section_lists_the_rate_the_resolution_the_timing_and_the_buttons_from_the
     assert!(clear.bottom() <= side.bottom() - 8.0, "{clear:?} {side:?}");
 }
 
+/// 「詳細」は、右ペインを最小の幅にすると横にはみ出してよい (#417)。 既定の幅では値まで欄に入り、最小の幅ではボタンの
+/// 一部が見えて押せる。
 #[test]
-fn the_section_fits_the_narrowest_pane_with_the_longest_values() {
+fn the_section_fits_the_default_pane_and_stays_pressable_in_the_narrowest_one() {
     let mut fixture = off_line_scene("z4-narrow");
     fixture.show_detail();
     fixture.set_percent(100.0);
     fixture.set_timing_percent(100.0);
     fixture.choose_resolution("16分3連");
-    fixture.narrow_side_pane();
     let side = must(fixture.app().layout().side_pane, "side_pane");
     let resolution = fixture.combo_node(RESOLUTION).map(|node| node.rect());
     let mut parts = vec![(RESOLUTION, must(resolution, "細かさ"))];
@@ -1160,6 +1161,23 @@ fn the_section_fits_the_narrowest_pane_with_the_longest_values() {
             rect.right() <= side.right() - 8.0 + 0.5,
             "「{label}」の右端は欄の内側: {rect:?} {side:?}"
         );
+    }
+
+    fixture.select_notes_for_scale(&[1], Some(1));
+    fixture.narrow_side_pane();
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    // 補正してから取り消す。 どちらも、ボタンの見える部分を押すと履歴が 1 つ増える
+    for label in [APPLY_SELECTED, CLEAR_SELECTED] {
+        let button = must_part(fixture.side_part(Role::Button, label)).0;
+        let visible = button.intersect(side);
+        assert!(
+            visible.is_positive(),
+            "「{label}」の一部が見える: {button:?} {side:?}"
+        );
+        let history = fixture.history();
+        fixture.click_at(visible.center());
+        fixture.harness.run_steps(3);
+        assert_eq!(fixture.history(), history + 1, "「{label}」を押せる");
     }
 }
 

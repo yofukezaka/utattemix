@@ -1,16 +1,14 @@
 //! ステータス表示のジョブの行。 文が行に収まらないときは短くして、「キャンセル」をウィンドウの中に出す。
 
 use eframe::egui::{
-    self, Button, CornerRadius, FontId, FontSelection, RichText, Sense, TextWrapMode, WidgetInfo,
-    vec2,
+    self, Button, FontId, FontSelection, RichText, Sense, TextWrapMode, WidgetInfo, vec2,
 };
 
 use crate::theme;
 
 const CANCEL_LABEL: &str = "キャンセル";
-/// 「キャンセル」の左右の余白と、角 (px)。 角は高さの半分より大きいので、両端が丸くなる。
+/// 「キャンセル」の左右の余白 (px)。 角は全体の Style の 18 で、高さの半分より大きいので、両端が丸くなる。
 const CANCEL_PADDING: f32 = 12.0;
-const CANCEL_CORNER_RADIUS: u8 = 18;
 /// 「キャンセル」の高さは、この大きさの文字の行の高さに、上下の余白を足した値にする。 ボタンの文字の大きさを
 /// 変えても、ボタンと行の高さは変わらない。
 const CANCEL_HEIGHT_FONT_SIZE: f32 = 13.0;
@@ -146,9 +144,7 @@ pub fn show_job_row(
                 JobRowText::Hidden => describe_hidden(ui, &full),
             }
             let height = cancel_height(ui);
-            let button = Button::new(CANCEL_LABEL)
-                .min_size(vec2(0.0, height))
-                .corner_radius(CornerRadius::same(CANCEL_CORNER_RADIUS));
+            let button = Button::new(CANCEL_LABEL).min_size(vec2(0.0, height));
             ui.add(button).clicked()
         })
         .inner

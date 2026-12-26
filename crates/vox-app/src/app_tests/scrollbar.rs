@@ -120,51 +120,47 @@ fn b7_press_on_zoom_buttons_is_not_a_thumb_drag() {
 #[test]
 fn r3_the_zoom_buttons_are_32_wide_with_round_ends_and_the_whole_symbol() {
     for pixels_per_point in SCALES {
-        for (style, restyle) in COMMON_STYLES {
-            let mut fixture = screen_fixture("sb-r3", pixels_per_point);
-            restyle(&fixture.harness.ctx);
-            fixture.harness.run();
-            let clipped = fixture.clipped_shapes();
-            for (name, symbol) in [("縮小", "−"), ("全体を表示", "全体"), ("拡大", "＋")]
-            {
-                let what = format!("表示倍率 {pixels_per_point}、{style} の「{name}」");
-                let button = fixture.button_rect(name);
-                assert_close(f64::from(button.width()), 32.0, &format!("{what} の幅"));
-                assert_close(f64::from(button.height()), 16.0, &format!("{what} の高さ"));
+        let fixture = screen_fixture("sb-r3", pixels_per_point);
+        let clipped = fixture.clipped_shapes();
+        for (name, symbol) in [("縮小", "−"), ("全体を表示", "全体"), ("拡大", "＋")]
+        {
+            let what = format!("表示倍率 {pixels_per_point} の「{name}」");
+            let button = fixture.button_rect(name);
+            assert_close(f64::from(button.width()), 32.0, &format!("{what} の幅"));
+            assert_close(f64::from(button.height()), 16.0, &format!("{what} の高さ"));
 
-                // 背景の角が高さの半分以上なら、両端が丸い
-                let corners = corners_at(&painted_shapes(&fixture.harness), button);
-                assert_eq!(corners.len(), 1, "{what}: 背景 {corners:?}");
-                let corner = corners[0].1;
-                assert!(
-                    [corner.nw, corner.ne, corner.sw, corner.se]
-                        .into_iter()
-                        .all(|radius| f32::from(radius) >= 8.0),
-                    "{what}: 角 {corner:?}"
-                );
+            // 背景の角が高さの半分以上なら、両端が丸い
+            let corners = corners_at(&painted_shapes(&fixture.harness), button);
+            assert_eq!(corners.len(), 1, "{what}: 背景 {corners:?}");
+            let corner = corners[0].1;
+            assert!(
+                [corner.nw, corner.ne, corner.sw, corner.se]
+                    .into_iter()
+                    .all(|radius| f32::from(radius) >= 8.0),
+                "{what}: 角 {corner:?}"
+            );
 
-                // 記号は、左右ともボタンの中にあり、切り抜かれない
-                let found: Vec<(egui::Rect, egui::Rect)> = clipped
-                    .iter()
-                    .filter_map(|(clip, shape)| match shape {
-                        Shape::Text(text) if text.galley.text() == symbol => {
-                            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
-                            button.contains(rect.center()).then_some((*clip, rect))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(found.len(), 1, "{what}: 記号");
-                let (clip, text) = found[0];
-                assert!(
-                    button.left() <= text.left() && text.right() <= button.right(),
-                    "{what}: 記号の左右 {text:?} {button:?}"
-                );
-                assert!(
-                    clip.left() <= text.left() && text.right() <= clip.right(),
-                    "{what}: 記号の切り抜き {text:?} {clip:?}"
-                );
-            }
+            // 記号は、左右ともボタンの中にあり、切り抜かれない
+            let found: Vec<(egui::Rect, egui::Rect)> = clipped
+                .iter()
+                .filter_map(|(clip, shape)| match shape {
+                    Shape::Text(text) if text.galley.text() == symbol => {
+                        let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                        button.contains(rect.center()).then_some((*clip, rect))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(found.len(), 1, "{what}: 記号");
+            let (clip, text) = found[0];
+            assert!(
+                button.left() <= text.left() && text.right() <= button.right(),
+                "{what}: 記号の左右 {text:?} {button:?}"
+            );
+            assert!(
+                clip.left() <= text.left() && text.right() <= clip.right(),
+                "{what}: 記号の切り抜き {text:?} {clip:?}"
+            );
         }
     }
 }

@@ -43,7 +43,8 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
         fixture.startup_pane_heights,
         expected_startup_pane_heights(&launched),
     );
-    // 直す前の書体 (egui の標準の書体だけ。 行の高さは同じ) では、同じ式が最初の列 689 px の 275.6 px と 399.4 px になる
+    // 直す前の書体 (egui の標準の書体だけ。 行の高さは同じ) では、同じ式が最初の列 689 px の 275.6 px と 397.4 px になる。
+    // ステータス表示の文字が 14 px になった (#417) ので、下段は 2 px 低い
     let definitions = fonts::font_definitions(fonts::SystemFonts {
         latin: None,
         japanese: None,
@@ -61,10 +62,10 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
         |app| app,
         None,
     );
-    assert_pane_heights(expected_startup_pane_heights(&old), (275.6, 399.4));
+    assert_pane_heights(expected_startup_pane_heights(&old), (275.6, 397.4));
     let upper = must(old.app().layout().upper, "upper");
     let lower = must(old.app().layout().lower, "lower");
-    assert_pane_heights((upper.height(), lower.height()), (275.6, 399.4));
+    assert_pane_heights((upper.height(), lower.height()), (275.6, 397.4));
     let lower = must(fixture.app().layout().lower, "lower");
     let upper = must(fixture.app().layout().upper, "upper");
     let area = must(
@@ -121,17 +122,18 @@ fn button_text_size(ctx: &egui::Context, label: &str) -> egui::Vec2 {
         .size()
 }
 
-/// ボタンの矩形が、文字の大きさに 横 14 px ずつ・縦 6 px ずつの余白を足した大きさ (縦は `interact_size.y` = 18 px 以上) になる。
-fn assert_roomy(rect: egui::Rect, text: egui::Vec2, what: &str) {
+/// ボタンの矩形が、文字の大きさに 横 12 px ずつ・縦 6 px ずつの余白を足した大きさ (縦は 32 px 以上) になる。
+/// どのボタンも同じ余白と高さにする (#417)。
+fn assert_common_button(rect: egui::Rect, text: egui::Vec2, what: &str) {
     assert_close(
         f64::from(rect.width()),
-        f64::from(text.x) + 28.0,
-        &format!("{what} の幅 (文字 + 28)"),
+        f64::from(text.x) + 24.0,
+        &format!("{what} の幅 (文字 + 24)"),
     );
     assert_close(
         f64::from(rect.height()),
-        (f64::from(text.y) + 12.0).max(18.0),
-        &format!("{what} の高さ (文字 + 12)"),
+        (f64::from(text.y) + 12.0).max(32.0),
+        &format!("{what} の高さ (文字 + 12、32 px 以上)"),
     );
 }
 
@@ -144,7 +146,10 @@ fn button_in_scene(
         .with_size(vec2(800.0, 600.0))
         .allow_missing_glyphs()
         .build_ui(move |ui| show(ui.ctx()));
+    crate::theme::apply(&harness.ctx);
     harness.run();
+    // 大きさを切り替えた後の描画で、ダイアログの位置が落ち着くまで進める
+    harness.run_steps(2);
     let rect = harness
         .get_by_role_and_label(egui::accesskit::Role::Button, label)
         .rect();
@@ -152,7 +157,7 @@ fn button_in_scene(
 }
 
 #[test]
-fn b1_guide_buttons_use_the_roomy_padding() {
+fn b1_guide_buttons_use_the_common_padding() {
     use egui::accesskit::Role;
     let mut fixture = Fixture::new("f076-b1-guide");
     let ctx = fixture.harness.ctx.clone();
@@ -167,7 +172,7 @@ fn b1_guide_buttons_use_the_roomy_padding() {
         (2, "強い"),
     ] {
         let rect = must_part(fixture.guide_step_part(step, Role::Button, label)).0;
-        assert_roomy(
+        assert_common_button(
             rect,
             button_text_size(&ctx, label),
             &format!("①-{} の {label}", step + 1),
@@ -177,11 +182,11 @@ fn b1_guide_buttons_use_the_roomy_padding() {
     let path = fixture.tmp.write("vocal.wav", &guide::two_note_wav());
     fixture.load(&path);
     let rect = must_part(fixture.guide_step_part(1, Role::Button, "＋ 追加")).0;
-    assert_roomy(rect, button_text_size(&ctx, "＋ 追加"), "①-2 の ＋ 追加");
+    assert_common_button(rect, button_text_size(&ctx, "＋ 追加"), "①-2 の ＋ 追加");
 }
 
 #[test]
-fn b1_dialog_buttons_use_the_roomy_padding() {
+fn b1_dialog_buttons_use_the_common_padding() {
     use crate::confirm_dialog;
     use crate::error_window::ErrorWindow;
     use crate::recovery_dialog;
@@ -193,7 +198,7 @@ fn b1_dialog_buttons_use_the_roomy_padding() {
             },
             label,
         );
-        assert_roomy(rect, text, &format!("保存の確認の {label}"));
+        assert_common_button(rect, text, &format!("保存の確認の {label}"));
     }
     for label in ["上書きする", "キャンセル"] {
         let (rect, text) = button_in_scene(
@@ -202,7 +207,7 @@ fn b1_dialog_buttons_use_the_roomy_padding() {
             },
             label,
         );
-        assert_roomy(rect, text, &format!("上書きの確認の {label}"));
+        assert_common_button(rect, text, &format!("上書きの確認の {label}"));
     }
     for label in ["復旧する", "破棄する"] {
         let leftover = vox_core::LeftoverSession {
@@ -216,16 +221,16 @@ fn b1_dialog_buttons_use_the_roomy_padding() {
             },
             label,
         );
-        assert_roomy(rect, text, &format!("復旧の提案の {label}"));
+        assert_common_button(rect, text, &format!("復旧の提案の {label}"));
     }
     let mut window = ErrorWindow::default();
     window.push("読み込めませんでした".to_string());
     let (rect, text) = button_in_scene(move |ctx| window.show(ctx, false), "閉じる");
-    assert_roomy(rect, text, "エラーの表示の 閉じる");
+    assert_common_button(rect, text, "エラーの表示の 閉じる");
 }
 
 #[test]
-fn b2_other_widgets_keep_the_default_padding() {
+fn b2_other_widgets_keep_their_sizes() {
     use egui::accesskit::Role;
     let mut fixture = Fixture::new("f076-b2");
     let ctx = fixture.harness.ctx.clone();
@@ -295,40 +300,26 @@ fn b2_other_widgets_keep_the_default_padding() {
     assert_close(f64::from(snap.height()), 24.0, "チェックボックスの高さ");
 }
 
-/// (a) 「詳細」の枠ありの既定のボタン (`選択中の音符を補正`): 幅 = 文字 + 2 × 8、高さ = max(文字 + 2 × 2, `interact_size.y`)。
+/// (a) 「詳細」の枠ありのボタン (`選択中の音符を補正`) も、ガイドとダイアログのボタンと同じ余白と高さ。
 #[test]
-fn b2_the_detail_button_keeps_the_default_padding() {
+fn b2_the_detail_button_uses_the_common_padding() {
     let mut fixture = Fixture::new("f076-b2-detail");
     let ctx = fixture.harness.ctx.clone();
     fixture.show_detail();
     let rect = fixture.button_rect("選択中の音符を補正");
     let text = button_text_size(&ctx, "選択中の音符を補正");
-    assert_default_padding(&ctx, rect, text, "選択中の音符を補正");
-}
-
-/// ボタンの矩形が、文字の大きさに egui の既定の余白 (横 8 px ずつ・縦 2 px ずつ) を足した大きさ (縦は `interact_size.y` 以上) になる。
-fn assert_default_padding(ctx: &egui::Context, rect: egui::Rect, text: egui::Vec2, what: &str) {
-    assert_close(
-        f64::from(rect.width()),
-        f64::from(text.x) + 16.0,
-        &format!("{what} の幅 (文字 + 16)"),
-    );
-    assert_close(
-        f64::from(rect.height()),
-        (f64::from(text.y) + 4.0).max(f64::from(ctx.global_style().spacing.interact_size.y)),
-        &format!("{what} の高さ (文字 + 4)"),
-    );
+    assert_common_button(rect, text, "選択中の音符を補正");
 }
 
 #[test]
-fn b2_the_inspector_button_keeps_the_default_padding() {
+fn b2_the_inspector_button_uses_the_common_padding() {
     // 参照切れのトラックだけに出る `再リンク` (インスペクターの枠ありのボタン)
     let (mut fixture, _a, _project) = super::project::s14("f076-b2-inspector", None);
     fixture.show_detail();
     fixture.click_row(0);
     let ctx = fixture.harness.ctx.clone();
     let rect = fixture.button_rect("再リンク");
-    assert_default_padding(&ctx, rect, button_text_size(&ctx, "再リンク"), "再リンク");
+    assert_common_button(rect, button_text_size(&ctx, "再リンク"), "再リンク");
 }
 
 // ---- T1・T2: 揺れとふらつきの説明 ----

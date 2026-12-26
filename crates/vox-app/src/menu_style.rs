@@ -1,11 +1,10 @@
 //! メニューバー、メニュー、サブメニュー、右クリックのメニュー、ドロップダウンの一覧の、枠と項目。
 //!
-//! 枠の余白・角・影と項目の寸法は、全体の Style に頼らず、ここの Style (`popup_style`) で持つ。 全体の Style の
-//! `menu_margin` と `menu_corner_radius` は、ツールチップの枠も読むためである。 項目の部品 (押せる項目、チェック、
-//! ラジオ) は `menu_items.rs` が持つ。
+//! 枠の余白・角と項目の寸法は、ここの Style (`popup_style`) で持つ。 全体の Style の `menu_margin` と
+//! `menu_corner_radius` は、ツールチップの枠の値のためである。 枠の影は全体の Style のものを使う。
+//! 項目の部品 (押せる項目、チェック、ラジオ) は `menu_items.rs` が持つ。
 
 use eframe::egui::containers::menu::{MenuConfig, MenuState, SubMenu};
-use eframe::egui::epaint::Shadow;
 use eframe::egui::style::StyleModifier;
 use eframe::egui::{
     Button, Color32, ComboBox, CornerRadius, Frame, Label, Margin, MenuBar, Popup, Rect, Response,
@@ -21,13 +20,6 @@ const ITEM_CORNER_RADIUS: u8 = 14;
 /// 枠の余白と、角 (px)。
 const FRAME_MARGIN: i8 = 4;
 const FRAME_CORNER_RADIUS: u8 = 18;
-/// 枠の下の影。
-const FRAME_SHADOW: Shadow = Shadow {
-    offset: [0, 8],
-    blur: 16,
-    spread: 0,
-    color: Color32::from_black_alpha(90),
-};
 /// メニューバーの見出しの高さと、左右の余白と、角 (px)。
 const HEADER_HEIGHT: f32 = 28.0;
 const HEADER_PADDING: f32 = 6.0;
@@ -46,9 +38,7 @@ pub fn popup_style(style: &mut Style) {
     spacing.interact_size.y = ITEM_HEIGHT;
     spacing.button_padding = vec2(ITEM_PADDING, 0.0);
     spacing.item_spacing.y = 0.0;
-    spacing.icon_spacing = widgets::MARK_GAP;
     style.visuals.menu_corner_radius = CornerRadius::same(FRAME_CORNER_RADIUS);
-    style.visuals.popup_shadow = FRAME_SHADOW;
 }
 
 /// メニューバー。 見出しは `bar_button` で置く。 開くメニューとサブメニューは `popup_style` にする。

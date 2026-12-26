@@ -54,7 +54,7 @@ impl ErrorWindow {
                 ui.label(message);
             }
             ui.add_space(4.0);
-            if theme::with_roomy_buttons(ui, |ui| ui.button("閉じる")).clicked() {
+            if ui.button("閉じる").clicked() {
                 close = true;
             }
         });

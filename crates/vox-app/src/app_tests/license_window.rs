@@ -106,7 +106,11 @@ fn window_harness(text: &'static str) -> Harness<'static, LicenseWindow> {
     let mut window = LicenseWindow::new(text);
     window.open();
     let mut harness = builder.build_ui_state(
-        |ui, window: &mut LicenseWindow| window.show(ui.ctx()),
+        |ui, window: &mut LicenseWindow| {
+            // アプリと同じく、最初の描画の前から全体の Style を当てる (行の折り返しは、最初の描画の文字の大きさで決まる)
+            crate::theme::apply(ui.ctx());
+            window.show(ui.ctx());
+        },
         window,
     );
     harness.run();

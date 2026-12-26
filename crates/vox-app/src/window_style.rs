@@ -4,7 +4,7 @@
 
 use eframe::egui::epaint::Shadow;
 use eframe::egui::{
-    self, Color32, CornerRadius, Frame, InnerResponse, Margin, ModalResponse, Style, TextStyle, Ui,
+    self, Color32, CornerRadius, Frame, InnerResponse, Margin, ModalResponse, Style, Ui,
 };
 
 /// 確認のダイアログの文とボタンの間に `add_space` で足す値 (px)。 部品の間の 4 px と合わせて 16 px になる。
@@ -15,10 +15,6 @@ const FRAME_MARGIN: i8 = 24;
 const FRAME_CORNER_RADIUS: u8 = 24;
 /// 別ウィンドウの題と中身の間 (px)。
 const TITLE_GAP: i8 = 16;
-/// 別ウィンドウの題の文字の大きさ (px)。
-const TITLE_SIZE: f32 = 16.0;
-/// 別ウィンドウの閉じるボタンの印の大きさ (px)。
-const CLOSE_MARK_SIZE: f32 = 16.0;
 /// 枠の下の影。
 const FRAME_SHADOW: Shadow = Shadow {
     offset: [0, 10],
@@ -49,11 +45,6 @@ pub fn show_window<R>(
     let mut title_style = Style::clone(&original);
     // 前面のウィンドウの題は、開いている部品の色で塗られる
     title_style.visuals.widgets.open.weak_bg_fill = Color32::TRANSPARENT;
-    title_style
-        .text_styles
-        .entry(TextStyle::Heading)
-        .and_modify(|font| font.size = TITLE_SIZE);
-    title_style.spacing.icon_width = CLOSE_MARK_SIZE;
 
     // 上の余白は題が持つ。 題の下の余白が、題と中身の間になる
     let mut frame = dialog_frame(&original);

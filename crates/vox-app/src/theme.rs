@@ -1,8 +1,11 @@
-//! 画面の配色と、トラックの役割の色と、部品の Style の補助。 ダーク基調に固定し、OS の明暗の設定には従わない。
+//! 画面の配色、部品と文字の大きさ、トラックの役割の色、部品の Style の補助。 ダーク基調に固定し、OS の明暗の設定には従わない。
 //! 共通の部品は `widgets.rs`、別ウィンドウと確認のダイアログの枠は `window_style.rs` に置き、ここから `pub use` で出す。
 
-use eframe::egui::{self, Color32, CornerRadius, Style, Ui, Vec2, vec2};
+use eframe::egui::epaint::Shadow;
+use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Style, TextStyle, Ui, Vec2, vec2};
 use vox_core::TrackRole;
+
+use crate::widgets;
 
 /// ウィンドウの背景。
 pub const WINDOW_BACKGROUND: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);
@@ -37,7 +40,7 @@ pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 /// ループ範囲の帯と両端の線。 半透明にして描く。
 pub const LOOP_RANGE: Color32 = Color32::from_rgb(0xFF, 0x6F, 0xB5);
 
-/// ポインターを重ねている部品の枠線の色。
+/// タブの見出しの、ポインターを重ねている間の枠線の色。 ほかの部品は、重ねている間の枠線を持たない。
 pub const HOVERED_OUTLINE: Color32 = Color32::from_rgb(0x45, 0x4B, 0x5A);
 
 /// チェックボックスとラジオボタンの行の高さ (px)。
@@ -45,8 +48,29 @@ pub const CHECK_ROW_HEIGHT: f32 = 24.0;
 /// ボタンも欄もない、文字だけの行の高さ (px)。 こうした行は、部品の最小の高さ (`interact_size.y`) に従わせず、
 /// この値にする。
 pub const TEXT_ROW_HEIGHT: f32 = 20.0;
-/// ツールチップの文字の大きさ (px)。
+/// ツールチップ、メニューのショートカットの表記、一覧の中の見出し、説明の文の文字の大きさ (px)。
 pub const SMALL_TEXT_SIZE: f32 = 12.0;
+/// 本文、ボタン、入力欄、ドロップダウン、メニュー、タブの文字の大きさ (px)。
+const BODY_TEXT_SIZE: f32 = 14.0;
+/// 別ウィンドウの題の文字の大きさ (px)。
+const HEADING_TEXT_SIZE: f32 = 16.0;
+
+/// ボタン、入力欄、ドロップダウンの高さ (px)。
+const PART_HEIGHT: f32 = 32.0;
+/// 部品の文字の周りの余白 (px)。 左右が 12、上下が 6。
+const PART_PADDING: Vec2 = vec2(12.0, 6.0);
+/// 部品の角 (px)。 高さの半分より大きい部品は、両端が丸くなる。
+const PART_CORNER_RADIUS: u8 = 18;
+/// ツールチップの枠の余白と角 (px)。 メニューと一覧の枠は、`menu_style::popup_style` が別の値にする。
+const TOOLTIP_MARGIN: Margin = Margin::symmetric(12, 6);
+const TOOLTIP_CORNER_RADIUS: u8 = 14;
+/// ツールチップ、メニュー、一覧の下の影。
+const POPUP_SHADOW: Shadow = Shadow {
+    offset: [0, 8],
+    blur: 16,
+    spread: 0,
+    color: Color32::from_black_alpha(90),
+};
 
 pub use crate::widgets::{
     checkbox, disabled_hover_text, hover_text, primary_button, radio, text_field, truncated_label,
@@ -89,20 +113,6 @@ pub fn set_corner_radius(style: &mut Style, radius: u8) {
     }
 }
 
-/// ガイドとダイアログのボタンの文字の周りの余白 (横 14 px・縦 6 px)。 egui の既定 (横 8 px・縦 2 px) より広い。
-/// 対象のボタンだけを `with_roomy_buttons` で囲んで当てる。
-pub const ROOMY_BUTTON_PADDING: Vec2 = vec2(14.0, 6.0);
-
-/// `add` を、ボタンの余白を `ROOMY_BUTTON_PADDING` にした子の `Ui` で呼ぶ。 余白は `add` の中だけに効き、
-/// 親の `Ui` と、あとに描く部品には及ばない。
-pub fn with_roomy_buttons<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = ROOMY_BUTTON_PADDING;
-        add(ui)
-    })
-    .inner
-}
-
 /// トラックの役割の色。 色は役割だけで決まる。
 pub fn role_color(role: TrackRole) -> Color32 {
     match role {
@@ -113,10 +123,36 @@ pub fn role_color(role: TrackRole) -> Color32 {
     }
 }
 
-/// ダーク基調の配色を egui に設定する。 egui のテーマの選択を OS に従わせず、暗い方に固定する。
+/// ダーク基調の配色と、全画面に共通の大きさを egui に設定する。 egui のテーマの選択を OS に従わせず、暗い方に固定する。
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, visuals());
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        style.visuals = visuals();
+        set_sizes(style);
+    });
+}
+
+/// 部品の高さ、余白、印の大きさ、文字の大きさを `style` に設定する。
+fn set_sizes(style: &mut Style) {
+    let spacing = &mut style.spacing;
+    spacing.interact_size.y = PART_HEIGHT;
+    spacing.button_padding = PART_PADDING;
+    // チェックとラジオの印の大きさと、印と文字の間。 ドロップダウンの右の印の領域も同じ大きさになる
+    spacing.icon_width = widgets::MARK_SIZE;
+    spacing.icon_spacing = widgets::MARK_GAP;
+    spacing.menu_margin = TOOLTIP_MARGIN;
+    for (text_style, size) in [
+        (TextStyle::Small, SMALL_TEXT_SIZE),
+        (TextStyle::Body, BODY_TEXT_SIZE),
+        (TextStyle::Button, BODY_TEXT_SIZE),
+        (TextStyle::Monospace, BODY_TEXT_SIZE),
+        (TextStyle::Heading, HEADING_TEXT_SIZE),
+    ] {
+        style
+            .text_styles
+            .entry(text_style)
+            .and_modify(|font| font.size = size);
+    }
 }
 
 /// ダーク基調の `Visuals`。 表にない部品 (ボタン、入力欄、選択) の色は、表の色と矛盾しない暗い値にする。
@@ -127,6 +163,10 @@ fn visuals() -> egui::Visuals {
     visuals.extreme_bg_color = LANE_BACKGROUND;
     visuals.faint_bg_color = Color32::from_rgb(0x18, 0x1B, 0x21);
     visuals.window_stroke.color = BORDER;
+    // 入力欄の背景は、部品の背景と同じにして、レーンの色と分ける
+    visuals.text_edit_bg_color = Some(BORDER);
+    visuals.menu_corner_radius = CornerRadius::same(TOOLTIP_CORNER_RADIUS);
+    visuals.popup_shadow = POPUP_SHADOW;
     // 文字は一律に `TEXT`。 補足・無効の文字は egui の `weak_text_color` で決まる
     visuals.override_text_color = Some(TEXT);
     visuals.weak_text_color = Some(WEAK_TEXT);
@@ -143,7 +183,9 @@ fn visuals() -> egui::Visuals {
     widgets.active.fg_stroke.color = TEXT;
     widgets.hovered.bg_fill = CONTROL_HOVERED;
     widgets.hovered.weak_bg_fill = CONTROL_HOVERED;
-    widgets.hovered.bg_stroke.color = HOVERED_OUTLINE;
+    // ボタン、ドロップダウン、入力欄は、通常と重ねているときの枠線を持たない
+    widgets.inactive.bg_stroke = Stroke::NONE;
+    widgets.hovered.bg_stroke = Stroke::NONE;
     for pressed in [&mut widgets.active, &mut widgets.open] {
         pressed.bg_fill = CONTROL_PRESSED;
         pressed.weak_bg_fill = CONTROL_PRESSED;
@@ -151,6 +193,15 @@ fn visuals() -> egui::Visuals {
 
     visuals.selection.bg_fill = Color32::from_rgb(0x5A, 0x3B, 0x1F);
     visuals.selection.stroke.color = ACCENT;
+    for state in [
+        &mut widgets.noninteractive,
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.corner_radius = CornerRadius::same(PART_CORNER_RADIUS);
+    }
     visuals
 }
 
@@ -189,6 +240,71 @@ mod tests {
         assert_eq!(
             visuals.selection.bg_fill,
             Color32::from_rgb(0x5A, 0x3B, 0x1F)
+        );
+    }
+
+    #[test]
+    fn r1_r9_r10_apply_sets_the_common_sizes_colors_and_text_sizes() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let style = ctx.global_style();
+        let spacing = &style.spacing;
+        assert_eq!(spacing.interact_size.y, 32.0, "部品の高さ");
+        assert_eq!(spacing.button_padding, egui::vec2(12.0, 6.0), "余白");
+        assert_eq!(spacing.icon_width, 16.0, "印の大きさ");
+        assert_eq!(spacing.icon_spacing, 8.0, "印と文字の間");
+        assert_eq!(
+            spacing.menu_margin,
+            egui::Margin::symmetric(12, 6),
+            "ツールチップの余白"
+        );
+
+        let visuals = &style.visuals;
+        assert_eq!(visuals.menu_corner_radius, CornerRadius::same(14));
+        let shadow = visuals.popup_shadow;
+        assert_eq!(
+            (shadow.offset, shadow.blur, shadow.spread, shadow.color),
+            ([0, 8], 16, 0, Color32::from_black_alpha(90)),
+            "吹き出しの影"
+        );
+        assert_eq!(
+            visuals.text_edit_bg_color(),
+            Color32::from_rgb(0x2A, 0x2F, 0x3A),
+            "入力欄の背景"
+        );
+        assert_eq!(
+            visuals.extreme_bg_color,
+            Color32::from_rgb(0x11, 0x13, 0x18),
+            "レーンの色は変えない"
+        );
+        let widgets = &visuals.widgets;
+        for (name, state) in [
+            ("noninteractive", &widgets.noninteractive),
+            ("inactive", &widgets.inactive),
+            ("hovered", &widgets.hovered),
+            ("active", &widgets.active),
+            ("open", &widgets.open),
+        ] {
+            assert_eq!(state.corner_radius, CornerRadius::same(18), "{name} の角");
+        }
+        assert_eq!(widgets.inactive.bg_stroke, egui::Stroke::NONE, "通常の枠線");
+        assert_eq!(
+            widgets.hovered.bg_stroke,
+            egui::Stroke::NONE,
+            "ホバーの枠線"
+        );
+
+        let size = |text_style| style.text_styles[&text_style].size;
+        assert_eq!(
+            [
+                egui::TextStyle::Small,
+                egui::TextStyle::Body,
+                egui::TextStyle::Button,
+                egui::TextStyle::Monospace,
+                egui::TextStyle::Heading,
+            ]
+            .map(size),
+            [12.0, 14.0, 14.0, 14.0, 16.0]
         );
     }
 

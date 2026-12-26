@@ -171,8 +171,8 @@ impl Fixture {
     }
 
     /// 右ペインの中身から、下に置いた「自動補正」の欄 (f062。 高さは固定) を除いた四角。 「音符」の欄とインスペクターが入る範囲。
-    /// 前提: 右ペインの中身の高さが `AUTO_CORRECTION_SECTION_HEIGHT` (177 px) 以上であること。 それより低いと、アプリは「自動補正」の欄の高さを
-    /// 中身の高さまでに抑える (`app.rs` の `auto_height`) ため、ここで引く 177 px とずれる。
+    /// 前提: 右ペインの中身の高さが `AUTO_CORRECTION_SECTION_HEIGHT` (209 px) 以上であること。 それより低いと、アプリは「自動補正」の欄の高さを
+    /// 中身の高さまでに抑える (`app.rs` の `auto_height`) ため、ここで引く 209 px とずれる。
     fn side_content_above_auto_section(&self) -> egui::Rect {
         let content = self.inspector_rect();
         egui::Rect::from_min_max(
@@ -768,8 +768,8 @@ fn rf3_a_slider_hidden_by_a_low_window_does_not_react() {
 fn rf3_a_partly_hidden_slider_reacts_only_in_the_visible_part() {
     let mut fixture = Fixture::scale_fixture("rf3-partly", &[]);
     fixture.select_notes_for_scale(&[1], Some(1));
-    // 中身の高さ 154 px: ふらつきのスライダーは下の部分が切れて見えない
-    fixture.fit_side_content_height(154.0);
+    // 中身の高さ 173 px: ふらつきのスライダーは下の部分が切れて見えない
+    fixture.fit_side_content_height(173.0);
     let content = fixture.side_content_above_auto_section();
     let full = fixture
         .harness

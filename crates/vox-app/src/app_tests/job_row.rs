@@ -623,51 +623,50 @@ fn j8_copying_a_shortened_line_gives_the_text_as_drawn() {
 #[test]
 fn r3_the_cancel_button_has_12_px_margins_round_ends_and_the_whole_text() {
     for pixels_per_point in SCALES {
-        for (style, restyle) in COMMON_STYLES {
-            let what = format!("表示倍率 {pixels_per_point}、{style}");
-            let mut rows = Rows::new(pixels_per_point);
-            restyle(&rows.harness.ctx);
-            rows.set_jobs(vec![job(1, JobKind::Export, "mix.wav", 42)]);
-            rows.resize(1280.0);
-            let button = rows.buttons()[0];
-            let shapes = painted_shapes(&rows.harness);
-            let texts: Vec<_> = shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    Shape::Text(text) if text.galley.text() == CANCEL => Some(text),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(texts.len(), 1, "{what}: 文字");
-            let text = texts[0];
-            let left = text.pos.x - button.left();
-            assert!((left - 12.0).abs() <= 0.5, "{what}: 左の余白 {left}");
-            let padding = button.width() - text.galley.size().x;
-            assert!(
-                (padding - 24.0).abs() <= 0.5,
-                "{what}: 左右の余白の和 {padding}"
-            );
-            assert!(!text.galley.elided, "{what}: 省かない");
-            assert!(
-                text.galley.size().y <= button.height(),
-                "{what}: 文字の高さ {} {button:?}",
-                text.galley.size().y
-            );
-            let center = text.pos.y + text.galley.size().y / 2.0;
-            assert!(
-                (center - button.center().y).abs() <= 1.0,
-                "{what}: 縦の中央"
-            );
-            // 背景の角が高さの半分以上なら、両端が丸い
-            let corners = corners_at(&shapes, button);
-            assert_eq!(corners.len(), 1, "{what}: 背景 {corners:?}");
-            let corner = corners[0].1;
-            assert!(
-                [corner.nw, corner.ne, corner.sw, corner.se]
-                    .into_iter()
-                    .all(|radius| f32::from(radius) >= button.height() / 2.0),
-                "{what}: 角 {corner:?}"
-            );
-        }
+        let what = format!("表示倍率 {pixels_per_point}");
+        let mut rows = Rows::new(pixels_per_point);
+        // 角は、アプリと同じ全体の Style で決まる
+        crate::theme::apply(&rows.harness.ctx);
+        rows.set_jobs(vec![job(1, JobKind::Export, "mix.wav", 42)]);
+        rows.resize(1280.0);
+        let button = rows.buttons()[0];
+        let shapes = painted_shapes(&rows.harness);
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == CANCEL => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 1, "{what}: 文字");
+        let text = texts[0];
+        let left = text.pos.x - button.left();
+        assert!((left - 12.0).abs() <= 0.5, "{what}: 左の余白 {left}");
+        let padding = button.width() - text.galley.size().x;
+        assert!(
+            (padding - 24.0).abs() <= 0.5,
+            "{what}: 左右の余白の和 {padding}"
+        );
+        assert!(!text.galley.elided, "{what}: 省かない");
+        assert!(
+            text.galley.size().y <= button.height(),
+            "{what}: 文字の高さ {} {button:?}",
+            text.galley.size().y
+        );
+        let center = text.pos.y + text.galley.size().y / 2.0;
+        assert!(
+            (center - button.center().y).abs() <= 1.0,
+            "{what}: 縦の中央"
+        );
+        // 背景の角が高さの半分以上なら、両端が丸い
+        let corners = corners_at(&shapes, button);
+        assert_eq!(corners.len(), 1, "{what}: 背景 {corners:?}");
+        let corner = corners[0].1;
+        assert!(
+            [corner.nw, corner.ne, corner.sw, corner.se]
+                .into_iter()
+                .all(|radius| f32::from(radius) >= button.height() / 2.0),
+            "{what}: 角 {corner:?}"
+        );
     }
 }

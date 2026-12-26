@@ -13,7 +13,7 @@ use crate::toolbar::list_select;
 
 /// 欄の高さ (px)。 区切りの線、上下の余白、見出し、補正率・細かさ・タイミングの強さの行、ボタン 2 つ (上から下に 1 つずつ。
 /// 行の間隔 6 px) が入る大きさ。
-pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 177.0;
+pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 209.0;
 /// 欄の内側の余白 (px)。 「音符」の欄とそろえる。
 const PADDING: f32 = 8.0;
 /// スライダーの幅の下限 (px)。 右ペインが最小の幅 (200 px) のとき、`タイミングの強さ` の行 (名前が長い) が欄に収まる値。

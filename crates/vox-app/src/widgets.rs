@@ -38,8 +38,6 @@ pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
             widgets.active.weak_bg_fill = fill_of_state(theme::ACCENT_PRESSED);
             // 押している間とフォーカスがある間の枠 (`active`) は、ほかのボタンと同じ白のままにする
             widgets.noninteractive.bg_stroke = Stroke::NONE;
-            widgets.inactive.bg_stroke = Stroke::NONE;
-            widgets.hovered.bg_stroke = Stroke::NONE;
         },
         |ui| {
             let text = RichText::new(label).color(theme::ON_ACCENT);
@@ -131,12 +129,10 @@ pub fn paint_radio_mark(painter: &Painter, rect: Rect, selected: bool, look: Mar
     }
 }
 
-/// egui のチェックとラジオに、行の高さ、印の大きさ、印と文字の間を当て、egui が描く印を透明にする。 印は
-/// `paint_over_mark` で描く。 文字の色は `override_text_color` で決まるので、変わらない。
+/// egui のチェックとラジオに、行の高さを当て、egui が描く印を透明にする。 印は `paint_over_mark` で描く。
+/// 文字の色は `override_text_color` で決まるので、変わらない。
 fn mark_style(style: &mut Style) {
     style.spacing.interact_size.y = theme::CHECK_ROW_HEIGHT;
-    style.spacing.icon_width = MARK_SIZE;
-    style.spacing.icon_spacing = MARK_GAP;
     let widgets = &mut style.visuals.widgets;
     for state in [
         &mut widgets.noninteractive,
@@ -700,7 +696,7 @@ mod tests {
         let harness = screen(
             |ui, text: &mut String| {
                 let label = ui.label("Name");
-                theme::with_row_height(ui, 32.0, |ui| {
+                theme::with_row_height(ui, 40.0, |ui| {
                     ui.add(theme::text_field(text)).labelled_by(label.id)
                 });
                 let _ = ui.button("Next");
@@ -708,7 +704,7 @@ mod tests {
             "Agj".to_string(),
         );
         let rect = harness.get_by_role(Role::TextInput).rect();
-        assert_eq!(rect.height(), 32.0, "欄の高さ");
+        assert_eq!(rect.height(), 40.0, "欄の高さ");
         let painted = texts(&harness, "Agj");
         assert_eq!(painted.len(), 1);
         let center = painted[0].pos.y + painted[0].galley.size().y / 2.0;
@@ -717,8 +713,8 @@ mod tests {
             "文字の中心 {center}、欄の中心 {}",
             rect.center().y
         );
-        // 高さは `with_row_height` の中の部品だけに効く
-        assert!(rect_of(&harness, Role::Button, "Next").height() < 32.0);
+        // 高さは `with_row_height` の中の部品だけに効く (ほかの部品は全体の Style の 32 px)
+        assert!(rect_of(&harness, Role::Button, "Next").height() < 40.0);
     }
 
     // ---- ツールチップと省略するラベル ----

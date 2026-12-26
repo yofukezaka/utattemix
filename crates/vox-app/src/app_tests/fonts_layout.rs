@@ -195,7 +195,7 @@ fn s7_the_text_sizes_are_not_changed() {
     let styles = fixture.harness.ctx.global_style().text_styles.clone();
     let sizes =
         [TextStyle::Body, TextStyle::Button, TextStyle::Heading].map(|style| styles[&style].size);
-    assert_eq!(sizes, [13.0, 13.0, 18.0]);
+    assert_eq!(sizes, [14.0, 14.0, 16.0]);
 }
 
 // ---- S8: 「詳細」の欄の下の余白 ----
@@ -217,9 +217,9 @@ fn s8_the_last_parts_of_the_detail_sections_keep_8_px_below() {
             side.bottom() - clear.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「自動補正」の欄の下 {clear:?} {side:?}"
         );
-        // 「自動補正」の欄は、右ペインの下端の 177 px
+        // 「自動補正」の欄は、右ペインの下端の 209 px
         assert!(
-            (side.bottom() - 177.0) - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
+            (side.bottom() - 209.0) - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「音符」の欄の下 {onsets:?} {side:?}"
         );
     }
@@ -228,13 +228,12 @@ fn s8_the_last_parts_of_the_detail_sections_keep_8_px_below() {
 // ---- S9: ガイドの手順の下のボタン ----
 
 #[test]
-fn s9_the_buttons_under_the_steps_keep_their_room_in_the_row() {
+fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
     report_missing_fonts(
-        "s9_the_buttons_under_the_steps_keep_their_room_in_the_row",
+        "s9_the_buttons_under_the_steps_stay_in_their_rows",
         &["segoeui.ttf"],
     );
-    // 直す前の、28 px の行の上下それぞれの余り (表示倍率ごと)
-    for (pixels_per_point, room) in [(1.0, 0.5), (1.25, 0.40625), (1.5, 0.672)] {
+    for pixels_per_point in SCALES {
         let fixture = screen_fixture("s9", pixels_per_point);
         let circles = fixture.guide_circle_centers();
         // ①-1 と ①-2 の、ボタンの行の下の文
@@ -245,18 +244,18 @@ fn s9_the_buttons_under_the_steps_keep_their_room_in_the_row() {
         for (step, sentence) in sentences.into_iter().enumerate() {
             let button = must_part(fixture.guide_step_part(step, Role::Button, "読み込む…")).0;
             let next = must_part(fixture.guide_part(Role::Label, sentence)).0;
-            // 行は、手順の題の行 (28 px。 丸の中心の 14 px 下まで) の下の 31 px
+            // 行は、手順の題の行 (28 px。 丸の中心の 14 px 下まで) の下の 32 px
             let row_top = circles[step].y + 14.0;
-            let row_bottom = row_top + 31.0;
+            let row_bottom = row_top + 32.0;
             let what = format!(
                 "表示倍率 {pixels_per_point} の手順 {}: ボタン {button:?}、行 {row_top}〜{row_bottom}",
                 step + 1
             );
-            assert!(button.top() - row_top >= room - 0.02, "上の余り。 {what}");
             assert!(
-                row_bottom - button.bottom() >= room - 0.02,
-                "下の余り。 {what}"
+                button.top() >= row_top - 0.02,
+                "上の行に重ならない。 {what}"
             );
+            assert!(button.bottom() <= row_bottom + 0.02, "行に入る。 {what}");
             assert!(button.bottom() <= next.top(), "次の文に重ならない。 {what}");
         }
     }
@@ -544,12 +543,19 @@ const INSPECTOR_CONTENT: &[&str] = &[
     "表示",
     "キー",
     "曲のキーと同じ",
+    "dB",
+    "パン",
+    "C",
     "開始位置",
     "サンプル数",
 ];
 /// 「ライセンス表記」の本文の下に続いて、確かめから除いてよい行。 下端にかかる行は、行の高さ (Segoe UI があるか
 /// どうか) で変わる。
-const LICENSE_CONTENT: &[&str] = &["SOFTWARE.", "Microsoft の C ランタイムについて"];
+const LICENSE_CONTENT: &[&str] = &[
+    "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
+    "SOFTWARE.",
+    "Microsoft の C ランタイムについて",
+];
 
 /// 右ペインの、今の表示のスクロールする領域。
 fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
@@ -557,9 +563,9 @@ fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
     if let Some(guide) = layout.guide {
         return ScrollView::from_top(guide);
     }
-    // 「詳細」のインスペクターは、下の「音符」の欄 (242 px) と「自動補正」の欄 (177 px) より上
+    // 「詳細」のインスペクターは、下の「音符」の欄 (253 px) と「自動補正」の欄 (209 px) より上
     let inspector = must(layout.inspector, "inspector");
-    ScrollView::from_top(inspector.with_max_y(inspector.bottom() - 242.0 - 177.0))
+    ScrollView::from_top(inspector.with_max_y(inspector.bottom() - 253.0 - 209.0))
 }
 
 /// 開いている別ウィンドウ `title` があることを確かめる。

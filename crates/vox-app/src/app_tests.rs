@@ -74,6 +74,7 @@ mod pointer_and_zoom;
 mod project;
 mod recent;
 mod rhea_menus;
+mod rhea_sizes;
 mod rhea_unchanged;
 mod rhea_widgets;
 mod rhea_windows;
@@ -438,52 +439,6 @@ fn text_row_height(ctx: &egui::Context, size: f32) -> f32 {
     })
 }
 
-// ---- 共通の Style の大きさ ----
-
-/// 全体の Style を、部品を Rhea に合わせた大きさに替える (design doc の `### 大きさと余白`、`### 部品の色と状態`、
-/// `### 文字の大きさ`)。 高さを保つ部品が、共通の値を切り替えても動かないことを確かめるために使う。
-fn apply_rhea_sizes(ctx: &egui::Context) {
-    ctx.all_styles_mut(|style| {
-        style.spacing.interact_size.y = 32.0;
-        style.spacing.button_padding = vec2(12.0, 6.0);
-        style.spacing.icon_width = 16.0;
-        style.spacing.icon_spacing = 8.0;
-        let widgets = &mut style.visuals.widgets;
-        widgets.inactive.bg_stroke = egui::Stroke::NONE;
-        widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        for state in [
-            &mut widgets.noninteractive,
-            &mut widgets.inactive,
-            &mut widgets.hovered,
-            &mut widgets.active,
-            &mut widgets.open,
-        ] {
-            state.corner_radius = egui::CornerRadius::same(18);
-        }
-        for (text_style, size) in [
-            (egui::TextStyle::Body, 14.0),
-            (egui::TextStyle::Button, 14.0),
-            (egui::TextStyle::Monospace, 14.0),
-            (egui::TextStyle::Small, 12.0),
-            (egui::TextStyle::Heading, 16.0),
-        ] {
-            style
-                .text_styles
-                .entry(text_style)
-                .and_modify(|font| font.size = size);
-        }
-    });
-}
-
-/// 共通の Style の名前と、全体の Style をそれに替える関数。
-type CommonStyle = (&'static str, fn(&egui::Context));
-
-/// 部品の大きさを確かめる共通の Style。 今の値と、部品を Rhea に合わせた値の 2 つ。
-const COMMON_STYLES: [CommonStyle; 2] = [
-    ("今の Style", |_| {}),
-    ("切り替え後の Style", apply_rhea_sizes),
-];
-
 // ---- 画面の準備 ----
 
 /// ウィンドウの最初の大きさ。
@@ -678,6 +633,12 @@ impl Fixture {
         self.size = size;
         self.harness.set_size(size);
         self.harness.run();
+    }
+
+    /// ウィンドウを `extra` px 高くする (下段の高さは変えない)。 部品と欄が高くなって、下の部品が見えなくなる
+    /// テストで使う。
+    fn raise_window(&mut self, extra: f32) {
+        self.resize_keeping_lower_height(self.size + vec2(0.0, extra));
     }
 
     /// 表示幅 `width` (指定したとき) と表示の高さ `height` になるようにウィンドウの大きさを合わせる

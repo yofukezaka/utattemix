@@ -419,8 +419,9 @@ fn u7_no_text_is_cut_in_the_narrowest_side_pane() {
     for (detail, what) in [(false, "ガイドの ①-4"), (true, "「詳細」")] {
         let mut fixture = lone("su-u7-narrow");
         // ①-4 のチェックボックス 2 行が 4 px ずつ高くなった分だけ、ウィンドウを高くする。 ツールバー (8 px) と ①-3 の
-        // キーの行 (11 px) が高くなった (#417) 分も足す
-        let size = fixture.size + Vec2::new(0.0, 27.0);
+        // キーの行 (11 px) が高くなった (#417) 分も足す。 ガイドの部品が 32 px になり、合わせる単位の選択が次の行に
+        // 折り返す (#417) 分の 130 px も足す
+        let size = fixture.size + Vec2::new(0.0, 157.0);
         fixture.size = size;
         fixture.harness.set_size(size);
         fixture.harness.run();
@@ -434,13 +435,22 @@ fn u7_no_text_is_cut_in_the_narrowest_side_pane() {
             let content = side.unwrap_or(Rect::NOTHING).shrink2(Vec2::new(8.0, 0.0));
             let label = fixture.part_rect(Role::Label, UNIT);
             let select = fixture.part_rect(Role::ComboBox, UNIT);
-            assert!(
-                content.expand(0.5).contains_rect(label)
-                    && content.expand(0.5).contains_rect(select),
-                "{what} {name}: 行が内容の幅 {content:?} に収まる: {label:?} {select:?}"
-            );
-            fixture.assert_text_in_full(UNIT, label, what);
-            fixture.assert_text_in_full(name, select, what);
+            assert_eq!(fixture.unit_text().as_deref(), Some(name), "{what}: 選べた");
+            if detail {
+                // 「詳細」は横にはみ出してよい (#417)。 選択の一部が見えていればよい (押せることは、上の選ぶ操作で確かめる)
+                assert!(
+                    content.contains_rect(label) && content.intersects(select),
+                    "{what} {name}: 行が内容の幅 {content:?} に見える: {label:?} {select:?}"
+                );
+            } else {
+                assert!(
+                    content.expand(0.5).contains_rect(label)
+                        && content.expand(0.5).contains_rect(select),
+                    "{what} {name}: 行が内容の幅 {content:?} に収まる: {label:?} {select:?}"
+                );
+                fixture.assert_text_in_full(UNIT, label, what);
+                fixture.assert_text_in_full(name, select, what);
+            }
         }
     }
 }

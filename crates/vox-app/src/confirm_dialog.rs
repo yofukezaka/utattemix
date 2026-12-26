@@ -75,18 +75,16 @@ pub fn unsaved_changes(ctx: &egui::Context) -> Option<UnsavedChoice> {
     theme::show_modal(ctx, egui::Id::unique("unsaved_changes_dialog"), |ui| {
         ui.label(UNSAVED_CHANGES_QUESTION);
         ui.add_space(theme::DIALOG_BUTTON_GAP);
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.horizontal(|ui| {
-                if theme::primary_button(ui, "保存する", true).clicked() {
-                    choice = Some(UnsavedChoice::Save);
-                }
-                if ui.button("保存しない").clicked() {
-                    choice = Some(UnsavedChoice::Discard);
-                }
-                if ui.button("キャンセル").clicked() {
-                    choice = Some(UnsavedChoice::Cancel);
-                }
-            });
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, "保存する", true).clicked() {
+                choice = Some(UnsavedChoice::Save);
+            }
+            if ui.button("保存しない").clicked() {
+                choice = Some(UnsavedChoice::Discard);
+            }
+            if ui.button("キャンセル").clicked() {
+                choice = Some(UnsavedChoice::Cancel);
+            }
         });
     });
     if choice.is_none() && escape_pressed(ctx) {
@@ -119,15 +117,13 @@ fn ask_overwrite(ctx: &egui::Context, id: egui::Id, question: String) -> Option<
     theme::show_modal(ctx, id, |ui| {
         ui.label(question);
         ui.add_space(theme::DIALOG_BUTTON_GAP);
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.horizontal(|ui| {
-                if theme::primary_button(ui, "上書きする", true).clicked() {
-                    choice = Some(OverwriteChoice::Overwrite);
-                }
-                if ui.button("キャンセル").clicked() {
-                    choice = Some(OverwriteChoice::Cancel);
-                }
-            });
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, "上書きする", true).clicked() {
+                choice = Some(OverwriteChoice::Overwrite);
+            }
+            if ui.button("キャンセル").clicked() {
+                choice = Some(OverwriteChoice::Cancel);
+            }
         });
     });
     if choice.is_none() && escape_pressed(ctx) {
@@ -145,15 +141,13 @@ pub fn missing_recent_project(ctx: &egui::Context, path: &Path) -> Option<Missin
         |ui| {
             ui.label(missing_recent_project_question(path));
             ui.add_space(theme::DIALOG_BUTTON_GAP);
-            theme::with_roomy_buttons(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if theme::primary_button(ui, "一覧から消す", true).clicked() {
-                        choice = Some(MissingRecentChoice::Remove);
-                    }
-                    if ui.button("残す").clicked() {
-                        choice = Some(MissingRecentChoice::Keep);
-                    }
-                });
+            ui.horizontal(|ui| {
+                if theme::primary_button(ui, "一覧から消す", true).clicked() {
+                    choice = Some(MissingRecentChoice::Remove);
+                }
+                if ui.button("残す").clicked() {
+                    choice = Some(MissingRecentChoice::Keep);
+                }
             });
         },
     );
@@ -199,15 +193,13 @@ pub fn manual_overwrite(
             ManualOverwriteTarget::AllNotes => counts.all,
             ManualOverwriteTarget::SelectedNotes => counts.selected,
         };
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.horizontal(|ui| {
-                if theme::primary_button(ui, "消して補正する", chosen_count > 0).clicked() {
-                    choice = Some(ManualOverwriteChoice::Overwrite);
-                }
-                if ui.button("キャンセル").clicked() {
-                    choice = Some(ManualOverwriteChoice::Cancel);
-                }
-            });
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, "消して補正する", chosen_count > 0).clicked() {
+                choice = Some(ManualOverwriteChoice::Overwrite);
+            }
+            if ui.button("キャンセル").clicked() {
+                choice = Some(ManualOverwriteChoice::Cancel);
+            }
         });
     });
     if choice.is_none() && escape_pressed(ctx) {

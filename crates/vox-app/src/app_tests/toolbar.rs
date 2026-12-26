@@ -281,16 +281,12 @@ fn the_play_button_changes_its_color_on_hover_and_press() {
 
 // ---- R1: 部品の大きさ ----
 
-/// 表示倍率と共通の Style の組ごとの画面。
+/// 表示倍率ごとの画面。
 fn sized_screens(label: &str) -> Vec<(String, Fixture)> {
     let mut screens = Vec::new();
     for pixels_per_point in SCALES {
-        for (style, restyle) in COMMON_STYLES {
-            let mut fixture = screen_fixture(label, pixels_per_point);
-            restyle(&fixture.harness.ctx);
-            fixture.harness.run();
-            screens.push((format!("表示倍率 {pixels_per_point}、{style}"), fixture));
-        }
+        let fixture = screen_fixture(label, pixels_per_point);
+        screens.push((format!("表示倍率 {pixels_per_point}"), fixture));
     }
     screens
 }
@@ -388,6 +384,25 @@ fn r1_the_toolbar_icon_buttons_are_32_square() {
                 &format!("{screen}: {name} の高さ"),
             );
         }
+        // アイコンのボタンの背景の角は 18
+        for name in [
+            "元に戻す",
+            "やり直す",
+            "先頭へ",
+            "停止",
+            "再生",
+            "ループ再生",
+        ] {
+            let rect = fixture.button_rect(name);
+            let corners = corners_at(&painted_shapes(&fixture.harness), rect);
+            assert!(
+                !corners.is_empty()
+                    && corners
+                        .iter()
+                        .all(|(_, corner)| *corner == egui::CornerRadius::same(18)),
+                "{screen}: {name} の角 {corners:?}"
+            );
+        }
         // 再生のボタンの背景は、両端が丸い形 (角 18)
         let play = fixture.button_rect("再生");
         let corners: Vec<egui::CornerRadius> = corners_at(&painted_shapes(&fixture.harness), play)
@@ -429,6 +444,14 @@ fn r1_the_readouts_the_tempo_buttons_and_the_selects_are_32_high_with_12_px_marg
         for text in ["キーなし", "比較なし"] {
             let rect = must(fixture.combo_with_value(text).map(|node| node.rect()), text);
             assert_part(&shapes, rect, text, &screen);
+            assert_eq!(
+                corners_at(&shapes, rect)
+                    .into_iter()
+                    .map(|(_, corner)| corner)
+                    .collect::<Vec<_>>(),
+                [egui::CornerRadius::same(18)],
+                "{screen}: {text} の角"
+            );
         }
     }
 }
@@ -436,46 +459,43 @@ fn r1_the_readouts_the_tempo_buttons_and_the_selects_are_32_high_with_12_px_marg
 #[test]
 fn r1_the_compare_select_has_the_same_width_for_every_target() {
     for pixels_per_point in SCALES {
-        for (style, restyle) in COMMON_STYLES {
-            let what = format!("表示倍率 {pixels_per_point}、{style}");
-            let builder = with_app_fonts(
-                Harness::builder()
-                    .with_size(vec2(1280.0, 100.0))
-                    .with_pixels_per_point(pixels_per_point),
-            );
-            let mut harness = builder.build_ui_state(
-                |ui, target: &mut CompareTarget| {
-                    toolbar::show(ui, &toolbar_state(*target));
-                },
-                CompareTarget::None,
-            );
-            theme::apply(&harness.ctx);
-            restyle(&harness.ctx);
-            let mut widths = Vec::new();
-            for (target, label) in [
-                (CompareTarget::None, "比較なし"),
-                (CompareTarget::Uncorrected, "補正前"),
-                (CompareTarget::Original, "オリジナル"),
-            ] {
-                *harness.state_mut() = target;
-                harness.run();
-                let rect = harness
-                    .query_all_by_role(Role::ComboBox)
-                    .find(|node| node.accesskit_node().value().as_deref() == Some(label))
-                    .map(|node| node.rect());
-                let rect = must(rect, label);
-                let painted = assert_part(&painted_shapes(&harness), rect, label, &what);
-                assert!(!painted.galley.elided, "{what}: 「{label}」は省かない");
-                // 文の右に、印との間・印・右の余白 12 が残る
-                let rest = rect.right() - (painted.pos.x + painted.galley.size().x);
-                assert!(rest >= 12.0 + 14.0, "{what}: 「{label}」の右の残り {rest}");
-                widths.push(rect.width());
-            }
-            assert!(
-                widths.iter().all(|width| (width - widths[0]).abs() < 0.1),
-                "{what}: 同じ幅 {widths:?}"
-            );
+        let what = format!("表示倍率 {pixels_per_point}");
+        let builder = with_app_fonts(
+            Harness::builder()
+                .with_size(vec2(1280.0, 100.0))
+                .with_pixels_per_point(pixels_per_point),
+        );
+        let mut harness = builder.build_ui_state(
+            |ui, target: &mut CompareTarget| {
+                toolbar::show(ui, &toolbar_state(*target));
+            },
+            CompareTarget::None,
+        );
+        theme::apply(&harness.ctx);
+        let mut widths = Vec::new();
+        for (target, label) in [
+            (CompareTarget::None, "比較なし"),
+            (CompareTarget::Uncorrected, "補正前"),
+            (CompareTarget::Original, "オリジナル"),
+        ] {
+            *harness.state_mut() = target;
+            harness.run();
+            let rect = harness
+                .query_all_by_role(Role::ComboBox)
+                .find(|node| node.accesskit_node().value().as_deref() == Some(label))
+                .map(|node| node.rect());
+            let rect = must(rect, label);
+            let painted = assert_part(&painted_shapes(&harness), rect, label, &what);
+            assert!(!painted.galley.elided, "{what}: 「{label}」は省かない");
+            // 文の右に、印との間・印・右の余白 12 が残る
+            let rest = rect.right() - (painted.pos.x + painted.galley.size().x);
+            assert!(rest >= 12.0 + 14.0, "{what}: 「{label}」の右の残り {rest}");
+            widths.push(rect.width());
         }
+        assert!(
+            widths.iter().all(|width| (width - widths[0]).abs() < 0.1),
+            "{what}: 同じ幅 {widths:?}"
+        );
     }
 }
 

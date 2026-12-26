@@ -28,15 +28,13 @@ pub fn show(
         ui.label(recovery_saved_at_line(leftover.saved_at, offset_seconds));
         ui.label(recovery_project_line(leftover.project_path.as_deref()));
         ui.add_space(theme::DIALOG_BUTTON_GAP);
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.horizontal(|ui| {
-                if theme::primary_button(ui, "復旧する", true).clicked() {
-                    choice = Some(RecoveryChoice::Recover);
-                }
-                if ui.button("破棄する").clicked() {
-                    choice = Some(RecoveryChoice::Discard);
-                }
-            });
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, "復旧する", true).clicked() {
+                choice = Some(RecoveryChoice::Recover);
+            }
+            if ui.button("破棄する").clicked() {
+                choice = Some(RecoveryChoice::Discard);
+            }
         });
     });
     choice

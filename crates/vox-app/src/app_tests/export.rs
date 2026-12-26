@@ -1129,7 +1129,7 @@ fn v4_the_file_has_the_length_of_the_chosen_range() {
 #[test]
 fn v6_a_value_being_typed_is_exported() {
     let mut fixture = Fixture::new("ex-v6-typed");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.load_and_select("v.wav", 8000, 100);
     fixture.open_export();
     // Enter を押さないで、開始位置を 400 フレーム後ろにする
@@ -1348,7 +1348,7 @@ fn v10_cancelling_the_dialog_writes_nothing() {
 #[test]
 fn a_refusal_after_committing_the_input_opens_no_dialog() {
     let mut fixture = Fixture::new("ex-refused-input");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.load_and_select("v.wav", 8000, 100);
     fixture.open_export();
     // 終わりが曲の頭ちょうどになる値を、確定しないで入れる
@@ -2157,7 +2157,7 @@ fn the_status_keeps_the_notice_the_result_and_the_job_rows() {
 fn a_range_that_leaves_the_song_on_commit_returns_to_the_whole_song() {
     // 長さ 1 秒、8000 Hz のボーカル
     let mut fixture = one_second_fixture("ex-range-gone");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.click_row(0);
     fixture.open_export();
     fixture.select_range(0.5, 1.0);

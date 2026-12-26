@@ -48,7 +48,7 @@ const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの�
 const KARAOKE_OPTIONAL: &str = "カラオケ音源がなくても、次の手順へ進めます";
 
 /// 文とボタンの文字の大きさ (px)。 行の高さと、文が折り返す位置は書体で変わるので、下の量は文の高さを測って求める。
-const BODY_SIZE: f32 = 13.0;
+const BODY_SIZE: f32 = 14.0;
 /// 手順の下の文を折り返す幅 (px)。 右ペインが既定の幅のときと、最小の幅のとき。
 const SENTENCE_WIDTH: f32 = 232.0;
 const NARROW_SENTENCE_WIDTH: f32 = 152.0;
@@ -68,9 +68,14 @@ fn wrapped_height(ctx: &egui::Context, text: &str, width: f32) -> f32 {
     })
 }
 
-/// 文の下に `判定する` などのボタンがある中身の高さ。 文、間 6 px、ボタン (文字の行と上下の余白 12 px)、下の余白 8 px の和。
+/// ボタンの高さ。 文字の行と上下の余白 12 px の和で、32 px 以上 (#417)。
+fn button_height(ctx: &egui::Context) -> f32 {
+    (text_row_height(ctx, BODY_SIZE) + 12.0).max(32.0)
+}
+
+/// 文の下に `判定する` などのボタンがある中身の高さ。 文、間 6 px、ボタン、下の余白 8 px の和。
 fn sentence_and_button_height(ctx: &egui::Context, sentence: &str, width: f32) -> f32 {
-    wrapped_height(ctx, sentence, width) + 6.0 + (text_row_height(ctx, BODY_SIZE) + 12.0) + 8.0
+    wrapped_height(ctx, sentence, width) + 6.0 + button_height(ctx) + 8.0
 }
 
 /// 案内の文があるときに、①-2 から下の行が下がる量 (px)。 文の高さと、下の余白 8 px の和。
@@ -418,18 +423,18 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     let circles = fixture.guide_circle_centers();
     assert_eq!(circles.len(), 4);
     let ctx = &fixture.harness.ctx;
-    let button = text_row_height(ctx, BODY_SIZE) + 12.0;
+    let button = button_height(ctx);
     // キーのコンボの高さは、ツールバーのキーの選択と同じ 32 px (#417)
     let key = 32.0;
     for (index, pair) in circles.windows(2).enumerate() {
-        // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 31 px のボタンの行が 1 つずつある (J12、f062)。
+        // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 32 px のボタンの行が 1 つずつある (J12、f062、#417)。
         // 手順 1 の下には、さらに案内の文と余白がある (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)
         // 手順 3 の下には、キー・補正の強さ・タイミングの強さ・ボタンの行と 8 px の余白がある (f062、f141)。 ボタンの余白を広げた
-        // (f076) ので、ボタンの高さは文字の行と上下の余白 12 px。 タイミングの強さは右ペインの既定の幅で 2 行に折り返し、
-        // 行の間は 6 px
+        // (f076) ので、ボタンの高さは文字の行と上下の余白 12 px で、32 px 以上 (#417)。 タイミングの強さは右ペインの
+        // 既定の幅で 2 行に折り返し、行の間は 6 px
         let expected = match index {
-            0 => f64::from(28.0 + 31.0 + karaoke_optional_shift(ctx)),
-            1 => f64::from(28.0 + 31.0 + alignment_no_karaoke_shift(ctx)),
+            0 => f64::from(28.0 + 32.0 + karaoke_optional_shift(ctx)),
+            1 => f64::from(28.0 + 32.0 + alignment_no_karaoke_shift(ctx)),
             // 手順の行 28 px、キーの行、間 6 px、補正の強さ、間 6 px、タイミングの強さの 2 行、間 6 px、ボタン、余白 8 px
             2 => f64::from(
                 28.0 + key + 6.0 + button + 6.0 + (2.0 * button + 6.0) + 6.0 + button + 8.0,
@@ -817,23 +822,23 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
         _ => None,
     });
     assert_eq!(step_2_circle_color, Some(theme::TEXT));
-    // 配置: ボタンは手順 2 の行の下の行 (31 px) で、題と同じ左端から始まる
+    // 配置: ボタンは手順 2 の行の下の行 (32 px) で、題と同じ左端から始まる
     let (button, _) = must_part(fixture.guide_step_part(1, Role::Button, "読み込む…"));
     let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
     assert_close(
         f64::from(button.center().y - circles[1].y),
-        29.5,
-        "ボタンの行の中心は手順 2 の行の中心の 29.5 px 下 (28 / 2 + 31 / 2)",
+        30.0,
+        "ボタンの行の中心は手順 2 の行の中心の 30 px 下 (28 / 2 + 32 / 2)",
     );
     assert_close(
         f64::from(button.left()),
         f64::from(title.left()),
         "ボタンの左端は題の左端",
     );
-    // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 31 px + 歌い出しの文と余白。 文の高さは書体と折り返しで変わる)
+    // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 32 px + 歌い出しの文と余白。 文の高さは書体と折り返しで変わる)
     assert_close(
         f64::from(circles[2].y - circles[1].y),
-        f64::from(28.0 + 31.0 + alignment_no_karaoke_shift(&fixture.harness.ctx)),
+        f64::from(28.0 + 32.0 + alignment_no_karaoke_shift(&fixture.harness.ctx)),
         "手順 3 の丸は手順 2 の丸から、行 2 つと歌い出しの文の分だけ下",
     );
 }
@@ -962,19 +967,19 @@ fn j12_analyzed_shows_the_check_and_note_count() {
     // 2 本線がつながっている (1 本目の終点が 2 本目の始点)
     assert_eq!(segments[0][1], segments[1][0]);
 
-    // 配置: 結果の行は手順 2 の行の下の行 (31 px)。 文は題と同じ左端から、間 8 px を空けてボタン
+    // 配置: 結果の行は手順 2 の行の下の行 (32 px)。 文は題と同じ左端から、間 8 px を空けてボタン
     let (sentence, _) = must_part(fixture.guide_part(Role::Label, "音符に分けました（2 個）"));
     let (button, _) = must_part(fixture.guide_part(Role::Button, "＋ 追加"));
     let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
     assert_close(
         f64::from(sentence.center().y - before.y),
-        29.5,
-        "文の行の中心は手順 2 の行の中心の 29.5 px 下",
+        30.0,
+        "文の行の中心は手順 2 の行の中心の 30 px 下",
     );
     assert_close(
         f64::from(button.center().y - before.y),
-        29.5,
-        "ボタンの行の中心は手順 2 の行の中心の 29.5 px 下",
+        30.0,
+        "ボタンの行の中心は手順 2 の行の中心の 30 px 下",
     );
     assert_close(
         f64::from(sentence.left()),
@@ -1551,8 +1556,8 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     assert!(!disabled, "ボタンは有効");
     assert_close(
         f64::from(button.center().y - circles[0].0.y),
-        29.5,
-        "ボタンの行の中心は手順 1 の行の中心の 29.5 px 下",
+        30.0,
+        "ボタンの行の中心は手順 1 の行の中心の 30 px 下",
     );
     assert_close(
         f64::from(button.left()),
@@ -1561,7 +1566,7 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     );
     assert_close(
         f64::from(circles[1].0.y - circles[0].0.y),
-        f64::from(28.0 + 31.0 + karaoke_optional_shift(&fixture.harness.ctx)),
+        f64::from(28.0 + 32.0 + karaoke_optional_shift(&fixture.harness.ctx)),
         "手順 2 の丸は手順 1 の丸から、行 2 つと案内の文の分だけ下",
     );
 
@@ -2361,8 +2366,8 @@ fn f130_g5_the_note_is_shown_only_without_a_karaoke_track() {
     );
     assert_close(
         f64::from(sentence.top() - title.center().y),
-        45.0,
-        "文は題の行 (下端は +14) とボタンの行 (31) の下",
+        46.0,
+        "文は題の行 (下端は +14) とボタンの行 (32) の下",
     );
     assert!(button.bottom() <= sentence.top(), "{button:?} {sentence:?}");
     assert_close(

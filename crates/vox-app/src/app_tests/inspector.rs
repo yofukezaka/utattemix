@@ -26,6 +26,8 @@ use crate::window_placement::INITIAL_INNER_SIZE;
 use vox_testkit::wav_f32;
 
 const NO_TRACK: &str = "トラックを選んでください";
+/// インスペクターの下の欄まで見えるようにするために、ウィンドウを高くする分 (px)。
+const DETAIL_EXTRA_HEIGHT: f32 = 160.0;
 const OFFSET_SAMPLES: &str = "サンプル数";
 /// 音量のスライダーの、値が動く範囲の左端と右端の x (1400 px のウィンドウ)。
 const SLIDER_X0: f32 = 1128.0;
@@ -34,6 +36,13 @@ const SLIDER_X1: f32 = 1264.0;
 const SLIDER_FOUR_PX_DB: f64 = -25.059;
 
 impl Fixture {
+    /// 「詳細」を出して、インスペクターの下の欄まで見える高さのウィンドウにする。 「音符」と「自動補正」の欄と、
+    /// インスペクターの欄が高くなった (#417) ので、既定の高さでは下の欄がスクロールの外になる。
+    pub(super) fn show_detail_with_room(&mut self) {
+        self.show_detail();
+        self.raise_window(DETAIL_EXTRA_HEIGHT);
+    }
+
     pub(super) fn inspector_rect(&self) -> egui::Rect {
         must(self.app().layout().inspector, "inspector")
     }
@@ -797,7 +806,7 @@ fn g6_the_fades_typed_in_the_inspector_reach_the_output() {
 #[test]
 fn o1_the_start_offset_milliseconds_become_samples() {
     let mut fixture = Fixture::new("i-o1a");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.load_and_select("a.wav", 48000, 100);
     let history = fixture.history();
     fixture.enter_text("開始位置", "0.010");
@@ -808,7 +817,7 @@ fn o1_the_start_offset_milliseconds_become_samples() {
     assert_eq!(fixture.history(), history + 1);
 
     let mut fixture = Fixture::new("i-o1b");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.load_and_select("b.wav", 44100, 100);
     fixture.enter_text("開始位置", "10.000");
     assert_eq!(fixture.track_at(0).offset.0, 441);
@@ -819,7 +828,7 @@ fn o1_the_start_offset_milliseconds_become_samples() {
 #[test]
 fn o2_the_samples_field_updates_the_milliseconds_field() {
     let mut fixture = Fixture::new("i-o2");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.load_and_select("a.wav", 44100, 100);
     fixture.enter_text(OFFSET_SAMPLES, "441");
     assert_eq!(fixture.track_at(0).offset.0, 441);
@@ -830,7 +839,7 @@ fn o2_the_samples_field_updates_the_milliseconds_field() {
 #[test]
 fn o3_the_start_offset_samples_are_limited_to_3600_seconds() {
     let mut fixture = Fixture::new("i-o3");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.load_and_select("a.wav", 48000, 100);
     let cases = [
         ("172800000", 172_800_000),
@@ -1400,7 +1409,7 @@ fn h15_the_samples_field_rounds_and_limits() {
     ];
     for (text, expected) in cases {
         let mut fixture = Fixture::new("i-h15b");
-        fixture.show_detail();
+        fixture.show_detail_with_room();
         fixture.load_and_select("sine.wav", 44100, 100);
         fixture.enter_text(OFFSET_SAMPLES, text);
         assert_eq!(fixture.track_at(0).offset.0, expected, "{text}");
@@ -1424,7 +1433,7 @@ fn h15_very_long_digit_strings_become_the_ends_of_the_range() {
 
     // (l) ミリ秒の欄の負の無限大 (m) 有限でも変換で無限大になる値
     let mut fixture = Fixture::new("i-h15c");
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     fixture.enter_text("開始位置", &format!("-{}", "9".repeat(400)));
@@ -1761,8 +1770,9 @@ fn the_start_offset_fields_are_reached_by_the_wheel_in_the_initial_window() {
 
 #[test]
 fn the_slider_hit_areas_follow_the_scroll_and_stay_in_the_visible_part() {
-    // 高さ 628 px: 音量のスライダーが、上の端で半分隠れるところまで送れる (パンのスライダーは全部見える)
-    let mut fixture = detail_at("i-low-b", vec2(1280.0, 628.0));
+    // 高さ 671 px: 音量のスライダーが、上の端で半分隠れるところまで送れる (パンのスライダーは全部見える)。
+    // 下の 2 つの欄が 43 px 高くなった (#417) 分を、628 px に足した
+    let mut fixture = detail_at("i-low-b", vec2(1280.0, 671.0));
     fixture.load_and_select("a.wav", 44100, 100);
     let view = fixture.inspector_view();
     let before = fixture.node_rect("音量スライダー");
@@ -1877,12 +1887,13 @@ const DETAIL_SLIDERS: [&str; 6] = [
     "タイミングの強さ",
 ];
 
-/// 画面の条件 (1280x720) で、音符 A を選んだ「詳細」。 6 つのスライダーがすべて出る。
+/// 画面の条件 (1280x720) の幅で、音符 A を選んだ「詳細」。 6 つのスライダーがすべて見えるように、高さは
+/// `DETAIL_EXTRA_HEIGHT` だけ高くする (1280x720 では、上のスライダーはインスペクターの中でスクロールして使う)。
 fn detail_sliders_fixture(label: &str, pixels_per_point: f32) -> Fixture {
     let mut fixture = screen_fixture(label, pixels_per_point);
     fixture.load_and_select("cover.wav", 48000, 480_000);
     fixture.install_analysis(vec![note_a(), note_b(), note_c()], None);
-    fixture.show_detail();
+    fixture.show_detail_with_room();
     fixture.select_notes_for_scale(&[1], Some(1));
     fixture.harness.remove_cursor();
     fixture.harness.run();

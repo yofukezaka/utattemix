@@ -33,12 +33,12 @@ use crate::vocal_editor::vocal_editor_target;
 const HEADING_HEIGHT: f32 = 32.0;
 /// 手順の行の高さ (px)。
 const STEP_HEIGHT: f32 = 28.0;
-/// 手順の下の、結果の文とボタンを置く行の高さ (px)。 余白を広げたボタンが、行の上下からはみ出さない大きさ。
-const RESULT_ROW_HEIGHT: f32 = 31.0;
+/// 手順の下の、結果の文とボタンを置く行の高さ (px)。 ボタンの高さと同じ。
+const RESULT_ROW_HEIGHT: f32 = 32.0;
 /// 手順の番号を囲む丸の半径 (px)。 線の太さは 1 px。
 const NUMBER_CIRCLE_RADIUS: f32 = 9.0;
 /// 手順の番号の文字の大きさ。
-const NUMBER_FONT_SIZE: f32 = 11.0;
+const NUMBER_FONT_SIZE: f32 = 12.0;
 /// 行の左右の余白 (px)。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) の右に取る。
 const SIDE_PADDING: f32 = 8.0;
 /// 手順の丸と題の間 (px)。
@@ -836,17 +836,16 @@ fn show_cover_vocal_step(
             egui::TextStyle::Button.resolve(result_ui.style()),
             theme::TEXT,
         );
-        let button_width = button_galley.size().x + 2.0 * theme::ROOMY_BUTTON_PADDING.x;
+        let button_width = button_galley.size().x + 2.0 * result_ui.spacing().button_padding.x;
         let sentence_width = (result_ui.available_width() - button_width - RESULT_GAP).max(0.0);
         result_ui.scope(|ui| {
             ui.set_max_width(sentence_width);
             theme::truncated_label(ui, RichText::new(sentence));
         });
     }
-    let load = theme::with_roomy_buttons(&mut result_ui, |ui| {
-        ui.add_enabled(load_enabled, egui::Button::new(button))
-            .clicked()
-    });
+    let load = result_ui
+        .add_enabled(load_enabled, egui::Button::new(button))
+        .clicked();
     let (align, choice) = alignment.map_or((false, None), |alignment| {
         show_alignment_row(ui, row, center, alignment)
     });
@@ -874,10 +873,9 @@ fn show_karaoke_step(
     theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let mut result_ui = result_row_ui(ui, center);
-    let pressed = theme::with_roomy_buttons(&mut result_ui, |ui| {
-        ui.add_enabled(load_enabled, egui::Button::new("読み込む…"))
-            .clicked()
-    });
+    let pressed = result_ui
+        .add_enabled(load_enabled, egui::Button::new("読み込む…"))
+        .clicked();
     let analyze_pressed = show_karaoke_status(ui, row, center, karaoke);
     (pressed, analyze_pressed)
 }
@@ -903,10 +901,8 @@ fn show_karaoke_status(ui: &mut egui::Ui, row: Rect, center: Pos2, karaoke: &Kar
         add_wrapped_sentence(&mut body, &sentence);
     }
     let pressed = can_start.is_some_and(|can_start| {
-        theme::with_roomy_buttons(&mut body, |ui| {
-            ui.add_enabled(can_start, egui::Button::new("判定する"))
-                .clicked()
-        })
+        body.add_enabled(can_start, egui::Button::new("判定する"))
+            .clicked()
     });
     allocate_status_body(ui, row, top, &body);
     pressed
@@ -926,28 +922,24 @@ fn show_alignment_row(
     let mut body = status_body_ui(ui, row, center, "guide_alignment_row");
     add_wrapped_sentence(&mut body, &alignment.text);
     let pressed = alignment.button.is_some_and(|button| {
-        theme::with_roomy_buttons(&mut body, |ui| {
-            ui.add_enabled(button.enabled, egui::Button::new(button.action.label()))
-                .clicked()
-        })
+        body.add_enabled(button.enabled, egui::Button::new(button.action.label()))
+            .clicked()
     });
     let mut choice = None;
     if !alignment.positions.is_empty() {
-        theme::with_roomy_buttons(&mut body, |body| {
-            body.horizontal_wrapped(|ui| {
-                for position in &alignment.positions {
-                    let label = if position.kind == VocalPositionKind::Original {
-                        "元の位置".to_string()
-                    } else {
-                        shift_text(position.shift)
-                    };
-                    let button = egui::Button::selectable(position.current, label);
-                    // 今の位置のボタンを押しても何も変えない
-                    if ui.add_enabled(position.selectable, button).clicked() && !position.current {
-                        choice = Some(position.offset);
-                    }
+        body.horizontal_wrapped(|ui| {
+            for position in &alignment.positions {
+                let label = if position.kind == VocalPositionKind::Original {
+                    "元の位置".to_string()
+                } else {
+                    shift_text(position.shift)
+                };
+                let button = egui::Button::selectable(position.current, label);
+                // 今の位置のボタンを押しても何も変えない
+                if ui.add_enabled(position.selectable, button).clicked() && !position.current {
+                    choice = Some(position.offset);
                 }
-            });
+            }
         });
     }
     allocate_status_body(ui, row, top, &body);
@@ -968,18 +960,16 @@ fn show_export_step(ui: &mut egui::Ui, step: &GuideStep, export: &ExportStep) ->
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_export_step");
     add_wrapped_sentence(&mut body, EXPORT_DESCRIPTION);
-    let requested = theme::with_roomy_buttons(&mut body, |ui| {
-        theme::primary_button(ui, "MIX 音源を書き出す…", export.enabled).clicked()
-    });
+    let requested =
+        theme::primary_button(&mut body, "MIX 音源を書き出す…", export.enabled).clicked();
     let mut open_folder = false;
     if let Some(percent) = export.percent {
         add_wrapped_sentence(&mut body, &format!("書き出しています… {percent}%"));
     } else if let Some(result) = &export.result {
         add_wrapped_sentence(&mut body, result);
-        open_folder = theme::with_roomy_buttons(&mut body, |ui| {
-            ui.add_enabled(export.enabled, egui::Button::new("フォルダを開く"))
-                .clicked()
-        });
+        open_folder = body
+            .add_enabled(export.enabled, egui::Button::new("フォルダを開く"))
+            .clicked();
     }
     allocate_status_body(ui, row, top, &body);
     (requested, open_folder)
@@ -1092,55 +1082,43 @@ fn show_correction_step(
     body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
 
     let mut key_choice = None;
-    // キーの選択はツールバーと同じ大きさにする
-    theme::with_style(&mut body, toolbar::part_style, |body| {
-        body.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
-            key_choice = toolbar::key_select(ui, &key);
-        });
+    body.horizontal(|ui| {
+        ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
+        key_choice = toolbar::key_select(ui, &key);
     });
-    // 折り返す行は、行ごと余白を広げた `Ui` で描く (ボタンごとの `scope` だと、折り返した先の左端がずれる)
-    theme::with_roomy_buttons(&mut body, |body| {
-        body.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false),
-            );
-            for choice in CorrectionStrength::ALL {
-                ui.selectable_value(strength, choice, choice.label());
-            }
-        });
+    body.horizontal_wrapped(|ui| {
+        ui.add(egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false));
+        for choice in CorrectionStrength::ALL {
+            ui.selectable_value(strength, choice, choice.label());
+        }
     });
-    theme::with_roomy_buttons(&mut body, |body| {
-        body.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT))
-                    .selectable(false),
-            );
-            for choice in TimingStrength::ALL {
-                let response = ui.selectable_value(timing_strength, choice, choice.label());
-                // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
-                // `selectable_value` の分と合わせて `widget_info` は 2 件出て、後の方がノードの名前になる
-                let name = format!("{TIMING_STRENGTH_LABEL}: {}", choice.label());
-                let enabled = response.enabled();
-                response.widget_info(|| {
-                    WidgetInfo::selected(Role::Button, enabled, *timing_strength == choice, &name)
-                });
-            }
-        });
+    body.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT))
+                .selectable(false),
+        );
+        for choice in TimingStrength::ALL {
+            let response = ui.selectable_value(timing_strength, choice, choice.label());
+            // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
+            // `selectable_value` の分と合わせて `widget_info` は 2 件出て、後の方がノードの名前になる
+            let name = format!("{TIMING_STRENGTH_LABEL}: {}", choice.label());
+            let enabled = response.enabled();
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Button, enabled, *timing_strength == choice, &name)
+            });
+        }
     });
     let mut request = None;
-    theme::with_roomy_buttons(&mut body, |body| {
-        body.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "補正する", can_apply).clicked() {
-                request = Some(CorrectionRequest::Apply);
-            }
-            if ui
-                .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
-                .clicked()
-            {
-                request = Some(CorrectionRequest::Clear);
-            }
-        });
+    body.horizontal_wrapped(|ui| {
+        if theme::primary_button(ui, "補正する", can_apply).clicked() {
+            request = Some(CorrectionRequest::Apply);
+        }
+        if ui
+            .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
+            .clicked()
+        {
+            request = Some(CorrectionRequest::Clear);
+        }
     });
     for sentence in result.iter().map(String::as_str).chain(notices) {
         body.add(
@@ -1198,7 +1176,7 @@ fn show_manual_step(
     );
     theme::checkbox(&mut body, snap_to_semitone, "半音に合わせる", true);
     theme::checkbox(&mut body, snap_to_beat, "拍に合わせる", true);
-    show_snap_unit_row(&mut body, snap_unit);
+    show_snap_unit_row(&mut body, snap_unit, true);
     let width = body.available_width();
     let slider = show_scale_slider(
         &mut body,

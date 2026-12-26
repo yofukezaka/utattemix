@@ -1119,6 +1119,8 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
     }));
     fixture.set_key(d_major());
     fixture.narrow_side_pane();
+    // ガイドの部品が 32 px になり (#417)、最小の幅で折り返す分、①-4 の題まで見える高さにする
+    fixture.raise_window(100.0);
     let side = must(fixture.app().layout().side_pane, "side_pane");
     let sentences = [
         "2 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです",

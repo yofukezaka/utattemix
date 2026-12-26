@@ -338,13 +338,11 @@ fn r8_the_contents_of_the_cache_window_start_below_the_title_inside_the_margins(
     );
 }
 
-/// 共通の部品の高さを上げても、文字だけの行 (「テンポと拍子」の最上段、「キャッシュ設定」の使用量) は高くならない。
+/// 共通の部品の高さは 32 px でも、文字だけの行 (「テンポと拍子」の最上段、「キャッシュ設定」の使用量) は高くならない。
 #[test]
-fn r3_the_text_only_rows_of_the_windows_keep_their_heights_under_the_next_common_style() {
+fn r3_the_text_only_rows_of_the_windows_keep_their_heights() {
     for pixels_per_point in SCALES {
         let mut fixture = loaded_fixture("rw-rows-tempo", pixels_per_point);
-        apply_rhea_sizes(&fixture.harness.ctx);
-        fixture.harness.run();
         (TEMPO.1)(&mut fixture);
         let frame = window_frame(&fixture.harness, TEMPO.0);
         let shapes = painted_shapes(&fixture.harness);
@@ -356,8 +354,6 @@ fn r3_the_text_only_rows_of_the_windows_keep_their_heights_under_the_next_common
         );
 
         let mut fixture = loaded_fixture("rw-rows-cache", pixels_per_point);
-        apply_rhea_sizes(&fixture.harness.ctx);
-        fixture.harness.run();
         (CACHE.1)(&mut fixture);
         let frame = window_frame(&fixture.harness, CACHE.0);
         let shapes = painted_shapes(&fixture.harness);
