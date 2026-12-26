@@ -36,12 +36,15 @@ fn screen_fixture(label: &str, pixels_per_point: f32) -> Fixture {
     )
 }
 
-/// `files` のうち、この環境にないものを `SKIP` の行で知らせる。 テストは、ある書体 (ないものは標準の書体で補う) で続ける。
+/// `files` のうち、この環境にないものを知らせる。 テストは飛ばさず、ある書体で確かめを続ける。
 fn report_missing_fonts(test: &str, files: &[&str]) {
     let dir = fonts::default_font_dir();
     for file in files {
         if !dir.join(file).is_file() {
-            eprintln!("SKIP {test}: {file} がない");
+            eprintln!(
+                "注意 {test}: {file} がないので、この書体を使わない並びで確かめる \
+                 (日本語は次の候補、ほかは標準の書体)"
+            );
         }
     }
 }
@@ -261,6 +264,117 @@ fn s9_the_buttons_under_the_steps_keep_their_room_in_the_row() {
 
 // ---- S10: 文字が切れず、ボタンが画面の外に出ない ----
 
+/// 下段と右ペインの、タブの見出しの行の高さ (px)。
+const TAB_ROW: f32 = 28.0;
+/// 時間ルーラーの高さ (px)。 下の段 (小節番号) の下端は、上端から 40 px。
+const RULER: f32 = 40.0;
+
+#[test]
+fn s10_the_tab_rows_and_the_ruler_keep_their_heights() {
+    for pixels_per_point in SCALES {
+        let fixture = screen_fixture("s10-heights", pixels_per_point);
+        let layout = fixture.app().layout();
+        let heights = [
+            must(layout.lower_tabs, "lower_tabs").height(),
+            must(layout.side_pane_tabs, "side_pane_tabs").height(),
+            must(layout.ruler, "ruler").height(),
+        ];
+        for (height, expected) in heights.into_iter().zip([TAB_ROW, TAB_ROW, RULER]) {
+            assert!(
+                (height - expected).abs() <= OVERFLOW_TOLERANCE,
+                "表示倍率 {pixels_per_point}: 下段と右ペインのタブの行、時間ルーラーの高さ {heights:?}"
+            );
+        }
+    }
+}
+
+/// `clipped_shapes` の文のうち、`near` に重なり、`matches` を満たすものの、文字の形の矩形。
+fn glyph_rects(
+    fixture: &Fixture,
+    near: egui::Rect,
+    matches: impl Fn(&str) -> bool,
+) -> Vec<(String, egui::Rect)> {
+    fixture
+        .clipped_shapes()
+        .into_iter()
+        .filter_map(|(_, shape)| match shape {
+            Shape::Text(text)
+                if matches(text.galley.text()) && near.intersects(text.visual_bounding_rect()) =>
+            {
+                Some((text.galley.text().to_string(), text.visual_bounding_rect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn s10_the_headings_stay_inside_the_tab_rows() {
+    for pixels_per_point in SCALES {
+        let fixture = screen_fixture("s10-tabs", pixels_per_point);
+        let layout = fixture.app().layout();
+        let rows = [
+            (
+                must(layout.lower_tabs, "lower_tabs"),
+                ["ボーカル編集", "ミキサー"],
+            ),
+            (
+                must(layout.side_pane_tabs, "side_pane_tabs"),
+                ["ガイド", "詳細"],
+            ),
+        ];
+        // タブの行は切り抜かないので、切り抜きの判定では分からない。 行の矩形と直接比べる
+        let mut outside = Vec::new();
+        for (row, labels) in rows {
+            // 部品の位置は 1/32 px の刻みに丸められ、行の端とは刻み 1 つまでずれる
+            let inner = row.expand(1.0 / 32.0);
+            for label in labels {
+                let button = fixture
+                    .harness
+                    .get_by_role_and_label(Role::Button, label)
+                    .rect();
+                // 行からはみ出した文も拾えるよう、行の上下を広げた範囲で探す
+                let texts = glyph_rects(&fixture, row.expand(20.0), |text| text == label);
+                assert_eq!(texts.len(), 1, "見出し「{label}」の文: {texts:?}");
+                for (what, rect) in [("ボタン", button), ("文", texts[0].1)] {
+                    if !inner.contains_rect(rect) {
+                        outside.push((label, what, rect, row));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            outside,
+            [],
+            "表示倍率 {pixels_per_point}: タブの行からはみ出す見出し"
+        );
+    }
+}
+
+#[test]
+fn s10_the_bar_numbers_stay_inside_the_ruler() {
+    for pixels_per_point in SCALES {
+        let mut fixture = loaded_fixture("s10-bars", pixels_per_point);
+        fixture.set_tempo_120();
+        let ruler = must(fixture.app().layout().ruler, "ruler");
+        let numbers = glyph_rects(&fixture, ruler.expand(20.0), |text| {
+            !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+        });
+        assert!(
+            numbers.iter().any(|(text, _)| text == "1"),
+            "時間ルーラーに小節番号がある: {numbers:?}"
+        );
+        let below: Vec<_> = numbers
+            .iter()
+            .filter(|(_, rect)| rect.bottom() > ruler.bottom() + OVERFLOW_TOLERANCE)
+            .collect();
+        assert!(
+            below.is_empty(),
+            "表示倍率 {pixels_per_point}: ルーラー {ruler:?} の下端を超える小節番号 {below:?}"
+        );
+    }
+}
+
 /// スクロールして見る領域。 端で切れる文は、切れているうちに数えない。
 struct ScrollView {
     rect: egui::Rect,
@@ -292,11 +406,18 @@ impl ScrollView {
     }
 }
 
-/// 画面の文とボタンが、切れず、画面の外に出ないことを確かめる。 `scrolls` はスクロールして見る領域。
-fn assert_nothing_is_cut(fixture: &Fixture, scrolls: &[ScrollView], what: &str) {
+/// 画面の文とボタンが、切れず、画面の外に出ないことを確かめる。 `scrolls` はスクロールして見る領域で、
+/// その下に続くために確かめから除く文と部品の名前は、`scroll_content` にあるものだけでなければならない。
+fn assert_nothing_is_cut(
+    fixture: &Fixture,
+    scrolls: &[ScrollView],
+    scroll_content: &[&str],
+    what: &str,
+) {
     let screen = egui::Rect::from_min_size(Pos2::ZERO, SCREEN).expand(OVERFLOW_TOLERANCE);
     let shapes = fixture.clipped_shapes();
     let mut cut = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
     for (clip, shape) in &shapes {
         let clip = *clip;
         let Shape::Text(text) = shape else {
@@ -308,38 +429,75 @@ fn assert_nothing_is_cut(fixture: &Fixture, scrolls: &[ScrollView], what: &str) 
         }
         let whole =
             clip.expand(OVERFLOW_TOLERANCE).contains_rect(rect) && screen.contains_rect(rect);
-        if !whole && !scrolls.iter().any(|scroll| scroll.explains(clip, rect)) {
+        if whole {
+            continue;
+        }
+        if scrolls.iter().any(|scroll| scroll.explains(clip, rect)) {
+            excluded.push(text.galley.text().to_string());
+        } else {
             cut.push((text.galley.text().to_string(), rect, clip));
         }
     }
     assert_eq!(cut, [], "{what}: 切れている文");
 
-    // 文と部品。 スクロールして見る領域の下に続くものは除く
-    let parts: Vec<(Role, Option<String>, egui::Rect)> = fixture
+    // 文と部品。 スクロールする領域の中身のうち、見える範囲の下に続くものは除く。 固定の欄の部品は、同じ位置にあっても
+    // 除かない
+    let scroll_areas: Vec<_> = fixture
         .harness
         .root()
         .children_recursive()
-        .filter_map(|node| {
-            let access = node.accesskit_node();
-            let role = access.role();
-            let is_part = matches!(
-                role,
-                Role::Label | Role::Button | Role::ComboBox | Role::CheckBox
-            );
-            (is_part && access.bounding_box().is_some())
-                .then(|| (role, access.label().or(access.value()), node.rect()))
-        })
+        .filter(|node| node.accesskit_node().role() == Role::ScrollBar)
+        .filter_map(|node| node.accesskit_node().parent().map(|parent| parent.id()))
+        .collect();
+    // 領域の中身は、スクロールバーと同じ親の下にある (スクロールバーは、中身がはみ出したときだけある)
+    let is_scroll_content = |node: &egui_kittest::Node<'_>| {
+        let mut parent = node.accesskit_node().parent();
+        while let Some(ancestor) = parent {
+            if scroll_areas.contains(&ancestor.id()) {
+                return true;
+            }
+            parent = ancestor.parent();
+        }
+        false
+    };
+    let mut parts: Vec<(Role, String, egui::Rect)> = Vec::new();
+    for node in fixture.harness.root().children_recursive() {
+        let access = node.accesskit_node();
+        let role = access.role();
+        let is_part = matches!(
+            role,
+            Role::Label | Role::Button | Role::ComboBox | Role::CheckBox
+        );
+        if !is_part || access.bounding_box().is_none() {
+            continue;
+        }
+        let name = access.label().or(access.value()).unwrap_or_default();
         // 空の行のラベルは、描くものがない
-        .filter(|(role, text, _)| !(*role == Role::Label && text.as_deref() == Some("")))
-        .filter(|(_, _, rect)| {
-            !scrolls.iter().any(|scroll| {
+        if role == Role::Label && name.is_empty() {
+            continue;
+        }
+        let rect = node.rect();
+        let scrolled_below = is_scroll_content(&node)
+            && scrolls.iter().any(|scroll| {
                 rect.left() >= scroll.rect.left()
                     && rect.right() <= scroll.rect.right()
                     && rect.top() >= scroll.rect.top()
                     && rect.bottom() > scroll.rect.bottom()
-            })
-        })
+            });
+        if scrolled_below {
+            excluded.push(name);
+        } else {
+            parts.push((role, name, rect));
+        }
+    }
+    let unexpected: Vec<&String> = excluded
+        .iter()
+        .filter(|name| !scroll_content.contains(&name.as_str()))
         .collect();
+    assert!(
+        unexpected.is_empty(),
+        "{what}: スクロールの中身でないのに確かめから除いた文と部品 {unexpected:?}"
+    );
     let outside: Vec<_> = parts
         .iter()
         .filter(|(role, _, rect)| *role != Role::Label && !screen.contains_rect(*rect))
@@ -367,6 +525,36 @@ fn assert_nothing_is_cut(fixture: &Fixture, scrolls: &[ScrollView], what: &str) 
         "{what}: 描かれていない文と部品 {hidden:?}"
     );
 }
+
+/// 「ガイド」の枠の下に続いて、確かめから除いてよい文と部品。
+const GUIDE_CONTENT: &[&str] = &[
+    "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。",
+    "半音に合わせる",
+    "拍に合わせる",
+    "合わせる単位",
+    "16分",
+    "揺れ",
+    "100%",
+    "▸ ② もっと補正",
+    "任意",
+    "▸ ③ MIX",
+    "▸ ④ 書き出し",
+];
+/// 「詳細」のインスペクターの下に続いて、確かめから除いてよい文と部品。
+const INSPECTOR_CONTENT: &[&str] = &[
+    "フェードアウト",
+    "0.000",
+    "ms",
+    "ミュート",
+    "ソロ",
+    "表示",
+    "キー",
+    "曲のキーと同じ",
+    "開始位置",
+    "サンプル数",
+];
+/// 「ライセンス表記」の本文の下に続いて、確かめから除いてよい行。
+const LICENSE_CONTENT: &[&str] = &["SOFTWARE."];
 
 /// 右ペインの、今の表示のスクロールする領域。
 fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
@@ -410,13 +598,23 @@ fn check_main_screen(pixels_per_point: f32) {
 
     let fixture = screen_fixture("s10-guide", pixels_per_point);
     assert_painted(&fixture, "カラオケ音源を読み込む");
-    assert_nothing_is_cut(&fixture, &[side_pane_scroll(&fixture)], &what("起動直後"));
+    assert_nothing_is_cut(
+        &fixture,
+        &[side_pane_scroll(&fixture)],
+        GUIDE_CONTENT,
+        &what("起動直後"),
+    );
 
     let mut fixture = screen_fixture("s10-detail", pixels_per_point);
     fixture.load_and_select("a.wav", 44100, 44100);
     fixture.show_detail();
     assert_painted(&fixture, "自動補正");
-    assert_nothing_is_cut(&fixture, &[side_pane_scroll(&fixture)], &what("「詳細」"));
+    assert_nothing_is_cut(
+        &fixture,
+        &[side_pane_scroll(&fixture)],
+        INSPECTOR_CONTENT,
+        &what("「詳細」"),
+    );
 
     // 解析結果のある下段 (音高の目盛り、音符、声の大きさの欄)
     fixture.install_analysis(vec![note_a(), note_b()], None);
@@ -429,6 +627,7 @@ fn check_main_screen(pixels_per_point: f32) {
     assert_nothing_is_cut(
         &fixture,
         &[side_pane_scroll(&fixture), pitch_axis],
+        INSPECTOR_CONTENT,
         &what("解析結果のある下段"),
     );
 
@@ -443,6 +642,7 @@ fn check_main_screen(pixels_per_point: f32) {
     assert_nothing_is_cut(
         &fixture,
         &[side_pane_scroll(&fixture)],
+        GUIDE_CONTENT,
         &what("時間ルーラー"),
     );
 
@@ -451,6 +651,7 @@ fn check_main_screen(pixels_per_point: f32) {
     assert_nothing_is_cut(
         &fixture,
         &[side_pane_scroll(&fixture)],
+        GUIDE_CONTENT,
         &what("「ミキサー」"),
     );
 }
@@ -459,7 +660,12 @@ fn check_main_screen(pixels_per_point: f32) {
 fn check_windows(pixels_per_point: f32) {
     let what = |scene: &str| format!("表示倍率 {pixels_per_point} の{scene}");
     let check = |fixture: &Fixture, scene: &str| {
-        assert_nothing_is_cut(fixture, &[side_pane_scroll(fixture)], &what(scene));
+        assert_nothing_is_cut(
+            fixture,
+            &[side_pane_scroll(fixture)],
+            GUIDE_CONTENT,
+            &what(scene),
+        );
     };
 
     let mut fixture = loaded_fixture("s10-tempo", pixels_per_point);
@@ -503,6 +709,7 @@ fn check_windows(pixels_per_point: f32) {
             side_pane_scroll(&fixture),
             ScrollView::from_top(must(body, "ライセンス表記の本文")),
         ],
+        &[GUIDE_CONTENT, LICENSE_CONTENT].concat(),
         &what("ライセンス表記"),
     );
 
@@ -534,6 +741,7 @@ fn check_menus(pixels_per_point: f32) {
         assert_nothing_is_cut(
             &fixture,
             &[side_pane_scroll(&fixture)],
+            GUIDE_CONTENT,
             &format!("表示倍率 {pixels_per_point} のメニュー「{menu}」"),
         );
     }

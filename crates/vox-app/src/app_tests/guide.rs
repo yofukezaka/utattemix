@@ -419,7 +419,8 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     assert_eq!(circles.len(), 4);
     let ctx = &fixture.harness.ctx;
     let button = text_row_height(ctx, BODY_SIZE) + 12.0;
-    let (key, _) = must_part(fixture.guide_part(Role::ComboBox, "キー"));
+    // キーのコンボの高さは、文字の行と上下の余白 4 px (下限は 20 px)
+    let key = (text_row_height(ctx, BODY_SIZE) + 4.0).max(20.0);
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 31 px のボタンの行が 1 つずつある (J12、f062)。
         // 手順 1 の下には、さらに案内の文と余白がある (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)
@@ -431,14 +432,7 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
             1 => f64::from(28.0 + 31.0 + alignment_no_karaoke_shift(ctx)),
             // 手順の行 28 px、キーの行、間 6 px、補正の強さ、間 6 px、タイミングの強さの 2 行、間 6 px、ボタン、余白 8 px
             2 => f64::from(
-                28.0 + key.height()
-                    + 6.0
-                    + button
-                    + 6.0
-                    + (2.0 * button + 6.0)
-                    + 6.0
-                    + button
-                    + 8.0,
+                28.0 + key + 6.0 + button + 6.0 + (2.0 * button + 6.0) + 6.0 + button + 8.0,
             ),
             _ => 28.0,
         };
@@ -836,7 +830,7 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
         f64::from(title.left()),
         "ボタンの左端は題の左端",
     );
-    // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 31 px + 歌い出しの文と余白 38 px)
+    // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 31 px + 歌い出しの文と余白。 文の高さは書体と折り返しで変わる)
     assert_close(
         f64::from(circles[2].y - circles[1].y),
         f64::from(28.0 + 31.0 + alignment_no_karaoke_shift(&fixture.harness.ctx)),

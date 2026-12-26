@@ -348,7 +348,16 @@ mod tests {
     fn the_rows_are_computed_again_only_when_pixels_per_point_changes() {
         let mut wrapped = WrappedText::default();
         let mut measured = 0;
-        for (pixels_per_point, expected) in [(1.0, 3), (1.0, 3), (2.0, 6), (2.0, 6), (1.0, 9)] {
+        let mut shaped = 0;
+        // (pixels_per_point, 1 文字の幅を測った回数, 組んだ行の幅を測った回数)。 1 行だけなので、計算のたびに 3 回と 1 回
+        for (pixels_per_point, characters, rows) in [
+            (1.0, 3, 1),
+            (1.0, 3, 1),
+            (2.0, 6, 2),
+            (2.0, 6, 2),
+            (1.0, 9, 3),
+        ] {
+            let width_of = sum_of(|_| 10.0);
             wrapped.rows(
                 "abc",
                 pixels_per_point,
@@ -356,9 +365,16 @@ mod tests {
                     measured += 1;
                     10.0
                 },
-                sum_of(|_| 10.0),
+                |row| {
+                    shaped += 1;
+                    width_of(row)
+                },
             );
-            assert_eq!(measured, expected, "pixels_per_point: {pixels_per_point}");
+            assert_eq!(
+                (measured, shaped),
+                (characters, rows),
+                "pixels_per_point: {pixels_per_point}"
+            );
         }
     }
 }
