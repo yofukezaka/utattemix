@@ -2268,6 +2268,11 @@ impl Session {
         self.playback.is_playing()
     }
 
+    /// 出力のストリームの開き直しの最中か (受けた操作は、終わってから効く)。
+    pub fn is_output_reopening(&self) -> bool {
+        self.playback.is_reopening()
+    }
+
     pub fn is_looping(&self) -> bool {
         self.playback.is_looping()
     }
