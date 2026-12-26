@@ -10,7 +10,7 @@ use super::vocal_editor::{note_a, note_b};
 use super::*;
 use crate::lower_pane::LowerTab;
 
-const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
+pub(super) const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
 const SCREEN: egui::Vec2 = egui::Vec2::new(1280.0, 720.0);
 /// 切り抜きと画面からのはみ出しの判定で許す、浮動小数点の丸め (px)。
 const OVERFLOW_TOLERANCE: f32 = 0.01;
@@ -29,7 +29,7 @@ fn launch_screen(label: &str, builder: HarnessBuilder<VoxApp>) -> Fixture {
 }
 
 /// アプリと同じ書体で、表示倍率 `pixels_per_point` の画面を起動する。
-fn screen_fixture(label: &str, pixels_per_point: f32) -> Fixture {
+pub(super) fn screen_fixture(label: &str, pixels_per_point: f32) -> Fixture {
     launch_screen(
         label,
         with_app_fonts(Harness::builder().with_pixels_per_point(pixels_per_point)),
@@ -289,7 +289,7 @@ fn s10_the_tab_rows_and_the_ruler_keep_their_heights() {
 }
 
 /// `clipped_shapes` の文のうち、`near` に重なり、`matches` を満たすものの、文字の形の矩形。
-fn glyph_rects(
+pub(super) fn glyph_rects(
     fixture: &Fixture,
     near: egui::Rect,
     matches: impl Fn(&str) -> bool,
@@ -580,7 +580,7 @@ fn assert_painted(fixture: &Fixture, text: &str) {
 }
 
 /// 長さ 20 秒の 2 つのトラックを読み込んだ画面。
-fn loaded_fixture(label: &str, pixels_per_point: f32) -> Fixture {
+pub(super) fn loaded_fixture(label: &str, pixels_per_point: f32) -> Fixture {
     let mut fixture = screen_fixture(label, pixels_per_point);
     fixture.load_long_tracks(2);
     fixture

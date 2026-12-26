@@ -73,6 +73,7 @@ mod pitch_move;
 mod pointer_and_zoom;
 mod project;
 mod recent;
+mod rhea_unchanged;
 mod scale_slider;
 mod scrollbar;
 mod selection_band;
