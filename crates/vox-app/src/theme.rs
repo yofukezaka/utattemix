@@ -45,8 +45,8 @@ pub const HOVERED_OUTLINE: Color32 = Color32::from_rgb(0x45, 0x4B, 0x5A);
 
 /// チェックボックスとラジオボタンの行の高さ (px)。
 pub const CHECK_ROW_HEIGHT: f32 = 24.0;
-/// ボタンも欄もない、文字だけの行の高さ (px)。 こうした行は、部品の最小の高さ (`interact_size.y`) に従わせず、
-/// この値にする。
+/// 横に並べる行や表の行など、部品の最小の高さ (`interact_size.y`) が効く、文字だけの行の最小の高さ (px)。
+/// こうした行は、ボタンや欄の高さに合わせず、この値にする。
 pub const TEXT_ROW_HEIGHT: f32 = 20.0;
 /// ツールチップ、メニューのショートカットの表記、一覧の中の見出し、説明の文の文字の大きさ (px)。
 pub const SMALL_TEXT_SIZE: f32 = 12.0;
