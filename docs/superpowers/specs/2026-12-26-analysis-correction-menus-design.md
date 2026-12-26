@@ -199,4 +199,6 @@
 
 ## 登録 Issue
 
-(登録後に記入する)
+| feature-id | Issue |
+| --- | --- |
+| f191 | [#421](https://github.com/yofukezaka/utattemix/issues/421) |
