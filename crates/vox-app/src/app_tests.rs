@@ -856,17 +856,7 @@ impl Fixture {
     // ---- 描いた図形 ----
 
     fn shapes(&self) -> Vec<Shape> {
-        fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
-            match shape {
-                Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
-                other => out.push(other.clone()),
-            }
-        }
-        let mut out = Vec::new();
-        for clipped in &self.harness.output().shapes {
-            flatten(&clipped.shape, &mut out);
-        }
-        out
+        crate::test_shapes::painted_shapes(&self.harness)
     }
 
     fn painted_texts(&self) -> Vec<String> {

@@ -1988,4 +1988,8 @@ fn r6_pressing_beyond_the_ends_of_the_rail_gives_the_minimum_and_the_maximum() {
             (Some(scale), Some(scale))
         );
     }
+    // 右端まで押した後に中央を押すと、パンは中央に戻る
+    let center = fixture.pan_slider_at(0.5);
+    fixture.click_at(center);
+    assert_eq!(fixture.track_at(0).pan, 0.0);
 }
