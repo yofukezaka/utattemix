@@ -15,6 +15,7 @@ use super::autosave::aligned_recovery_scene;
 use super::guide::{must_part, two_note_wav};
 use super::project::CONFIRM;
 use super::*;
+use crate::app::AnalysisAction;
 
 const COVER_TITLE: &str = "歌ってみたボーカルを読み込む";
 const CORRECT_TITLE: &str = "ボーカルを自動補正";
@@ -37,7 +38,7 @@ const RETRY: &str = "もう一度試す";
 const ORIGINAL: &str = "元の位置";
 const EARLIER: &str = "120 ms 前";
 const LATER: &str = "90 ms 後ろ";
-const MENU_ITEM: &str = "歌い出しの位置";
+const MENU_ITEM: &str = "歌い出しの位置を解析し直す";
 
 // ---- 決めた結果 ----
 
@@ -403,19 +404,19 @@ impl Fixture {
             .collect()
     }
 
-    /// 「補正」>「解析し直す」>「歌い出しの位置」が無効かを読んで、メニューを閉じる。
+    /// 「解析」>「歌い出しの位置を解析し直す」が無効かを読んで、メニューを閉じる。
     #[track_caller]
     fn position_item_disabled(&mut self) -> bool {
-        self.open_reanalyze();
+        self.open_analysis_menu();
         let disabled = self.item_disabled(MENU_ITEM);
-        self.click_menu("補正");
+        self.click_menu("解析");
         disabled
     }
 
-    /// 「補正」>「解析し直す」>「歌い出しの位置」を選ぶ。
+    /// 「解析」>「歌い出しの位置を解析し直す」を選ぶ。
     #[track_caller]
     fn choose_reanalyze_position(&mut self) {
-        self.open_reanalyze();
+        self.open_analysis_menu();
         let node = self.menu_item(MENU_ITEM);
         assert!(node.is_some(), "「{MENU_ITEM}」の項目が表示されている");
         if let Some(node) = node {
@@ -896,7 +897,7 @@ fn r13_the_same_row_is_shown_after_recovering_the_autosave_and_nothing_moves() {
     assert!(fixture.session().jobs().is_empty(), "探索は始まらない");
 }
 
-// ---- R10: 「解析し直す → 歌い出しの位置」 ----
+// ---- R10: 「解析」>「歌い出しの位置を解析し直す」 ----
 
 #[test]
 fn r10_the_menu_searches_only_the_displayed_vocal() {
@@ -963,6 +964,77 @@ fn r10_the_menu_item_is_disabled_for_an_unanalyzed_vocal_with_a_karaoke() {
     fixture.add_voice_unwaited("vocal.wav");
 
     assert!(fixture.position_item_disabled());
+}
+
+/// 解析し直す 3 つの操作がどれも始められる場面 (解析済みのボーカルと、判定済みのカラオケ)。 ジョブは動いていない。
+#[track_caller]
+fn ready_to_reanalyze(label: &str) -> (Fixture, Gates, TrackId) {
+    let (mut fixture, gates) = Fixture::with_alignment(label, false);
+    fixture.add_backing(100);
+    assert!(fixture.session_mut().start_karaoke_analysis().is_some());
+    fixture.wait_judged();
+    let vocal = fixture.add_analyzed_voice("vocal.wav");
+    fixture.wait_jobs();
+    assert!(
+        fixture
+            .session()
+            .document()
+            .tempo()
+            .layers
+            .effective()
+            .is_some(),
+        "前提: 判定済み"
+    );
+    assert!(fixture.session().jobs().is_empty(), "前提: ジョブがない");
+    assert!(fixture.session().can_start_karaoke_analysis(), "前提");
+    assert!(fixture.session().can_start_vocal_alignment(vocal), "前提");
+    assert!(fixture.session().can_start_analysis(vocal), "前提");
+    (fixture, gates, vocal)
+}
+
+#[test]
+fn a11_closing_does_not_start_a_reanalysis() {
+    // 閉じる処理の最中は画面全体が無効になりメニューを開けないため、`run_menu_outcome` に選ばれた項目を直接渡して確かめる
+    for (name, action_of) in [
+        (
+            "テンポとキー",
+            (|_| AnalysisAction::ReanalyzeTempoAndKey) as fn(TrackId) -> AnalysisAction,
+        ),
+        ("歌い出しの位置", AnalysisAction::ReanalyzeVocalPosition),
+        ("音符", AnalysisAction::ReanalyzeNotes),
+    ] {
+        let (mut fixture, _gates, vocal) = ready_to_reanalyze("a11-closing");
+        let ctx = fixture.harness.ctx.clone();
+        let action = action_of(vocal);
+
+        fixture
+            .harness
+            .state_mut()
+            .run_menu_analysis_for_test(&ctx, action, true);
+        assert!(
+            fixture.session().jobs().is_empty(),
+            "{name}: 閉じる途中は始めない"
+        );
+
+        // 閉じる途中でなければ、その操作のジョブが動く (上の確認が空振りでないことの裏付け)
+        fixture
+            .harness
+            .state_mut()
+            .run_menu_analysis_for_test(&ctx, action, false);
+        let session = fixture.session();
+        let running = [
+            session.karaoke_analysis_percent().is_some(),
+            session.vocal_alignment_percent(vocal).is_some(),
+            session.analysis_running(vocal),
+        ];
+        let expected = match action {
+            AnalysisAction::ReanalyzeTempoAndKey => [true, false, false],
+            AnalysisAction::ReanalyzeVocalPosition(_) => [false, true, false],
+            AnalysisAction::ReanalyzeNotes(_) => [false, false, true],
+        };
+        assert_eq!(running, expected, "{name}: その操作のジョブだけが動く");
+        assert_eq!(session.jobs().len(), 1, "{name}");
+    }
 }
 
 // ---- R15: ステータス表示 ----
@@ -1094,7 +1166,7 @@ fn r17_a_failed_search_of_the_user_shows_the_error_window() {
     assert_eq!(
         fixture.error_messages(),
         [
-            "「vocal」の歌い出しの位置の探索に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「歌い出しの位置」でやり直してください。"
+            "「vocal」の歌い出しの位置の探索に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「歌い出しの位置を解析し直す」でやり直してください。"
         ]
     );
     assert_eq!(fixture.vocal_offset_of(vocal), 0);

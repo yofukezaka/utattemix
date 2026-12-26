@@ -10,8 +10,12 @@ use vox_testkit::{SynthNote, note_sequence, wav_f32};
 use super::project::make_project;
 use super::*;
 
-/// 「解析し直す」のサブメニューの子 (上から)。
-const CHILDREN: [&str; 4] = ["音符", "テンポとキー", "歌い出しの位置", "お手本の歌声"];
+/// 「解析」メニューの、解析し直す項目 (上から)。
+const ITEMS: [&str; 3] = [
+    "テンポとキーを解析し直す",
+    "歌い出しの位置を解析し直す",
+    "音符を解析し直す",
+];
 
 /// 1 秒・48000 Hz の歌声の合成信号の WAV。
 fn voice_wav() -> Vec<u8> {
@@ -52,39 +56,39 @@ impl Fixture {
         self.load(&path);
     }
 
-    /// 開いているメニューをすべて閉じてから、「補正」>「解析し直す」を開く。
-    pub(super) fn open_reanalyze(&mut self) {
+    /// 開いているメニューをすべて閉じてから、「解析」を開く。
+    pub(super) fn open_analysis_menu(&mut self) {
         if self.menu_count() > 1 {
-            self.click_menu("補正");
+            self.click_menu("解析");
         }
-        self.open_menu(&["補正", "解析し直す"]);
+        self.open_menu(&["解析"]);
     }
 
-    /// 開いている「解析し直す」のサブメニューの子 (上から) の、(名前, 有効か)。 子が上から `CHILDREN` の順に
+    /// 開いている「解析」メニューの、解析し直す項目 (上から) の、(名前, 有効か)。 項目が上から `ITEMS` の順に
     /// 並んでいなければ失敗する。
-    fn reanalyze_children(&self) -> Vec<(String, bool)> {
+    fn analysis_items(&self) -> Vec<(String, bool)> {
         let mut tops = Vec::new();
-        let mut children = Vec::new();
-        for label in CHILDREN {
+        let mut items = Vec::new();
+        for label in ITEMS {
             let node = self.menu_item(label);
             assert!(node.is_some(), "「{label}」の項目が表示されている");
             if let Some(node) = node {
                 tops.push(node.rect().top());
-                children.push((label.to_string(), !node.accesskit_node().is_disabled()));
+                items.push((label.to_string(), !node.accesskit_node().is_disabled()));
             }
         }
         assert!(
             tops.windows(2).all(|pair| pair[0] < pair[1]),
-            "子の項目が上から順に並んでいる: {tops:?}"
+            "項目が上から順に並んでいる: {tops:?}"
         );
-        children
+        items
     }
 
-    /// 「補正」>「解析し直す」>「音符」を選ぶ。
+    /// 「解析」>「音符を解析し直す」を選ぶ。
     pub(super) fn choose_notes(&mut self) {
-        self.open_reanalyze();
-        let node = self.menu_item("音符");
-        assert!(node.is_some(), "「音符」の項目が表示されている");
+        self.open_analysis_menu();
+        let node = self.menu_item("音符を解析し直す");
+        assert!(node.is_some(), "「音符を解析し直す」の項目が表示されている");
         if let Some(node) = node {
             node.click();
         }
@@ -121,13 +125,13 @@ impl Fixture {
     }
 }
 
-/// 子の項目の期待値。 `notes` は `音符` が有効か。 ほかの 3 つは、このモジュールの場面 (カラオケ音源がない) では無効。
-fn expected_children(notes: bool) -> Vec<(String, bool)> {
+/// 解析し直す項目の期待値。 `notes` は `音符を解析し直す` が有効か。 ほかの 2 つは、このモジュールの場面
+/// (カラオケ音源がない) では無効。
+fn expected_items(notes: bool) -> Vec<(String, bool)> {
     vec![
-        ("音符".to_string(), notes),
-        ("テンポとキー".to_string(), false),
-        ("歌い出しの位置".to_string(), false),
-        ("お手本の歌声".to_string(), false),
+        ("テンポとキーを解析し直す".to_string(), false),
+        ("歌い出しの位置を解析し直す".to_string(), false),
+        ("音符を解析し直す".to_string(), notes),
     ]
 }
 
@@ -143,7 +147,7 @@ fn j5_a_failed_analysis_shows_the_error_window() {
     assert_eq!(
         fixture.error_messages(),
         [
-            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「音符を解析し直す」でやり直してください。"
         ]
     );
     // ドキュメントは変わらず、トラックは残る
@@ -162,7 +166,7 @@ fn af3_a_failed_analysis_shows_the_internal_sentence() {
     assert_eq!(
         fixture.error_messages(),
         [
-            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「音符を解析し直す」でやり直してください。"
         ]
     );
 }
@@ -180,37 +184,37 @@ fn j5_a_cancelled_analysis_shows_no_message() {
     assert!(!fixture.has_analysis(TrackId(1)));
 }
 
-// ---- J10: 「解析し直す」のサブメニュー ----
+// ---- J10: 「解析」メニューの解析し直す項目 ----
 
 #[test]
-fn j10_reanalyze_submenu_enables_only_notes() {
-    let (mut fixture, gate) = Fixture::with_gate("j10-submenu", false);
+fn j10_reanalyze_items_enable_only_notes() {
+    let (mut fixture, gate) = Fixture::with_gate("j10-items", false);
 
-    // トラックがない: 4 つの子が並び、どれも無効
-    fixture.open_reanalyze();
-    assert_eq!(fixture.reanalyze_children(), expected_children(false));
+    // トラックがない: 3 つの項目が並び、どれも無効
+    fixture.open_analysis_menu();
+    assert_eq!(fixture.analysis_items(), expected_items(false));
 
-    // 歌ってみたボーカルがある: 音符だけが有効
-    fixture.click_menu("補正");
+    // 歌ってみたボーカルがある: 「音符を解析し直す」だけが有効
+    fixture.click_menu("解析");
     fixture.load_voice("vocal.wav");
-    fixture.open_reanalyze();
-    assert_eq!(fixture.reanalyze_children(), expected_children(true));
+    fixture.open_analysis_menu();
+    assert_eq!(fixture.analysis_items(), expected_items(true));
 
     // 解析のジョブが動いている間は、音符も無効 (状態の行も出る)
     fixture.choose_notes();
     fixture.wait_started(&gate);
     assert!(fixture.session().analysis_running(TrackId(1)));
     assert!(fixture.has_label("解析しています: vocal 0%"));
-    fixture.open_reanalyze();
-    assert_eq!(fixture.reanalyze_children(), expected_children(false));
+    fixture.open_analysis_menu();
+    assert_eq!(fixture.analysis_items(), expected_items(false));
 
     // 終わると、また有効
     gate.release();
     fixture.wait_jobs();
     assert!(fixture.has_analysis(TrackId(1)));
     assert!(!fixture.has_label("解析しています: vocal 0%"));
-    fixture.open_reanalyze();
-    assert_eq!(fixture.reanalyze_children(), expected_children(true));
+    fixture.open_analysis_menu();
+    assert_eq!(fixture.analysis_items(), expected_items(true));
 }
 
 #[test]
@@ -225,22 +229,22 @@ fn j10_notes_is_disabled_while_the_display_target_has_a_missing_source() {
     assert_eq!(fixture.track_count(), 2);
 
     // 何も選んでいない: 表示対象は 1 行目 (参照切れ)
-    fixture.open_reanalyze();
-    assert_eq!(fixture.reanalyze_children(), expected_children(false));
+    fixture.open_analysis_menu();
+    assert_eq!(fixture.analysis_items(), expected_items(false));
 
     // 2 行目 (参照切れでない) を選ぶと有効
-    fixture.click_menu("補正");
+    fixture.click_menu("解析");
     fixture.click_row(1);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(2)));
-    fixture.open_reanalyze();
-    assert_eq!(fixture.reanalyze_children(), expected_children(true));
+    fixture.open_analysis_menu();
+    assert_eq!(fixture.analysis_items(), expected_items(true));
 
     // 1 行目を選ぶと、また無効
-    fixture.click_menu("補正");
+    fixture.click_menu("解析");
     fixture.click_row(0);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(1)));
-    fixture.open_reanalyze();
-    assert_eq!(fixture.reanalyze_children(), expected_children(false));
+    fixture.open_analysis_menu();
+    assert_eq!(fixture.analysis_items(), expected_items(false));
 }
 
 #[test]

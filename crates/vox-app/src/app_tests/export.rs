@@ -1476,7 +1476,7 @@ fn v11_each_failure_is_shown() {
             ExportFailure::MissingAnalysis {
                 track_name: "歌".to_string(),
             },
-            "「歌」の解析のデータがないため、編集した音を作れません。 「補正」→「解析し直す」→「音符」でやり直してから、もう一度書き出してください。",
+            "「歌」の解析のデータがないため、編集した音を作れません。 「解析」→「音符を解析し直す」でやり直してから、もう一度書き出してください。",
         ),
         (
             ExportFailure::RenderFailed {

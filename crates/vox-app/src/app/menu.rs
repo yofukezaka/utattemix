@@ -1,4 +1,4 @@
-//! メニューバー。 8 つのメニューを左から並べ、各メニューの項目を組み立て、選ばれた項目を実行する。
+//! メニューバー。 9 つのメニューを左から並べ、各メニューの項目を組み立て、選ばれた項目を実行する。
 //! メニューごとに組み立ての関数 (`file_menu` など) を持つ。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
@@ -45,19 +45,26 @@ pub(super) enum TrackAction {
     Delete,
 }
 
+/// 「解析」メニューの、解析し直す項目。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// 3 つとも解析のやり直しのため、接頭辞がそろう
+#[allow(clippy::enum_variant_names)]
+pub(crate) enum AnalysisAction {
+    /// 「テンポとキーを解析し直す」。 使うカラオケのテンポとキーの判定を始める。 ①-1 の `判定する` と同じ操作。
+    ReanalyzeTempoAndKey,
+    /// 「歌い出しの位置を解析し直す」。 メニューを開いた時点の表示対象のボーカル (探索を始められるもの) の探索を始める。
+    /// ①-2 の `歌い出しを合わせる` と同じ操作。
+    ReanalyzeVocalPosition(TrackId),
+    /// 「音符を解析し直す」。 メニューを開いた時点の表示対象のトラック (解析を始められるもの) の解析を始める。
+    ReanalyzeNotes(TrackId),
+}
+
 /// 「補正」メニューの項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CorrectionAction {
-    /// 「解析し直す」>「音符」。 メニューを開いた時点の表示対象のトラック (解析を始められるもの) の解析を始める。
-    ReanalyzeNotes(TrackId),
-    /// 「解析し直す」>「テンポとキー」。 使うカラオケのテンポとキーの判定を始める。 ①-1 の `判定する` と同じ操作。
-    ReanalyzeTempoAndKey,
-    /// 「解析し直す」>「歌い出しの位置」。 メニューを開いた時点の表示対象のボーカル (探索を始められるもの) の探索を始める。
-    /// ①-2 の `歌い出しを合わせる` と同じ操作。
-    ReanalyzeVocalPosition(TrackId),
-    /// 「ボーカルを自動補正」>「全体を補正」。 ①-3 の `補正する` と同じ操作。
+    /// 「ボーカルを自動補正」。 ①-3 の `補正する` と同じ操作。
     ApplyAll,
-    /// 「ボーカルを自動補正」>「補正を取り消す」と、「補正を取り消す」>「自動補正」。 ①-3 の `補正を取り消す` と同じ操作。
+    /// 「補正を取り消す」。 ①-3 の `補正を取り消す` と同じ操作。
     ClearAll,
     /// 「手で直した音符も補正する…」。 確認の画面を開く。
     OverwriteManual,
@@ -77,9 +84,12 @@ pub(super) struct MenuOutcome {
     open_audio_settings: bool,
     open_cache_settings: bool,
     open_license_window: bool,
+    /// 「解析」の「テンポと拍子…」が選ばれた。
+    open_tempo_window: bool,
     edit_action: Option<EditAction>,
     track_action: Option<TrackAction>,
     file_action: Option<FileAction>,
+    analysis_action: Option<AnalysisAction>,
     correction_action: Option<CorrectionAction>,
     /// 「再生」で選ばれた操作。 ツールバーの同じ操作のボタンと同じ `ToolbarCommand` で表す。
     playback: Option<ToolbarCommand>,
@@ -125,6 +135,9 @@ impl VoxApp {
                 menu_style::bar_button(ui, "トラック", |ui| {
                     outcome.track_action = self.track_menu(ui);
                 });
+                menu_style::bar_button(ui, "解析", |ui| {
+                    self.analysis_menu(ui, &mut outcome);
+                });
                 menu_style::bar_button(ui, "補正", |ui| {
                     outcome.correction_action = self.correction_menu(ui);
                 });
@@ -145,9 +158,9 @@ impl VoxApp {
         outcome
     }
 
-    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、ライセンス表記を開く、編集、
-    /// トラックの削除、ファイル、補正、再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作と
-    /// 補正の操作を実行しない。
+    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、ライセンス表記を開く、
+    /// テンポと拍子の画面を開く、編集、トラックの削除、ファイル、解析し直し、補正、再生、表示) を、この順で実行する。
+    /// 閉じる途中 (`closing`) のフレームでは、ファイルの操作と解析し直しと補正の操作を実行しない。
     pub(super) fn run_menu_outcome(&mut self, outcome: &MenuOutcome, closing: bool, env: Env<'_>) {
         if outcome.open_audio_settings {
             self.audio_settings.open(&mut self.session);
@@ -158,6 +171,9 @@ impl VoxApp {
         if outcome.open_license_window {
             self.license_window.open();
         }
+        if outcome.open_tempo_window {
+            self.tempo_window.open(env.ctx);
+        }
         if let Some(action) = outcome.edit_action {
             self.run_edit_action(action);
         }
@@ -167,16 +183,19 @@ impl VoxApp {
         if let Some(action) = outcome.file_action.clone().filter(|_| !closing) {
             self.run_file_action(action, env);
         }
-        match outcome.correction_action.filter(|_| !closing) {
-            Some(CorrectionAction::ReanalyzeNotes(track)) => {
-                self.session.start_analysis(track);
-            }
-            Some(CorrectionAction::ReanalyzeTempoAndKey) => {
+        match outcome.analysis_action.filter(|_| !closing) {
+            Some(AnalysisAction::ReanalyzeTempoAndKey) => {
                 self.session.start_karaoke_analysis();
             }
-            Some(CorrectionAction::ReanalyzeVocalPosition(track)) => {
+            Some(AnalysisAction::ReanalyzeVocalPosition(track)) => {
                 self.session.start_vocal_alignment(track);
             }
+            Some(AnalysisAction::ReanalyzeNotes(track)) => {
+                self.session.start_analysis(track);
+            }
+            None => {}
+        }
+        match outcome.correction_action.filter(|_| !closing) {
             Some(CorrectionAction::ApplyAll) => self.run_correction(CorrectionRequest::Apply),
             Some(CorrectionAction::ClearAll) => self.run_correction(CorrectionRequest::Clear),
             Some(CorrectionAction::OverwriteManual) => self.open_manual_overwrite(),
@@ -203,6 +222,22 @@ impl VoxApp {
         };
         let outcome = MenuOutcome {
             correction_action: Some(action),
+            ..MenuOutcome::default()
+        };
+        self.run_menu_outcome(&outcome, closing, Env { ctx, frame: None });
+    }
+
+    /// 「解析」メニューの解析し直す項目が選ばれたものとして、`run_menu_outcome` を通して実行する (テスト用)。
+    /// `closing` は、閉じる途中のフレームかどうか。
+    #[cfg(test)]
+    pub(crate) fn run_menu_analysis_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        action: AnalysisAction,
+        closing: bool,
+    ) {
+        let outcome = MenuOutcome {
+            analysis_action: Some(action),
             ..MenuOutcome::default()
         };
         self.run_menu_outcome(&outcome, closing, Env { ctx, frame: None });
@@ -377,62 +412,56 @@ impl VoxApp {
         action
     }
 
-    /// 「補正」メニューの項目を並べ、選ばれた項目を返す。 サブメニューを開ける項目は 3 つで、いつでも開ける
-    /// (有効・無効は子の項目で示す)。
-    /// - 「ボーカルを自動補正」: 子は `全体を補正` と `補正を取り消す`。 ガイドの ①-3 の `補正する` と `補正を取り消す` と
-    ///   同じ条件で有効になり、同じ操作 (`run_correction`) を実行する。 補正率とタイミングの強さは ①-3 で選んでいる値
-    /// - 「手で直した音符も補正する…」(サブメニューではない): 手で直した値を持つ音符 (`overwritable_note_count`) がどれかの
-    ///   歌ってみたボーカルに 1 つ以上あり、トランザクションの最中でないときだけ有効。 確認の画面を開く
-    /// - 「補正を取り消す」: 子の `自動補正` が `補正を取り消す` と同じ条件で有効。 ほかの 3 つの子は常に無効
-    /// - 「解析し直す」: 子の `音符` は、表示対象のトラックを解析できるときだけ有効。 子の `テンポとキー` は、使うカラオケの
-    ///   判定を始められる (`Session::can_start_karaoke_analysis`) ときだけ有効。 子の `歌い出しの位置` は、表示対象の
-    ///   ボーカルの探索を始められる (`Session::can_start_vocal_alignment`) ときだけ有効。 子の `お手本の歌声` は常に無効
-    ///
-    /// そのほかの 3 つの項目 (「もっと補正（オリジナル基準）」など) は Phase 2 より先の機能のため常に無効で、押しても何も起きない。
+    /// 「解析」メニューの項目を並べ、選ばれた項目を `outcome` に入れる。
+    /// - `テンポと拍子…` はいつでも有効で、「テンポと拍子」の画面を開く (`open_tempo_window`)
+    /// - `テンポとキーを解析し直す` は、使うカラオケの判定を始められる (`Session::can_start_karaoke_analysis`) ときだけ有効
+    /// - `歌い出しの位置を解析し直す` は、表示対象のボーカルの探索を始められる (`Session::can_start_vocal_alignment`)
+    ///   ときだけ有効
+    /// - `音符を解析し直す` は、表示対象のトラックを解析できる (`Session::can_start_analysis`) ときだけ有効
+    fn analysis_menu(&self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
+        if menu_items::item(ui, "テンポと拍子…", true, None) {
+            outcome.open_tempo_window = true;
+        }
+        menu_style::separator(ui);
+        let shown = vocal_editor_target(self.selection.track, self.session.committed_document());
+        let notes_target = shown.filter(|track| self.session.can_start_analysis(*track));
+        let position_target = shown.filter(|track| self.session.can_start_vocal_alignment(*track));
+        let can_judge = self.session.can_start_karaoke_analysis();
+        if menu_items::item(ui, "テンポとキーを解析し直す", can_judge, None) {
+            outcome.analysis_action = Some(AnalysisAction::ReanalyzeTempoAndKey);
+        }
+        if menu_items::item(
+            ui,
+            "歌い出しの位置を解析し直す",
+            position_target.is_some(),
+            None,
+        ) {
+            outcome.analysis_action = position_target.map(AnalysisAction::ReanalyzeVocalPosition);
+        }
+        if menu_items::item(ui, "音符を解析し直す", notes_target.is_some(), None) {
+            outcome.analysis_action = notes_target.map(AnalysisAction::ReanalyzeNotes);
+        }
+    }
+
+    /// 「補正」メニューの項目を並べ、選ばれた項目を返す。
+    /// - `ボーカルを自動補正` と `補正を取り消す` は、ガイドの ①-3 の `補正する` と `補正を取り消す` と同じ条件で有効になり、
+    ///   同じ操作 (`run_correction`) を実行する。 補正率とタイミングの強さは ①-3 で選んでいる値
+    /// - `手で直した音符も補正する…` は、手で直した値を持つ音符 (`overwritable_note_count`) がどれかの歌ってみたボーカルに
+    ///   1 つ以上あり、トランザクションの最中でないときだけ有効。 確認の画面を開く
     fn correction_menu(&self, ui: &mut egui::Ui) -> Option<CorrectionAction> {
         let (can_apply, can_clear) = self.correction_enabled();
         let mut action = None;
-        let apply_children = [("全体を補正", can_apply), ("補正を取り消す", can_clear)];
-        match menu_items::submenu(ui, "ボーカルを自動補正", &apply_children) {
-            Some(0) => action = Some(CorrectionAction::ApplyAll),
-            Some(1) => action = Some(CorrectionAction::ClearAll),
-            _ => {}
+        if menu_items::item(ui, "ボーカルを自動補正", can_apply, None) {
+            action = Some(CorrectionAction::ApplyAll);
         }
         let can_overwrite = !self.session.in_transaction()
             && overwritable_note_count(self.session.committed_document()) >= 1;
         if menu_items::item(ui, "手で直した音符も補正する…", can_overwrite, None) {
             action = Some(CorrectionAction::OverwriteManual);
         }
-        menu_items::disabled_item(ui, "もっと補正（オリジナル基準）");
         menu_style::separator(ui);
-        for label in ["声の大きさをそろえる", "バランスと音圧を整える"] {
-            menu_items::disabled_item(ui, label);
-        }
-        menu_style::separator(ui);
-        let undo_children = [
-            ("自動補正", can_clear),
-            ("もっと補正", false),
-            ("声の大きさ", false),
-            ("バランスと音圧", false),
-        ];
-        if menu_items::submenu(ui, "補正を取り消す", &undo_children) == Some(0) {
+        if menu_items::item(ui, "補正を取り消す", can_clear, None) {
             action = Some(CorrectionAction::ClearAll);
-        }
-        menu_style::separator(ui);
-        let shown = vocal_editor_target(self.selection.track, self.session.committed_document());
-        let notes_target = shown.filter(|track| self.session.can_start_analysis(*track));
-        let position_target = shown.filter(|track| self.session.can_start_vocal_alignment(*track));
-        let children = [
-            ("音符", notes_target.is_some()),
-            ("テンポとキー", self.session.can_start_karaoke_analysis()),
-            ("歌い出しの位置", position_target.is_some()),
-            ("お手本の歌声", false),
-        ];
-        match menu_items::submenu(ui, "解析し直す", &children) {
-            Some(0) => action = notes_target.map(CorrectionAction::ReanalyzeNotes),
-            Some(1) => action = Some(CorrectionAction::ReanalyzeTempoAndKey),
-            Some(2) => action = position_target.map(CorrectionAction::ReanalyzeVocalPosition),
-            _ => {}
         }
         action
     }

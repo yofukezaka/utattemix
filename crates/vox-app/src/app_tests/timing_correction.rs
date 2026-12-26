@@ -16,9 +16,7 @@ use vox_core::{
 };
 
 use super::audio::{read_left, speakers};
-use super::auto_correction::{
-    APPLY, APPLY_ALL, APPLY_PARENT, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, rows_of,
-};
+use super::auto_correction::{APPLY, APPLY_ITEM, CLEAR, CLEAR_SELECTED, Kind, plain, rows_of};
 use super::guide::must_part;
 use super::note_selection::at;
 use super::time_map_view::{assert_bodies, manual_line_ranges, quantized, scene};
@@ -312,7 +310,7 @@ fn z2_the_resolution_chooses_the_line_to_aim_at() {
 fn z2_the_menu_applies_the_timing_strength_of_step_3() {
     let mut fixture = off_line_scene("z2-menu");
     fixture.choose_timing("強い");
-    fixture.choose_correction_child(APPLY_PARENT, APPLY_ALL);
+    fixture.choose_correction_item(APPLY_ITEM);
     assert_eq!(quantize_of(&fixture, 1), Some((48_960, 14_400)));
     assert_eq!(fixture.step_sentences(), [ONE_PITCH, ONE_TIMING]);
 }
@@ -489,44 +487,37 @@ fn timing_only_scene(label: &str) -> Fixture {
 }
 
 #[test]
-fn z8_the_three_clear_controls_work_with_only_a_timing_value() {
-    for parent in [
-        None,
-        Some((APPLY_PARENT, CLEAR)),
-        Some((CLEAR_PARENT, "自動補正")),
-    ] {
+fn z8_the_two_clear_controls_work_with_only_a_timing_value() {
+    // `None` は ①-3 のボタン、`Some` は「補正」メニューの項目
+    for item in [None, Some(CLEAR)] {
         let mut fixture = timing_only_scene("z8-timing-only");
         let before = Arc::clone(fixture.session().document());
-        match parent {
+        match item {
             None => {
                 assert!(fixture.step_button_enabled(CLEAR), "①-3");
                 fixture.press_step(CLEAR);
             }
-            Some((parent, child)) => {
-                assert!(
-                    fixture.correction_child_enabled(parent, child),
-                    "{parent} > {child}"
-                );
-                fixture.choose_correction_child(parent, child);
+            Some(item) => {
+                assert!(fixture.correction_item_enabled(item), "{item}");
+                fixture.choose_correction_item(item);
             }
         }
-        assert_eq!(quantize_of(&fixture, 1), None, "{parent:?}");
+        assert_eq!(quantize_of(&fixture, 1), None, "{item:?}");
         assert_eq!(
             fixture.step_sentences(),
             ["1 個の音符の補正を取り消しました"],
-            "{parent:?}"
+            "{item:?}"
         );
         fixture.ctrl_z();
-        assert!(**fixture.session().document() == *before, "{parent:?}");
+        assert!(**fixture.session().document() == *before, "{item:?}");
     }
 }
 
 #[test]
-fn z8_the_three_clear_controls_are_disabled_without_any_value_or_record() {
+fn z8_the_two_clear_controls_are_disabled_without_any_value_or_record() {
     let mut fixture = with_tempo("z8-nothing", vec![timed(1, 1100, 1400)], &[(1100, 1400)]);
     assert!(!fixture.step_button_enabled(CLEAR));
-    assert!(!fixture.correction_child_enabled(APPLY_PARENT, CLEAR));
-    assert!(!fixture.correction_child_enabled(CLEAR_PARENT, "自動補正"));
+    assert!(!fixture.correction_item_enabled(CLEAR));
 }
 
 #[test]
@@ -963,7 +954,7 @@ fn z7_the_result_disappears_at_the_decided_operations() {
                 assert_eq!(fixture.history(), history, "前提: 版は変わらない");
             }
             MenuApplySameVersion => {
-                fixture.choose_correction_child(APPLY_PARENT, APPLY_ALL);
+                fixture.choose_correction_item(APPLY_ITEM);
                 assert_eq!(fixture.history(), history, "前提: 版は変わらない");
             }
             StepClear => {

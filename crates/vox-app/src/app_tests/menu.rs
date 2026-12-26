@@ -63,7 +63,7 @@ impl Fixture {
     }
 
     /// メニュー `menu` を開いて、項目 `item` を選ぶ。
-    fn choose_menu_item(&mut self, menu: &str, item: &str) {
+    pub(super) fn choose_menu_item(&mut self, menu: &str, item: &str) {
         self.click_menu(menu);
         let node = self.menu_item(item);
         assert!(node.is_some(), "「{item}」の項目が表示されている");
@@ -209,6 +209,21 @@ impl Fixture {
             .collect()
     }
 
+    /// 開いているメニューの項目 `labels` のどれにポインターを重ねても、サブメニューが開かない (開いたメニューが増えない)。
+    #[track_caller]
+    fn assert_no_submenu_opens(&mut self, labels: &[&str]) {
+        let menus = self.menu_count();
+        for label in labels {
+            let item = self.menu_item(label);
+            assert!(item.is_some(), "「{label}」の項目が表示されている");
+            if let Some(item) = item {
+                item.hover();
+            }
+            self.harness.run();
+            assert_eq!(self.menu_count(), menus, "「{label}」でサブメニューが開く");
+        }
+    }
+
     /// 開いているメニューの項目の名前 (上から)。
     pub(super) fn popup_labels(&self) -> Vec<String> {
         self.popup_items()
@@ -241,7 +256,7 @@ fn strings(expected: &[&str]) -> Vec<String> {
 // ---- M1・M2: メニューの並びと中身 ----
 
 #[test]
-fn m1_eight_menus_in_order() {
+fn m1_nine_menus_in_order() {
     let fixture = Fixture::new("m1");
     assert_eq!(
         fixture.menu_bar_labels(),
@@ -249,6 +264,7 @@ fn m1_eight_menus_in_order() {
             "ファイル",
             "編集",
             "トラック",
+            "解析",
             "補正",
             "再生",
             "表示",
@@ -373,38 +389,42 @@ fn m2_settings_menu_items() {
 }
 
 #[test]
+fn m2_analysis_menu_items() {
+    let mut fixture = Fixture::new("m2-analysis");
+    fixture.open_menu(&["解析"]);
+    let labels = [
+        "テンポと拍子…",
+        "テンポとキーを解析し直す",
+        "歌い出しの位置を解析し直す",
+        "音符を解析し直す",
+    ];
+    assert_eq!(fixture.popup_labels(), labels);
+    assert_eq!(
+        fixture.popup_separators(),
+        pairs(&[("テンポと拍子…", "テンポとキーを解析し直す")])
+    );
+    // トラックがないときは、解析し直す 3 つが無効。 「テンポと拍子…」はいつでも選べる
+    assert_eq!(fixture.popup_disabled_labels(), labels[1..]);
+    fixture.assert_no_submenu_opens(&labels);
+}
+
+#[test]
 fn m2_correction_menu_items() {
     let mut fixture = Fixture::new("m2-correction");
     fixture.open_menu(&["補正"]);
     let labels = [
         "ボーカルを自動補正",
         "手で直した音符も補正する…",
-        "もっと補正（オリジナル基準）",
-        "声の大きさをそろえる",
-        "バランスと音圧を整える",
         "補正を取り消す",
-        "解析し直す",
     ];
     assert_eq!(fixture.popup_labels(), labels);
     assert_eq!(
         fixture.popup_separators(),
-        pairs(&[
-            ("もっと補正（オリジナル基準）", "声の大きさをそろえる"),
-            ("バランスと音圧を整える", "補正を取り消す"),
-            ("補正を取り消す", "解析し直す"),
-        ])
+        pairs(&[("手で直した音符も補正する…", "補正を取り消す")])
     );
-    // 「ボーカルを自動補正」「補正を取り消す」「解析し直す」はサブメニューを開ける項目で、無効ではない
-    // (有効・無効は子の項目で示す。 子の項目は GC10 と J10)
-    assert_eq!(
-        fixture.popup_disabled_labels(),
-        [
-            "手で直した音符も補正する…",
-            "もっと補正（オリジナル基準）",
-            "声の大きさをそろえる",
-            "バランスと音圧を整える",
-        ]
-    );
+    // トラックがないときは、3 つとも無効
+    assert_eq!(fixture.popup_disabled_labels(), labels);
+    fixture.assert_no_submenu_opens(&labels);
 }
 
 #[test]
@@ -1118,11 +1138,8 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 8] = [
+const DISABLED_ITEMS: [(&str, &str); 5] = [
     ("編集", "音符を分割"),
-    ("補正", "もっと補正（オリジナル基準）"),
-    ("補正", "声の大きさをそろえる"),
-    ("補正", "バランスと音圧を整える"),
     ("表示", "お手本のピッチ"),
     ("ヘルプ", "使い方"),
     ("ヘルプ", "ショートカット一覧"),
@@ -1221,6 +1238,7 @@ fn m8_shortcut_text_only_on_seven_items() {
         "ファイル",
         "編集",
         "トラック",
+        "解析",
         "補正",
         "再生",
         "表示",
