@@ -460,6 +460,30 @@ fn r7_the_note_menu_has_the_same_frame_and_rows() {
     }
 }
 
+#[test]
+fn r7_a_submenu_item_stays_pressed_while_the_pointer_is_on_it() {
+    // `menu_items::submenu_entries`、`menu_items::submenu`、`app/menu.rs` の 2 か所
+    for (menu, item) in [
+        ("ファイル", "最近使ったプロジェクト"),
+        ("補正", "解析し直す"),
+        ("再生", "比較して聴く"),
+        ("表示", "パネル"),
+    ] {
+        let mut fixture = Fixture::new("rm-hovered-parent");
+        fixture.open_menu(&[menu]);
+        let parent = row_of(&fixture.harness, item);
+        let rows_before = rows_in(&fixture.harness, fixture.harness.ctx.content_rect()).len();
+        fixture.harness.hover_at(parent.center());
+        fixture.harness.run();
+        let rows_after = rows_in(&fixture.harness, fixture.harness.ctx.content_rect()).len();
+        assert!(
+            rows_after > rows_before,
+            "「{item}」のサブメニューが開いている"
+        );
+        assert_background(&fixture.harness, parent, Some(PRESSED), 14, item);
+    }
+}
+
 // ---- R7: ドロップダウンの一覧 ----
 
 /// 開いている一覧の枠と項目と、閉じているボタンの右の印を確かめて、Esc で閉じる。
@@ -658,7 +682,7 @@ fn r7_the_list_headings_are_small_and_weak_with_their_own_padding() {
 fn menu_screen() -> Harness<'static, ()> {
     let mut harness = scene(
         |ui, _: &mut ()| {
-            menu_style::bar().ui(ui, |ui| {
+            menu_style::show_bar(ui, |ui| {
                 menu_style::bar_button(ui, "Menu", |ui| {
                     menu_items::item(ui, "Plain", true, None);
                     menu_items::item(ui, "Off", false, None);
@@ -727,10 +751,11 @@ fn r9_menu_items_are_filled_by_their_state_without_a_frame() {
         for state in STATES {
             let mut harness = menu_screen();
             enter(&mut harness, label, role, state);
+            // サブメニューの項目は、ポインターを重ねると開くので、開いている色になる
             let fill = match state {
                 State::Normal => None,
-                State::Hovered => Some(HOVERED),
-                State::Pressed | State::Focused => Some(PRESSED),
+                State::Hovered if label != "More" => Some(HOVERED),
+                State::Hovered | State::Pressed | State::Focused => Some(PRESSED),
             };
             let rect = row_of(&harness, label);
             assert_background(&harness, rect, fill, 14, &format!("{label} {state:?}"));
@@ -893,13 +918,28 @@ fn r9_list_items_are_filled_by_their_state_and_selection() {
     assert_background(&harness, rect, None, 14, "無効の項目");
 }
 
+// ---- R3: メニューバーの行の高さ ----
+
+#[test]
+fn r3_the_menu_bar_row_stays_28_when_the_common_row_height_is_32() {
+    let mut fixture = Fixture::new("rm-bar-height");
+    let toolbar_top = |fixture: &Fixture| must(fixture.app().layout().toolbar, "toolbar").top();
+    let before = toolbar_top(&fixture);
+    fixture
+        .harness
+        .ctx
+        .all_styles_mut(|style| style.spacing.interact_size.y = 32.0);
+    fixture.harness.run();
+    assert_eq!(toolbar_top(&fixture), before, "メニューバーの下端");
+}
+
 // ---- R7: メニューバーの見出し ----
 
 /// 見出しが 2 つのメニューバー。
 fn bar_screen() -> Harness<'static, ()> {
     scene(
         |ui, _: &mut ()| {
-            menu_style::bar().ui(ui, |ui| {
+            menu_style::show_bar(ui, |ui| {
                 for label in ["Alpha", "Beta"] {
                     menu_style::bar_button(ui, label, |ui| {
                         menu_items::item(ui, "Entry", true, None);

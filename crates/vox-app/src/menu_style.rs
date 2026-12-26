@@ -4,7 +4,7 @@
 //! `menu_margin` と `menu_corner_radius` は、ツールチップの枠も読むためである。 項目の部品 (押せる項目、チェック、
 //! ラジオ) は `menu_items.rs` が持つ。
 
-use eframe::egui::containers::menu::MenuConfig;
+use eframe::egui::containers::menu::{MenuConfig, MenuState, SubMenu};
 use eframe::egui::epaint::Shadow;
 use eframe::egui::style::StyleModifier;
 use eframe::egui::{
@@ -52,29 +52,53 @@ pub fn popup_style(style: &mut Style) {
 }
 
 /// メニューバー。 見出しは `bar_button` で置く。 開くメニューとサブメニューは `popup_style` にする。
-pub fn bar() -> MenuBar {
-    MenuBar::new()
-        .style(bar_style)
-        .config(MenuConfig::new().style(popup_style))
+pub fn show_bar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // `MenuBar::ui` は `bar_style` を当てる前に、親の Style で外側の行を作るので、行の高さを先に当てる
+    theme::with_style(
+        ui,
+        |style| style.spacing.interact_size.y = HEADER_HEIGHT,
+        |ui| {
+            MenuBar::new()
+                .style(bar_style)
+                .config(MenuConfig::new().style(popup_style))
+                .ui(ui, add)
+                .inner
+        },
+    )
 }
 
 /// メニューバーの見出し `label` と、押すと開くメニュー。 開いている間、見出しは開いている部品の色にする。
 pub fn bar_button<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) {
     // `Popup::menu` が見出しの応答から作る識別子 (`Popup::default_response_id`) と同じ
     let open = Popup::is_id_open(ui.ctx(), ui.next_auto_id().with("popup"));
+    with_open_look(ui, open, |ui| {
+        ui.menu_button(label, add);
+    });
+}
+
+/// サブメニューを開く項目 `label`。 開いている間は、ポインターを重ねていても開いている部品の色にする。
+pub fn submenu_button(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    // `SubMenuButton::ui` が開いているかを調べるのと同じ識別子
+    let id = SubMenu::id_from_widget_id(ui.next_auto_id());
+    let open = MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    with_open_look(ui, open, |ui| {
+        ui.menu_button(label, add);
+    });
+}
+
+/// `add` の間、`open` が真なら、通常と重ねているときの部品の見た目を、開いているときの見た目にする。 開いた直後は
+/// ポインターが部品の上にあるので、重ねているときの見た目も替える。
+fn with_open_look(ui: &mut Ui, open: bool, add: impl FnOnce(&mut Ui)) {
     theme::with_style(
         ui,
         |style| {
             if open {
-                // 開いた直後はポインターが見出しの上にあるので、重ねているときの色も替える
                 let widgets = &mut style.visuals.widgets;
                 widgets.inactive = widgets.open;
                 widgets.hovered = widgets.open;
             }
         },
-        |ui| {
-            ui.menu_button(label, add);
-        },
+        add,
     );
 }
 

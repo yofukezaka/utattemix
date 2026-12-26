@@ -113,7 +113,7 @@ impl VoxApp {
             opening: self.session.is_opening(),
         };
         egui::Panel::top("menu_bar").show(ui, |ui| {
-            menu_style::bar().ui(ui, |ui| {
+            menu_style::show_bar(ui, |ui| {
                 menu_style::bar_button(ui, "ファイル", |ui| {
                     if let Some(action) = self.file_menu(ui, menu_state) {
                         outcome.file_action = Some(action);
@@ -471,7 +471,7 @@ impl VoxApp {
         menu_style::separator(ui);
         // 比較の設定はツールバーと同じ値 (`Session`) を読み書きする。 「オリジナル」は Phase 4 まで無効
         let compare_target = self.session.compare_target();
-        ui.menu_button("比較して聴く", |ui| {
+        menu_style::submenu_button(ui, "比較して聴く", |ui| {
             for target in toolbar::COMPARE_TARGETS {
                 let label = toolbar::compare_target_label(target);
                 let enabled = toolbar::compare_target_enabled(target);
@@ -527,7 +527,7 @@ impl VoxApp {
             }
         }
         menu_style::separator(ui);
-        ui.menu_button("パネル", |ui| {
+        menu_style::submenu_button(ui, "パネル", |ui| {
             panels::view_menu_items(
                 ui,
                 &mut [&mut self.track_list_toggle, &mut self.side_pane_toggle],

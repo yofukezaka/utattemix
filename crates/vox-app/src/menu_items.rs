@@ -50,7 +50,7 @@ pub fn disabled_item(ui: &mut egui::Ui, label: &str) {
 /// 押された子の項目の番号を返す (押された項目は、メニューを閉じる)。
 pub fn submenu(ui: &mut egui::Ui, label: &str, children: &[(&str, bool)]) -> Option<usize> {
     let mut chosen = None;
-    ui.menu_button(label, |ui| {
+    menu_style::submenu_button(ui, label, |ui| {
         for (index, (child, enabled)) in children.iter().enumerate() {
             if item(ui, child, *enabled, None) {
                 chosen = Some(index);
@@ -76,7 +76,7 @@ pub fn submenu_entries(
     entries: &[SubmenuEntry<'_>],
 ) -> Option<usize> {
     let mut chosen = None;
-    ui.menu_button(label, |ui| {
+    menu_style::submenu_button(ui, label, |ui| {
         for (index, entry) in entries.iter().enumerate() {
             match entry {
                 SubmenuEntry::Item(child, enabled) => {
