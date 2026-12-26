@@ -117,13 +117,8 @@ fn main() -> eframe::Result {
     let log_guard = logging.into_guard();
 
     // フォントの読み込みはイベントループを始める前 (ウィンドウを出す前) に行う。
-    let selected = fonts::select_system_font(&fonts::default_font_dir());
-    let mut font_definitions = egui::FontDefinitions::default();
-    fonts::add_system_font(&mut font_definitions, selected.map(|font| font.bytes));
-    fonts::add_symbol_font(
-        &mut font_definitions,
-        fonts::read_symbol_font(&fonts::default_font_dir()),
-    );
+    let font_definitions =
+        fonts::font_definitions(fonts::read_system_fonts(&fonts::default_font_dir()));
 
     // 設定の読み込みと出力のストリームを開く処理も、ウィンドウを出す前に済ませる (UI スレッドで 1 回だけ行ってよい)
     let mut session = vox_core::Session::new(Default::default());

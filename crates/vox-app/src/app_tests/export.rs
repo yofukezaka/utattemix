@@ -874,20 +874,7 @@ struct Alone {
 }
 
 fn alone(refusal: &[&str], enabled: bool) -> Harness<'static, Alone> {
-    let font = fonts::select_system_font(&fonts::default_font_dir());
-    let symbol_font = fonts::read_symbol_font(&fonts::default_font_dir());
-    let has_font = font.is_some() && symbol_font.is_some();
-    let mut builder = Harness::builder()
-        .with_size(INITIAL_SIZE)
-        .with_context_setup(move |ctx| {
-            let mut definitions = egui::FontDefinitions::default();
-            fonts::add_system_font(&mut definitions, font.map(|f| f.bytes));
-            fonts::add_symbol_font(&mut definitions, symbol_font);
-            ctx.set_fonts(definitions);
-        });
-    if !has_font {
-        builder = builder.allow_missing_glyphs();
-    }
+    let builder = with_app_fonts(Harness::builder().with_size(INITIAL_SIZE));
     let state = Alone {
         window: ExportWindow::default(),
         view: ExportView {

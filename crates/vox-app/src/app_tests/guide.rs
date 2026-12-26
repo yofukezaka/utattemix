@@ -47,20 +47,56 @@ const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの�
 /// ①-1 の案内の文 (カラオケのトラックが 1 つもないとき)。
 const KARAOKE_OPTIONAL: &str = "カラオケ音源がなくても、次の手順へ進めます";
 
-/// 案内の文があるときに、①-2 から下の行が下がる量 (px)。 2 行の文の高さ 30 px と、下の余白 8 px の和。
-const KARAOKE_OPTIONAL_SHIFT: f32 = 38.0;
+/// 文とボタンの文字の大きさ (px)。 行の高さと、文が折り返す位置は書体で変わるので、下の量は文の高さを測って求める。
+const BODY_SIZE: f32 = 13.0;
+/// 手順の下の文を折り返す幅 (px)。 右ペインが既定の幅のときと、最小の幅のとき。
+const SENTENCE_WIDTH: f32 = 232.0;
+const NARROW_SENTENCE_WIDTH: f32 = 152.0;
+/// カラオケ音源がないときの ①-2 の歌い出しの文。
+const ALIGNMENT_NO_KARAOKE: &str = "カラオケ音源を読み込むと、歌い出しを自動で合わせます";
+/// 解析済みのボーカルにカラオケを読み込んだときの ①-2 の歌い出しの文。
+const ALIGNMENT_NOT_YET: &str = "歌い出しは、まだ合わせていません";
+
+/// `text` を幅 `width` で折り返した高さ。
+fn wrapped_height(ctx: &egui::Context, text: &str, width: f32) -> f32 {
+    ctx.fonts_mut(|fonts| {
+        let font_id = egui::FontId::proportional(BODY_SIZE);
+        fonts
+            .layout(text.to_owned(), font_id, Color32::WHITE, width)
+            .size()
+            .y
+    })
+}
+
+/// 文の下に `判定する` などのボタンがある中身の高さ。 文、間 6 px、ボタン (文字の行と上下の余白 12 px)、下の余白 8 px の和。
+fn sentence_and_button_height(ctx: &egui::Context, sentence: &str, width: f32) -> f32 {
+    wrapped_height(ctx, sentence, width) + 6.0 + (text_row_height(ctx, BODY_SIZE) + 12.0) + 8.0
+}
+
+/// 案内の文があるときに、①-2 から下の行が下がる量 (px)。 文の高さと、下の余白 8 px の和。
+fn karaoke_optional_shift(ctx: &egui::Context) -> f32 {
+    wrapped_height(ctx, KARAOKE_OPTIONAL, SENTENCE_WIDTH) + 8.0
+}
 
 /// 判定していないカラオケを読み込むと、案内の文が `テンポとキーは、まだ判定していません` と `判定する` に替わり、①-2 から
-/// 下の行が下がる量 (px)。 文 1 行 15 px、間 6 px、ボタン 27 px、下の余白 8 px の和 (56 px) から、案内の文の 38 px を引く。
-const NOT_ANALYZED_EXTRA: f32 = 18.0;
-/// 右ペインが最小の幅のときの同じ量 (px)。 未判定の文が 2 行になる。
-const NARROW_NOT_ANALYZED_EXTRA: f32 = 33.0;
-/// カラオケ音源がないときの ①-2 の歌い出しの文で、①-3 から下の行が下がる量 (px)。 2 行の文の高さ 30 px と、下の余白 8 px の和。
-const ALIGNMENT_NO_KARAOKE_SHIFT: f32 = 38.0;
+/// 下の行が下がる量 (px)。 右ペインの幅で文を折り返す幅が `width` になる。
+fn not_analyzed_extra(ctx: &egui::Context, width: f32) -> f32 {
+    sentence_and_button_height(ctx, NOT_ANALYZED, width)
+        - (wrapped_height(ctx, KARAOKE_OPTIONAL, width) + 8.0)
+}
+
+/// カラオケ音源がないときの ①-2 の歌い出しの文で、①-3 から下の行が下がる量 (px)。 文の高さと、下の余白 8 px の和。
+fn alignment_no_karaoke_shift(ctx: &egui::Context) -> f32 {
+    wrapped_height(ctx, ALIGNMENT_NO_KARAOKE, SENTENCE_WIDTH) + 8.0
+}
+
 /// 解析済みのボーカルにカラオケを読み込むと、歌い出しの文が `歌い出しは、まだ合わせていません` と `歌い出しを合わせる` に
-/// 替わり、①-3 から下の行がさらに下がる量 (px)。 文 1 行 15 px、間 6 px、ボタン 27 px、下の余白 8 px の和 (56 px) から、
-/// 上の 38 px を引く。
-const ALIGNMENT_NOT_YET_EXTRA: f32 = 18.0;
+/// 替わり、①-3 から下の行がさらに下がる量 (px)。
+fn alignment_not_yet_extra(ctx: &egui::Context, width: f32) -> f32 {
+    sentence_and_button_height(ctx, ALIGNMENT_NOT_YET, width)
+        - (wrapped_height(ctx, ALIGNMENT_NO_KARAOKE, width) + 8.0)
+}
+
 /// ①-2 の歌い出しの行の文か (design doc の `### 文言` の ①-2 の表)。 行の中身は `vocal_alignment` のテストが確かめる。
 fn is_alignment_text(text: &str) -> bool {
     [
@@ -381,15 +417,29 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     let fixture = Fixture::new("p8b");
     let circles = fixture.guide_circle_centers();
     assert_eq!(circles.len(), 4);
+    let ctx = &fixture.harness.ctx;
+    let button = text_row_height(ctx, BODY_SIZE) + 12.0;
+    let (key, _) = must_part(fixture.guide_part(Role::ComboBox, "キー"));
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 31 px のボタンの行が 1 つずつある (J12、f062)。
         // 手順 1 の下には、さらに案内の文と余白がある (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)
         // 手順 3 の下には、キー・補正の強さ・タイミングの強さ・ボタンの行と 8 px の余白がある (f062、f141)。 ボタンの余白を広げた
-        // (f076) ので、タイミングの強さが右ペインの既定の幅で 2 行に折り返した高さは 188 px
+        // (f076) ので、ボタンの高さは文字の行と上下の余白 12 px。 タイミングの強さは右ペインの既定の幅で 2 行に折り返し、
+        // 行の間は 6 px
         let expected = match index {
-            0 => f64::from(28.0 + 31.0 + KARAOKE_OPTIONAL_SHIFT),
-            1 => f64::from(28.0 + 31.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
-            2 => 188.0,
+            0 => f64::from(28.0 + 31.0 + karaoke_optional_shift(ctx)),
+            1 => f64::from(28.0 + 31.0 + alignment_no_karaoke_shift(ctx)),
+            // 手順の行 28 px、キーの行、間 6 px、補正の強さ、間 6 px、タイミングの強さの 2 行、間 6 px、ボタン、余白 8 px
+            2 => f64::from(
+                28.0 + key.height()
+                    + 6.0
+                    + button
+                    + 6.0
+                    + (2.0 * button + 6.0)
+                    + 6.0
+                    + button
+                    + 8.0,
+            ),
             _ => 28.0,
         };
         assert_close(
@@ -789,8 +839,8 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
     // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 31 px + 歌い出しの文と余白 38 px)
     assert_close(
         f64::from(circles[2].y - circles[1].y),
-        f64::from(28.0 + 31.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
-        "手順 3 の丸は手順 2 の丸の 97 px 下",
+        f64::from(28.0 + 31.0 + alignment_no_karaoke_shift(&fixture.harness.ctx)),
+        "手順 3 の丸は手順 2 の丸から、行 2 つと歌い出しの文の分だけ下",
     );
 }
 
@@ -1517,7 +1567,7 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     );
     assert_close(
         f64::from(circles[1].0.y - circles[0].0.y),
-        f64::from(28.0 + 31.0 + KARAOKE_OPTIONAL_SHIFT),
+        f64::from(28.0 + 31.0 + karaoke_optional_shift(&fixture.harness.ctx)),
         "手順 2 の丸は手順 1 の丸から、行 2 つと案内の文の分だけ下",
     );
 
@@ -1547,7 +1597,10 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     // f073: カラオケ音源のトラックができたので、番号の代わりに済みの印 (番号の丸と同じ中心)。 番号の丸は ①-2・①-3・①-4 の 3 つ。
     // 案内の文より、未判定の文とボタンの分だけ下がる
     assert_eq!(fixture.done_marks(), vec![circles[0].0]);
-    let down = egui::vec2(0.0, NOT_ANALYZED_EXTRA);
+    let down = egui::vec2(
+        0.0,
+        not_analyzed_extra(&fixture.harness.ctx, SENTENCE_WIDTH),
+    );
     let after: Vec<(egui::Pos2, egui::Color32)> = fixture.guide_circles();
     assert_eq!(
         after,
@@ -1686,7 +1739,8 @@ fn g1_karaoke_track_shows_the_done_mark_on_step_1() {
     fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.roles(), vec![TrackRole::Karaoke]);
     let centers: Vec<egui::Pos2> = before.iter().map(|(center, _)| *center).collect();
-    let down = egui::vec2(0.0, NOT_ANALYZED_EXTRA);
+    let extra = not_analyzed_extra(&fixture.harness.ctx, SENTENCE_WIDTH);
+    let down = egui::vec2(0.0, extra);
     let marked = vec![
         (centers[0], true),
         (centers[1] + down, false),
@@ -1986,14 +2040,14 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
                 })
                 .collect()
         };
-        let extra = if narrow {
-            NARROW_NOT_ANALYZED_EXTRA
+        let width = if narrow {
+            NARROW_SENTENCE_WIDTH
         } else {
-            NOT_ANALYZED_EXTRA
+            SENTENCE_WIDTH
         };
-        let down = egui::vec2(0.0, extra);
+        let down = egui::vec2(0.0, not_analyzed_extra(&fixture.harness.ctx, width));
         // ①-3 は、①-2 の歌い出しの行が替わった分も下がる
-        let down_3 = down + egui::vec2(0.0, ALIGNMENT_NOT_YET_EXTRA);
+        let down_3 = down + egui::vec2(0.0, alignment_not_yet_extra(&fixture.harness.ctx, width));
         let title_rects = titles(&fixture);
         let step_1 = karaoke_parts(&fixture);
         let step_3: Vec<(Role, String, bool, egui::Rect)> = fixture
