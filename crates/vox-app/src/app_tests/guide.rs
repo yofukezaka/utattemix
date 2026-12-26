@@ -245,7 +245,7 @@ impl Fixture {
     }
 
     /// `guide_circles` の中心だけ。 上から順に。
-    fn guide_circle_centers(&self) -> Vec<egui::Pos2> {
+    pub(super) fn guide_circle_centers(&self) -> Vec<egui::Pos2> {
         self.guide_circles()
             .into_iter()
             .map(|(center, _)| center)

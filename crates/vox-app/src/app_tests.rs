@@ -46,6 +46,7 @@ mod drop_load;
 mod edit_during_save;
 mod export;
 mod extended_source;
+mod fonts_layout;
 mod guide;
 mod guide_manual_step;
 mod inspector;
@@ -427,7 +428,7 @@ fn text_row_height(ctx: &egui::Context, size: f32) -> f32 {
     ctx.fonts_mut(|fonts| {
         let font_id = egui::FontId::proportional(size);
         fonts
-            .layout_no_wrap("あ".to_owned(), font_id, Color32::WHITE)
+            .layout_no_wrap("0".to_owned(), font_id, Color32::WHITE)
             .size()
             .y
     })
