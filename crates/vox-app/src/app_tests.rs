@@ -73,6 +73,7 @@ mod pitch_move;
 mod pointer_and_zoom;
 mod project;
 mod recent;
+mod rhea_layout;
 mod rhea_menus;
 mod rhea_sizes;
 mod rhea_unchanged;

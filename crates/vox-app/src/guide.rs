@@ -33,7 +33,7 @@ use crate::vocal_editor::vocal_editor_target;
 const HEADING_HEIGHT: f32 = 32.0;
 /// 手順の行の高さ (px)。
 const STEP_HEIGHT: f32 = 28.0;
-/// 手順の下の、結果の文とボタンを置く行の高さ (px)。 ボタンの高さと同じ。
+/// 手順の下の、結果の文とボタンを置く行の高さ (px)。 ボタンの高さと同じ。 文が折り返して高くなるときは、文の高さにする。
 const RESULT_ROW_HEIGHT: f32 = 32.0;
 /// 手順の番号を囲む丸の半径 (px)。 線の太さは 1 px。
 const NUMBER_CIRCLE_RADIUS: f32 = 9.0;
@@ -638,7 +638,7 @@ pub fn show(
         .id_salt("guide_scroll")
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
-            // 行どうしに隙間を置かない (行の高さは 32 px、28 px、31 px のまま並ぶ)
+            // 行どうしに隙間を置かない (行の高さは、見出し 32 px、手順の題 28 px、ボタン 32 px のまま並ぶ)
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for stage in GuideStage::ALL {
                 let is_open = stage == *open;
@@ -799,7 +799,8 @@ fn title_left(center: Pos2) -> f32 {
 /// ① の手順 2 の行と、その下の結果の行と、歌い出しの行を描く。 手順 2 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
 /// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。 ただし、
 /// 歌い出しの探索が動いている (`alignment` の `searching`) 間は番号にする。
-/// 結果の行は高さ 31 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
+/// 結果の行は、題と同じ左端から右の `SIDE_PADDING` 内側まで、文 → 間 8 px → ボタンを左から並べる。 文はボタンの左の
+/// 残りの幅で折り返し (省かない)、行の高さは文とボタンの高い方 (32 px 以上) にする。 `NoVocal` のときは文を置かず、
 /// ボタンは `読み込む…`、それ以外は `＋ 追加`。 `load_enabled` が `false` なら、このボタンは無効。 その下に `alignment` の行
 /// (`show_alignment_row`) を出す。 (読み込みのボタンが押されたか, 歌い出しの行のボタンが押されたか, 押された候補の位置) を返す。
 fn show_cover_vocal_step(
@@ -817,7 +818,6 @@ fn show_cover_vocal_step(
     let mut title_ui = title_ui(ui, row, center);
     theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
-    let mut result_ui = result_row_ui(ui, center);
     let (sentence, button) = match cover {
         CoverVocalStep::NoVocal => (None, "読み込む…"),
         CoverVocalStep::Analyzing { percent } => {
@@ -828,20 +828,27 @@ fn show_cover_vocal_step(
         }
         CoverVocalStep::NotAnalyzed => (Some("まだ音符に分けていません".to_string()), "＋ 追加"),
     };
+    // ボタンの幅を先に取り、文は残りの幅で折り返す。 行の高さは、折り返した文の高さで決める。 測った組版をそのまま
+    // 描くので、行の高さと描く行数は食い違わない
+    let button_galley = ui.painter().layout_no_wrap(
+        button.to_string(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        theme::TEXT,
+    );
+    let button_width = button_galley.size().x + 2.0 * ui.spacing().button_padding.x;
+    let (left, right) = result_row_sides(row, center);
+    let sentence_width = (right - left - button_width - RESULT_GAP).max(0.0);
+    let sentence = sentence.map(|sentence| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter()
+            .layout(sentence, font, theme::TEXT, sentence_width)
+    });
+    let height = sentence.as_ref().map_or(RESULT_ROW_HEIGHT, |sentence| {
+        sentence.size().y.max(RESULT_ROW_HEIGHT)
+    });
+    let mut result_ui = result_row_ui(ui, row, center, height);
     if let Some(sentence) = sentence {
-        // ボタンの幅を先に取り、文は残りの幅で省略記号を付けて収める (右ペインが狭くても、ボタンを行の外に出さない。
-        // 読み上げの文言は全文)
-        let button_galley = result_ui.painter().layout_no_wrap(
-            button.to_string(),
-            egui::TextStyle::Button.resolve(result_ui.style()),
-            theme::TEXT,
-        );
-        let button_width = button_galley.size().x + 2.0 * result_ui.spacing().button_padding.x;
-        let sentence_width = (result_ui.available_width() - button_width - RESULT_GAP).max(0.0);
-        result_ui.scope(|ui| {
-            ui.set_max_width(sentence_width);
-            theme::truncated_label(ui, RichText::new(sentence));
-        });
+        result_ui.add(egui::Label::new(sentence).selectable(false));
     }
     let load = result_ui
         .add_enabled(load_enabled, egui::Button::new(button))
@@ -853,7 +860,7 @@ fn show_cover_vocal_step(
 }
 
 /// ① の手順 1 の行と、その下のボタンの行と、判定の状態を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 カラオケ音源が
-/// あって判定が動いていないときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 31 px で、題と同じ左端に
+/// あって判定が動いていないときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 32 px で、題と同じ左端に
 /// `読み込む…` を置く。 その下に `karaoke` の状態の文とボタン (`show_karaoke_status`) を出す。 押された (`読み込む…`,
 /// `判定する`) の組を返す。 `load_enabled` が `false` なら、`読み込む…` は無効。
 fn show_karaoke_step(
@@ -872,7 +879,7 @@ fn show_karaoke_step(
     let mut title_ui = title_ui(ui, row, center);
     theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
-    let mut result_ui = result_row_ui(ui, center);
+    let mut result_ui = result_row_ui(ui, row, center, RESULT_ROW_HEIGHT);
     let pressed = result_ui
         .add_enabled(load_enabled, egui::Button::new("読み込む…"))
         .clicked();
@@ -1017,18 +1024,24 @@ fn allocate_status_body(ui: &mut egui::Ui, row: Rect, top: f32, body: &egui::Ui)
     );
 }
 
-/// 結果の行 (高さ 31 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。
-/// `center` は、直前の手順の行の番号の丸の中心。
-fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
-    let (result_row, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), RESULT_ROW_HEIGHT),
-        Sense::hover(),
-    );
+/// 結果の行の、左端 (題と同じ) と右端 (`SIDE_PADDING` 内側) の x。 `row` と `center` は、直前の手順の行と
+/// その番号の丸の中心。
+fn result_row_sides(row: Rect, center: Pos2) -> (f32, f32) {
+    let left = title_left(center).min(row.right());
+    (left, (row.right() - SIDE_PADDING).max(left))
+}
+
+/// 高さ `height` の結果の行を確保し、`result_row_sides` の間で左に詰めて並べる子の `Ui` を返す。 項目の間は
+/// `RESULT_GAP`。
+fn result_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2, height: f32) -> egui::Ui {
+    let (result_row, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (left, right) = result_row_sides(row, center);
     let mut result_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(Rect::from_min_max(
-                Pos2::new(title_left(center).min(result_row.right()), result_row.top()),
-                result_row.right_bottom(),
+                Pos2::new(left, result_row.top()),
+                Pos2::new(right, result_row.bottom()),
             ))
             .layout(Layout::left_to_right(Align::Center)),
     );
@@ -1082,7 +1095,8 @@ fn show_correction_step(
     body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
 
     let mut key_choice = None;
-    body.horizontal(|ui| {
+    // 右ペインが狭くて横に入らないときは、選択を次の行に置く
+    body.horizontal_wrapped(|ui| {
         ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
         key_choice = toolbar::key_select(ui, &key);
     });

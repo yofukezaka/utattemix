@@ -512,16 +512,16 @@ fn r10_the_tooltips_use_12_px() {
     let row = harness.get_by_role(Role::Label).rect().center();
     assert_tooltip(&mut harness, row, &full);
 
-    // ガイドの、省略したラベル
-    let sentence = "音符に分けました（123 個）";
+    // ガイドの、省略したラベル (手順の題)
+    let title = "歌ってみたボーカルを読み込む";
     let mut harness = guide_scene(
         GuideStage::Basic,
         CoverVocalStep::Analyzed { notes: 123 },
         200.0,
     );
     let label = harness
-        .get_by_role_and_label(Role::Label, sentence)
+        .get_by_role_and_label(Role::Label, title)
         .rect()
         .center();
-    assert_tooltip(&mut harness, label, sentence);
+    assert_tooltip(&mut harness, label, title);
 }

@@ -967,19 +967,20 @@ fn j12_analyzed_shows_the_check_and_note_count() {
     // 2 本線がつながっている (1 本目の終点が 2 本目の始点)
     assert_eq!(segments[0][1], segments[1][0]);
 
-    // 配置: 結果の行は手順 2 の行の下の行 (32 px)。 文は題と同じ左端から、間 8 px を空けてボタン
+    // 配置: 結果の行は手順 2 の行の下の行。 高さは、ボタンの左の残りの幅で 2 行に折り返した文の高さ (38 px)。
+    // 文は題と同じ左端から、間 8 px を空けてボタン
     let (sentence, _) = must_part(fixture.guide_part(Role::Label, "音符に分けました（2 個）"));
     let (button, _) = must_part(fixture.guide_part(Role::Button, "＋ 追加"));
     let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
     assert_close(
         f64::from(sentence.center().y - before.y),
-        30.0,
-        "文の行の中心は手順 2 の行の中心の 30 px 下",
+        33.0,
+        "文の行の中心は手順 2 の行の中心の 33 px 下",
     );
     assert_close(
         f64::from(button.center().y - before.y),
-        30.0,
-        "ボタンの行の中心は手順 2 の行の中心の 30 px 下",
+        33.0,
+        "ボタンの行の中心は手順 2 の行の中心の 33 px 下",
     );
     assert_close(
         f64::from(sentence.left()),
@@ -1283,7 +1284,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
     }
 }
 
-/// 右ペインが最小の幅 (200 px) のときも、文は省略記号で収まり、ボタンはガイドの領域の内側にあって押せる。
+/// 右ペインが最小の幅 (200 px) のときも、文は省かずに折り返し、ボタンはガイドの領域の内側にあって押せる。
 #[test]
 fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
     let (mut fixture, gate) = Fixture::with_gate("j12-narrow", false);
@@ -1334,6 +1335,14 @@ fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
             label.right() <= button.left(),
             "文 {label:?} はボタン {button:?} の左 ({sentence})"
         );
+        let elided = fixture
+            .clipped_shapes()
+            .into_iter()
+            .find_map(|(_, shape)| match shape {
+                Shape::Text(text) if text.galley.text() == sentence => Some(text.galley.elided),
+                _ => None,
+            });
+        assert_eq!(elided, Some(false), "「{sentence}」を省かない");
         if round == 0 {
             // Undo で解析結果をなくして、もう 1 つの (長い) 文を確かめる
             fixture.edit_menu("元に戻す");

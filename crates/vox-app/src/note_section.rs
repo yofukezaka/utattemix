@@ -10,8 +10,8 @@ use crate::slider::SliderLayout;
 use crate::theme;
 use crate::toolbar::list_select;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス 4 つ (1 行 24 px)、合わせる単位の 1 行、
-/// スライダー 2 行 (1 行 24 px) が、行の間隔 6 px で入る大きさ。
+/// 欄の高さ (px)。 区切りの線と上下の余白 (8 px ずつ)、見出し (19 px)、チェックボックス 4 つ (1 行 24 px)、合わせる単位の
+/// 1 行 (32 px)、スライダー 2 行 (1 行 24 px) が、行の間隔 6 px で入る大きさ。
 pub const NOTE_SECTION_HEIGHT: f32 = 253.0;
 /// 欄の内側の余白 (px)。 インスペクターの余白とそろえる。
 const PADDING: f32 = 8.0;

@@ -11,8 +11,8 @@ use crate::slider::{SLIDER_HEIGHT, percent_slider};
 use crate::theme;
 use crate::toolbar::list_select;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、補正率・細かさ・タイミングの強さの行、ボタン 2 つ (上から下に 1 つずつ。
-/// 行の間隔 6 px) が入る大きさ。
+/// 欄の高さ (px)。 区切りの線と上下の余白 (8 px ずつ)、見出し (19 px)、補正率とタイミングの強さの行 (24 px)、細かさの行
+/// (32 px)、ボタン 2 つ (32 px ずつ、上から下に 1 つずつ) が、行の間隔 6 px で入る大きさ。
 pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 209.0;
 /// 欄の内側の余白 (px)。 「音符」の欄とそろえる。
 const PADDING: f32 = 8.0;
