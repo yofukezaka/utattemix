@@ -457,6 +457,118 @@ fn t3_an_opened_project_uses_the_display_order_and_stays_unmodified() {
     assert!(!opened.session().is_dirty());
 }
 
+/// 歌ってみたボーカル (1)、カラオケ音源 (2) を読み込み、拡大率 100 にそろえたもの。 表示の順は 2、1。
+fn vocal_and_karaoke(label: &str) -> Fixture {
+    let mut fixture = Fixture::new(label);
+    fixture.load_roles(&[COVER_VOCAL_ITEM, KARAOKE_ITEM]);
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    fixture
+}
+
+#[test]
+fn t5_a_press_uses_the_lanes_that_were_drawn() {
+    // 描いたレーンは歌ってみたボーカルの 1 本。 描かずにやり直して、カラオケ音源が表示の一番上に入る
+    let mut fixture = vocal_and_karaoke("t5-redo");
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.row_ids(), [TrackId(1)]);
+    let from = fixture.lanes_pos(100.0, 40.0);
+    let to = fixture.lanes_pos(200.0, 40.0);
+    assert!(fixture.session_mut().redo());
+    fixture.press_with(from, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(
+        fixture_offsets(&fixture),
+        [
+            (TrackId(1), FrameOffset(8000)),
+            (TrackId(2), FrameOffset(0)),
+        ]
+    );
+
+    // 描いたレーンは 2 本で、一番上はカラオケ音源。 描かずに元に戻して、見えていたトラックがなくなる
+    let mut fixture = vocal_and_karaoke("t5-undo");
+    assert_eq!(fixture.row_ids(), [TrackId(2), TrackId(1)]);
+    let from = fixture.lanes_pos(100.0, 40.0);
+    let to = fixture.lanes_pos(200.0, 40.0);
+    assert!(fixture.session_mut().undo());
+    let history = fixture.history();
+    fixture.press_with(from, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture_offsets(&fixture), [(TrackId(1), FrameOffset(0))]);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn t5_a_press_on_a_removed_track_stays_without_a_track() {
+    // 押した時点でドキュメントにないトラックは、レーンのない領域と同じに扱う。 動かす前に戻っても動かない
+    let mut fixture = vocal_and_karaoke("t5-removed");
+    let from = fixture.lanes_pos(100.0, 40.0);
+    let to = fixture.lanes_pos(200.0, 40.0);
+    assert!(fixture.session_mut().undo());
+    fixture.press_with(from, NONE);
+    assert!(fixture.session_mut().redo());
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(
+        fixture_offsets(&fixture),
+        [(TrackId(1), FrameOffset(0)), (TrackId(2), FrameOffset(0))]
+    );
+}
+
+#[test]
+fn t5_a_press_right_after_a_replacement_moves_nothing() {
+    // 開き直したドキュメントは同じ識別子を持つので、差し替える前に描いたレーンでは引かない
+    let mut fixture = vocal_and_karaoke("t5-replace");
+    let project = fixture.save_as("t5-replace-project");
+    let from = fixture.lanes_pos(100.0, 40.0);
+    let to = fixture.lanes_pos(200.0, 40.0);
+    assert!(fixture.session_mut().open_project(project).is_some());
+    // 描かずに、開くジョブの完了と差し替えまで進める
+    let ctx = fixture.harness.ctx.clone();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fixture.session().has_running_jobs() {
+        fixture.harness.state_mut().logic_pass(&ctx, None);
+        assert!(Instant::now() < deadline, "ジョブが終わらない");
+        std::thread::yield_now();
+    }
+    let history = fixture.history();
+    fixture.press_with(from, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(
+        fixture_offsets(&fixture),
+        [(TrackId(1), FrameOffset(0)), (TrackId(2), FrameOffset(0))]
+    );
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn t5_lane_drags_work_while_the_track_list_is_hidden() {
+    let mut fixture = Fixture::c4_fixture("t5-hidden");
+    fixture.toggle_panel("トラック一覧");
+    assert_eq!(fixture.app().layout().track_list, None);
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    let from = fixture.lanes_pos(100.0, 40.0);
+    let to = fixture.lanes_pos(200.0, 40.0);
+    fixture.drag(from, to);
+    assert_eq!(
+        fixture_offsets(&fixture),
+        [
+            (TrackId(1), FrameOffset(0)),
+            (TrackId(2), FrameOffset(0)),
+            (TrackId(3), FrameOffset(8000)),
+            (TrackId(4), FrameOffset(0)),
+        ]
+    );
+}
+
 #[test]
 fn t7_loading_a_karaoke_keeps_the_selection_and_the_scroll() {
     let mut fixture = Fixture::new("t7");

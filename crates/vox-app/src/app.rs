@@ -153,6 +153,8 @@ pub struct Layout {
     /// トラック一覧の各行の左端の役割の色の帯 (表示の順。 表示の外の行も含む)。
     pub track_strips: Vec<(TrackId, Color32)>,
     pub lane_tops: Vec<f32>,
+    /// 描いたレーンのトラック (表示の順。 表示の外のレーンも含む)。
+    pub lane_tracks: Vec<TrackId>,
 }
 
 impl Layout {
@@ -964,6 +966,7 @@ impl VoxApp {
                 self.layout.track_strips.clear();
                 self.layout.track_rows.clear();
                 self.layout.lane_tops.clear();
+                self.layout.lane_tracks.clear();
                 self.layout.track_list = None;
                 self.layout.resize_handle = None;
                 if track_list_visible {
@@ -1035,6 +1038,9 @@ impl VoxApp {
                     &grid_lines,
                     &bar_numbers,
                 );
+                self.layout
+                    .lane_tracks
+                    .extend(tracks.iter().map(|track| track.id));
                 self.layout.timeline = Some(rects.timeline);
                 self.layout.ruler = Some(rects.ruler);
                 self.layout.lanes = Some(rects.lanes);
