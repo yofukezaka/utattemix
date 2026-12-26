@@ -914,6 +914,35 @@ fn p11_losing_the_focus_counts_as_releasing_the_button() {
     fixture.assert_start(20.0, "押し直した");
 }
 
+/// フォーカスを失っても egui の押した印は残る。 戻った後は、押し直したボタンだけを押しているとみなす。
+#[test]
+fn p11_after_the_focus_returns_only_a_button_pressed_again_counts_as_held() {
+    let buttons = [
+        PointerButton::Primary,
+        PointerButton::Middle,
+        PointerButton::Secondary,
+    ];
+    for lost in buttons {
+        for next in buttons {
+            let (mut fixture, _fake) = paging_scene("pg-p11-refocus", 40);
+            let case = format!("{lost:?} を押して失い、{next:?}");
+            fixture.play_at(5.0);
+            let pos = fixture.status_blank();
+            fixture.pointer_to(pos);
+            fixture.button_down(pos, lost);
+            fixture.frame_with(vec![Event::WindowFocused(false)]);
+            fixture.frame_with(vec![Event::WindowFocused(true)]);
+            fixture.button_down(pos, next);
+            fixture.advance_to(12.0);
+            fixture.assert_start(0.0, &format!("{case}: 押している"));
+            fixture.button_up(pos, next);
+            fixture.assert_start(10.0, &format!("{case}: 離した"));
+            fixture.advance_to(22.0);
+            fixture.assert_start(20.0, &format!("{case}: 次の右端"));
+        }
+    }
+}
+
 // ---- P12: 押している間の出来事 ----
 
 #[test]

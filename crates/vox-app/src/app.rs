@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::emath::GuiRounding as _;
-use eframe::egui::{self, Color32, Pos2, Rect};
+use eframe::egui::{self, Color32, NUM_POINTER_BUTTONS, PointerButton, Pos2, Rect};
 use vox_core::{
     BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId, Seconds,
     Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track, TrackId, TrackRole,
@@ -293,9 +293,9 @@ pub struct VoxApp {
     middle_press: Option<Pos2>,
     /// 左ボタンを押しているか (`Press` で真、`Release` と `FocusLost` で偽)。 押している間の中ボタンは無視する。
     primary_held: bool,
-    /// ウィンドウがフォーカスを失い、その後どのボタンも押していない。 egui はフォーカスを失っても押した印を消さないので、
-    /// ページ送りは、この間をボタンを押していないとみなす。
-    pointer_abandoned: bool,
+    /// ウィンドウがフォーカスを失い、その後押し直していないボタン (添字は `PointerButton as usize`)。 egui はボタンごとの
+    /// 押した印をフォーカスを失っても消さないので、ページ送りは、これらのボタンを離したとみなす。
+    abandoned_buttons: [bool; NUM_POINTER_BUTTONS],
     /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
@@ -407,7 +407,7 @@ impl VoxApp {
             timeline_tools: TimelineTools::new(),
             middle_press: None,
             primary_held: false,
-            pointer_abandoned: false,
+            abandoned_buttons: [false; NUM_POINTER_BUTTONS],
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
             os_features: Box::new(SystemOsFeatures),
@@ -550,7 +550,7 @@ impl VoxApp {
         let env = Env { ctx: &ctx, frame };
 
         self.clear_stale_selection();
-        self.update_pointer_abandoned(&ctx);
+        self.update_abandoned_buttons(&ctx);
         if self.shutting_down() {
             // 終了の待ちの間は、確認なしで編集を捨てないよう、入力を受け付けない (メニュー・パネルの部品も操作できない)
             ui.disable();
@@ -644,19 +644,41 @@ impl VoxApp {
         self.text_edit_was_focused = ctx.text_edit_focused();
     }
 
-    /// このフレームの出来事を届いた順に見て、`pointer_abandoned` を更新する。
-    fn update_pointer_abandoned(&mut self, ctx: &egui::Context) {
+    /// このフレームの出来事を届いた順に見て、`abandoned_buttons` を更新する。
+    fn update_abandoned_buttons(&mut self, ctx: &egui::Context) {
         ctx.input(|input| {
             for event in &input.events {
                 match event {
-                    egui::Event::WindowFocused(false) => self.pointer_abandoned = true,
-                    egui::Event::PointerButton { pressed: true, .. } => {
-                        self.pointer_abandoned = false;
+                    egui::Event::WindowFocused(false) => {
+                        self.abandoned_buttons = [true; NUM_POINTER_BUTTONS];
                     }
+                    egui::Event::PointerButton {
+                        button,
+                        pressed: true,
+                        ..
+                    } => self.abandoned_buttons[*button as usize] = false,
                     _ => {}
                 }
             }
         });
+    }
+
+    /// どれかのマウスのボタンを押しているか。 egui の印が真で、離したとみなしていないボタンがあるかで決める
+    /// (egui の印と合わせるので、描画しない間に離して出来事がなくても直る)。
+    fn any_button_held(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|input| {
+            [
+                PointerButton::Primary,
+                PointerButton::Secondary,
+                PointerButton::Middle,
+                PointerButton::Extra1,
+                PointerButton::Extra2,
+            ]
+            .into_iter()
+            .any(|button| {
+                !self.abandoned_buttons[button as usize] && input.pointer.button_down(button)
+            })
+        })
     }
 
     /// ツールバーが描くために読む、再生と履歴の状態。 再生位置は、描画のたびに読み直す。
@@ -1053,7 +1075,7 @@ impl VoxApp {
             playing: self.session.is_playing(),
             looping: self.session.is_looping(),
             reopening: self.session.is_output_reopening(),
-            button_down: !self.pointer_abandoned && ui.input(|input| input.pointer.any_down()),
+            button_down: self.any_button_held(ui.ctx()),
             project_len,
         };
         self.timeline

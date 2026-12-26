@@ -182,7 +182,10 @@ impl TimelineState {
         let mut before = self.viewport;
         before.clamp(project_len_sec);
         change(&mut self.viewport);
-        if self.viewport != before {
+        // `change` が何もせずに戻ると、制限の前の表示のままなので、操作の後の値も制限をかけた写しで比べる
+        let mut after = self.viewport;
+        after.clamp(project_len_sec);
+        if after != before {
             self.paging.note_moved_by_hand();
         }
     }
@@ -1375,5 +1378,43 @@ mod tests {
         assert_eq!(rects.scrollbar.width(), 0.0);
         assert_eq!(rects.zoom_buttons.left(), 0.0);
         assert_eq!(rects.zoom_buttons.right(), 50.0);
+    }
+
+    /// 曲が短くなった直後で、まだ制限をかけていない表示に、何も動かさない操作をしても、手の操作に数えない。
+    #[test]
+    fn an_operation_that_moves_nothing_is_not_a_hand_move_before_the_view_is_clamped() {
+        let input = |playhead: f64, project_len: f64| crate::playback_paging::PagingInput {
+            playhead: Seconds(playhead),
+            playing: true,
+            looping: true,
+            reopening: false,
+            button_down: false,
+            project_len: Seconds(project_len),
+        };
+        for click_in_thumb in [false, true] {
+            // 曲 40 秒の 10〜20 秒を表示して再生し、曲が 15 秒になる (表示開始時刻の上限は 5 秒)
+            let mut timeline = TimelineState::new();
+            timeline.viewport.width_px = 1000.0;
+            timeline.viewport.start_sec = Seconds(10.0);
+            timeline
+                .paging
+                .update(&mut timeline.viewport, input(12.0, 40.0));
+            timeline.move_view_by_hand(Seconds(15.0), |viewport| {
+                if click_in_thumb {
+                    let (left, _) = viewport.thumb(Seconds(15.0));
+                    viewport.click_groove(left + 1.0, Seconds(15.0));
+                }
+            });
+            // 制限をかけた後に、再生位置が 2 秒へ折り返す。 休んでいなければ、そこが左端になる
+            timeline.viewport.clamp(Seconds(15.0));
+            timeline
+                .paging
+                .update(&mut timeline.viewport, input(2.0, 15.0));
+            assert_eq!(
+                timeline.viewport.start_sec,
+                Seconds(2.0),
+                "つまみの中のクリック {click_in_thumb}"
+            );
+        }
     }
 }
