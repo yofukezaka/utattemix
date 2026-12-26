@@ -204,7 +204,7 @@ impl Fixture {
 
     /// 共通の場面の下段の高さ (px。 タブの見出しを含む)。 下段の中身は 324.5 px になる。 起動時の既定 (423 px) ではなく、
     /// この場面の位置の literal を保つために、境界のドラッグで合わせる。
-    const SCENE_LOWER_HEIGHT: f64 = 352.5;
+    const SCENE_LOWER_HEIGHT: f64 = 358.5;
 
     /// 下段の高さを `SCENE_LOWER_HEIGHT` に合わせる (境界を下へドラッグする。 今の高さから動かす)。
     pub(super) fn set_lower_height_for_scene(&mut self) {

@@ -263,8 +263,10 @@ fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
 
 // ---- S10: 文字が切れず、ボタンが画面の外に出ない ----
 
-/// 下段と右ペインの、タブの見出しの行の高さ (px)。
-const TAB_ROW: f32 = 28.0;
+/// 下段の、タブの見出しの行の高さ (px)。
+const LOWER_TAB_ROW: f32 = 34.0;
+/// 右ペインの、切り替えの見出しの行の高さ (px)。
+const SIDE_TAB_ROW: f32 = 28.0;
 /// 時間ルーラーの高さ (px)。 下の段 (小節番号) の下端は、上端から 40 px。
 const RULER: f32 = 40.0;
 
@@ -278,7 +280,8 @@ fn s10_the_tab_rows_and_the_ruler_keep_their_heights() {
             must(layout.side_pane_tabs, "side_pane_tabs").height(),
             must(layout.ruler, "ruler").height(),
         ];
-        for (height, expected) in heights.into_iter().zip([TAB_ROW, TAB_ROW, RULER]) {
+        let expected_heights = [LOWER_TAB_ROW, SIDE_TAB_ROW, RULER];
+        for (height, expected) in heights.into_iter().zip(expected_heights) {
             assert!(
                 (height - expected).abs() <= OVERFLOW_TOLERANCE,
                 "表示倍率 {pixels_per_point}: 下段と右ペインのタブの行、時間ルーラーの高さ {heights:?}"

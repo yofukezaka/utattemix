@@ -405,12 +405,12 @@ fn p4_tabs_switch_and_have_no_content() {
 }
 
 #[test]
-fn p4_tab_row_is_28_px_high_at_the_top_of_the_lower_pane() {
+fn p4_tab_row_is_34_px_high_at_the_top_of_the_lower_pane() {
     let fixture = Fixture::new("p4b");
     let layout = fixture.app().layout();
     let lower = must(layout.lower, "lower");
     let tabs = must(layout.lower_tabs, "lower_tabs");
-    assert_close(f64::from(tabs.height()), 28.0, "見出しの行の高さ");
+    assert_close(f64::from(tabs.height()), 34.0, "見出しの行の高さ");
     assert_close(f64::from(tabs.top()), f64::from(lower.top()), "上端");
     assert_close(f64::from(tabs.left()), f64::from(lower.left()), "左端");
     assert_close(f64::from(tabs.right()), f64::from(lower.right()), "右端");
@@ -508,7 +508,7 @@ fn p4_selected_tab_has_an_accent_underline_and_its_text_color() {
 fn p4_tab_buttons_do_not_overlap_the_border_handle() {
     let mut fixture = Fixture::new("p4e");
     let handle = must(fixture.app().layout().lower_handle, "lower_handle");
-    // 見出しのボタンは、境界をつかむ場所 (下段の上端の 6 px) より下に置く。 行の高さ 28 px は変えない
+    // 見出しのボタンは、境界をつかむ場所 (下段の上端の 6 px) より下に置く。 行の高さは 34 px
     for label in ["ボーカル編集", "ミキサー"] {
         let button = fixture.button_rect(label);
         assert!(
@@ -520,7 +520,7 @@ fn p4_tab_buttons_do_not_overlap_the_border_handle() {
     }
     assert_close(
         f64::from(must(fixture.app().layout().lower_tabs, "lower_tabs").height()),
-        28.0,
+        34.0,
         "見出しの行の高さ",
     );
 
@@ -568,6 +568,81 @@ fn p4_press_in_the_border_band_and_release_on_a_button_only_drags_the_border() {
     fixture.hover(Pos2::new(mixer_x, lower.top() + 3.0));
     fixture.press_button_without_pointer("ミキサー");
     assert_eq!(fixture.app().lower_tab(), LowerTab::MixerTab);
+}
+
+#[test]
+fn p4_the_border_can_be_grabbed_down_to_its_bottom_edge() {
+    // つかむ場所の下端ちょうど (下段の上端から 6 px) を押して 5 px 上へ動かす: 高さが 5 px 増え、タブは切り替わらない
+    let mut fixture = Fixture::new("p4g");
+    let lower = must(fixture.app().layout().lower, "lower");
+    let mixer_x = fixture.button_rect("ミキサー").center().x;
+    let press = Pos2::new(mixer_x, lower.top() + 6.0);
+    fixture.drag(press, press - vec2(0.0, 5.0));
+    assert_close(
+        fixture.lower_height_px(),
+        DEFAULT_LOWER_HEIGHT + 5.0,
+        "下端ちょうどはつかめる",
+    );
+    assert_eq!(fixture.app().lower_tab(), LowerTab::VocalEditor);
+
+    // そのすぐ外 (6.5 px) は見出しの上。 5 px 上へ動かしても高さは変わらず、見出しのクリックになる
+    let mut fixture = Fixture::new("p4h");
+    let lower = must(fixture.app().layout().lower, "lower");
+    let mixer_x = fixture.button_rect("ミキサー").center().x;
+    let press = Pos2::new(mixer_x, lower.top() + 6.5);
+    fixture.drag(press, press - vec2(0.0, 5.0));
+    assert_close(
+        fixture.lower_height_px(),
+        DEFAULT_LOWER_HEIGHT,
+        "すぐ外はつかめない",
+    );
+    assert_eq!(fixture.app().lower_tab(), LowerTab::MixerTab);
+
+    // すぐ外を動かさずに押して離すと、タブが切り替わる
+    let mut fixture = Fixture::new("p4i");
+    let lower = must(fixture.app().layout().lower, "lower");
+    let mixer_x = fixture.button_rect("ミキサー").center().x;
+    fixture.click_at(Pos2::new(mixer_x, lower.top() + 6.5));
+    assert_close(
+        fixture.lower_height_px(),
+        DEFAULT_LOWER_HEIGHT,
+        "クリックは高さを変えない",
+    );
+    assert_eq!(fixture.app().lower_tab(), LowerTab::MixerTab);
+}
+
+#[test]
+fn p4_the_contents_start_34_px_below_the_top_of_the_lower_pane_at_its_smallest() {
+    // 下段を最小の高さ (120 px) にする
+    let mut fixture = Fixture::new("p4j");
+    let handle = fixture.lower_handle_center();
+    fixture.drag(handle, handle + vec2(0.0, 400.0));
+    assert_close(fixture.lower_height_px(), 120.0, "最小の高さ");
+
+    // 「ボーカル編集」: 音符の領域 29 px、声の大きさの欄 57 px
+    let layout = fixture.app().layout();
+    let lower = must(layout.lower, "lower");
+    let area = must(layout.vocal_editor_area, "vocal_editor_area");
+    let graph = must(layout.loudness_graph, "loudness_graph");
+    assert_close(f64::from(area.top() - lower.top()), 34.0, "中身の上端");
+    assert_close(f64::from(area.height()), 29.0, "音符の領域の高さ");
+    assert_close(f64::from(graph.height()), 57.0, "声の大きさの欄の高さ");
+
+    // 「ミキサー」: 中身の背景の上端が下段の上端から 34 px
+    fixture.click_button("ミキサー");
+    let lower = must(fixture.app().layout().lower, "lower");
+    let tops: Vec<f32> = fixture
+        .rect_shapes()
+        .into_iter()
+        .filter(|shape| {
+            shape.fill == theme::PANEL_BACKGROUND
+                && shape.rect.left() == lower.left()
+                && shape.rect.right() == lower.right()
+                && shape.rect.bottom() == lower.bottom()
+        })
+        .map(|shape| shape.rect.top() - lower.top())
+        .collect();
+    assert_eq!(tops, [34.0], "「ミキサー」の中身の上端");
 }
 
 // ---- 下段の上のホイールと押す操作 ----

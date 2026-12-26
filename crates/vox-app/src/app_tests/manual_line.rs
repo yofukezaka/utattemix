@@ -1190,16 +1190,16 @@ fn l7_line_touching_the_bottom_of_the_note_area_is_hidden_at_pixels_per_point_2(
         fixture.harness.set_size(egui::vec2(1400.0, 800.0));
         fixture.harness.run();
     }
-    // 領域の位置の literal は、下段が 231.25 px (直す前の書体で、表示倍率を変えた直後の低い画面の列の高さから上段の
-    // 120 px を引いた値) の配置
-    fixture.prepare_lower_height(231.25);
+    // 領域の位置の literal は、下段の中身が 203.25 px の配置 (直す前の書体で、表示倍率を変えた直後の低い画面の列の高さから
+    // 上段の 120 px を引いた下段 231.25 px の、見出しの行 28 px より下)。 下段は、それに今の見出しの行の 34 px を足した値
+    fixture.prepare_lower_height(237.25);
     // 領域の下端はステータス表示の行の高さ (書体で変わる) で決まるので、その分だけウィンドウの高さを変える
     let height = 800.0 + 715.0 - fixture.vocal_area().bottom();
     for _ in 0..2 {
         fixture.harness.set_size(egui::vec2(1400.0, height));
         fixture.harness.run();
     }
-    fixture.prepare_lower_height(231.25);
+    fixture.prepare_lower_height(237.25);
     let area = fixture.vocal_area();
     assert_eq!(fixture.harness.ctx.pixels_per_point(), 2.0);
     assert!(
