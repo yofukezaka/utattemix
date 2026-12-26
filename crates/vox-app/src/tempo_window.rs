@@ -80,18 +80,18 @@ impl TempoWindow {
         }
         let mut open = true;
         let mut command = None;
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .open(&mut open)
             .enabled(enabled)
             .collapsible(false)
             .resizable(false)
             // 指定しないと egui の既定の幅が残り、中身の右に余白ができる
             .default_width(CONTENT_WIDTH)
-            .default_pos(default_pos)
-            .show(ctx, |ui| {
-                ui.set_width(CONTENT_WIDTH);
-                command = self.show_rows(ui, session);
-            });
+            .default_pos(default_pos);
+        theme::show_window(window, ctx, |ui| {
+            ui.set_width(CONTENT_WIDTH);
+            command = self.show_rows(ui, session);
+        });
         if !open {
             // 題の横の閉じるボタン (×) で閉じたフレーム
             self.commit_pending(session);

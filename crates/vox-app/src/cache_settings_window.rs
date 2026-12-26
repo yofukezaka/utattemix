@@ -43,14 +43,14 @@ impl CacheSettingsWindow {
             return;
         }
         let mut open = true;
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            // 測定と掃除はワーカーで動く。 結果は次の描画の `poll` が受け取る (アプリが停止中も一定の間隔で描画を要求する)
-            .show(ctx, |ui| self.show_rows(ui, session));
+            .default_pos(ctx.content_rect().center());
+        // 測定と掃除はワーカーで動く。 結果は次の描画の `poll` が受け取る (アプリが停止中も一定の間隔で描画を要求する)
+        theme::show_window(window, ctx, |ui| self.show_rows(ui, session));
         if !open {
             // 題の横の閉じるボタン (×) で閉じたフレーム。 入力中の文字列があれば確定する
             self.commit(session);

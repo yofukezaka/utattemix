@@ -76,6 +76,7 @@ mod recent;
 mod rhea_menus;
 mod rhea_unchanged;
 mod rhea_widgets;
+mod rhea_windows;
 mod scale_slider;
 mod scrollbar;
 mod selection_band;

@@ -150,7 +150,7 @@ impl ExportWindow {
         let mut open = true;
         let mut pressed = Pressed::default();
         let before = self.choices;
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .id(window_id())
             .open(&mut open)
             .enabled(view.enabled)
@@ -159,11 +159,11 @@ impl ExportWindow {
             // 指定しないと egui の既定の幅が残り、中身の右に余白ができる
             .default_width(CONTENT_WIDTH)
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                ui.set_width(CONTENT_WIDTH);
-                pressed = self.show_rows(ui, view);
-            });
+            .default_pos(ctx.content_rect().center());
+        theme::show_window(window, ctx, |ui| {
+            ui.set_width(CONTENT_WIDTH);
+            pressed = self.show_rows(ui, view);
+        });
         // 操作できなくなる前から開いていた選択肢の一覧は、別の層なので押せる。 押しても値を変えない
         if !view.enabled {
             self.choices = before;

@@ -6,8 +6,8 @@
 use eframe::egui;
 use vox_core::{Session, buffer_options, device_options, find_device, rate_options};
 
-use crate::menu_style;
 use crate::messages::{buffer_option_label, device_option_label, rate_option_label};
+use crate::{menu_style, theme};
 
 /// ウィンドウの題。
 const TITLE: &str = "オーディオ設定";
@@ -36,14 +36,14 @@ impl AudioSettingsWindow {
             return;
         }
         let mut open = true;
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            // 開き直しと書き込みはワーカーで動く。 結果は次の描画の `poll` が受け取る (アプリが停止中も一定の間隔で描画を要求する)
-            .show(ctx, |ui| show_choices(ui, session));
+            .default_pos(ctx.content_rect().center());
+        // 開き直しと書き込みはワーカーで動く。 結果は次の描画の `poll` が受け取る (アプリが停止中も一定の間隔で描画を要求する)
+        theme::show_window(window, ctx, |ui| show_choices(ui, session));
         self.open = open;
     }
 }

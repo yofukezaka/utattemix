@@ -296,16 +296,13 @@ fn the_body_is_640_px_wide_and_at_most_480_px_high() {
     let harness = window_harness(document);
     let windows = window_rects(&harness);
     assert_eq!(windows.len(), 1, "ウィンドウが 1 つ開いている");
-    // ウィンドウは、本文の外に、題の行、余白、スクロールバーを持つ
+    // ウィンドウは、本文の外に、線の 1 px と余白の 24 px、題の行、題と本文の間の 16 px を持つ
     let size = windows[0].size();
+    assert!((size.x - 690.0).abs() < 0.1, "ウィンドウの幅: {}", size.x);
+    let height = 480.0 + 66.0 + text_row_height(&harness.ctx, 16.0);
     assert!(
-        (640.0..690.0).contains(&size.x),
-        "ウィンドウの幅: {}",
-        size.x
-    );
-    assert!(
-        (480.0..540.0).contains(&size.y),
-        "ウィンドウの高さ: {}",
+        (size.y - height).abs() <= 0.5,
+        "ウィンドウの高さ: {} は {height} のはず",
         size.y
     );
 }

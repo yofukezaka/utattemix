@@ -72,9 +72,9 @@ fn escape_pressed(ctx: &egui::Context) -> bool {
 /// `変更を保存しますか?` と「保存する」「保存しない」「キャンセル」のダイアログ。 選ばれたら、その選択を返す。
 pub fn unsaved_changes(ctx: &egui::Context) -> Option<UnsavedChoice> {
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("unsaved_changes_dialog")).show(ctx, |ui| {
+    theme::show_modal(ctx, egui::Id::unique("unsaved_changes_dialog"), |ui| {
         ui.label(UNSAVED_CHANGES_QUESTION);
-        ui.add_space(8.0);
+        ui.add_space(theme::DIALOG_BUTTON_GAP);
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {
                 if theme::primary_button(ui, "保存する", true).clicked() {
@@ -116,9 +116,9 @@ pub fn overwrite_export(ctx: &egui::Context, dest: &Path) -> Option<OverwriteCho
 /// `question` と「上書きする」「キャンセル」のダイアログ。
 fn ask_overwrite(ctx: &egui::Context, id: egui::Id, question: String) -> Option<OverwriteChoice> {
     let mut choice = None;
-    egui::Modal::new(id).show(ctx, |ui| {
+    theme::show_modal(ctx, id, |ui| {
         ui.label(question);
-        ui.add_space(8.0);
+        ui.add_space(theme::DIALOG_BUTTON_GAP);
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {
                 if theme::primary_button(ui, "上書きする", true).clicked() {
@@ -139,20 +139,24 @@ fn ask_overwrite(ctx: &egui::Context, id: egui::Id, question: String) -> Option<
 /// `「<パス>」が見つかりません。 …一覧から消しますか？` と「一覧から消す」「残す」のダイアログ。 Esc は「残す」と同じ。
 pub fn missing_recent_project(ctx: &egui::Context, path: &Path) -> Option<MissingRecentChoice> {
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("missing_recent_project_dialog")).show(ctx, |ui| {
-        ui.label(missing_recent_project_question(path));
-        ui.add_space(8.0);
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.horizontal(|ui| {
-                if theme::primary_button(ui, "一覧から消す", true).clicked() {
-                    choice = Some(MissingRecentChoice::Remove);
-                }
-                if ui.button("残す").clicked() {
-                    choice = Some(MissingRecentChoice::Keep);
-                }
+    theme::show_modal(
+        ctx,
+        egui::Id::unique("missing_recent_project_dialog"),
+        |ui| {
+            ui.label(missing_recent_project_question(path));
+            ui.add_space(theme::DIALOG_BUTTON_GAP);
+            theme::with_roomy_buttons(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, "一覧から消す", true).clicked() {
+                        choice = Some(MissingRecentChoice::Remove);
+                    }
+                    if ui.button("残す").clicked() {
+                        choice = Some(MissingRecentChoice::Keep);
+                    }
+                });
             });
-        });
-    });
+        },
+    );
     if choice.is_none() && escape_pressed(ctx) {
         choice = Some(MissingRecentChoice::Keep);
     }
@@ -168,7 +172,7 @@ pub fn manual_overwrite(
     counts: ManualOverwriteCounts,
 ) -> Option<ManualOverwriteChoice> {
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("manual_overwrite_dialog")).show(ctx, |ui| {
+    theme::show_modal(ctx, egui::Id::unique("manual_overwrite_dialog"), |ui| {
         ui.set_max_width(MANUAL_OVERWRITE_WIDTH);
         ui.label(MANUAL_OVERWRITE_QUESTION);
         ui.add_space(8.0);
@@ -190,7 +194,7 @@ pub fn manual_overwrite(
                 *target = value;
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::DIALOG_BUTTON_GAP);
         let chosen_count = match *target {
             ManualOverwriteTarget::AllNotes => counts.all,
             ManualOverwriteTarget::SelectedNotes => counts.selected,

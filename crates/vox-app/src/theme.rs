@@ -1,5 +1,5 @@
 //! 画面の配色と、トラックの役割の色と、部品の Style の補助。 ダーク基調に固定し、OS の明暗の設定には従わない。
-//! 共通の部品は `widgets.rs` に置き、ここから `pub use` で出す。
+//! 共通の部品は `widgets.rs`、別ウィンドウと確認のダイアログの枠は `window_style.rs` に置き、ここから `pub use` で出す。
 
 use eframe::egui::{self, Color32, Style, Ui, Vec2, vec2};
 use vox_core::TrackRole;
@@ -45,6 +45,7 @@ pub const SMALL_TEXT_SIZE: f32 = 12.0;
 pub use crate::widgets::{
     checkbox, disabled_hover_text, hover_text, primary_button, radio, text_field, truncated_label,
 };
+pub use crate::window_style::{DIALOG_BUTTON_GAP, show_modal, show_window};
 
 /// `add` の間だけ、`ui` の Style を `change` で替える。 子の `Ui` を作らないので、配置と部品の識別子は変わらない。
 pub fn with_style<R>(

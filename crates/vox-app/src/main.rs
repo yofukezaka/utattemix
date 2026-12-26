@@ -76,6 +76,7 @@ mod vocal_editor_view;
 mod wheel;
 mod widgets;
 mod window_placement;
+mod window_style;
 
 use eframe::egui;
 
