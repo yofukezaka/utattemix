@@ -16,8 +16,7 @@ use eframe::egui::{
 
 use vox_core::{CompareTarget, GridPosition, KeyChoice, MusicalKey, SongKey, TrackKey};
 
-use crate::named_button;
-use crate::theme;
+use crate::{menu_style, named_button, theme};
 
 /// ボタンの大きさ (px)。
 const BUTTON_WIDTH: f32 = 28.0;
@@ -256,14 +255,16 @@ fn tempo_button(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
 /// 「オリジナル」は無効の項目として並べる。 すでに選んでいるものを選んでも返さない。
 fn compare_select(ui: &mut Ui, current: CompareTarget) -> Option<CompareTarget> {
     let mut chosen = None;
-    egui::ComboBox::from_id_salt("compare_target")
+    let combo = egui::ComboBox::from_id_salt("compare_target")
         .selected_text(compare_target_label(current))
-        .width(88.0)
+        .width(88.0);
+    menu_style::combo_box(combo)
         .show_ui(ui, |ui| {
             for target in COMPARE_TARGETS {
                 let is_selected = target == current;
-                let button = egui::Button::selectable(is_selected, compare_target_label(target));
-                let response = ui.add_enabled(compare_target_enabled(target), button);
+                let enabled = compare_target_enabled(target);
+                let label = compare_target_label(target);
+                let response = menu_style::list_item(ui, is_selected, enabled, label);
                 if response.clicked() && !is_selected {
                     chosen = Some(target);
                 }
@@ -298,30 +299,33 @@ pub(crate) fn key_select(ui: &mut Ui, song_key: &SongKey) -> Option<SongKeyChoic
     let marked: Vec<String> = key_items().map(|(_, name)| estimated_text(name)).collect();
     let width = select_width(ui, marked.iter().map(String::as_str));
     let mut chosen = None;
-    egui::ComboBox::from_id_salt("key_select")
+    let combo = egui::ComboBox::from_id_salt("key_select")
         .selected_text(selected)
-        .width(width)
+        .width(width);
+    menu_style::combo_box(combo)
         .show_ui(ui, |ui| {
             if let Some(candidates) = song_key.detected {
-                list_heading(ui, ESTIMATED);
+                menu_style::list_heading(ui, ESTIMATED);
                 // すべてのキーの側の同じ名前の項目と、部品の識別子と読み上げの名前が重ならないようにする
                 ui.push_id("candidates", |ui| {
                     for key in candidates {
-                        let response = ui
-                            .selectable_label(current == Some(key), key.name())
+                        let selected = current == Some(key);
+                        let response = menu_style::list_item(ui, selected, true, key.name())
                             .accessible_name(format!("{ESTIMATED} {}", key.name()));
                         if response.clicked() {
                             chosen = Some(SongKeyChoice::Set(Some(key)));
                         }
                     }
                 });
-                if song_key.manual.is_some() && ui.selectable_label(false, RESET_KEY).clicked() {
+                if song_key.manual.is_some()
+                    && menu_style::list_item(ui, false, true, RESET_KEY).clicked()
+                {
                     chosen = Some(SongKeyChoice::Reset);
                 }
-                list_heading(ui, ALL_KEYS);
+                menu_style::list_heading(ui, ALL_KEYS);
             }
             for (key, name) in key_items() {
-                if ui.selectable_label(key == current, name).clicked() {
+                if menu_style::list_item(ui, key == current, true, name).clicked() {
                     chosen = Some(SongKeyChoice::Set(key));
                 }
             }
@@ -334,12 +338,6 @@ pub(crate) fn key_select(ui: &mut Ui, song_key: &SongKey) -> Option<SongKeyChoic
 /// 判定値を使っているキーの表示 `E major 推定`。
 fn estimated_text(name: &str) -> String {
     format!("{name} {ESTIMATED}")
-}
-
-/// 一覧の中の、押せない見出し。
-fn list_heading(ui: &mut Ui, text: &str) {
-    let text = egui::RichText::new(text).color(theme::WEAK_TEXT);
-    ui.add(egui::Label::new(text).selectable(false));
 }
 
 /// トラックのキーの選択を描く。 一覧は「曲のキーと同じ」「キーなし」と 24 種のキーで、選ばれたものを返す。
@@ -373,13 +371,14 @@ pub(crate) fn list_select<T: Copy + PartialEq>(
         .find(|(value, _)| *value == current)
         .map_or("", |(_, text)| text);
     let mut chosen = None;
-    let response = egui::ComboBox::from_id_salt(id_salt)
+    let combo = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(selected)
-        .width(width)
+        .width(width);
+    let response = menu_style::combo_box(combo)
         .show_ui(ui, |ui| {
             for &(value, text) in items {
                 let is_selected = value == current;
-                if ui.selectable_label(is_selected, text).clicked() && !is_selected {
+                if menu_style::list_item(ui, is_selected, true, text).clicked() && !is_selected {
                     chosen = Some(value);
                 }
             }

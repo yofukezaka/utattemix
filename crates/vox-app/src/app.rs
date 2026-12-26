@@ -45,6 +45,7 @@ use crate::layout_memory::{self, PaneSizes, WindowMemory};
 use crate::license_window::LicenseWindow;
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::lower_pane::{self, LowerBorderTool, LowerRects, LowerTab, UpperPaneHeight};
+use crate::menu_style;
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, onset_stop_message,
     output_unusable_message,
@@ -1617,7 +1618,7 @@ impl VoxApp {
         let shown = egui::Popup::new(id, ctx.clone(), open.pos, ui.layer_id())
             .kind(egui::PopupKind::Menu)
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
-            .style(egui::containers::menu::menu_style)
+            .style(menu_style::popup_style)
             .open_memory(set_open)
             .show(|ui| note_menu::show(ui, state));
         let Some(action) = shown.and_then(|shown| shown.inner) else {

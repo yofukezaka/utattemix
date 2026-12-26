@@ -5,8 +5,9 @@
 use super::guide::must_part;
 use super::*;
 
-/// `Fixture` の準備が与える下段の高さ (px。 タブの見出しを含む)。 直す前の書体で、最初の描画の左の列の高さ (705 px。
-/// 800 px のウィンドウからメニュー・ツールバー・ステータス表示の行を除いたもの) の 0.6 倍。
+/// `Fixture` の準備が与える下段の高さ (px。 タブの見出しを含む)。 直す前の書体で、メニューバーを 28 px にする前の
+/// 最初の描画の左の列の高さ (705 px。 800 px のウィンドウからメニュー・ツールバー・ステータス表示の行を除いたもの) の
+/// 0.6 倍。
 const PREPARED_LOWER: f64 = 423.0;
 /// 表示の高さ 400 px の上段の高さ (px)。 時間ルーラー 40 px + 表示の高さ 400 px + 横スクロールバー 16 px。
 const STARTUP_UPPER_HEIGHT: f64 = 456.0;
@@ -42,7 +43,7 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
         fixture.startup_pane_heights,
         expected_startup_pane_heights(&launched),
     );
-    // 直す前の書体 (egui の標準の書体だけ。 行の高さは同じ) では、同じ式が最初の列 705 px の 282 px と 409 px になる
+    // 直す前の書体 (egui の標準の書体だけ。 行の高さは同じ) では、同じ式が最初の列 697 px の 278.8 px と 404.2 px になる
     let definitions = fonts::font_definitions(fonts::SystemFonts {
         latin: None,
         japanese: None,
@@ -60,10 +61,10 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
         |app| app,
         None,
     );
-    assert_pane_heights(expected_startup_pane_heights(&old), (282.0, 409.0));
+    assert_pane_heights(expected_startup_pane_heights(&old), (278.8, 404.2));
     let upper = must(old.app().layout().upper, "upper");
     let lower = must(old.app().layout().lower, "lower");
-    assert_pane_heights((upper.height(), lower.height()), (282.0, 409.0));
+    assert_pane_heights((upper.height(), lower.height()), (278.8, 404.2));
     let lower = must(fixture.app().layout().lower, "lower");
     let upper = must(fixture.app().layout().upper, "upper");
     let area = must(

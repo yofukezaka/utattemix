@@ -12,9 +12,9 @@ use eframe::egui::{
 use crate::theme;
 
 /// 印 (チェックの箱、ラジオの丸) の大きさ (px)。
-const MARK_SIZE: f32 = 16.0;
+pub const MARK_SIZE: f32 = 16.0;
 /// 印と文字の間 (px)。
-const MARK_GAP: f32 = 8.0;
+pub const MARK_GAP: f32 = 8.0;
 /// チェックの箱の角 (px)。
 const CHECK_CORNER_RADIUS: u8 = 5;
 /// チェックの線を描く領域の大きさ (px)。
@@ -79,6 +79,11 @@ pub struct MarkLook {
     pub line_width: f32,
     /// 箱と丸の枠。
     pub outline: Stroke,
+}
+
+/// 部品を押しているか、フォーカスがあるか。 egui が `widgets.active` の見た目にする状態。
+pub fn is_pressed_or_focused(response: &Response) -> bool {
+    response.is_pointer_button_down_on() || response.has_focus() || response.clicked()
 }
 
 /// チェックの箱を `rect` (16x16) に描く。 オンなら、中央の 8x8 の領域にチェックの線を引く。
@@ -151,8 +156,7 @@ fn paint_over_mark(ui: &Ui, response: &Response, paint: impl FnOnce(&Painter, Re
         response.rect.left_center() - vec2(0.0, MARK_SIZE / 2.0),
         Vec2::splat(MARK_SIZE),
     );
-    let pressed =
-        response.is_pointer_button_down_on() || response.has_focus() || response.clicked();
+    let pressed = is_pressed_or_focused(response);
     let look = MarkLook {
         off_fill: theme::CONTROL_PRESSED,
         line_width: ui.style().interact(response).fg_stroke.width,

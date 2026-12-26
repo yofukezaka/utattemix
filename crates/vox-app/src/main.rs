@@ -34,6 +34,7 @@ mod log_bridge;
 mod loop_band;
 mod lower_pane;
 mod menu_items;
+mod menu_style;
 mod messages;
 mod named_button;
 mod note_menu;

@@ -73,6 +73,7 @@ mod pitch_move;
 mod pointer_and_zoom;
 mod project;
 mod recent;
+mod rhea_menus;
 mod rhea_unchanged;
 mod rhea_widgets;
 mod scale_slider;
@@ -454,7 +455,8 @@ struct Fixture {
     startup_pane_heights: (f32, f32),
 }
 
-/// 位置の literal が前提にする、下段の高さ (px)。 直す前の書体で、最初の描画の左の列の高さ (705 px) の 0.6 倍。
+/// 位置の literal が前提にする、下段の高さ (px)。 直す前の書体で、メニューバーを 28 px にする前の最初の描画の
+/// 左の列の高さ (705 px) の 0.6 倍。
 const PREPARED_LOWER_HEIGHT: f32 = 423.0;
 
 impl Fixture {

@@ -13,7 +13,7 @@
 
 use eframe::egui::Ui;
 
-use crate::menu_items;
+use crate::{menu_items, menu_style};
 
 /// メニューの項目を押した結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +81,7 @@ impl Groups {
     /// 組の項目を 1 つ描く前に呼ぶ。 必要なら区切りを引く。
     fn before_item(&mut self, ui: &mut Ui) {
         if self.pending_separator {
-            ui.separator();
+            menu_style::separator(ui);
             self.pending_separator = false;
         }
         self.drawn_any = true;

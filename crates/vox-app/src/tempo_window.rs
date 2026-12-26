@@ -8,8 +8,8 @@ use eframe::egui;
 use vox_core::{Command, Seconds, Session, TEMPO_BPM_MAX, TEMPO_BPM_MIN, TimeSignature};
 
 use crate::number_input::parse_number;
-use crate::theme;
 use crate::toolbar::format_bpm_value;
+use crate::{menu_style, theme};
 
 /// ウィンドウの題。
 const TITLE: &str = "テンポと拍子";
@@ -291,15 +291,14 @@ fn time_signature_row(ui: &mut egui::Ui, current: TimeSignature) -> Option<TimeS
     let mut chosen = None;
     ui.horizontal(|ui| {
         let label = ui.label("拍子");
-        egui::ComboBox::from_id_salt("tempo_window_time_signature")
-            .selected_text(current.name())
+        let combo = egui::ComboBox::from_id_salt("tempo_window_time_signature")
+            .selected_text(current.name());
+        menu_style::combo_box(combo)
             .show_ui(ui, |ui| {
                 for time_signature in TimeSignature::ALL {
                     let is_selected = time_signature == current;
-                    if ui
-                        .selectable_label(is_selected, time_signature.name())
-                        .clicked()
-                        && !is_selected
+                    let name = time_signature.name();
+                    if menu_style::list_item(ui, is_selected, true, name).clicked() && !is_selected
                     {
                         chosen = Some(time_signature);
                     }

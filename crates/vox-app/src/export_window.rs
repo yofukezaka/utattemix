@@ -8,7 +8,7 @@ use vox_core::{
 };
 
 use crate::export_messages::{khz_text, match_rate_label, range_label};
-use crate::theme;
+use crate::{menu_style, theme};
 
 /// ウィンドウの題。
 const TITLE: &str = "MIX 音源を書き出す";
@@ -198,22 +198,21 @@ impl ExportWindow {
             RangeChoice::Selection => range_label("選択範囲", view.selection),
             RangeChoice::Loop => range_label("ループ範囲", view.loop_range),
         };
-        egui::ComboBox::from_label("範囲")
+        let combo = egui::ComboBox::from_label("範囲")
             .width(COMBO_WIDTH)
-            .selected_text(name(self.choices.range))
-            .show_ui(ui, |ui| {
-                for (choice, available) in [
-                    (RangeChoice::Whole, true),
-                    (RangeChoice::Selection, view.selection.is_some()),
-                    (RangeChoice::Loop, view.loop_range.is_some()),
-                ] {
-                    let selected = self.choices.range == choice;
-                    let item = egui::Button::selectable(selected, name(choice));
-                    if ui.add_enabled(available, item).clicked() {
-                        self.choices.range = choice;
-                    }
+            .selected_text(name(self.choices.range));
+        menu_style::combo_box(combo).show_ui(ui, |ui| {
+            for (choice, available) in [
+                (RangeChoice::Whole, true),
+                (RangeChoice::Selection, view.selection.is_some()),
+                (RangeChoice::Loop, view.loop_range.is_some()),
+            ] {
+                let selected = self.choices.range == choice;
+                if menu_style::list_item(ui, selected, available, &name(choice)).clicked() {
+                    self.choices.range = choice;
                 }
-            });
+            }
+        });
     }
 
     fn rate_row(&mut self, ui: &mut egui::Ui, view: &ExportView) {
@@ -221,15 +220,18 @@ impl ExportWindow {
             RateChoice::MatchCoverVocal => match_rate_label(view.match_rate),
             RateChoice::Fixed(rate) => khz_text(rate),
         };
-        egui::ComboBox::from_label("サンプルレート")
+        let combo = egui::ComboBox::from_label("サンプルレート")
             .width(COMBO_WIDTH)
-            .selected_text(name(self.choices.rate))
-            .show_ui(ui, |ui| {
-                let fixed = RATE_CHOICES.map(RateChoice::Fixed);
-                for choice in std::iter::once(RateChoice::MatchCoverVocal).chain(fixed) {
-                    ui.selectable_value(&mut self.choices.rate, choice, name(choice));
+            .selected_text(name(self.choices.rate));
+        menu_style::combo_box(combo).show_ui(ui, |ui| {
+            let fixed = RATE_CHOICES.map(RateChoice::Fixed);
+            for choice in std::iter::once(RateChoice::MatchCoverVocal).chain(fixed) {
+                let selected = self.choices.rate == choice;
+                if menu_style::list_item(ui, selected, true, &name(choice)).clicked() {
+                    self.choices.rate = choice;
                 }
-            });
+            }
+        });
     }
 
     fn depth_row(&mut self, ui: &mut egui::Ui) {
@@ -238,14 +240,17 @@ impl ExportWindow {
             BitDepth::Int16 => "16 bit",
             BitDepth::Float32 => "32 bit float",
         };
-        egui::ComboBox::from_label("ビット深度")
+        let combo = egui::ComboBox::from_label("ビット深度")
             .width(COMBO_WIDTH)
-            .selected_text(name(self.choices.depth))
-            .show_ui(ui, |ui| {
-                for depth in [BitDepth::Int24, BitDepth::Int16, BitDepth::Float32] {
-                    ui.selectable_value(&mut self.choices.depth, depth, name(depth));
+            .selected_text(name(self.choices.depth));
+        menu_style::combo_box(combo).show_ui(ui, |ui| {
+            for depth in [BitDepth::Int24, BitDepth::Int16, BitDepth::Float32] {
+                let selected = self.choices.depth == depth;
+                if menu_style::list_item(ui, selected, true, name(depth)).clicked() {
+                    self.choices.depth = depth;
                 }
-            });
+            }
+        });
     }
 
     fn channels_row(&mut self, ui: &mut egui::Ui) {
@@ -253,14 +258,17 @@ impl ExportWindow {
             ExportChannels::Stereo => "ステレオ",
             ExportChannels::Mono => "モノラル（左右を混ぜて 1 つにします）",
         };
-        egui::ComboBox::from_label("チャンネル")
+        let combo = egui::ComboBox::from_label("チャンネル")
             .width(COMBO_WIDTH)
-            .selected_text(name(self.choices.channels))
-            .show_ui(ui, |ui| {
-                for channels in [ExportChannels::Stereo, ExportChannels::Mono] {
-                    ui.selectable_value(&mut self.choices.channels, channels, name(channels));
+            .selected_text(name(self.choices.channels));
+        menu_style::combo_box(combo).show_ui(ui, |ui| {
+            for channels in [ExportChannels::Stereo, ExportChannels::Mono] {
+                let selected = self.choices.channels == channels;
+                if menu_style::list_item(ui, selected, true, name(channels)).clicked() {
+                    self.choices.channels = channels;
                 }
-            });
+            }
+        });
     }
 
     /// ディザのチェックと説明。 32 bit float では、チェックを外した見た目で無効にし、覚えた値は変えない。
