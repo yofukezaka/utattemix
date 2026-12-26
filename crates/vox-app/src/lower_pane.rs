@@ -21,8 +21,10 @@ pub const LOWER_PANE_DEFAULT_TENTHS: f32 = 6.0;
 /// 上段との境界をつかむ場所の高さ (px)。 下段の上端の内側に置く。
 pub const HANDLE_HEIGHT: f32 = panels::HANDLE_WIDTH;
 
-/// タブの見出しの行の高さ (px)。
-pub const TAB_ROW_HEIGHT: f32 = 28.0;
+/// タブの見出しの部品の高さ (px)。 右ペインでは、切り替えの行の高さでもある。
+pub const TAB_HEADING_HEIGHT: f32 = 28.0;
+/// 下段のタブの見出しの行の高さ (px)。 上端の境界をつかむ場所と、その下の見出しを、重ねずに縦に並べる。
+const LOWER_TAB_ROW_HEIGHT: f32 = HANDLE_HEIGHT + TAB_HEADING_HEIGHT;
 
 /// 選んでいるタブの下端に引く強調の線の太さ (px)。
 const ACCENT_LINE_HEIGHT: f32 = 2.0;
@@ -239,7 +241,7 @@ impl LowerRects {
     /// 下段の領域 `lower` を分ける。 `graph_height` は声の大きさのグラフの欄の高さ (出さなければ 0)。 中身が欄より
     /// 低いときは、中身全体が欄で、`notes` の高さは 0。 `notes` と `graph` の幅は `content` と同じ。
     pub fn new(lower: Rect, graph_height: f32) -> Self {
-        let tabs_bottom = (lower.top() + TAB_ROW_HEIGHT).min(lower.bottom());
+        let tabs_bottom = (lower.top() + LOWER_TAB_ROW_HEIGHT).min(lower.bottom());
         let tabs = Rect::from_min_max(lower.min, Pos2::new(lower.right(), tabs_bottom));
         let buttons_top = handle_rect(lower).bottom().min(tabs_bottom);
         let content = Rect::from_min_max(Pos2::new(lower.left(), tabs_bottom), lower.max);
@@ -318,7 +320,7 @@ pub fn show_tab_row<T: Copy + PartialEq>(
     }
 }
 
-/// 見出しの部品の Style。 ボタンに共通の余白、高さ、角、枠線は使わない。 高さは行の高さで、上下の余白は 0 にする
+/// 見出しの部品の Style。 ボタンに共通の余白、高さ、角、枠線は使わない。 高さは `buttons` の高さで、上下の余白は 0 にする
 /// (文字の大きさに左右されない)。
 fn heading_style(style: &mut egui::Style) {
     style.spacing.button_padding = egui::vec2(HEADING_PADDING, 0.0);
@@ -509,18 +511,30 @@ mod tests {
     fn lower_rects_split_the_content_into_notes_and_graph() {
         let lower =
             |height: f32| Rect::from_min_size(Pos2::new(10.0, 100.0), egui::vec2(500.0, height));
-        // (下段の高さ, 欄の高さ, 音符の領域の高さ, 欄の高さ)。 中身は下段から見出しの 28 px を除いた高さ
-        for (height, graph_height, notes, graph) in [
-            (352.5, 57.0, 267.5, 57.0),
-            (352.5, 0.0, 324.5, 0.0),
-            (85.0, 57.0, 0.0, 57.0),
-            (86.0, 57.0, 1.0, 57.0),
-            (84.0, 57.0, 0.0, 56.0),
-            (0.0, 57.0, 0.0, 0.0),
-            (20.0, 57.0, 0.0, 0.0),
+        // (下段の高さ, 欄の高さ, 行, 見出し, 音符の領域, 欄)。 行は 34 px (つかむ場所 6 px + 見出し 28 px)
+        for (height, graph_height, row, heading, notes, graph) in [
+            (358.5, 57.0, 34.0, 28.0, 267.5, 57.0),
+            (358.5, 0.0, 34.0, 28.0, 324.5, 0.0),
+            (120.0, 57.0, 34.0, 28.0, 29.0, 57.0),
+            (92.0, 57.0, 34.0, 28.0, 1.0, 57.0),
+            (91.0, 57.0, 34.0, 28.0, 0.0, 57.0),
+            (90.0, 57.0, 34.0, 28.0, 0.0, 56.0),
+            (35.0, 57.0, 34.0, 28.0, 0.0, 1.0),
+            (34.0, 57.0, 34.0, 28.0, 0.0, 0.0),
+            (33.0, 57.0, 33.0, 27.0, 0.0, 0.0),
+            (6.0, 57.0, 6.0, 0.0, 0.0, 0.0),
+            (0.0, 57.0, 0.0, 0.0, 0.0, 0.0),
         ] {
-            let rects = LowerRects::new(lower(height), graph_height);
+            let lower = lower(height);
+            let rects = LowerRects::new(lower, graph_height);
             let what = format!("下段 {height} px、欄 {graph_height} px");
+            assert_eq!(rects.tabs.height(), row, "{what}: 行");
+            assert_eq!(rects.tab_buttons.height(), heading, "{what}: 見出し");
+            assert_eq!(
+                rects.tab_buttons.top(),
+                handle_rect(lower).bottom(),
+                "{what}: 見出しの上端"
+            );
             assert_eq!(rects.notes.height(), notes, "{what}: 音符の領域");
             assert_eq!(rects.graph.height(), graph, "{what}: 欄");
             assert_eq!(rects.notes.top(), rects.content.top(), "{what}");

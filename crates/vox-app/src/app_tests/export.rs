@@ -665,7 +665,7 @@ fn many_missing_tracks_keep_the_buttons_on_the_screen() {
             "{label}: {rect:?} は {screen:?} の中"
         );
     }
-    // 理由の欄は高さ 140 px まで。 ディザの説明とボタンの間は、欄と上下の間だけになる
+    // 理由の欄は高さ 140 px まで。 ディザの説明とボタンの間は、欄の上の 4 px、欄、ボタンの行の上の 24 px になる
     let note = fixture
         .export_node(Role::Label, DITHER_NOTE)
         .map(|n| n.rect());
@@ -674,7 +674,7 @@ fn many_missing_tracks_keep_the_buttons_on_the_screen() {
         panic!("ディザの説明とボタンがある");
     };
     let between = export.top() - note.bottom();
-    assert!((140.0..=160.0).contains(&between), "間の高さ: {between}");
+    assert!((167.0..=169.0).contains(&between), "間の高さ: {between}");
 }
 
 #[test]

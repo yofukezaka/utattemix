@@ -78,8 +78,8 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
         STARTUP_UPPER_HEIGHT,
         "上段の高さ",
     );
-    // 音符の領域は、下段 423 px から見出しの行 (28 px) と声の大きさのグラフの欄 (57 px) を除いた 338 px
-    assert_close(f64::from(area.height()), 338.0, "音符の領域の高さ");
+    // 音符の領域は、下段 423 px から見出しの行 (34 px) と声の大きさのグラフの欄 (57 px) を除いた 332 px
+    assert_close(f64::from(area.height()), 332.0, "音符の領域の高さ");
 }
 
 /// 上段と下段の高さが一致することを確かめる (浮動小数点の丸めの分だけ許す)。

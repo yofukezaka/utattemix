@@ -1,6 +1,7 @@
 //! 部品の形と文字の大きさを Rhea に合わせる変更で、変えない寸法と色 (feature doc f189 の R3・R8・R11)。
 //!
 //! 期待値は変更の前の画面で測った literal。 画面は 1280x720 (論理ピクセル) で、表示倍率は 100%・125%・150%。
+//! ただし、下段のタブの見出しの高さは、#419 で 22 px から右ペインと同じ 28 px に変えたので、変更の後の値である。
 
 use egui::Rect;
 use egui::accesskit::Role;
@@ -142,7 +143,8 @@ fn r3_the_zoom_buttons_keep_their_height() {
     }
 }
 
-/// タブの見出し `label` の、高さ、左右の余白、角、背景、枠線が直す前と同じことを確かめ、見出しの矩形を返す。
+/// タブの見出し `label` の、高さが `height` で、左右の余白、角、背景、枠線が直す前と同じことを確かめ、見出しの矩形を返す。
+/// 下段の見出しの高さは #419 で 28 px にしたので、直す前とは違う。
 #[track_caller]
 fn assert_tab_heading(
     fixture: &Fixture,
@@ -192,7 +194,7 @@ fn assert_tab_heading(
 }
 
 #[test]
-fn r3_the_tabs_and_the_underline_are_unchanged() {
+fn r3_the_tab_headings_are_28_px_high_and_keep_their_look() {
     let selected_fill = Color32::from_rgb(0x5A, 0x3B, 0x1F);
     let hovered_fill = Color32::from_rgb(0x32, 0x37, 0x44);
     let hovered_stroke = egui::Stroke::new(1.0, Color32::from_rgb(0x45, 0x4B, 0x5A));
@@ -204,7 +206,7 @@ fn r3_the_tabs_and_the_underline_are_unchanged() {
             (
                 must(layout.lower_tabs, "lower_tabs"),
                 ["ボーカル編集", "ミキサー"],
-                22.0,
+                28.0,
             ),
             (
                 must(layout.side_pane_tabs, "side_pane_tabs"),
@@ -235,6 +237,18 @@ fn r3_the_tabs_and_the_underline_are_unchanged() {
                     egui::Stroke::NONE,
                     &what,
                 );
+                // 下段の見出しは、境界をつかむ場所のすぐ下から始まる
+                if labels[0] == "ボーカル編集" {
+                    let handle = must(fixture.app().layout().lower_handle, "lower_handle");
+                    for label in labels {
+                        let top = fixture
+                            .harness
+                            .get_by_role_and_label(Role::Button, label)
+                            .rect()
+                            .top();
+                        assert_px(top, handle.bottom(), &format!("{what}: 「{label}」の上端"));
+                    }
+                }
 
                 // 下線は、太さ 2 px、橙、行の下端で、長さは見出しの幅
                 let lines: Vec<Rect> = fixture

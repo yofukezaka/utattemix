@@ -327,6 +327,190 @@ fn r13_the_export_window_with_the_tallest_notices_fits_the_screen() {
     }
 }
 
+// ---- f190 T6: 書き出しの画面のボタンの上の間 ----
+
+/// 書き出しの画面の、ディザの説明の文 (16 bit と 24 bit のとき)。
+const DITHER_NOTE: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
+
+/// 勧めの文と、書き出せない理由の文。
+type Notices = (Vec<String>, Vec<String>);
+
+/// 文を開いたまま替えられる、書き出しの画面だけの画面。
+fn export_gap_screen(pixels_per_point: f32) -> (Harness<'static, ()>, Rc<RefCell<Notices>>) {
+    let notices = Rc::new(RefCell::new(Notices::default()));
+    let shown = Rc::clone(&notices);
+    let mut window = ExportWindow::default();
+    let mut opened = false;
+    let harness = pure_screen(pixels_per_point, move |ui| {
+        if !opened {
+            window.open(ui.ctx());
+            opened = true;
+        }
+        let (analyzing, refusal) = shown.borrow().clone();
+        let view = ExportView {
+            selection: None,
+            loop_range: None,
+            match_rate: None,
+            analyzing,
+            refusal,
+            enabled: true,
+        };
+        window.show(ui.ctx(), &view);
+    });
+    (harness, notices)
+}
+
+/// 行の数が `rows` の文を 1 つずつ並べる。 どの文も、ほかと違う。
+fn notices_of_rows(rows: &[usize]) -> Vec<String> {
+    rows.iter()
+        .enumerate()
+        .map(|(index, &count)| {
+            (0..count)
+                .map(|row| format!("理由 {index}-{row}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+#[track_caller]
+fn assert_gap(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() <= PIXEL_ROUNDING,
+        "{what}: {actual} は {expected} のはず"
+    );
+}
+
+/// 文を `notices` にして描き直し、(ディザの説明の下端, 文の矩形, ボタンの上端, ウィンドウの高さ) を返す。
+/// 文の矩形は、欄で切る前のもの。
+#[track_caller]
+fn show_notices(
+    harness: &mut Harness<'_, ()>,
+    shared: &RefCell<Notices>,
+    notices: Notices,
+) -> (f32, Vec<Rect>, f32, f32) {
+    let lines: Vec<String> = notices.0.iter().chain(&notices.1).cloned().collect();
+    *shared.borrow_mut() = notices;
+    harness.run_steps(4);
+    let parts = part_nodes(harness);
+    let rect_of = |name: &str| {
+        let found: Vec<Rect> = parts
+            .iter()
+            .filter(|(_, part, _)| part == name)
+            .map(|(_, _, rect)| *rect)
+            .collect();
+        assert_eq!(found.len(), 1, "「{name}」");
+        found[0]
+    };
+    let window = harness
+        .get_by_role_and_label(Role::Window, "MIX 音源を書き出す")
+        .rect();
+    (
+        rect_of(DITHER_NOTE).bottom(),
+        lines.iter().map(|line| rect_of(line)).collect(),
+        rect_of("書き出す…").top(),
+        window.height(),
+    )
+}
+
+/// ボタンの行の上は、文の有無と量によらず 24 px。 欄の中がスクロールするときは、欄の下端から測る。
+#[test]
+fn t6_the_buttons_of_the_export_window_are_24_px_below_whatever_is_above() {
+    report_missing_app_fonts(
+        "t6_the_buttons_of_the_export_window_are_24_px_below_whatever_is_above",
+    );
+    // (表示倍率, 欄の中身が 140 px のすぐ下になる文の行の数, すぐ上になる文の行の数)。 1 行の高さは 19 px、
+    // 18.40625 px、18.65625 px で、文の間は 4 px。 中身はどの表示倍率でも 140 px と等しくできない。
+    // 行の数の組み合わせは、先頭の書体が Segoe UI のときの行の高さを前提にする
+    let limits: [(f32, &[usize], &[usize]); 3] = [
+        (1.0, &[4, 3], &[3, 2, 2]),
+        (1.25, &[3, 2, 2], &[2, 2, 2, 1]),
+        (1.5, &[3, 2, 2], &[2, 2, 2, 1]),
+    ];
+    assert_eq!(limits.map(|(scale, _, _)| scale), SCALES);
+    for (pixels_per_point, below, above) in limits {
+        let what = |case: &str| format!("表示倍率 {pixels_per_point}、{case}");
+        let (mut harness, shared) = export_gap_screen(pixels_per_point);
+
+        let (note, _, button, _) = show_notices(&mut harness, &shared, Notices::default());
+        assert_gap(button - note, 24.0, &what("文なし"));
+
+        let analyzing = vec!["解析の途中です。".to_string()];
+        let refusal = vec!["書き出せません。".to_string()];
+        for (case, notices) in [
+            ("勧めだけ", (analyzing.clone(), Vec::new())),
+            ("理由だけ", (Vec::new(), refusal.clone())),
+            ("勧めと理由", (analyzing.clone(), refusal.clone())),
+        ] {
+            let (note, lines, button, _) = show_notices(&mut harness, &shared, notices);
+            let what = what(case);
+            assert_gap(lines[0].top() - note, 4.0, &format!("{what}: 欄の上"));
+            assert_gap(
+                button - lines[lines.len() - 1].bottom(),
+                24.0,
+                &format!("{what}: ボタンの上"),
+            );
+        }
+
+        // 欄の最大の高さ (140 px) の手前: 欄の中身がすべて見え、最後の文の下端から測れる
+        let notices = (Vec::new(), notices_of_rows(below));
+        let (note, lines, button, _) = show_notices(&mut harness, &shared, notices);
+        let what_below = what("欄の中身が 140 px のすぐ下");
+        let height = lines[lines.len() - 1].bottom() - lines[0].top();
+        assert!(
+            (136.0..=140.0).contains(&height),
+            "{what_below}: 前提の中身の高さ {height}"
+        );
+        assert_gap(
+            button - lines[lines.len() - 1].bottom(),
+            24.0,
+            &format!("{what_below}: ボタンの上"),
+        );
+        assert_gap(
+            button - note,
+            4.0 + height + 24.0,
+            &format!("{what_below}: 説明の下からボタンの上まで"),
+        );
+
+        // 超えるとスクロールし、欄の下端は 140 px で止まる
+        let notices = (Vec::new(), notices_of_rows(above));
+        let (note, lines, button, _) = show_notices(&mut harness, &shared, notices);
+        let what_above = what("欄の中身が 140 px を超える");
+        let height = lines[lines.len() - 1].bottom() - lines[0].top();
+        assert!(
+            height > 140.5 && height <= 143.0,
+            "{what_above}: 前提の中身の高さ {height}"
+        );
+        assert_gap(
+            button - note,
+            168.0,
+            &format!("{what_above}: 説明の下からボタンの上まで"),
+        );
+
+        // 開いたまま文を出して消しても、間は 24 px のままで、ウィンドウの高さだけが変わる
+        let (mut harness, shared) = export_gap_screen(pixels_per_point);
+        let (note, _, button, first_height) =
+            show_notices(&mut harness, &shared, Notices::default());
+        assert_gap(button - note, 24.0, &what("出す前"));
+        let notices = (analyzing.clone(), Vec::new());
+        let (_, lines, button, shown_height) = show_notices(&mut harness, &shared, notices);
+        assert_gap(button - lines[0].bottom(), 24.0, &what("出している間"));
+        assert!(
+            shown_height > first_height + 1.0,
+            "{}: ウィンドウの高さ {first_height} → {shown_height}",
+            what("出している間")
+        );
+        let (note, _, button, last_height) =
+            show_notices(&mut harness, &shared, Notices::default());
+        assert_gap(button - note, 24.0, &what("消した後"));
+        assert_gap(
+            last_height,
+            first_height,
+            &what("消した後のウィンドウの高さ"),
+        );
+    }
+}
+
 /// 長い日本語の名前と、長いパス。
 fn long_path() -> PathBuf {
     PathBuf::from(format!(

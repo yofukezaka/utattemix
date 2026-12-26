@@ -5,7 +5,7 @@
 
 use eframe::egui::{self, Pos2, Rect, Stroke};
 
-use crate::lower_pane::{self, TAB_ROW_HEIGHT};
+use crate::lower_pane::{self, TAB_HEADING_HEIGHT};
 use crate::panels::HANDLE_WIDTH;
 use crate::theme;
 
@@ -40,7 +40,7 @@ pub struct SidePaneRects {
 
 impl SidePaneRects {
     pub fn new(side_pane: Rect) -> Self {
-        let tabs_bottom = (side_pane.top() + TAB_ROW_HEIGHT).min(side_pane.bottom());
+        let tabs_bottom = (side_pane.top() + TAB_HEADING_HEIGHT).min(side_pane.bottom());
         let tabs = Rect::from_min_max(side_pane.min, Pos2::new(side_pane.right(), tabs_bottom));
         let buttons_left = (side_pane.left() + HANDLE_WIDTH).min(side_pane.right());
         Self {
@@ -64,4 +64,18 @@ pub fn paint_left_separator(ui: &egui::Ui, side_pane: Rect) {
         [side_pane.left_top(), side_pane.left_bottom()],
         Stroke::new(1.0, theme::BORDER),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_row_and_the_headings_are_28_px_and_the_content_starts_below() {
+        let side_pane = Rect::from_min_size(Pos2::new(10.0, 100.0), egui::vec2(300.0, 500.0));
+        let rects = SidePaneRects::new(side_pane);
+        assert_eq!(rects.tabs.height(), 28.0, "行");
+        assert_eq!(rects.tab_buttons.height(), 28.0, "見出し");
+        assert_eq!(rects.content.top(), 128.0, "中身の上端");
+    }
 }

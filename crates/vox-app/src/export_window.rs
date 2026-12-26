@@ -18,6 +18,8 @@ const CONTENT_WIDTH: f32 = 480.0;
 const COMBO_WIDTH: f32 = 280.0;
 /// 勧めと理由の欄の高さの上限 (px)。 超える分はスクロールする。
 const NOTICES_MAX_HEIGHT: f32 = 140.0;
+/// ボタンの行の上に足す間 (px)。 部品の間の 4 px と合わせて、24 px 空く。
+const BUTTON_ROW_GAP: f32 = 20.0;
 
 const INTRO: &str =
     "カラオケと歌を合わせた 1 つの WAV ファイルを作ります。 迷ったら、設定はそのままで大丈夫です。";
@@ -185,6 +187,8 @@ impl ExportWindow {
         self.channels_row(ui);
         self.dither_row(ui);
         notices(ui, view);
+        // 文がないときも同じ間が空くように、欄の外で足す
+        ui.add_space(BUTTON_ROW_GAP);
         ui.horizontal(|ui| Pressed {
             export: theme::primary_button(ui, "書き出す…", view.refusal.is_empty()).clicked(),
             close: ui.button("閉じる").clicked(),
