@@ -113,4 +113,4 @@
 
 ## 登録 Issue
 
-(登録後に記録する)
+- f193: [#425](https://github.com/yofukezaka/utattemix/issues/425)
