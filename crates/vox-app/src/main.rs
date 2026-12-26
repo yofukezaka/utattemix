@@ -70,6 +70,7 @@ mod track_time;
 mod vocal_editor;
 mod vocal_editor_view;
 mod wheel;
+mod widgets;
 mod window_placement;
 
 use eframe::egui;

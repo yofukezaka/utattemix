@@ -30,7 +30,7 @@ pub fn show(
         ui.add_space(8.0);
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("復旧する").clicked() {
+                if theme::primary_button(ui, "復旧する", true).clicked() {
                     choice = Some(RecoveryChoice::Recover);
                 }
                 if ui.button("破棄する").clicked() {

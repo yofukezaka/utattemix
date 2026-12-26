@@ -42,10 +42,6 @@ const TEMPO_BUTTON_PADDING: egui::Vec2 = vec2(9.0, 4.0);
 const TEMPO_BUTTON_HINT: &str = "テンポと拍子";
 /// 再生のボタンの角丸 (px)。
 const PLAY_BUTTON_CORNER_RADIUS: u8 = 4;
-/// 再生のボタンの背景の色。 通常は強調の色、ホバーは明るく、押している間は暗くする。
-const PLAY_BUTTON_FILL: Color32 = theme::ACCENT;
-const PLAY_BUTTON_FILL_HOVERED: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x6A);
-const PLAY_BUTTON_FILL_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
 /// 小節と拍の、値がないときの表示。 BPM は `NO_BPM`。
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";
@@ -231,7 +227,7 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
         // 右端: 比較の部品。 右から左へ置くため、チェック、選択、文字の順に加える
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let mut split_compare = state.split_compare;
-            if ui.checkbox(&mut split_compare, "左右で比較").changed() {
+            if theme::checkbox(ui, &mut split_compare, "左右で比較", true).changed() {
                 command = Some(ToolbarCommand::SetSplitCompare(split_compare));
             }
             if let Some(target) = compare_select(ui, state.compare_target) {
@@ -253,7 +249,7 @@ fn tempo_button(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
         .corner_radius(CornerRadius::same(READOUT_CORNER_RADIUS));
     let response = ui.add(button);
     ui.spacing_mut().button_padding = padding;
-    response.on_hover_text(TEMPO_BUTTON_HINT)
+    theme::hover_text(response, TEMPO_BUTTON_HINT)
 }
 
 /// 比較対象の選択を描く。 一覧は「比較なし」「補正前」「オリジナル」で、選ばれたものを返す。
@@ -450,14 +446,14 @@ fn paint_button_icon(
 ) {
     if matches!(icon, Icon::Play | Icon::Pause) {
         let fill = if response.is_pointer_button_down_on() {
-            PLAY_BUTTON_FILL_PRESSED
+            theme::ACCENT_PRESSED
         } else if response.hovered() {
-            PLAY_BUTTON_FILL_HOVERED
+            theme::ACCENT_HOVERED
         } else {
-            PLAY_BUTTON_FILL
+            theme::ACCENT
         };
         painter.rect_filled(rect, CornerRadius::same(PLAY_BUTTON_CORNER_RADIUS), fill);
-        paint_icon(painter, rect, theme::WINDOW_BACKGROUND, icon);
+        paint_icon(painter, rect, theme::ON_ACCENT, icon);
     } else {
         paint_icon(painter, rect, color, icon);
     }

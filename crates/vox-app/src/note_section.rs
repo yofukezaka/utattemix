@@ -2,7 +2,7 @@
 //! 量のスライダー (f054)、ピッチカーブの描き直しの切り替え「カーブを描く」(f055)、発音位置の修正の切り替え
 //! 「発音位置を直す」(f123) を置く。
 
-use eframe::egui::{Align, Checkbox, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
+use eframe::egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use vox_core::{NoteScaleKind, SnapUnit};
 
 use crate::inspector::SliderLayout;
@@ -98,8 +98,8 @@ pub fn show(
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing = vec2(6.0, 6.0);
     child.label(RichText::new("音符").strong());
-    child.checkbox(snap_to_semitone, "半音に合わせる");
-    child.checkbox(snap_to_beat, "拍に合わせる");
+    theme::checkbox(&mut child, snap_to_semitone, "半音に合わせる", true);
+    theme::checkbox(&mut child, snap_to_beat, "拍に合わせる", true);
     show_snap_unit_row(&mut child, snap_unit);
     let width = child.available_width();
     let modulation = show_scale_slider(
@@ -118,16 +118,15 @@ pub fn show(
         scales.enabled,
         true,
     );
-    let draw_response = child.add_enabled(
-        draw_curve_enabled,
-        Checkbox::new(draw_curve, "カーブを描く"),
-    );
+    let draw_response = theme::checkbox(&mut child, draw_curve, "カーブを描く", draw_curve_enabled);
     if draw_response.changed() && *draw_curve {
         *edit_onsets = false;
     }
-    let onset_response = child.add_enabled(
+    let onset_response = theme::checkbox(
+        &mut child,
+        edit_onsets,
+        "発音位置を直す",
         edit_onsets_enabled,
-        Checkbox::new(edit_onsets, "発音位置を直す"),
     );
     if onset_response.changed() && *edit_onsets {
         *draw_curve = false;

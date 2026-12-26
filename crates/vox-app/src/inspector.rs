@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eframe::egui::scroll_area::ScrollSource;
 use eframe::egui::{
-    self, Align, Color32, EventFilter, Id, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, TextEdit,
-    Ui, UiBuilder, WidgetInfo, vec2,
+    self, Align, Color32, EventFilter, Id, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui,
+    UiBuilder, WidgetInfo, vec2,
 };
 use vox_core::{
     Command, FrameOffset, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId, TrackRole,
@@ -525,21 +525,21 @@ impl Panel<'_> {
 
         ui.horizontal_wrapped(|ui| {
             let mut mute = self.track.mute;
-            if ui.checkbox(&mut mute, "ミュート").clicked() {
+            if theme::checkbox(ui, &mut mute, "ミュート", true).clicked() {
                 self.apply(Command::SetMute {
                     track: id,
                     on: mute,
                 });
             }
             let mut solo = self.track.solo;
-            if ui.checkbox(&mut solo, "ソロ").clicked() {
+            if theme::checkbox(ui, &mut solo, "ソロ", true).clicked() {
                 self.apply(Command::SetSolo {
                     track: id,
                     on: solo,
                 });
             }
             let mut visible = self.track.visible;
-            if ui.checkbox(&mut visible, "表示").clicked() {
+            if theme::checkbox(ui, &mut visible, "表示", true).clicked() {
                 self.apply(Command::SetVisible { track: id, visible });
             }
         });
@@ -595,7 +595,7 @@ impl Panel<'_> {
         let mut text = editing.map_or_else(|| display.clone(), |edit| edit.text.clone());
         let id = Id::unique(("inspector_field", field, track_id.0));
         let response = ui
-            .add(TextEdit::singleline(&mut text).id(id).desired_width(width))
+            .add(theme::text_field(&mut text).id(id).desired_width(width))
             .labelled_by(label);
         let focused = response.has_focus();
         if focused {

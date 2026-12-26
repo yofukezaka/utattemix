@@ -8,6 +8,7 @@ use vox_core::{
 };
 
 use crate::export_messages::{khz_text, match_rate_label, range_label};
+use crate::theme;
 
 /// ウィンドウの題。
 const TITLE: &str = "MIX 音源を書き出す";
@@ -184,12 +185,9 @@ impl ExportWindow {
         self.channels_row(ui);
         self.dither_row(ui);
         notices(ui, view);
-        ui.horizontal(|ui| {
-            let export = egui::Button::new("書き出す…");
-            Pressed {
-                export: ui.add_enabled(view.refusal.is_empty(), export).clicked(),
-                close: ui.button("閉じる").clicked(),
-            }
+        ui.horizontal(|ui| Pressed {
+            export: theme::primary_button(ui, "書き出す…", view.refusal.is_empty()).clicked(),
+            close: ui.button("閉じる").clicked(),
         })
         .inner
     }
@@ -273,8 +271,7 @@ impl ExportWindow {
             BitDepth::Int24 => (&mut self.choices.dither_24, true, DITHER_DESCRIPTION),
             BitDepth::Float32 => (&mut unused, false, DITHER_DESCRIPTION_FLOAT),
         };
-        let checkbox = egui::Checkbox::new(dither, "小さな音のざらつきを抑える（ディザ）");
-        ui.add_enabled(enabled, checkbox);
+        theme::checkbox(ui, dither, "小さな音のざらつきを抑える（ディザ）", enabled);
         description(ui, text);
     }
 }

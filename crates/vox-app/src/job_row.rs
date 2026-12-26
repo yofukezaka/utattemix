@@ -1,6 +1,8 @@
 //! ステータス表示のジョブの行。 文が行に収まらないときは短くして、「キャンセル」をウィンドウの中に出す。
 
-use eframe::egui::{self, FontSelection, Sense, TextWrapMode, WidgetInfo, vec2};
+use eframe::egui::{self, FontSelection, RichText, Sense, TextWrapMode, WidgetInfo, vec2};
+
+use crate::theme;
 
 const CANCEL_LABEL: &str = "キャンセル";
 
@@ -158,7 +160,7 @@ fn show_shortened(ui: &mut egui::Ui, text: String, full: String) {
     // `on_hover_text` は読み上げの説明も付けるので使わない
     response.on_hover_ui(|ui| {
         ui.set_max_width(ui.spacing().tooltip_width);
-        ui.label(full);
+        ui.label(RichText::new(full).size(theme::SMALL_TEXT_SIZE));
     });
 }
 

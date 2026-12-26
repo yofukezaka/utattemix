@@ -4,6 +4,8 @@
 
 use eframe::egui;
 
+use crate::theme;
+
 /// 押せる項目。 押されたら、メニューを閉じて `true` を返す。 `enabled` が偽なら押せない。
 /// `shortcut` があれば、右端にその表記を出す (読み上げの名前には含めない)。
 pub fn item(ui: &mut egui::Ui, label: &str, enabled: bool, shortcut: Option<String>) -> bool {
@@ -28,7 +30,7 @@ pub fn item_with_hint(
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
     if let Some(hint) = disabled_hint {
-        response = response.on_disabled_hover_text(hint);
+        response = theme::disabled_hover_text(response, hint);
     }
     if response.clicked() {
         ui.close();

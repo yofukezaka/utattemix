@@ -14,6 +14,7 @@ use vox_core::{Command, NoteId, NoteScaleKind, Session, TrackId};
 use crate::edit_tool::EditTool;
 use crate::inspector::{SLIDER_HEIGHT, SliderLayout, draw_slider};
 use crate::interaction::DRAG_THRESHOLD_PX;
+use crate::theme;
 
 /// スライダーの最大の値 (%)。 vox-core の `NOTE_SCALE_MAX` (2.0) の 100 倍。
 const PERCENT_MAX: u32 = 200;
@@ -126,7 +127,8 @@ pub(crate) fn show_scale_slider(
             if hint {
                 // スライダーが無効 (音符を選んでいない) のときも、同じ説明を出す
                 let text = hint_of(kind);
-                name_label.on_hover_text(text).on_disabled_hover_text(text);
+                let name_label = theme::hover_text(name_label, text);
+                theme::disabled_hover_text(name_label, text);
             }
             let layout = draw_slider(
                 ui,

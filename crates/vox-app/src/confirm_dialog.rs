@@ -77,7 +77,7 @@ pub fn unsaved_changes(ctx: &egui::Context) -> Option<UnsavedChoice> {
         ui.add_space(8.0);
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("保存する").clicked() {
+                if theme::primary_button(ui, "保存する", true).clicked() {
                     choice = Some(UnsavedChoice::Save);
                 }
                 if ui.button("保存しない").clicked() {
@@ -121,7 +121,7 @@ fn ask_overwrite(ctx: &egui::Context, id: egui::Id, question: String) -> Option<
         ui.add_space(8.0);
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("上書きする").clicked() {
+                if theme::primary_button(ui, "上書きする", true).clicked() {
                     choice = Some(OverwriteChoice::Overwrite);
                 }
                 if ui.button("キャンセル").clicked() {
@@ -144,7 +144,7 @@ pub fn missing_recent_project(ctx: &egui::Context, path: &Path) -> Option<Missin
         ui.add_space(8.0);
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("一覧から消す").clicked() {
+                if theme::primary_button(ui, "一覧から消す", true).clicked() {
                     choice = Some(MissingRecentChoice::Remove);
                 }
                 if ui.button("残す").clicked() {
@@ -186,8 +186,7 @@ pub fn manual_overwrite(
                 manual_overwrite_selected_label(counts.selected),
             ),
         ] {
-            let button = egui::RadioButton::new(*target == value, label);
-            if ui.add_enabled(count > 0, button).clicked() {
+            if theme::radio(ui, *target == value, &label, count > 0).clicked() {
                 *target = value;
             }
         }
@@ -198,8 +197,7 @@ pub fn manual_overwrite(
         };
         theme::with_roomy_buttons(ui, |ui| {
             ui.horizontal(|ui| {
-                let overwrite = egui::Button::new("消して補正する");
-                if ui.add_enabled(chosen_count > 0, overwrite).clicked() {
+                if theme::primary_button(ui, "消して補正する", chosen_count > 0).clicked() {
                     choice = Some(ManualOverwriteChoice::Overwrite);
                 }
                 if ui.button("キャンセル").clicked() {

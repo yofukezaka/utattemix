@@ -79,9 +79,7 @@ pub fn show(
         let items = BeatResolution::ALL.map(|item| (item, resolution_text(item)));
         let (chosen, response) =
             list_select(row, "correction_resolution_select", *resolution, &items);
-        response
-            .on_hover_text(RESOLUTION_TOOLTIP)
-            .accessible_name(RESOLUTION_NAME);
+        theme::hover_text(response, RESOLUTION_TOOLTIP).accessible_name(RESOLUTION_NAME);
         if let Some(chosen) = chosen {
             *resolution = chosen;
         }

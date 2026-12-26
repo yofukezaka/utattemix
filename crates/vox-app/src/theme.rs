@@ -1,6 +1,7 @@
-//! 画面の配色と、トラックの役割の色と、ガイドとダイアログのボタンの余白。 ダーク基調に固定し、OS の明暗の設定には従わない。
+//! 画面の配色と、トラックの役割の色と、部品の Style の補助。 ダーク基調に固定し、OS の明暗の設定には従わない。
+//! 共通の部品は `widgets.rs` に置き、ここから `pub use` で出す。
 
-use eframe::egui::{self, Color32, Ui, Vec2, vec2};
+use eframe::egui::{self, Color32, Style, Ui, Vec2, vec2};
 use vox_core::TrackRole;
 
 /// ウィンドウの背景。
@@ -17,6 +18,16 @@ pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
 pub const WEAK_TEXT: Color32 = Color32::from_rgb(0x9A, 0xA1, 0xB2);
 /// 強調。
 pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
+/// 強調の色で塗った部品の、ポインターを重ねている間の色。
+pub const ACCENT_HOVERED: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x6A);
+/// 強調の色で塗った部品の、押している間とフォーカスがある間の色。
+pub const ACCENT_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
+/// 強調の色の上の文字と印。
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);
+/// 部品の背景の、ポインターを重ねている間の色。
+pub const CONTROL_HOVERED: Color32 = Color32::from_rgb(0x32, 0x37, 0x44);
+/// 部品の背景の、押している間と開いている間の色。 オフのチェックとラジオの印の色でもある。
+pub const CONTROL_PRESSED: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
 /// トラック一覧の選んでいる行の背景。
 pub const SELECTED_ROW: Color32 = Color32::from_rgb(0x26, 0x2A, 0x34);
 /// ガイドの済みの印 (手順が済んだ印の丸) の緑。
@@ -25,6 +36,44 @@ pub const DONE_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
 pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 /// ループ範囲の帯と両端の線。 半透明にして描く。
 pub const LOOP_RANGE: Color32 = Color32::from_rgb(0xFF, 0x6F, 0xB5);
+
+/// チェックボックスとラジオボタンの行の高さ (px)。
+pub const CHECK_ROW_HEIGHT: f32 = 24.0;
+/// ツールチップの文字の大きさ (px)。
+pub const SMALL_TEXT_SIZE: f32 = 12.0;
+
+pub use crate::widgets::{
+    checkbox, disabled_hover_text, hover_text, primary_button, radio, text_field, truncated_label,
+};
+
+/// `add` の間だけ、`ui` の Style を `change` で替える。 子の `Ui` を作らないので、配置と部品の識別子は変わらない。
+pub fn with_style<R>(
+    ui: &mut Ui,
+    change: impl FnOnce(&mut Style),
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let saved = ui.style().clone();
+    change(ui.style_mut());
+    let result = add(ui);
+    ui.set_style(saved);
+    result
+}
+
+/// `add` を、部品の最小の高さ (`interact_size.y`) を `height` にした子の `Ui` で呼ぶ。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "スライダーと高さを保つ行 (f189 の後の作業) が使う"
+    )
+)]
+pub fn with_row_height<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = height;
+        add(ui)
+    })
+    .inner
+}
 
 /// ガイドとダイアログのボタンの文字の周りの余白 (横 14 px・縦 6 px)。 egui の既定 (横 8 px・縦 2 px) より広い。
 /// 対象のボタンだけを `with_roomy_buttons` で囲んで当てる。
@@ -78,12 +127,12 @@ fn visuals() -> egui::Visuals {
     widgets.inactive.fg_stroke.color = TEXT;
     // 太字の文字 (トラック名など) は `strong_text_color` = これ。 表の文字の色にそろえる
     widgets.active.fg_stroke.color = TEXT;
-    widgets.hovered.bg_fill = Color32::from_rgb(0x32, 0x37, 0x44);
-    widgets.hovered.weak_bg_fill = Color32::from_rgb(0x32, 0x37, 0x44);
+    widgets.hovered.bg_fill = CONTROL_HOVERED;
+    widgets.hovered.weak_bg_fill = CONTROL_HOVERED;
     widgets.hovered.bg_stroke.color = Color32::from_rgb(0x45, 0x4B, 0x5A);
     for pressed in [&mut widgets.active, &mut widgets.open] {
-        pressed.bg_fill = Color32::from_rgb(0x3A, 0x40, 0x50);
-        pressed.weak_bg_fill = Color32::from_rgb(0x3A, 0x40, 0x50);
+        pressed.bg_fill = CONTROL_PRESSED;
+        pressed.weak_bg_fill = CONTROL_PRESSED;
     }
 
     visuals.selection.bg_fill = Color32::from_rgb(0x5A, 0x3B, 0x1F);

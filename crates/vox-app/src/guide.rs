@@ -745,10 +745,8 @@ fn show_step(ui: &mut egui::Ui, step: &GuideStep) {
     paint_number(ui, center, step.number, theme::WEAK_TEXT);
     let mut title_ui = title_ui(ui, row, center);
     // 右ペインが狭いときは、右端で途中から欠けずに、省略記号で終える (読み上げの文言は全文)
-    title_ui.add_enabled(
-        false,
-        egui::Label::new(step.title).selectable(false).truncate(),
-    );
+    title_ui.disable();
+    theme::truncated_label(&mut title_ui, RichText::new(step.title));
 }
 
 /// 手順の行 `row` の、番号の丸の中心。
@@ -817,11 +815,7 @@ fn show_cover_vocal_step(
     let done = matches!(cover, CoverVocalStep::Analyzed { .. }) && !searching;
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let mut result_ui = result_row_ui(ui, center);
     let (sentence, button) = match cover {
@@ -846,7 +840,7 @@ fn show_cover_vocal_step(
         let sentence_width = (result_ui.available_width() - button_width - RESULT_GAP).max(0.0);
         result_ui.scope(|ui| {
             ui.set_max_width(sentence_width);
-            ui.add(egui::Label::new(sentence).selectable(false).truncate());
+            theme::truncated_label(ui, RichText::new(sentence));
         });
     }
     let load = theme::with_roomy_buttons(&mut result_ui, |ui| {
@@ -877,11 +871,7 @@ fn show_karaoke_step(
     );
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let mut result_ui = result_row_ui(ui, center);
     let pressed = theme::with_roomy_buttons(&mut result_ui, |ui| {
@@ -973,28 +963,23 @@ fn show_export_step(ui: &mut egui::Ui, step: &GuideStep, export: &ExportStep) ->
     let center = step_center(row);
     paint_number(ui, center, step.number, theme::TEXT);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_export_step");
-    let button = |ui: &mut egui::Ui, label: &str| {
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.add_enabled(export.enabled, egui::Button::new(label))
-                .clicked()
-        })
-    };
     add_wrapped_sentence(&mut body, EXPORT_DESCRIPTION);
-    let requested = button(&mut body, "MIX 音源を書き出す…");
+    let requested = theme::with_roomy_buttons(&mut body, |ui| {
+        theme::primary_button(ui, "MIX 音源を書き出す…", export.enabled).clicked()
+    });
     let mut open_folder = false;
     if let Some(percent) = export.percent {
         add_wrapped_sentence(&mut body, &format!("書き出しています… {percent}%"));
     } else if let Some(result) = &export.result {
         add_wrapped_sentence(&mut body, result);
-        open_folder = button(&mut body, "フォルダを開く");
+        open_folder = theme::with_roomy_buttons(&mut body, |ui| {
+            ui.add_enabled(export.enabled, egui::Button::new("フォルダを開く"))
+                .clicked()
+        });
     }
     allocate_status_body(ui, row, top, &body);
     (requested, open_folder)
@@ -1091,11 +1076,7 @@ fn show_correction_step(
     let center = step_center(row);
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let left = (row.left() + SIDE_PADDING).min(row.right());
     let right = (row.right() - SIDE_PADDING).max(left);
@@ -1147,10 +1128,7 @@ fn show_correction_step(
     let mut request = None;
     theme::with_roomy_buttons(&mut body, |body| {
         body.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(can_apply, egui::Button::new("補正する"))
-                .clicked()
-            {
+            if theme::primary_button(ui, "補正する", can_apply).clicked() {
                 request = Some(CorrectionRequest::Apply);
             }
             if ui
@@ -1196,11 +1174,7 @@ fn show_manual_step(
     let center = step_center(row);
     paint_number(ui, center, step.number, theme::TEXT);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let left = (row.left() + SIDE_PADDING).min(row.right());
     let right = (row.right() - SIDE_PADDING).max(left);
@@ -1219,8 +1193,8 @@ fn show_manual_step(
             .selectable(false)
             .wrap(),
     );
-    body.checkbox(snap_to_semitone, "半音に合わせる");
-    body.checkbox(snap_to_beat, "拍に合わせる");
+    theme::checkbox(&mut body, snap_to_semitone, "半音に合わせる", true);
+    theme::checkbox(&mut body, snap_to_beat, "拍に合わせる", true);
     show_snap_unit_row(&mut body, snap_unit);
     let width = body.available_width();
     let slider = show_scale_slider(

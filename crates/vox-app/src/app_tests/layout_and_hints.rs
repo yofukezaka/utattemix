@@ -277,7 +277,7 @@ fn b2_other_widgets_keep_the_default_padding() {
     assert_close(f64::from(play.width()), 28.0, "再生のボタンの幅");
     assert_close(f64::from(play.height()), 24.0, "再生のボタンの高さ");
 
-    // 「詳細」のチェックボックス: 幅は 印 (14 px) + 印と文字の間 (4 px) + 文字 (横の余白は足さない)、高さは 20 px
+    // 「詳細」のチェックボックス: 幅は 印 (16 px) + 印と文字の間 (8 px) + 文字 (横の余白は足さない)、高さは 24 px
     fixture.show_detail();
     let snap = must(
         fixture
@@ -288,10 +288,10 @@ fn b2_other_widgets_keep_the_default_padding() {
     let text = button_text_size(&ctx, "半音に合わせる");
     assert_close(
         f64::from(snap.width()),
-        f64::from(text.x) + 14.0 + 4.0,
+        f64::from(text.x) + 16.0 + 8.0,
         "チェックボックスの幅",
     );
-    assert_close(f64::from(snap.height()), 20.0, "チェックボックスの高さ");
+    assert_close(f64::from(snap.height()), 24.0, "チェックボックスの高さ");
 }
 
 /// (a) 「詳細」の枠ありの既定のボタン (`選択中の音符を補正`): 幅 = 文字 + 2 × 8、高さ = max(文字 + 2 × 2, `interact_size.y`)。
@@ -332,9 +332,9 @@ fn b2_the_inspector_button_keeps_the_default_padding() {
 
 // ---- T1・T2: 揺れとふらつきの説明 ----
 
-const MODULATION_HINT: &str =
+pub(super) const MODULATION_HINT: &str =
     "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります。";
-const DRIFT_HINT: &str =
+pub(super) const DRIFT_HINT: &str =
     "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります。";
 
 impl Fixture {

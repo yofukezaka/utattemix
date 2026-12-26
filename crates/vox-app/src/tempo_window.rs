@@ -8,6 +8,7 @@ use eframe::egui;
 use vox_core::{Command, Seconds, Session, TEMPO_BPM_MAX, TEMPO_BPM_MIN, TimeSignature};
 
 use crate::number_input::parse_number;
+use crate::theme;
 use crate::toolbar::format_bpm_value;
 
 /// ウィンドウの題。
@@ -227,7 +228,7 @@ impl TempoWindow {
             let label = ui.label("BPM");
             let response = ui
                 .add(
-                    egui::TextEdit::singleline(&mut text)
+                    theme::text_field(&mut text)
                         .id(egui::Id::unique("tempo_window_bpm"))
                         .desired_width(FIELD_WIDTH),
                 )

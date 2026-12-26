@@ -317,6 +317,12 @@ fn the_key_select_fits_at_the_default_and_the_narrowest_side_pane_width() {
     );
 
     fixture.narrow_side_pane();
+    // 幅 200 px では、チェックボックスが高く広くなって「表示」が次の行に折り返すので、その 1 行 (行の高さ 24 px と
+    // 行の間 6 px) の分だけ、ウィンドウをさらに高くする
+    let size = size + vec2(0.0, 30.0);
+    fixture.size = size;
+    fixture.harness.set_size(size);
+    fixture.harness.run();
     let area = fixture.inspector_area();
     let combo = fixture.track_key_rect();
     assert!(

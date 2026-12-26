@@ -8,6 +8,8 @@ use vox_core::{
     BYTES_PER_GB, CACHE_LIMIT_MAX_GB, CACHE_LIMIT_MIN_GB, CacheUsage, Session, clamp_cache_limit_gb,
 };
 
+use crate::theme;
+
 /// ウィンドウの題。
 const TITLE: &str = "キャッシュ設定";
 
@@ -74,7 +76,7 @@ impl CacheSettingsWindow {
                         .unwrap_or_else(|| session.cache_limit_gb().to_string());
                     let response = ui
                         .add(
-                            egui::TextEdit::singleline(&mut text)
+                            theme::text_field(&mut text)
                                 .id(egui::Id::unique("cache_settings_limit"))
                                 .desired_width(FIELD_WIDTH),
                         )
