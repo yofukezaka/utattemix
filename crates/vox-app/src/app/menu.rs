@@ -72,8 +72,8 @@ pub(super) enum CorrectionAction {
 
 /// 「トラック」メニューの、読み込みの項目 (上から) と、区切り線の位置。 `true` の項目の前に区切り線を置く。
 const LOAD_ITEMS: [(TrackRole, bool); 4] = [
-    (TrackRole::CoverVocal, false),
     (TrackRole::Karaoke, false),
+    (TrackRole::CoverVocal, false),
     (TrackRole::OriginalMix, true),
     (TrackRole::OriginalVocal, false),
 ];
