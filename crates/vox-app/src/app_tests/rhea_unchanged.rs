@@ -306,9 +306,9 @@ fn check_tabs(restyle: fn(&egui::Context)) {
 
 // ---- R3: 段階の見出しと、文字だけの行 ----
 
-/// 文が `name` で始まる部品の矩形。
+/// 役割が `role` で、名前か値が `matches` を満たす部品の矩形。 1 つだけあること。 `name` は失敗の文に使う。
 #[track_caller]
-fn rect_starting_with(fixture: &Fixture, role: Role, name: &str) -> Rect {
+fn part_rect(fixture: &Fixture, role: Role, name: &str, matches: impl Fn(&str) -> bool) -> Rect {
     let found: Vec<Rect> = fixture
         .harness
         .query_all_by_role(role)
@@ -317,7 +317,7 @@ fn rect_starting_with(fixture: &Fixture, role: Role, name: &str) -> Rect {
             access
                 .label()
                 .or_else(|| access.value())
-                .is_some_and(|text| text.starts_with(name))
+                .is_some_and(|text| matches(&text))
         })
         .map(|node| node.rect())
         .collect();
@@ -341,7 +341,10 @@ fn r3_the_guide_stage_headings_and_the_step_title_keep_their_places() {
                     } else {
                         "▸"
                     };
-                    rect_starting_with(&fixture, Role::Button, &format!("{mark} {heading}"))
+                    let start = format!("{mark} {heading}");
+                    part_rect(&fixture, Role::Button, &start, |text| {
+                        text.starts_with(&start)
+                    })
                 })
                 .collect();
             for heading in &headings {
@@ -369,17 +372,7 @@ fn r3_the_guide_stage_headings_and_the_step_title_keep_their_places() {
 /// 役割が `role` で、名前か値が `name` の部品の矩形。
 #[track_caller]
 fn role_rect(fixture: &Fixture, role: Role, name: &str) -> Rect {
-    let found: Vec<Rect> = fixture
-        .harness
-        .query_all_by_role(role)
-        .filter(|node| {
-            let access = node.accesskit_node();
-            access.label().or_else(|| access.value()).as_deref() == Some(name)
-        })
-        .map(|node| node.rect())
-        .collect();
-    assert_eq!(found.len(), 1, "{role:?}「{name}」");
-    found[0]
+    part_rect(fixture, role, name, |text| text == name)
 }
 
 /// 「詳細」の、欄もボタンもない行 (パン、ミュート・ソロ・表示、揺れ、ふらつき) は、行の高さが 24 px のまま。
@@ -422,20 +415,25 @@ fn r3_the_slider_and_checkbox_rows_of_the_inspector_keep_their_heights() {
 /// トラック一覧の参照切れの行は、名前と役割の間が変わらない。
 #[test]
 fn r3_the_missing_track_row_keeps_its_height() {
-    for (style, restyle) in COMMON_STYLES {
-        let mut fixture = Fixture::new("rhea-missing");
-        let source = fixture.write_a();
-        let project = make_project(fixture.tmp.path(), "missing", &[&source], &[]);
-        std::fs::remove_file(&source).unwrap();
-        fixture.open_dir(&project);
-        restyle(&fixture.harness.ctx);
-        fixture.harness.run();
+    for pixels_per_point in SCALES {
+        for (style, restyle) in COMMON_STYLES {
+            let mut fixture = screen_fixture("rhea-missing", pixels_per_point);
+            let source = fixture.write_a();
+            let project = make_project(fixture.tmp.path(), "missing", &[&source], &[]);
+            std::fs::remove_file(&source).unwrap();
+            fixture.open_dir(&project);
+            restyle(&fixture.harness.ctx);
+            fixture.harness.run();
 
-        let name = role_rect(&fixture, Role::Label, "参照切れ");
-        let role = role_rect(&fixture, Role::Label, "歌ってみたボーカル");
-        // 名前の行 (20 px) の中央に文があり、部品の間 4 px の下が役割の行
-        let offset = role.top() - name.center().y;
-        assert!((offset - 14.0).abs() <= 0.5, "{style}: {offset}");
+            let name = role_rect(&fixture, Role::Label, "参照切れ");
+            let role = role_rect(&fixture, Role::Label, "歌ってみたボーカル");
+            // 名前の行 (20 px) の中央に文があり、部品の間 4 px の下が役割の行
+            let offset = role.top() - name.center().y;
+            assert!(
+                (offset - 14.0).abs() <= 0.5,
+                "表示倍率 {pixels_per_point}、{style}: {offset}"
+            );
+        }
     }
 }
 

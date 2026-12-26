@@ -7,7 +7,7 @@ use egui::accesskit::Role;
 use egui::epaint::{RectShape, TextShape};
 use egui::{CornerRadius, Rect, Stroke};
 
-use super::fonts_layout::loaded_fixture;
+use super::fonts_layout::{SCALES, loaded_fixture};
 use super::*;
 use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::test_shapes::{near, painted_shapes};
@@ -341,33 +341,35 @@ fn r8_the_contents_of_the_cache_window_start_below_the_title_inside_the_margins(
 /// 共通の部品の高さを上げても、文字だけの行 (「テンポと拍子」の最上段、「キャッシュ設定」の使用量) は高くならない。
 #[test]
 fn r3_the_text_only_rows_of_the_windows_keep_their_heights_under_the_next_common_style() {
-    let mut fixture = loaded_fixture("rw-rows-tempo", 1.0);
-    apply_rhea_sizes(&fixture.harness.ctx);
-    fixture.harness.run();
-    (TEMPO.1)(&mut fixture);
-    let frame = window_frame(&fixture.harness, TEMPO.0);
-    let shapes = painted_shapes(&fixture.harness);
-    let title_bottom = text_rect(&title_text(&shapes, frame, TEMPO.0)).bottom();
-    let content = union(&window_parts(&fixture.harness, TEMPO.0));
-    assert!(
-        (content.top() - title_bottom - 40.0).abs() <= 0.5,
-        "テンポと拍子: 題と中身の間 {content:?} {title_bottom}"
-    );
+    for pixels_per_point in SCALES {
+        let mut fixture = loaded_fixture("rw-rows-tempo", pixels_per_point);
+        apply_rhea_sizes(&fixture.harness.ctx);
+        fixture.harness.run();
+        (TEMPO.1)(&mut fixture);
+        let frame = window_frame(&fixture.harness, TEMPO.0);
+        let shapes = painted_shapes(&fixture.harness);
+        let title_bottom = text_rect(&title_text(&shapes, frame, TEMPO.0)).bottom();
+        let content = union(&window_parts(&fixture.harness, TEMPO.0));
+        assert!(
+            (content.top() - title_bottom - 40.0).abs() <= 0.5,
+            "表示倍率 {pixels_per_point} の「テンポと拍子」: 題と中身の間 {content:?} {title_bottom}"
+        );
 
-    let mut fixture = loaded_fixture("rw-rows-cache", 1.0);
-    apply_rhea_sizes(&fixture.harness.ctx);
-    fixture.harness.run();
-    (CACHE.1)(&mut fixture);
-    let frame = window_frame(&fixture.harness, CACHE.0);
-    let shapes = painted_shapes(&fixture.harness);
-    let title_bottom = text_rect(&title_text(&shapes, frame, CACHE.0)).bottom();
-    let parts = window_parts(&fixture.harness, CACHE.0);
-    let first = parts.iter().find(|part| part.name == "使用量");
-    let center = first.map_or(f32::NAN, |part| part.rect.center().y);
-    assert!(
-        (center - title_bottom - 26.0).abs() <= 0.5,
-        "キャッシュ設定: 題と中身の間 {center} {title_bottom}"
-    );
+        let mut fixture = loaded_fixture("rw-rows-cache", pixels_per_point);
+        apply_rhea_sizes(&fixture.harness.ctx);
+        fixture.harness.run();
+        (CACHE.1)(&mut fixture);
+        let frame = window_frame(&fixture.harness, CACHE.0);
+        let shapes = painted_shapes(&fixture.harness);
+        let title_bottom = text_rect(&title_text(&shapes, frame, CACHE.0)).bottom();
+        let parts = window_parts(&fixture.harness, CACHE.0);
+        let first = parts.iter().find(|part| part.name == "使用量");
+        let center = first.map_or(f32::NAN, |part| part.rect.center().y);
+        assert!(
+            (center - title_bottom - 26.0).abs() <= 0.5,
+            "表示倍率 {pixels_per_point} の「キャッシュ設定」: 題と中身の間 {center} {title_bottom}"
+        );
+    }
 }
 
 #[test]

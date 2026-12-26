@@ -20,7 +20,7 @@ pub const RULER_TIME_ROW_HEIGHT: f64 = 24.0;
 pub const SCROLLBAR_HEIGHT: f64 = 16.0;
 /// スクロールバーのつまみの最小の長さ (px)。
 pub const MIN_THUMB_LENGTH: f64 = 16.0;
-/// スクロールバーの行の右端に置く、拡大・縮小のボタン 3 つ (24 px ずつ) の領域の幅 (px)。
+/// スクロールバーの行の右端に置く、拡大・縮小のボタン 3 つ (32 px ずつ) の領域の幅 (px)。
 pub const ZOOM_BUTTONS_WIDTH: f64 = 96.0;
 /// 横スクロール (Shift+ホイール) の 1 段で動かす割合 (表示している時間に対する)。
 const HORIZONTAL_SCROLL_STEP_RATIO: f64 = 0.1;

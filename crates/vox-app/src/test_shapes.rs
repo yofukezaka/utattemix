@@ -1,6 +1,6 @@
 //! テストで共通に使う、描いた図形を集める補助。
 
-use eframe::egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use eframe::egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use egui_kittest::Harness;
 
 /// 直近の描画の図形を、入れ子 (`Shape::Vec`) をほどいて描いた順に並べる。
@@ -21,6 +21,17 @@ pub(crate) fn painted_shapes<State>(harness: &Harness<'_, State>) -> Vec<Shape> 
 /// 同じ四角とみなすか (四隅の差が 0.1 px 未満)。
 pub(crate) fn near(a: Rect, b: Rect) -> bool {
     (a.min - b.min).length() < 0.1 && (a.max - b.max).length() < 0.1
+}
+
+/// `rect` に描いた四角 (部品の背景など) の (塗り, 角)。
+pub(crate) fn corners_at(shapes: &[Shape], rect: Rect) -> Vec<(Color32, CornerRadius)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(shape) if near(shape.rect, rect) => Some((shape.fill, shape.corner_radius)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// スライダーの描画の色。 期待値は design doc の literal。

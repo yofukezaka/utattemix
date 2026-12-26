@@ -12,7 +12,7 @@ use vox_core::{JobKind, JobStatus};
 use super::fonts_layout::SCALES;
 use super::*;
 use crate::status::{self, ProjectStatus};
-use crate::test_shapes::{near, painted_shapes};
+use crate::test_shapes::{corners_at, painted_shapes};
 
 const CANCEL: &str = "キャンセル";
 const PROJECT_LINE: &str = "プロジェクト: p";
@@ -659,15 +659,9 @@ fn r3_the_cancel_button_has_12_px_margins_round_ends_and_the_whole_text() {
                 "{what}: 縦の中央"
             );
             // 背景の角が高さの半分以上なら、両端が丸い
-            let corners: Vec<egui::CornerRadius> = shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    Shape::Rect(shape) if near(shape.rect, button) => Some(shape.corner_radius),
-                    _ => None,
-                })
-                .collect();
+            let corners = corners_at(&shapes, button);
             assert_eq!(corners.len(), 1, "{what}: 背景 {corners:?}");
-            let corner = corners[0];
+            let corner = corners[0].1;
             assert!(
                 [corner.nw, corner.ne, corner.sw, corner.se]
                     .into_iter()

@@ -9,7 +9,7 @@ use egui::accesskit::Role;
 
 use super::fonts_layout::{SCALES, screen_fixture};
 use super::*;
-use crate::test_shapes::{near, painted_shapes};
+use crate::test_shapes::{corners_at, painted_shapes};
 
 impl Fixture {
     /// 名前が `name` のボタンの、画面上の領域。
@@ -133,15 +133,9 @@ fn r3_the_zoom_buttons_are_32_wide_with_round_ends_and_the_whole_symbol() {
                 assert_close(f64::from(button.height()), 16.0, &format!("{what} の高さ"));
 
                 // 背景の角が高さの半分以上なら、両端が丸い
-                let corners: Vec<egui::CornerRadius> = painted_shapes(&fixture.harness)
-                    .into_iter()
-                    .filter_map(|shape| match shape {
-                        Shape::Rect(shape) if near(shape.rect, button) => Some(shape.corner_radius),
-                        _ => None,
-                    })
-                    .collect();
+                let corners = corners_at(&painted_shapes(&fixture.harness), button);
                 assert_eq!(corners.len(), 1, "{what}: 背景 {corners:?}");
-                let corner = corners[0];
+                let corner = corners[0].1;
                 assert!(
                     [corner.nw, corner.ne, corner.sw, corner.se]
                         .into_iter()

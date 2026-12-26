@@ -18,7 +18,7 @@ use super::audio::{read_left, speakers};
 use super::fonts_layout::{SCALES, screen_fixture};
 use super::project::{edit_project, make_project, set_value};
 use super::*;
-use crate::test_shapes::{near, painted_shapes};
+use crate::test_shapes::{corners_at, painted_shapes};
 use crate::theme;
 use crate::toolbar::{self, ToolbarState};
 
@@ -390,14 +390,10 @@ fn r1_the_toolbar_icon_buttons_are_32_square() {
         }
         // 再生のボタンの背景は、両端が丸い形 (角 18)
         let play = fixture.button_rect("再生");
-        let corners: Vec<egui::CornerRadius> = painted_shapes(&fixture.harness)
+        let corners: Vec<egui::CornerRadius> = corners_at(&painted_shapes(&fixture.harness), play)
             .into_iter()
-            .filter_map(|shape| match shape {
-                Shape::Rect(shape) if near(shape.rect, play) && shape.fill == PLAY_NORMAL => {
-                    Some(shape.corner_radius)
-                }
-                _ => None,
-            })
+            .filter(|(fill, _)| *fill == PLAY_NORMAL)
+            .map(|(_, corner)| corner)
             .collect();
         assert_eq!(
             corners,
