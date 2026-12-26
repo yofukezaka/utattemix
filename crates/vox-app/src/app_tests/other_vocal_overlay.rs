@@ -677,7 +677,7 @@ fn p1_after_switching_the_tracks_note_can_be_dragged_without_moving_the_view() {
     fixture.click_with(click, NONE);
     assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
     assert_eq!(fixture.app().vocal_editor().axis, axis_before);
-    // 次のフレームも置き直さない (`prepare` が次のフレームで置き直す場合を含む)
+    // 次のフレーム以降の `prepare` でも置き直さない
     fixture.harness.run_steps(3);
     assert_eq!(fixture.app().vocal_editor().axis, axis_before);
 

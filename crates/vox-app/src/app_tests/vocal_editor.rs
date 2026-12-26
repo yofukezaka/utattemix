@@ -1495,13 +1495,11 @@ fn removing_the_target_track_leaves_the_background_only_and_undo_brings_it_back(
         .apply(Command::RemoveTrack { track: id });
     fixture.harness.run();
     assert_background_only(&fixture, "トラックを削除した直後");
-    // 表示対象がなくなると、縦の表示位置は C4 (6000 セント) を表示の高さの中央に置き直す: 921.5 − 高さ ÷ 2。
-    // 高さはステータス表示が 1 行のときのもの (削除の前と同じ) で、その後ステータス表示の知らせの行が増えて下段が低くなる
-    let scroll = fixture.app().vocal_editor().axis.scroll_px();
-    let expected = 921.5 - height_before / 2.0;
-    assert!(
-        (scroll - expected).abs() <= 0.0625,
-        "削除の後: {scroll} と {expected}"
+    // 表示対象がなくなっても、縦の表示位置は削除の前の値 (共通の場面の 880 px) のまま
+    assert_eq!(
+        fixture.app().vocal_editor().axis.scroll_px(),
+        880.0,
+        "削除の後"
     );
     assert!(fixture.session_mut().undo());
     fixture.harness.run();
@@ -2126,7 +2124,7 @@ fn notes_with_centers(centers: &[f64]) -> Vec<Note> {
 }
 
 #[test]
-fn e11_a_new_target_centers_the_median_pitch_and_no_notes_centers_c4() {
+fn e11_switching_the_target_keeps_the_position() {
     let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-e11a");
     fixture.load_wav("b.wav", RATE, RATE as usize * 10);
     fixture.load_wav("c.wav", RATE, RATE as usize * 10);
@@ -2143,33 +2141,18 @@ fn e11_a_new_target_centers_the_median_pitch_and_no_notes_centers_c4() {
         height / 2.0,
         "先頭のトラックの中央値 6050",
     );
-    // 縦にスクロールした後、表示対象を 2 番目のトラックに変える: 中央値 7200 が中央
+    // 縦にスクロールした後、表示対象を 2 番目・3 番目 (音符なし) のトラックに変えても動かない (5 段 = 200 px)
     fixture.scroll_vocal_to(5);
     fixture.click_row(1);
     assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
-    assert_close(
-        fixture.app().vocal_editor().axis.cents_to_y(Cents(7200.0)),
-        height / 2.0,
-        "2 番目のトラックの中央値 7200",
-    );
-    // (10850 − 7200) ÷ 100 × 19 − 高さ ÷ 2 = 693.5 − 高さ ÷ 2
-    assert_close(fixture.scroll_px(), 693.5 - height / 2.0, "縦の表示位置");
-    // 音符のないトラックでは C4 (6000 セント) が中央
+    assert_eq!(fixture.scroll_px(), 200.0, "2 番目のトラックへの切り替え");
     fixture.click_row(2);
-    assert_close(
-        fixture.app().vocal_editor().axis.cents_to_y(Cents(6000.0)),
-        height / 2.0,
-        "音符がないと C4",
-    );
-    assert_close(
-        fixture.scroll_px(),
-        921.5 - height / 2.0,
-        "縦の表示位置 (C4)",
-    );
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(2)));
+    assert_eq!(fixture.scroll_px(), 200.0, "音符のないトラックへの切り替え");
 }
 
 #[test]
-fn e11_notes_going_from_zero_to_some_recenter_but_other_changes_keep_the_scroll() {
+fn e11_only_the_first_notes_recenter_and_later_changes_keep_the_scroll() {
     let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-e11b");
     let height = f64::from(fixture.vocal_area().height());
     // 解析結果がない (音符 0 個): C4 が中央
@@ -2185,15 +2168,11 @@ fn e11_notes_going_from_zero_to_some_recenter_but_other_changes_keep_the_scroll(
     fixture.scroll_vocal_to(7);
     fixture.install_analysis(notes_with_centers(&[5000.0, 5200.0]), Some(frames()));
     assert_eq!(fixture.scroll_px(), 280.0, "1 個以上のまま音符が変わった");
-    // 音符が 0 個に戻っても動かない。 また 1 個以上になると置き直す
+    // 音符が 0 個に戻っても、また 1 個以上になっても動かない (合わせるのは最初の音符だけ)
     fixture.install_analysis(Vec::new(), Some(frames()));
     assert_eq!(fixture.scroll_px(), 280.0, "0 個に戻った");
     fixture.install_analysis(notes_with_centers(&[6400.0]), Some(frames()));
-    assert_close(
-        fixture.scroll_px(),
-        845.5 - height / 2.0,
-        "もう一度 0 個から 1 個",
-    );
+    assert_eq!(fixture.scroll_px(), 280.0, "もう一度 0 個から 1 個");
 }
 
 #[test]
@@ -2255,7 +2234,7 @@ fn e11_a_new_project_keeps_the_zoom_and_the_curve_visibility() {
     assert_eq!(fixture.track_count(), 0);
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     assert!(!fixture.app().vocal_editor().show_curve);
-    // 表示対象がなくなったので、C4 が中央に来る。 置き直しはステータス表示が 1 行のときの高さ (新規の前の高さと同じ) で
+    // 新規の後なので、C4 が中央に来る。 置き直しはステータス表示が 1 行のときの高さ (新規の前の高さと同じ) で
     // 合わせる。 その後ステータス表示の知らせの行が増えて下段が低くなっても動かない
     assert_close(
         fixture.app().vocal_editor().axis.cents_to_y(Cents(6000.0)),

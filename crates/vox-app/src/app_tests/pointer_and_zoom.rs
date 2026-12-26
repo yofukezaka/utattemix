@@ -855,7 +855,7 @@ fn s1_a_pending_input_is_committed_to_the_track_that_was_selected() {
 
 #[test]
 fn s1_a_lane_click_refits_the_vocal_editor_like_a_row_click() {
-    // 2 本目だけが高い音 (7200 セント) の音符を持つ。 表示対象が変わるので、縦の表示位置がその音域へ合う
+    // 2 本目だけが高い音 (7200 セント) の音符を持つ。 まだ音符に合わせていない間の切り替えなので、縦の表示位置がその音域へ合う
     fn scene(label: &str) -> Fixture {
         let mut fixture = two_track_scene(label);
         let high = super::vocal_editor::note(1, 48000, 48000, 7200.0, 0.5);

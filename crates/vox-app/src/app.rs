@@ -1396,7 +1396,8 @@ impl VoxApp {
     }
 
     /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
-    /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する。 置き直すときは
+    /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する
+    /// (`VocalEditorState::prepare`。 置き直すのは、差し替えの後と最初の音符だけ)。 置き直すときは
     /// `centering_height` (ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さ) で合わせる。
     fn show_vocal_editor(
         &mut self,
@@ -1782,8 +1783,8 @@ impl VoxApp {
 
     /// トラック `id` を選ぶ。 トラック一覧の行のクリックと、レーンのクリック (`select_track_from_lane`) の手順。
     /// 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから選ぶ。 表示対象が変わるなら、
-    /// このフレームのボーカル編集を描く前に、選んでいる音符を改める (縦の表示位置は、描くときに新しい表示対象の
-    /// 音域へ合わせ直す)。
+    /// このフレームのボーカル編集を描く前に、選んでいる音符を改める。 縦の表示位置は、表示対象の切り替えだけでは
+    /// 置き直さない (まだ一度も音符に合わせていなければ、描くときに切り替え先の音符に合わせる)。
     fn select_track(&mut self, id: TrackId) {
         self.commit_pending_input();
         self.selection.track = Some(id);
@@ -1805,7 +1806,8 @@ impl VoxApp {
     }
 
     /// 半透明の音符をクリックして離したとき、そのトラックを選ぶ。 選び方はトラック一覧の行のクリックと同じ (`select_track`) だが、
-    /// 縦の表示位置 (縦のスクロール量と拡大率) は置き直さない (クリックした音符が同じ位置に見え続ける)。 離した時点で、
+    /// まだ音符に合わせていなくても、縦の表示位置 (縦のスクロール量と拡大率) は置き直さない (`keep_position`。
+    /// クリックした音符が同じ位置に見え続ける)。 離した時点で、
     /// そのトラックが半透明の音符でなくなっていたら (トラックが消えた・非表示になった・解析結果をなくした・役割が変わった・
     /// 表示対象になった。 Undo など) 選ばない。
     fn select_track_from_overlay(&mut self, id: TrackId) {
@@ -1815,7 +1817,7 @@ impl VoxApp {
             .any(|overlay| overlay.id == id);
         if still_overlay {
             self.select_track(id);
-            self.vocal_editor.keep_position_for(id);
+            self.vocal_editor.keep_position();
         }
     }
 
@@ -1854,8 +1856,13 @@ impl VoxApp {
     }
 
     /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める
-    /// (`refresh_note_selection`)。
+    /// (`refresh_note_selection`)。 歌ってみたボーカルが 1 本もなければ、ボーカル編集の縦の表示位置を、次に音符が
+    /// 表示されたときに合わせ直す状態にする (`note_no_vocal`)。 描画の初めと、版が変わる操作の直後に呼ぶので、
+    /// 「ミキサー」のタブを出している間も、1 回の描画の中で 0 本を経て戻った場合も見逃さない。
     fn clear_stale_selection(&mut self) {
+        if vocal_editor_target(None, self.session.document()).is_none() {
+            self.vocal_editor.note_no_vocal();
+        }
         if let Some(id) = self.selection.track
             && !self
                 .session
