@@ -375,20 +375,15 @@ fn s10_the_bar_numbers_stay_inside_the_ruler() {
     }
 }
 
-/// スクロールして見る領域。 端で切れる文は、切れているうちに数えない。
+/// スクロールして見る領域。 下の端で切れる文は、切れているうちに数えない。 どの場面もスクロールの位置は先頭なので、
+/// 上の端の切れは数える。
 struct ScrollView {
     rect: egui::Rect,
-    /// 上の端でも切れてよいか (起動直後はスクロールの位置が先頭なので、切れるのは下の端だけ。 音高の目盛りは中ほどを
-    /// 見せるので、上下の両方)。
-    both_edges: bool,
 }
 
 impl ScrollView {
     fn from_top(rect: egui::Rect) -> Self {
-        Self {
-            rect,
-            both_edges: false,
-        }
+        Self { rect }
     }
 
     /// `clip` で切った文 `text` の切れ方が、この領域の端によるものか。
@@ -398,11 +393,9 @@ impl ScrollView {
             && text.right() <= clip.right() + OVERFLOW_TOLERANCE;
         let below = text.bottom() > clip.bottom() + OVERFLOW_TOLERANCE;
         let above = text.top() < clip.top() - OVERFLOW_TOLERANCE;
-        // 切れる側の切り抜きの端は、領域の端と同じ (中の部品の狭い切り抜きで切れるものは、数える)
+        // 切り抜きの下の端は、領域の端と同じ (中の部品の狭い切り抜きで切れるものは、数える)
         let bottom_is_the_edge = !below || (clip.bottom() - self.rect.bottom()).abs() < 1.0;
-        let top_is_the_edge =
-            !above || (self.both_edges && (clip.top() - self.rect.top()).abs() < 1.0);
-        inside && fits_sideways && bottom_is_the_edge && top_is_the_edge
+        inside && fits_sideways && !above && bottom_is_the_edge
     }
 }
 
@@ -553,8 +546,9 @@ const INSPECTOR_CONTENT: &[&str] = &[
     "開始位置",
     "サンプル数",
 ];
-/// 「ライセンス表記」の本文の下に続いて、確かめから除いてよい行。
-const LICENSE_CONTENT: &[&str] = &["SOFTWARE."];
+/// 「ライセンス表記」の本文の下に続いて、確かめから除いてよい行。 下端にかかる行は、行の高さ (Segoe UI があるか
+/// どうか) で変わる。
+const LICENSE_CONTENT: &[&str] = &["SOFTWARE.", "Microsoft の C ランタイムについて"];
 
 /// 右ペインの、今の表示のスクロールする領域。
 fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
@@ -618,15 +612,9 @@ fn check_main_screen(pixels_per_point: f32) {
 
     // 解析結果のある下段 (音高の目盛り、音符、声の大きさの欄)
     fixture.install_analysis(vec![note_a(), note_b()], None);
-    let layout = fixture.app().layout();
-    let pitch_axis = ScrollView {
-        rect: must(layout.vocal_editor_keys, "vocal_editor_keys")
-            .union(must(layout.vocal_editor_area, "vocal_editor_area")),
-        both_edges: true,
-    };
     assert_nothing_is_cut(
         &fixture,
-        &[side_pane_scroll(&fixture), pitch_axis],
+        &[side_pane_scroll(&fixture)],
         INSPECTOR_CONTENT,
         &what("解析結果のある下段"),
     );
