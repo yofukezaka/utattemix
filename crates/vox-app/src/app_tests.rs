@@ -70,6 +70,7 @@ mod overwrite_manual;
 mod panes;
 mod pitch_centering;
 mod pitch_move;
+mod pitch_position;
 mod playback_paging;
 mod pointer_and_zoom;
 mod project;

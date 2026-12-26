@@ -342,7 +342,7 @@ fn o2_no_lines_on_the_overlay_notes_or_on_a_track_without_frames() {
     );
     assert!(fixture.edit_onsets());
 
-    // 表示対象を戻すと縦の表示位置が置き直されるので、場面の位置に合わせ直す
+    // 切り替えでは縦の表示位置は動かないが、場面の位置にそろえ直す
     fixture.click_row(0);
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
     fixture.assert_onset_lines(&[LINE_A], "戻すと出る");

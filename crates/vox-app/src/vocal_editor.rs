@@ -162,6 +162,19 @@ fn valid_height(height: f64) -> f64 {
     }
 }
 
+/// 縦の表示位置の合わせ具合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PitchFit {
+    /// ドキュメントを差し替えて、まだボーカル編集を描いていない。
+    Replaced,
+    /// 起動か差し替えの後、歌ってみたボーカルがまだ表示されていない (起動時の値)。
+    AwaitingVocal,
+    /// まだ音符に合わせていない (C4 に合わせただけか、歌ってみたボーカルが 0 本になった)。
+    AwaitingNotes,
+    /// 音符に合わせた後 (半透明の音符のクリックを含む)。
+    Fitted,
+}
+
 /// ボーカル編集の UI 状態。 保存しない。
 #[derive(Debug, Clone, PartialEq)]
 pub struct VocalEditorState {
@@ -182,9 +195,7 @@ pub struct VocalEditorState {
     pub draw_curve: bool,
     /// 「発音位置を直す」(右ペインの「詳細」の「音符」の欄)。 扱いは `draw_curve` と同じで、2 つは同時に ON にならない。
     pub edit_onsets: bool,
-    last_target: Option<TrackId>,
-    last_had_notes: bool,
-    recenter_pending: bool,
+    fit: PitchFit,
 }
 
 impl VocalEditorState {
@@ -198,18 +209,19 @@ impl VocalEditorState {
             snap_unit: SnapUnit::default(),
             draw_curve: false,
             edit_onsets: false,
-            last_target: None,
-            last_had_notes: false,
-            recenter_pending: false,
+            fit: PitchFit::AwaitingVocal,
         }
     }
 
-    /// 毎フレームの描く前に呼ぶ。 表示の高さを設定して制限をかけ、縦の表示位置を置き直すか判定する。
-    /// 置き直すのは、表示対象 `target` が前回と違うとき、`request_recenter` の後、前回は音符が 0 個で今回は
-    /// 1 個以上のとき。 置き直しでは、`centers` (音符の有効な中心音高。 `note_count` 個) の中央値を
-    /// `centering_height` の中央に置く (`PitchAxis::center_on`)。 音符がなければ 6000 セント。 `centers` は、
-    /// 置き直すときだけ呼ぶ。 `centering_height` は、ステータス表示がプロジェクトの名前の行だけのときの音符の領域の
-    /// 高さで、置き直すときだけ使う。
+    /// 毎フレームの描く前に呼ぶ。 表示の高さを設定して制限をかけ、縦の表示位置を合わせるか判定する。
+    /// 合わせるのは、次の 2 つの場面だけ。 表示対象 `target` が切り替わっただけでは合わせない。
+    /// - ドキュメントの差し替え (`request_recenter`) か起動の後、歌ってみたボーカルが初めて表示されたとき。 差し替えの後は、
+    ///   表示対象がなくても 1 回合わせる。
+    /// - その後、まだ音符に合わせていない間に、表示対象の音符が 1 個以上になったとき。
+    ///
+    /// 合わせるときは、`centers` (音符の有効な中心音高。 `note_count` 個) の中央値を `centering_height` の中央に置く
+    /// (`PitchAxis::center_on`)。 音符がなければ 6000 セント。 `centers` は、中央値に合わせるときだけ呼ぶ。
+    /// `centering_height` は、ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さで、合わせるときだけ使う。
     pub fn prepare(
         &mut self,
         target: Option<TrackId>,
@@ -220,36 +232,49 @@ impl VocalEditorState {
     ) {
         self.axis.set_view_height(view_height);
         let has_notes = note_count > 0;
-        let recenter = self.recenter_pending
-            || target != self.last_target
-            || (!self.last_had_notes && has_notes);
-        if recenter {
-            let center = if has_notes {
-                median_cents(centers())
-            } else {
-                None
-            };
-            self.axis
-                .center_on(center.unwrap_or(DEFAULT_CENTER_CENTS), centering_height);
+        let next = match (self.fit, target) {
+            (PitchFit::Replaced, None) => PitchFit::AwaitingVocal,
+            (PitchFit::Replaced | PitchFit::AwaitingVocal, Some(_)) if !has_notes => {
+                PitchFit::AwaitingNotes
+            }
+            (PitchFit::Replaced | PitchFit::AwaitingVocal | PitchFit::AwaitingNotes, Some(_))
+                if has_notes =>
+            {
+                PitchFit::Fitted
+            }
+            _ => return,
+        };
+        let center = if has_notes {
+            median_cents(centers())
+        } else {
+            None
+        };
+        self.axis
+            .center_on(center.unwrap_or(DEFAULT_CENTER_CENTS), centering_height);
+        self.fit = next;
+    }
+
+    /// まだ音符に合わせていなくても、以後は合わせた後とみなす。 半透明の音符のクリックで表示対象を切り替えるときに呼ぶ
+    /// (クリックした音符が同じ位置に見え続ける)。 起動か差し替えの後で、歌ってみたボーカルがまだ表示されていなければ、
+    /// 何もしない (差し替えが先に決まる)。
+    pub fn keep_position(&mut self) {
+        if self.fit == PitchFit::AwaitingNotes {
+            self.fit = PitchFit::Fitted;
         }
-        self.last_target = target;
-        self.last_had_notes = has_notes;
-        self.recenter_pending = false;
     }
 
-    /// 表示対象が `target` に変わっても、次の `prepare` で縦の表示位置 (縦のスクロール量と拡大率) を置き直さないようにする。
-    /// 半透明の音符のクリックで表示対象を切り替えるときに呼ぶ (クリックした音符が同じ位置に見え続ける)。 前回の表示対象を
-    /// `target`、音符ありとして覚えるので、切り替え前後の音符の有無にも置き直されない。 そのあとの表示対象の変化は、今までどおり
-    /// 置き直す。
-    pub fn keep_position_for(&mut self, target: TrackId) {
-        self.last_target = Some(target);
-        self.last_had_notes = true;
+    /// 歌ってみたボーカルが 1 本もなくなったときに呼ぶ。 次に音符が表示されたときに改めて合わせる。 この時点では
+    /// 縦の表示位置を動かさない。
+    pub fn note_no_vocal(&mut self) {
+        if self.fit == PitchFit::Fitted {
+            self.fit = PitchFit::AwaitingNotes;
+        }
     }
 
-    /// 次の `prepare` で、縦の表示位置を置き直す。 ドキュメントの差し替え (新規・開く・復旧) の後に呼ぶ。
+    /// ドキュメントの差し替え (新規・開く・復旧) の後に呼ぶ。 次の `prepare` で、縦の表示位置を合わせ直す。
     /// 拡大率と `show_curve` は変えない。
     pub fn request_recenter(&mut self) {
-        self.recenter_pending = true;
+        self.fit = PitchFit::Replaced;
     }
 }
 
@@ -668,14 +693,12 @@ mod tests {
     // ---- VocalEditorState ----
 
     #[test]
-    fn new_state_shows_the_curve_and_has_no_pending_recenter() {
+    fn new_state_shows_the_curve_and_awaits_the_first_vocal() {
         let state = VocalEditorState::new();
         assert!(state.show_curve);
         assert!(state.snap_to_semitone);
         assert_eq!(state.axis, PitchAxis::new());
-        assert_eq!(state.last_target, None);
-        assert!(!state.last_had_notes);
-        assert!(!state.recenter_pending);
+        assert_eq!(state.fit, PitchFit::AwaitingVocal);
         assert_eq!(VocalEditorState::default(), state);
     }
 
@@ -808,68 +831,106 @@ mod tests {
     }
 
     #[test]
-    fn prepare_recenters_again_after_the_notes_disappear_and_return() {
+    fn prepare_keeps_the_scroll_after_the_notes_disappear_and_return() {
         let mut state = VocalEditorState::new();
         prepare(&mut state, Some(TrackId(1)), 400.0, &[6000.0]);
         assert_eq!(state.axis.scroll_px(), 721.5);
-        // 音符が 0 個になったときは、置き直さない。
+        // 合わせた後に音符が 0 個になって戻っても、置き直さない。
         state.axis.scroll_by_notches(1);
         assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[]));
         assert_eq!(state.axis.scroll_px(), 761.5);
-        // 0 個から 1 個以上になると置き直す。
+        assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]));
+        assert_eq!(state.axis.scroll_px(), 761.5);
+    }
+
+    #[test]
+    fn prepare_keeps_the_scroll_when_the_target_changes() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        state.axis.scroll_by_notches(3);
+        assert_eq!(state.axis.scroll_px(), 803.5);
+        // 別の対象の 0 個、別の対象の 1 個、対象なし、元の対象。
+        let cases: [(Option<TrackId>, &[f64]); 4] = [
+            (Some(TrackId(2)), &[]),
+            (Some(TrackId(2)), &[6000.0]),
+            (None, &[]),
+            (Some(TrackId(1)), &[6200.0]),
+        ];
+        for (target, centers) in cases {
+            assert!(!prepare(&mut state, target, 400.0, centers), "{target:?}");
+            assert_eq!(state.axis.scroll_px(), 803.5, "{target:?} {centers:?}");
+        }
+    }
+
+    #[test]
+    fn prepare_centers_c4_first_and_then_the_first_notes_once() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        state.axis.scroll_by_notches(2);
+        assert_eq!(state.axis.scroll_px(), 801.5);
+        // まだ合わせていない間の、音符のない別の対象への切り替えは、C4 にも合わせない。
+        assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 801.5);
+        // その対象に音符が出たら合わせる。
+        assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6200.0]));
+        assert_eq!(state.axis.scroll_px(), 683.5);
+        // 2 回目は合わせない。
+        state.axis.scroll_by_notches(2);
+        assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[]));
+        assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 763.5);
+    }
+
+    #[test]
+    fn prepare_at_startup_waits_for_the_first_vocal() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, None, 400.0, &[]);
+        assert_eq!(state.axis.scroll_px(), 0.0, "起動: 対象なし");
+        // ボーカルのない間のホイールの後でも、表示されたときに合わせる。
+        state.axis.scroll_by_notches(2);
+        assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 721.5, "対象の 0 個は C4");
+        assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]));
+        assert_eq!(state.axis.scroll_px(), 683.5, "1 個になったら合わせる");
+        // 最初に表示されたときに音符があれば、C4 を経ずに合わせる。
+        let mut state = VocalEditorState::new();
         assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]));
         assert_eq!(state.axis.scroll_px(), 683.5);
     }
 
     #[test]
-    fn prepare_recenters_when_the_target_changes_even_with_notes() {
-        let mut state = VocalEditorState::new();
-        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
-        state.axis.scroll_by_notches(3);
-        assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
-        assert_eq!(state.axis.scroll_px(), 721.5);
-        // 表示対象がなくなったときも、表示対象の変化。 音符がないので C4 を中央に置く。
-        state.axis.scroll_by_notches(3);
-        assert!(!prepare(&mut state, None, 400.0, &[]));
-        assert_eq!(state.axis.scroll_px(), 721.5);
-        // 同じ TrackId に戻ったときも、変化 (None → Some)。
-        state.axis.scroll_by_notches(3);
-        assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6200.0]));
-        assert_eq!(state.axis.scroll_px(), 683.5);
-    }
-
-    #[test]
-    fn keep_position_for_skips_the_recenter_for_that_target_only() {
-        let mut state = VocalEditorState::new();
-        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
-        state.axis.scroll_by_notches(3);
-        assert_eq!(state.axis.scroll_px(), 803.5);
-        // 表示対象が 2 に変わるが、位置を保つ: 置き直さず、スクロール量は 803.5 のまま
-        state.keep_position_for(TrackId(2));
-        assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
-        assert_eq!(state.axis.scroll_px(), 803.5);
-        // 次の表示対象の変化 (3) では、今までどおり置き直す
-        assert!(prepare(&mut state, Some(TrackId(3)), 400.0, &[6000.0]));
-        assert_eq!(state.axis.scroll_px(), 721.5);
-    }
-
-    #[test]
-    fn keep_position_for_also_skips_the_recenter_when_the_new_target_had_no_notes_before() {
-        // 切り替え前の表示対象が音符を持たず (`last_had_notes` が偽)、切り替え先が音符を持つ場合も置き直さない
+    fn keep_position_before_the_first_fit_stops_the_next_notes() {
+        // まだ合わせていない (C4 に合わせただけ) 間に呼ぶと、次の音符で合わせない。
         let mut state = VocalEditorState::new();
         prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
         state.axis.scroll_by_notches(3);
         assert_eq!(state.axis.scroll_px(), 841.5);
-        state.keep_position_for(TrackId(2));
+        state.keep_position();
         assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
         assert_eq!(state.axis.scroll_px(), 841.5);
     }
 
     #[test]
-    fn without_keep_position_for_the_same_switch_recenters() {
-        // 上の 2 つの対照: `keep_position_for` を呼ばないと、同じ切り替えで置き直す
+    fn keep_position_does_nothing_until_a_vocal_is_shown() {
+        // 起動の後と、差し替えの後は、呼んでも次の対象で合わせる (差し替えが先に決まる)。
         let mut state = VocalEditorState::new();
-        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        state.keep_position();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        assert_eq!(state.axis.scroll_px(), 721.5, "起動の後");
+
+        state.axis.scroll_by_notches(3);
+        state.request_recenter();
+        state.keep_position();
+        assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]));
+        assert_eq!(state.axis.scroll_px(), 683.5, "差し替えの後");
+    }
+
+    #[test]
+    fn without_keep_position_the_first_notes_of_another_target_recenter() {
+        // 上の対照: `keep_position` を呼ばないと、同じ切り替えで合わせる。
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
         state.axis.scroll_by_notches(3);
         assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
         assert_eq!(state.axis.scroll_px(), 721.5);
@@ -887,6 +948,82 @@ mod tests {
         state.axis.scroll_by_notches(3);
         assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[6000.0]));
         assert_eq!(state.axis.scroll_px(), 841.5);
+    }
+
+    #[test]
+    fn request_recenter_centers_c4_once_without_a_target() {
+        // まだ合わせていない状態からも、差し替えの後は 1 回だけ C4 に合わせる。
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.scroll_by_notches(3);
+        state.request_recenter();
+        assert!(!prepare(&mut state, None, 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 721.5, "対象なしで C4");
+        state.axis.scroll_by_notches(2);
+        assert!(!prepare(&mut state, None, 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 801.5, "1 回だけ");
+        // その後に対象が現れると合わせ直す。
+        assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 721.5, "対象の 0 個は C4");
+        assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]));
+        assert_eq!(state.axis.scroll_px(), 683.5, "1 個になったら合わせる");
+    }
+
+    #[test]
+    fn note_no_vocal_makes_the_next_notes_recenter() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        state.axis.scroll_by_notches(3);
+        state.note_no_vocal();
+        // その時点では動かさない。 対象なしでも、新しい対象の 0 個でも C4 に合わせない。
+        assert!(!prepare(&mut state, None, 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 803.5);
+        assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 803.5);
+        assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 721.5);
+    }
+
+    #[test]
+    fn note_no_vocal_before_a_vocal_is_shown_keeps_c4_pending() {
+        // 起動の後。
+        let mut state = VocalEditorState::new();
+        state.note_no_vocal();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        assert_eq!(state.axis.scroll_px(), 721.5, "起動の後");
+        // 差し替えの後。
+        state.axis.scroll_by_notches(3);
+        state.request_recenter();
+        state.note_no_vocal();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        assert_eq!(state.axis.scroll_px(), 721.5, "差し替えの後");
+    }
+
+    #[test]
+    fn note_no_vocal_after_keep_position_makes_the_next_notes_recenter() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.scroll_by_notches(3);
+        state.keep_position();
+        state.note_no_vocal();
+        assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 721.5);
+    }
+
+    #[test]
+    fn the_zoom_is_kept_whether_the_position_is_fitted_or_not() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.zoom_by_notches_at(0.0, -1);
+        assert_eq!(state.axis.px_per_semitone(), 23.75);
+        // 合わせる (最初の音符)、合わせない (切り替え)、合わせる (差し替え)。
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        assert_eq!(state.axis.px_per_semitone(), 23.75, "合わせる");
+        prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]);
+        assert_eq!(state.axis.px_per_semitone(), 23.75, "合わせない");
+        state.request_recenter();
+        prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]);
+        assert_eq!(state.axis.px_per_semitone(), 23.75, "差し替えの後");
     }
 
     #[test]

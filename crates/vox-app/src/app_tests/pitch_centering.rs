@@ -64,7 +64,7 @@ fn fake_speakers() -> FakeOutput {
 
 /// `notes` を持つ歌ってみたボーカルを 1 つ読み込んで `song.voxproj` に保存した画面。 返すのは
 /// (画面, 保存先, 名前の行だけのときのステータス表示の高さ)。
-fn saved_song(label: &str, notes: Vec<Note>) -> (Fixture, std::path::PathBuf, f64) {
+pub(super) fn saved_song(label: &str, notes: Vec<Note>) -> (Fixture, std::path::PathBuf, f64) {
     let mut fixture = Fixture::new(label);
     fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
     if !notes.is_empty() {
@@ -131,7 +131,7 @@ impl Fixture {
 
     /// `cents` が音符の領域の中央にある。
     #[track_caller]
-    fn assert_centered(&self, cents: f64, what: &str) {
+    pub(super) fn assert_centered(&self, cents: f64, what: &str) {
         let y = self.centered_y(cents);
         let middle = self.note_area_height() / 2.0;
         assert!(
@@ -141,7 +141,7 @@ impl Fixture {
     }
 
     /// 縦の表示位置を今の位置から 3 段離す (下端にいれば上へ)。
-    fn scroll_away(&mut self) {
+    pub(super) fn scroll_away(&mut self) {
         let before = self.scroll();
         let axis = &mut self.harness.state_mut().vocal_editor_mut().axis;
         axis.scroll_by_notches(3);
@@ -543,8 +543,8 @@ fn p2_finishing_an_analysis_centers_the_found_note_and_keeps_c4_when_there_is_no
 }
 
 #[test]
-fn p2_selecting_a_track_in_the_list_centers_its_median_pitch() {
-    for (what, notes, cents) in note_cases() {
+fn selecting_a_track_in_the_list_keeps_the_position() {
+    for (what, notes, _) in note_cases() {
         let mut fixture = Fixture::new("pitch-p2-select");
         fixture.load_wav("a.wav", RATE, RATE as usize * 10);
         fixture.load_wav("b.wav", RATE, RATE as usize * 10);
@@ -557,38 +557,41 @@ fn p2_selecting_a_track_in_the_list_centers_its_median_pitch() {
             fixture.install_analysis_on(1, notes, Some(frames_with_loudness(|_| -30.0)));
         }
         fixture.scroll_away();
+        let before = fixture.scroll();
         fixture.click_row(1);
         assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
-        fixture.assert_centered(cents, what);
+        fixture.assert_still(before, what);
     }
 }
 
 #[test]
-fn p2_removing_the_target_track_and_undoing_it_recenters() {
+fn p2_removing_the_target_track_keeps_the_position_and_undoing_it_centers_the_note() {
     for (what, notes, cents) in note_cases() {
+        let has_note = !notes.is_empty();
         let (mut fixture, _project, name_only) = saved_song("pitch-p2-remove", notes);
-        let height = fixture.note_area_height();
         let track = fixture.track_id(0);
 
         fixture.scroll_away();
+        let before = fixture.scroll();
         assert!(fixture.session_mut().apply(Command::RemoveTrack { track }));
         fixture.wait_reopen();
         assert!(
             fixture.status_height() > name_only,
             "{what}: 知らせの行が残る"
         );
-        let y = fixture.centered_y(C4_CENTS);
-        assert!(
-            (y - height / 2.0).abs() <= PX_TOLERANCE,
-            "{what}: 削除の後の C4 の y {y}、削除の前の音符の領域の中央 {}",
-            height / 2.0
-        );
+        fixture.assert_still(before, &format!("削除の後 {what}"));
 
         fixture.scroll_away();
+        let before = fixture.scroll();
         fixture.edit_menu("元に戻す");
         fixture.wait_reopen();
         assert_eq!(fixture.track_count(), 1, "{what}: 元に戻した");
-        fixture.assert_settled_center(cents, name_only, &format!("元に戻した後 {what}"));
+        // 0 本になった後なので、音符があれば合わせ直す。 音符がなければ C4 にも合わせない
+        if has_note {
+            fixture.assert_settled_center(cents, name_only, &format!("元に戻した後 {what}"));
+        } else {
+            fixture.assert_still(before, &format!("元に戻した後 {what}"));
+        }
     }
 }
 

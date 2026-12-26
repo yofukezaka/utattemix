@@ -106,7 +106,7 @@ impl Fixture {
         self.harness.run();
     }
 
-    fn ctrl_y(&mut self) {
+    pub(super) fn ctrl_y(&mut self) {
         self.harness.key_press_modifiers(CTRL, Key::Y);
         self.harness.run();
     }
