@@ -3,10 +3,7 @@
 use std::sync::Arc;
 
 use eframe::egui::scroll_area::ScrollSource;
-use eframe::egui::{
-    self, Align, Color32, EventFilter, Id, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui,
-    UiBuilder, WidgetInfo, vec2,
-};
+use eframe::egui::{self, Align, Color32, Id, Layout, Pos2, Rect, ScrollArea, Ui, UiBuilder, vec2};
 use vox_core::{
     Command, FrameOffset, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId, TrackRole,
     VOLUME_DB_MAX, VOLUME_DB_MIN,
@@ -19,6 +16,7 @@ use crate::number_input::{
     clamp_to_samples, format_millis, format_pan, format_volume, millis_to_samples_clamped,
     parse_number,
 };
+use crate::slider::{SliderLayout, draw_slider};
 use crate::{theme, toolbar};
 
 /// 文字列の入力欄。
@@ -134,31 +132,11 @@ pub fn ratio_of_pan(pan: f64) -> f64 {
     ((pan - PAN_MIN) / (PAN_MAX - PAN_MIN)).clamp(0.0, 1.0)
 }
 
-/// 直近の描画で置いたスライダーの位置。 入力の当たり判定と、テストが読む値に使う。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SliderLayout {
-    /// 押す位置の当たり判定の領域。
-    pub rect: Rect,
-    /// 値が最小になる x (値が動く範囲の左端)。
-    pub x0: f32,
-    /// 値が最大になる x (値が動く範囲の右端)。
-    pub x1: f32,
-    /// スライダーのウィジェットの識別子 (押したときにフォーカスを渡す先)。
-    pub id: Id,
-}
-
 // ---- 画面 ----
 
 const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
-const RAIL: Color32 = Color32::from_gray(90);
-const RAIL_FILLED: Color32 = Color32::from_rgb(90, 140, 200);
-const KNOB: Color32 = Color32::from_gray(210);
 /// パネルの内側の余白 (px)。
 const PADDING: f32 = 8.0;
-/// スライダーの高さ (px)。
-pub(crate) const SLIDER_HEIGHT: f32 = 22.0;
-/// スライダーのつまみの半径 (px)。 値が動く範囲は、左右の端からこの分だけ内側。
-const KNOB_RADIUS: f32 = 7.0;
 /// 数値の入力欄の幅 (px)。
 const NUMBER_FIELD_WIDTH: f32 = 72.0;
 
@@ -629,60 +607,6 @@ impl Panel<'_> {
             return fallback.to_string();
         };
         display_text(field, track, &self.source)
-    }
-}
-
-/// 横向きのスライダーを描く。 左端が最小、右端が最大。 描いた位置を返す。
-/// 値の割り当ては呼び出し側が決める (音量・パンは x に対して線形。 「音符」の欄のスライダーは、100% の位置だけ物理画素に合わせる)。 クリックとドラッグは `InspectorState` が、押したイベントから扱う
-/// (「音符」の欄のスライダーは `scale_slider::NoteScaleTool`)。
-pub(crate) fn draw_slider(
-    ui: &mut Ui,
-    width: f32,
-    ratio: f64,
-    value: f64,
-    accessible_label: &str,
-    with_center_mark: bool,
-) -> SliderLayout {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(width, SLIDER_HEIGHT), Sense::click_and_drag());
-    let x0 = rect.left() + KNOB_RADIUS;
-    let x1 = rect.right() - KNOB_RADIUS;
-    let y = rect.center().y;
-    let knob_x = x0 + (x1 - x0) * ratio as f32;
-    let painter = ui.painter().with_clip_rect(rect);
-    painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(3.0, RAIL));
-    painter.line_segment(
-        [Pos2::new(x0, y), Pos2::new(knob_x, y)],
-        Stroke::new(3.0, RAIL_FILLED),
-    );
-    if with_center_mark {
-        let center = (x0 + x1) / 2.0;
-        painter.line_segment(
-            [Pos2::new(center, y - 6.0), Pos2::new(center, y + 6.0)],
-            Stroke::new(1.0, RAIL),
-        );
-    }
-    painter.circle_filled(Pos2::new(knob_x, y), KNOB_RADIUS, KNOB);
-    // キー操作では値を変えない。 読み上げのためだけにスライダーの情報を付ける
-    response.widget_info(|| WidgetInfo::slider(true, value, accessible_label));
-    if response.has_focus() {
-        // 矢印キーでフォーカスを隣の欄へ移さない (スライダーは、キー操作では値を変えない)
-        ui.memory_mut(|memory| {
-            memory.set_focus_lock_filter(
-                response.id,
-                EventFilter {
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    ..EventFilter::default()
-                },
-            );
-        });
-    }
-    SliderLayout {
-        rect,
-        x0,
-        x1,
-        id: response.id,
     }
 }
 

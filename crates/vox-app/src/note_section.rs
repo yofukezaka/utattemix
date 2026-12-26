@@ -5,14 +5,14 @@
 use eframe::egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use vox_core::{NoteScaleKind, SnapUnit};
 
-use crate::inspector::SliderLayout;
 use crate::scale_slider::show_scale_slider;
+use crate::slider::SliderLayout;
 use crate::theme;
 use crate::toolbar::list_select;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス 4 つと合わせる単位の 1 行 (どれも 1 行 20 px)、
-/// スライダー 2 行 (1 行 22 px) が、行の間隔 6 px で入る大きさ。
-pub const NOTE_SECTION_HEIGHT: f32 = 238.0;
+/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス 4 つ (1 行 24 px)、合わせる単位の 1 行、
+/// スライダー 2 行 (1 行 24 px) が、行の間隔 6 px で入る大きさ。
+pub const NOTE_SECTION_HEIGHT: f32 = 242.0;
 /// 欄の内側の余白 (px)。 インスペクターの余白とそろえる。
 const PADDING: f32 = 8.0;
 /// 合わせる単位の行の名前と、選択の部品の読み上げの名前。

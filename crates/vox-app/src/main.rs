@@ -54,10 +54,13 @@ mod selection;
 mod selection_band;
 mod shortcut_table;
 mod side_pane;
+mod slider;
 mod split_point;
 mod startup;
 mod status;
 mod tempo_window;
+#[cfg(test)]
+mod test_shapes;
 mod theme;
 mod time_axis;
 mod timeline;

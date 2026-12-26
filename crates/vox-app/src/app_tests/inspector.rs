@@ -8,24 +8,30 @@
 // feature doc の表の値 (G5 の 0.75 など) をそのまま literal で書く
 #![allow(clippy::excessive_precision)]
 
-use eframe::egui::{Key, Pos2};
-use vox_core::{Command, FakeOutput, FrameOffset, Seconds, Track, TrackId};
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Key, Pos2, Rect};
+use vox_core::{Command, FakeOutput, FrameOffset, NoteId, NoteScaleKind, Seconds, Track, TrackId};
 
 use super::audio::{device, read_left};
+use super::fonts_layout::{SCALES, screen_fixture};
+use super::guide::must_part;
+use super::note_selection::note_c;
+use super::vocal_editor::{note_a, note_b};
 use super::*;
 use crate::auto_correction_section::AUTO_CORRECTION_SECTION_HEIGHT;
 use crate::note_section::NOTE_SECTION_HEIGHT;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
+use crate::test_shapes::{SLIDER_ENABLED, assert_knob_not_clipped, assert_slider_look};
 use crate::window_placement::INITIAL_INNER_SIZE;
 use vox_testkit::wav_f32;
 
 const NO_TRACK: &str = "トラックを選んでください";
 const OFFSET_SAMPLES: &str = "サンプル数";
 /// 音量のスライダーの、値が動く範囲の左端と右端の x (1400 px のウィンドウ)。
-const SLIDER_X0: f32 = 1127.0;
-const SLIDER_X1: f32 = 1265.0;
+const SLIDER_X0: f32 = 1128.0;
+const SLIDER_X1: f32 = 1264.0;
 /// 範囲の 0.5 の位置から 4 px 右の音量 (dB)。
-const SLIDER_FOUR_PX_DB: f64 = -25.087;
+const SLIDER_FOUR_PX_DB: f64 = -25.059;
 
 impl Fixture {
     pub(super) fn inspector_rect(&self) -> egui::Rect {
@@ -236,11 +242,11 @@ impl Fixture {
 }
 
 fn must_slider(
-    slider: Option<crate::inspector::SliderLayout>,
+    slider: Option<crate::slider::SliderLayout>,
     what: &str,
-) -> crate::inspector::SliderLayout {
+) -> crate::slider::SliderLayout {
     assert!(slider.is_some(), "{what} が描かれている");
-    slider.unwrap_or(crate::inspector::SliderLayout {
+    slider.unwrap_or(crate::slider::SliderLayout {
         rect: egui::Rect::NOTHING,
         x0: 0.0,
         x1: 0.0,
@@ -1066,7 +1072,7 @@ fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_next_drag_is
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.history(), history + 1);
 
-    // 20 px 動かして離すと、新しい押しのドラッグ。 離した位置の値 (-0.9348 dB) の 1 つの履歴
+    // 20 px 動かして離すと、新しい押しのドラッグ。 離した位置の値 (-0.7941 dB) の 1 つの履歴
     let released = again + vec2(20.0, 0.0);
     fixture.harness.hover_at(released);
     fixture.harness.run();
@@ -1074,7 +1080,7 @@ fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_next_drag_is
     fixture.harness.drop_at(released);
     fixture.harness.run();
     assert!(!fixture.session().in_transaction());
-    assert!((fixture.track_at(0).volume_db - -0.9348).abs() <= 0.01);
+    assert!((fixture.track_at(0).volume_db - -0.7941).abs() <= 0.01);
     assert_eq!(fixture.history(), history + 2);
 }
 
@@ -1755,8 +1761,8 @@ fn the_start_offset_fields_are_reached_by_the_wheel_in_the_initial_window() {
 
 #[test]
 fn the_slider_hit_areas_follow_the_scroll_and_stay_in_the_visible_part() {
-    // 高さ 600 px: 音量のスライダーが、上の端で半分隠れるところまで送れる
-    let mut fixture = detail_at("i-low-b", vec2(1280.0, 600.0));
+    // 高さ 612 px: 音量のスライダーが、上の端で半分隠れるところまで送れる (パンのスライダーは全部見える)
+    let mut fixture = detail_at("i-low-b", vec2(1280.0, 612.0));
     fixture.load_and_select("a.wav", 44100, 100);
     let view = fixture.inspector_view();
     let before = fixture.node_rect("音量スライダー");
@@ -1857,4 +1863,129 @@ fn a_field_scrolled_out_of_view_keeps_the_text_being_typed() {
     fixture.press_enter();
     assert_eq!(fixture.track_at(0).name, "abcd");
     assert_eq!(fixture.history(), history + 1);
+}
+
+// ---- f189 R5・R6: 「詳細」の 6 つのスライダー ----
+
+/// 「詳細」の 6 つのスライダーの読み上げの名前。
+const DETAIL_SLIDERS: [&str; 6] = [
+    "音量スライダー",
+    "パンスライダー",
+    "揺れ",
+    "ふらつき",
+    "補正率",
+    "タイミングの強さ",
+];
+
+/// 画面の条件 (1280x720) で、音符 A を選んだ「詳細」。 6 つのスライダーがすべて出る。
+fn detail_sliders_fixture(label: &str, pixels_per_point: f32) -> Fixture {
+    let mut fixture = screen_fixture(label, pixels_per_point);
+    fixture.load_and_select("cover.wav", 48000, 480_000);
+    fixture.install_analysis(vec![note_a(), note_b(), note_c()], None);
+    fixture.show_detail();
+    fixture.select_notes_for_scale(&[1], Some(1));
+    fixture.harness.remove_cursor();
+    fixture.harness.run();
+    fixture
+}
+
+fn detail_slider_rect(fixture: &Fixture, name: &str) -> Rect {
+    must_part(fixture.side_part(Role::Slider, name)).0
+}
+
+/// 6 つのスライダーが、`ratios` (`DETAIL_SLIDERS` の順) の位置に同じ見た目で描かれ、つまみと影が切れないこと。
+#[track_caller]
+fn assert_detail_sliders(fixture: &Fixture, ratios: [f32; 6], what: &str) {
+    let shapes = fixture.shapes();
+    let clipped = fixture.clipped_shapes();
+    for (name, ratio) in DETAIL_SLIDERS.into_iter().zip(ratios) {
+        let rect = detail_slider_rect(fixture, name);
+        let what = format!("{what} の「{name}」");
+        assert!((rect.height() - 24.0).abs() < 0.05, "{what}: {rect:?}");
+        let knob = assert_slider_look(
+            &shapes,
+            rect,
+            ratio,
+            SLIDER_ENABLED,
+            name == "パンスライダー",
+            false,
+            &what,
+        );
+        assert_knob_not_clipped(&clipped, knob, &what);
+    }
+}
+
+#[test]
+fn r5_the_six_sliders_in_the_detail_share_one_look() {
+    for pixels_per_point in SCALES {
+        let fixture = detail_sliders_fixture("r5-look", pixels_per_point);
+        // 音量 0 dB、パン中央、揺れとふらつき 100%、補正率 80%、タイミングの強さ 50%
+        assert_detail_sliders(
+            &fixture,
+            [60.0 / 66.0, 0.5, 0.5, 0.5, 0.8, 0.5],
+            &format!("表示倍率 {pixels_per_point}"),
+        );
+    }
+}
+
+#[test]
+fn r5_the_knobs_and_shadows_are_not_clipped_at_the_ends_and_the_center() {
+    for pixels_per_point in SCALES {
+        let mut fixture = detail_sliders_fixture("r5-clip", pixels_per_point);
+        let track = fixture.track_id(0);
+        for (db, pan, scale, percent, ratio) in [
+            (-60.0, -1.0, 0.0, 0.0, 0.0),
+            (-27.0, 0.0, 1.0, 50.0, 0.5),
+            (6.0, 1.0, 2.0, 100.0, 1.0),
+        ] {
+            let session = fixture.session_mut();
+            session.apply(Command::SetVolume { track, db });
+            session.apply(Command::SetPan { track, pan });
+            for kind in [NoteScaleKind::Modulation, NoteScaleKind::Drift] {
+                session.apply(Command::SetNoteScale {
+                    track,
+                    kind,
+                    notes: vec![NoteId(1)],
+                    scale,
+                });
+            }
+            for name in ["補正率", "タイミングの強さ"] {
+                let node = fixture.side_node(Role::Slider, name);
+                assert!(node.is_some(), "{name}");
+                if let Some(node) = node {
+                    node.set_value_accesskit(percent);
+                }
+            }
+            fixture.harness.run();
+            assert_detail_sliders(
+                &fixture,
+                [ratio; 6],
+                &format!("表示倍率 {pixels_per_point}、割合 {ratio}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn r6_pressing_beyond_the_ends_of_the_rail_gives_the_minimum_and_the_maximum() {
+    let mut fixture = detail_sliders_fixture("r6-ends", 1.0);
+    // つまみの中心が動く範囲の外で、部品の中の位置
+    for (right_end, volume, pan, scale) in [(false, -60.0, -1.0, 0.0), (true, 6.0, 1.0, 2.0)] {
+        for name in ["音量スライダー", "パンスライダー", "揺れ", "ふらつき"] {
+            let rect = detail_slider_rect(&fixture, name);
+            let x = if right_end {
+                rect.right() - 1.0
+            } else {
+                rect.left() + 1.0
+            };
+            fixture.click_at(Pos2::new(x, rect.center().y));
+        }
+        let track = fixture.track_at(0);
+        assert_eq!((track.volume_db, track.pan), (volume, pan));
+        let note = fixture.scale_note(1);
+        assert_eq!(
+            (note.modulation_scale.manual, note.drift_scale.manual),
+            (Some(scale), Some(scale))
+        );
+    }
 }

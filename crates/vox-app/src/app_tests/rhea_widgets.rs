@@ -14,6 +14,7 @@ use crate::error_window::ErrorWindow;
 use crate::export_window::{ExportView, ExportWindow};
 use crate::guide::{self, CoverVocalStep, ExportStep, GuideStage, KaraokeStep};
 use crate::note_section::ScaleView;
+use crate::test_shapes::{near, painted_shapes};
 use crate::{job_row, menu_items, recovery_dialog, theme};
 
 const ORANGE: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
@@ -40,24 +41,6 @@ fn scene(mut show: impl FnMut(&mut egui::Ui) + 'static) -> Harness<'static, ()> 
     harness
 }
 
-fn shapes_of<State>(harness: &Harness<'_, State>) -> Vec<Shape> {
-    fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
-        match shape {
-            Shape::Vec(shapes) => shapes.iter().for_each(|inner| flatten(inner, out)),
-            other => out.push(other.clone()),
-        }
-    }
-    let mut out = Vec::new();
-    for clipped in &harness.output().shapes {
-        flatten(&clipped.shape, &mut out);
-    }
-    out
-}
-
-fn near(a: Rect, b: Rect) -> bool {
-    (a.min - b.min).length() < 0.1 && (a.max - b.max).length() < 0.1
-}
-
 /// `rect` に描いた四角の、透明でない塗り。
 fn fills_in(shapes: &[Shape], rect: Rect) -> Vec<Color32> {
     shapes
@@ -77,7 +60,7 @@ fn assert_button_fill<State>(harness: &Harness<'_, State>, label: &str, expected
         .map(|node| node.rect())
         .collect();
     assert!(!rects.is_empty(), "「{label}」のボタンがある");
-    let shapes = shapes_of(harness);
+    let shapes = painted_shapes(harness);
     for rect in rects {
         assert_eq!(fills_in(&shapes, rect), [expected], "「{label}」の背景");
     }
@@ -269,7 +252,7 @@ fn r4_only_the_nine_buttons_and_play_are_orange() {
 /// 調べた部品の名前を返す。
 #[track_caller]
 fn assert_marks<State>(harness: &Harness<'_, State>, what: &str) -> Vec<String> {
-    let shapes = shapes_of(harness);
+    let shapes = painted_shapes(harness);
     let mut checked = Vec::new();
     for role in [Role::CheckBox, Role::RadioButton] {
         for node in harness.query_all_by_role(role) {
@@ -462,12 +445,16 @@ fn small_texts(shapes: &[Shape], text: &str) -> usize {
 fn assert_tooltip<State>(harness: &mut Harness<'_, State>, pos: Pos2, text: &str) {
     harness.remove_cursor();
     harness.run_steps(30);
-    assert_eq!(small_texts(&shapes_of(harness), text), 0, "置く前: {text}");
+    assert_eq!(
+        small_texts(&painted_shapes(harness), text),
+        0,
+        "置く前: {text}"
+    );
     harness.hover_at(pos);
     for _ in 0..30 {
         harness.step();
     }
-    assert_eq!(small_texts(&shapes_of(harness), text), 1, "{text}");
+    assert_eq!(small_texts(&painted_shapes(harness), text), 1, "{text}");
 }
 
 #[test]

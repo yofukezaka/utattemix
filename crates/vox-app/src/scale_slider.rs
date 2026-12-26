@@ -1,6 +1,6 @@
 //! 揺れ・ふらつきの量のスライダー (f054)。 描画 (`show_scale_slider`) と、押す・動かす・離すの操作 (`NoteScaleTool`)。
 //!
-//! 見た目と値の動きは、インスペクターの音量・パンのスライダー (`inspector::draw_slider`) とそろえる。 値は 0〜200% の
+//! 見た目と値の動きは、インスペクターの音量・パンのスライダー (`slider::draw_slider`) とそろえる。 値は 0〜200% の
 //! 整数で、位置と値は線形に対応する (`percent_at`、`ratio_of_percent`。 100% の位置だけは物理画素に合わせる)。 キーボードでは値を変えない
 //! (矢印キーはボーカル編集で音高と開始位置の移動に使う)。 ガイドの ①-4 (f056) からも同じ部品を使う。
 //!
@@ -12,8 +12,8 @@ use eframe::egui::{Align, Layout, Pos2, Response, Ui, vec2};
 use vox_core::{Command, NoteId, NoteScaleKind, Session, TrackId};
 
 use crate::edit_tool::EditTool;
-use crate::inspector::{SLIDER_HEIGHT, SliderLayout, draw_slider};
 use crate::interaction::DRAG_THRESHOLD_PX;
+use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider};
 use crate::theme;
 
 /// スライダーの最大の値 (%)。 vox-core の `NOTE_SCALE_MAX` (2.0) の 100 倍。
@@ -320,7 +320,7 @@ mod tests {
             (0.0, 200.0, 1.5, 150),
             (0.0, 201.0, 1.5, 151),
             (0.0, 199.0, 1.5, 149),
-            // 右ペインの幅 281 px のときの溝の幅 (139)。 整数の位置では 100% に届かなかった幅
+            // 奇数の溝の幅 (139)。 整数の位置では 100% に届かなかった幅
             (0.0, 139.0, 1.0, 70),
             (0.0, 139.0, 1.25, 87),
             (0.0, 139.0, 1.5, 104),

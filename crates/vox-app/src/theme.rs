@@ -60,13 +60,6 @@ pub fn with_style<R>(
 }
 
 /// `add` を、部品の最小の高さ (`interact_size.y`) を `height` にした子の `Ui` で呼ぶ。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "スライダーと高さを保つ行 (f189 の後の作業) が使う"
-    )
-)]
 pub fn with_row_height<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = height;

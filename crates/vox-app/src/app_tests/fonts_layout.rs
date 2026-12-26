@@ -217,9 +217,9 @@ fn s8_the_last_parts_of_the_detail_sections_keep_8_px_below() {
             side.bottom() - clear.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「自動補正」の欄の下 {clear:?} {side:?}"
         );
-        // 「自動補正」の欄は、右ペインの下端の 169 px
+        // 「自動補正」の欄は、右ペインの下端の 177 px
         assert!(
-            (side.bottom() - 169.0) - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
+            (side.bottom() - 177.0) - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「音符」の欄の下 {onsets:?} {side:?}"
         );
     }
@@ -535,6 +535,7 @@ const GUIDE_CONTENT: &[&str] = &[
 ];
 /// 「詳細」のインスペクターの下に続いて、確かめから除いてよい文と部品。
 const INSPECTOR_CONTENT: &[&str] = &[
+    "フェードイン",
     "フェードアウト",
     "0.000",
     "ms",
@@ -556,9 +557,9 @@ fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
     if let Some(guide) = layout.guide {
         return ScrollView::from_top(guide);
     }
-    // 「詳細」のインスペクターは、下の「音符」の欄 (238 px) と「自動補正」の欄 (169 px) より上
+    // 「詳細」のインスペクターは、下の「音符」の欄 (242 px) と「自動補正」の欄 (177 px) より上
     let inspector = must(layout.inspector, "inspector");
-    ScrollView::from_top(inspector.with_max_y(inspector.bottom() - 238.0 - 169.0))
+    ScrollView::from_top(inspector.with_max_y(inspector.bottom() - 242.0 - 177.0))
 }
 
 /// 開いている別ウィンドウ `title` があることを確かめる。

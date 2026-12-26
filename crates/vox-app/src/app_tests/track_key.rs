@@ -304,8 +304,9 @@ fn the_key_select_fits_at_the_default_and_the_narrowest_side_pane_width() {
     // 組み立ての処理はウィンドウを高くするため、既定の幅の、決めた高さに戻して確かめる。 高さは、「自動補正」の欄に
     // 細かさとタイミングの強さの行 (f141) が加わった 52 px 分だけ、テストの組み立ての大きさ (1400 × 800) より高くする。
     // 800 px では、選択の下端がインスペクターの見える範囲から外れ、スクロールが要る。 アプリの起動時の大きさ
-    // (1280 × 720) では、欄が伸びる前から、選択は見える範囲の下にある
-    let size = INITIAL_SIZE + vec2(0.0, 52.0);
+    // (1280 × 720) では、欄が伸びる前から、選択は見える範囲の下にある。 スライダーの行が高くなった (f189) 分の
+    // 16 px (下の 2 つの欄が 12 px、音量とパンの行が 2 px ずつ) も足す
+    let size = INITIAL_SIZE + vec2(0.0, 68.0);
     fixture.size = size;
     fixture.harness.set_size(size);
     fixture.harness.run();

@@ -222,6 +222,7 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::*;
+    use crate::test_shapes::{near, painted_shapes};
     use crate::theme;
 
     const ORANGE: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
@@ -256,24 +257,6 @@ mod tests {
         harness
     }
 
-    fn shapes<State>(harness: &Harness<'_, State>) -> Vec<Shape> {
-        fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
-            match shape {
-                Shape::Vec(shapes) => shapes.iter().for_each(|inner| flatten(inner, out)),
-                other => out.push(other.clone()),
-            }
-        }
-        let mut out = Vec::new();
-        for clipped in &harness.output().shapes {
-            flatten(&clipped.shape, &mut out);
-        }
-        out
-    }
-
-    fn near(a: Rect, b: Rect) -> bool {
-        (a.min - b.min).length() < 0.1 && (a.max - b.max).length() < 0.1
-    }
-
     /// 目に見える塗りか線があるか。
     fn visible(fill: Color32, stroke: Stroke) -> bool {
         fill.a() > 0 || (stroke.width > 0.0 && stroke.color.a() > 0)
@@ -284,7 +267,7 @@ mod tests {
         harness: &Harness<'_, State>,
         rect: Rect,
     ) -> Vec<(Color32, Stroke, CornerRadius)> {
-        shapes(harness)
+        painted_shapes(harness)
             .into_iter()
             .filter_map(|shape| match shape {
                 Shape::Rect(shape) if near(shape.rect, rect) => {
@@ -312,7 +295,7 @@ mod tests {
         harness: &Harness<'_, State>,
         center: Pos2,
     ) -> Vec<(f32, Color32, Stroke)> {
-        shapes(harness)
+        painted_shapes(harness)
             .into_iter()
             .filter_map(|shape| match shape {
                 Shape::Circle(circle) if (circle.center - center).length() < 0.1 => {
@@ -326,7 +309,7 @@ mod tests {
 
     /// `area` の中の、目に見える折れ線の (点, 色)。
     fn lines_in<State>(harness: &Harness<'_, State>, area: Rect) -> Vec<(Vec<Pos2>, Color32)> {
-        shapes(harness)
+        painted_shapes(harness)
             .into_iter()
             .filter_map(|shape| match shape {
                 Shape::Path(path) if area.contains_rect(Rect::from_points(&path.points)) => {
@@ -343,7 +326,7 @@ mod tests {
 
     /// 文が `text` の、描いた文。
     fn texts<State>(harness: &Harness<'_, State>, text: &str) -> Vec<TextShape> {
-        shapes(harness)
+        painted_shapes(harness)
             .into_iter()
             .filter_map(|shape| match shape {
                 Shape::Text(shape) if shape.galley.text() == text => Some(shape),

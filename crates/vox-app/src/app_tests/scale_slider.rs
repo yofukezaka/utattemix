@@ -8,10 +8,11 @@ use egui::Key;
 use egui::accesskit::Role;
 use vox_core::{NoteId, NoteScaleKind, TrackId};
 
+use super::fonts_layout::{SCALES, screen_fixture};
 use super::note_selection::{at, note_c};
 use super::vocal_editor::{note_a, note_b};
 use super::*;
-use crate::inspector::SliderLayout;
+use crate::slider::SliderLayout;
 
 const MODULATION: &str = "揺れ";
 const DRIFT: &str = "ふらつき";
@@ -170,8 +171,8 @@ impl Fixture {
     }
 
     /// 右ペインの中身から、下に置いた「自動補正」の欄 (f062。 高さは固定) を除いた四角。 「音符」の欄とインスペクターが入る範囲。
-    /// 前提: 右ペインの中身の高さが `AUTO_CORRECTION_SECTION_HEIGHT` (169 px) 以上であること。 それより低いと、アプリは「自動補正」の欄の高さを
-    /// 中身の高さまでに抑える (`app.rs` の `auto_height`) ため、ここで引く 169 px とずれる。
+    /// 前提: 右ペインの中身の高さが `AUTO_CORRECTION_SECTION_HEIGHT` (177 px) 以上であること。 それより低いと、アプリは「自動補正」の欄の高さを
+    /// 中身の高さまでに抑える (`app.rs` の `auto_height`) ため、ここで引く 177 px とずれる。
     fn side_content_above_auto_section(&self) -> egui::Rect {
         let content = self.inspector_rect();
         egui::Rect::from_min_max(
@@ -494,7 +495,7 @@ fn va5_an_odd_wide_rail_can_still_select_100_at_a_whole_pixel() {
         fixture.widen_side_pane_by_one_pixel();
         fixture.select_notes_for_scale(&[1], Some(1));
         let slider = fixture.scale_slider(kind);
-        assert_close(f64::from(slider.x1 - slider.x0), 127.0, "溝の幅は奇数");
+        assert_close(f64::from(slider.x1 - slider.x0), 125.0, "溝の幅は奇数");
         let history = fixture.history();
 
         // 中央の画素を押すと 100% になり、手動値は持たない
@@ -507,11 +508,43 @@ fn va5_an_odd_wide_rail_can_still_select_100_at_a_whole_pixel() {
         assert_eq!(fixture.shown_percent(kind), "100%");
         assert_eq!(fixture.history(), history + 1);
 
-        // 1 画素ずれると 100% でなくなる (吸着の帯はない。 溝の幅は 127 px で、1 画素は約 1.6%)
+        // 1 画素ずれると 100% でなくなる (吸着の帯はない。 溝の幅は 125 px で、1 画素は 1.6%)
         fixture.click_with(fixture.scale_slider_center_pixel(kind, -1.0), NONE);
         assert_eq!(fixture.shown_percent(kind), "98%", "{kind:?}");
         fixture.click_with(fixture.scale_slider_center_pixel(kind, 1.0), NONE);
         assert_eq!(fixture.shown_percent(kind), "102%", "{kind:?}");
+    }
+}
+
+#[test]
+fn r6_only_the_center_physical_pixel_is_100_at_every_scale() {
+    for pixels_per_point in SCALES {
+        for kind in [NoteScaleKind::Modulation, NoteScaleKind::Drift] {
+            let mut fixture = screen_fixture("r6-center", pixels_per_point);
+            fixture.load_and_select("cover.wav", 48000, 480_000);
+            let mut note = note_a();
+            note.modulation_scale.manual = Some(1.5);
+            note.drift_scale.manual = Some(1.5);
+            fixture.install_analysis(vec![note], None);
+            fixture.show_detail();
+            // 値が動く範囲の幅を奇数にする (中央が画素の境に来る)
+            fixture.widen_side_pane_by_one_pixel();
+            fixture.select_notes_for_scale(&[1], Some(1));
+            let slider = fixture.scale_slider(kind);
+            let center =
+                ((slider.x0 + slider.x1) / 2.0 * pixels_per_point).round() / pixels_per_point;
+            let what = format!("{kind:?}、表示倍率 {pixels_per_point}");
+            for (offset, is_100) in [(0.0, true), (-1.0, false), (1.0, false)] {
+                let x = center + offset / pixels_per_point;
+                fixture.click_with(Pos2::new(x, slider.rect.center().y), NONE);
+                assert_eq!(
+                    fixture.shown_percent(kind) == "100%",
+                    is_100,
+                    "{what}: 中央から {offset} 画素 ({})",
+                    fixture.shown_percent(kind)
+                );
+            }
+        }
     }
 }
 
