@@ -33,12 +33,12 @@ use crate::vocal_editor::vocal_editor_target;
 const HEADING_HEIGHT: f32 = 32.0;
 /// 手順の行の高さ (px)。
 const STEP_HEIGHT: f32 = 28.0;
-/// 手順の下の、結果の文とボタンを置く行の高さ (px)。 余白を広げたボタンが、行の上下からはみ出さない大きさ。
-const RESULT_ROW_HEIGHT: f32 = 31.0;
+/// 手順の下の、結果の文とボタンを置く行の高さ (px)。 ボタンの高さと同じ。 文が折り返して高くなるときは、文の高さにする。
+const RESULT_ROW_HEIGHT: f32 = 32.0;
 /// 手順の番号を囲む丸の半径 (px)。 線の太さは 1 px。
 const NUMBER_CIRCLE_RADIUS: f32 = 9.0;
 /// 手順の番号の文字の大きさ。
-const NUMBER_FONT_SIZE: f32 = 11.0;
+const NUMBER_FONT_SIZE: f32 = 12.0;
 /// 行の左右の余白 (px)。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) の右に取る。
 const SIDE_PADDING: f32 = 8.0;
 /// 手順の丸と題の間 (px)。
@@ -638,7 +638,7 @@ pub fn show(
         .id_salt("guide_scroll")
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
-            // 行どうしに隙間を置かない (行の高さは 32 px、28 px、31 px のまま並ぶ)
+            // 行どうしに隙間を置かない (行の高さは、見出し 32 px、手順の題 28 px、ボタン 32 px のまま並ぶ)
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for stage in GuideStage::ALL {
                 let is_open = stage == *open;
@@ -745,10 +745,8 @@ fn show_step(ui: &mut egui::Ui, step: &GuideStep) {
     paint_number(ui, center, step.number, theme::WEAK_TEXT);
     let mut title_ui = title_ui(ui, row, center);
     // 右ペインが狭いときは、右端で途中から欠けずに、省略記号で終える (読み上げの文言は全文)
-    title_ui.add_enabled(
-        false,
-        egui::Label::new(step.title).selectable(false).truncate(),
-    );
+    title_ui.disable();
+    theme::truncated_label(&mut title_ui, RichText::new(step.title));
 }
 
 /// 手順の行 `row` の、番号の丸の中心。
@@ -801,7 +799,8 @@ fn title_left(center: Pos2) -> f32 {
 /// ① の手順 2 の行と、その下の結果の行と、歌い出しの行を描く。 手順 2 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
 /// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。 ただし、
 /// 歌い出しの探索が動いている (`alignment` の `searching`) 間は番号にする。
-/// 結果の行は高さ 31 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
+/// 結果の行は、題と同じ左端から右の `SIDE_PADDING` 内側まで、文 → 間 8 px → ボタンを左から並べる。 文はボタンの左の
+/// 残りの幅で折り返し (省かない)、行の高さは文とボタンの高い方 (32 px 以上) にする。 `NoVocal` のときは文を置かず、
 /// ボタンは `読み込む…`、それ以外は `＋ 追加`。 `load_enabled` が `false` なら、このボタンは無効。 その下に `alignment` の行
 /// (`show_alignment_row`) を出す。 (読み込みのボタンが押されたか, 歌い出しの行のボタンが押されたか, 押された候補の位置) を返す。
 fn show_cover_vocal_step(
@@ -817,13 +816,8 @@ fn show_cover_vocal_step(
     let done = matches!(cover, CoverVocalStep::Analyzed { .. }) && !searching;
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
-    let mut result_ui = result_row_ui(ui, center);
     let (sentence, button) = match cover {
         CoverVocalStep::NoVocal => (None, "読み込む…"),
         CoverVocalStep::Analyzing { percent } => {
@@ -834,25 +828,31 @@ fn show_cover_vocal_step(
         }
         CoverVocalStep::NotAnalyzed => (Some("まだ音符に分けていません".to_string()), "＋ 追加"),
     };
-    if let Some(sentence) = sentence {
-        // ボタンの幅を先に取り、文は残りの幅で省略記号を付けて収める (右ペインが狭くても、ボタンを行の外に出さない。
-        // 読み上げの文言は全文)
-        let button_galley = result_ui.painter().layout_no_wrap(
-            button.to_string(),
-            egui::TextStyle::Button.resolve(result_ui.style()),
-            theme::TEXT,
-        );
-        let button_width = button_galley.size().x + 2.0 * theme::ROOMY_BUTTON_PADDING.x;
-        let sentence_width = (result_ui.available_width() - button_width - RESULT_GAP).max(0.0);
-        result_ui.scope(|ui| {
-            ui.set_max_width(sentence_width);
-            ui.add(egui::Label::new(sentence).selectable(false).truncate());
-        });
-    }
-    let load = theme::with_roomy_buttons(&mut result_ui, |ui| {
-        ui.add_enabled(load_enabled, egui::Button::new(button))
-            .clicked()
+    // ボタンの幅を先に取り、文は残りの幅で折り返す。 行の高さは、折り返した文の高さで決める。 測った組版をそのまま
+    // 描くので、行の高さと描く行数は食い違わない
+    let button_galley = ui.painter().layout_no_wrap(
+        button.to_string(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        theme::TEXT,
+    );
+    let button_width = button_galley.size().x + 2.0 * ui.spacing().button_padding.x;
+    let (left, right) = result_row_sides(row, center);
+    let sentence_width = (right - left - button_width - RESULT_GAP).max(0.0);
+    let sentence = sentence.map(|sentence| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter()
+            .layout(sentence, font, theme::TEXT, sentence_width)
     });
+    let height = sentence.as_ref().map_or(RESULT_ROW_HEIGHT, |sentence| {
+        sentence.size().y.max(RESULT_ROW_HEIGHT)
+    });
+    let mut result_ui = result_row_ui(ui, row, center, height);
+    if let Some(sentence) = sentence {
+        result_ui.add(egui::Label::new(sentence).selectable(false));
+    }
+    let load = result_ui
+        .add_enabled(load_enabled, egui::Button::new(button))
+        .clicked();
     let (align, choice) = alignment.map_or((false, None), |alignment| {
         show_alignment_row(ui, row, center, alignment)
     });
@@ -860,7 +860,7 @@ fn show_cover_vocal_step(
 }
 
 /// ① の手順 1 の行と、その下のボタンの行と、判定の状態を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 カラオケ音源が
-/// あって判定が動いていないときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 31 px で、題と同じ左端に
+/// あって判定が動いていないときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 32 px で、題と同じ左端に
 /// `読み込む…` を置く。 その下に `karaoke` の状態の文とボタン (`show_karaoke_status`) を出す。 押された (`読み込む…`,
 /// `判定する`) の組を返す。 `load_enabled` が `false` なら、`読み込む…` は無効。
 fn show_karaoke_step(
@@ -877,17 +877,12 @@ fn show_karaoke_step(
     );
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
-    let mut result_ui = result_row_ui(ui, center);
-    let pressed = theme::with_roomy_buttons(&mut result_ui, |ui| {
-        ui.add_enabled(load_enabled, egui::Button::new("読み込む…"))
-            .clicked()
-    });
+    let mut result_ui = result_row_ui(ui, row, center, RESULT_ROW_HEIGHT);
+    let pressed = result_ui
+        .add_enabled(load_enabled, egui::Button::new("読み込む…"))
+        .clicked();
     let analyze_pressed = show_karaoke_status(ui, row, center, karaoke);
     (pressed, analyze_pressed)
 }
@@ -913,10 +908,8 @@ fn show_karaoke_status(ui: &mut egui::Ui, row: Rect, center: Pos2, karaoke: &Kar
         add_wrapped_sentence(&mut body, &sentence);
     }
     let pressed = can_start.is_some_and(|can_start| {
-        theme::with_roomy_buttons(&mut body, |ui| {
-            ui.add_enabled(can_start, egui::Button::new("判定する"))
-                .clicked()
-        })
+        body.add_enabled(can_start, egui::Button::new("判定する"))
+            .clicked()
     });
     allocate_status_body(ui, row, top, &body);
     pressed
@@ -936,28 +929,24 @@ fn show_alignment_row(
     let mut body = status_body_ui(ui, row, center, "guide_alignment_row");
     add_wrapped_sentence(&mut body, &alignment.text);
     let pressed = alignment.button.is_some_and(|button| {
-        theme::with_roomy_buttons(&mut body, |ui| {
-            ui.add_enabled(button.enabled, egui::Button::new(button.action.label()))
-                .clicked()
-        })
+        body.add_enabled(button.enabled, egui::Button::new(button.action.label()))
+            .clicked()
     });
     let mut choice = None;
     if !alignment.positions.is_empty() {
-        theme::with_roomy_buttons(&mut body, |body| {
-            body.horizontal_wrapped(|ui| {
-                for position in &alignment.positions {
-                    let label = if position.kind == VocalPositionKind::Original {
-                        "元の位置".to_string()
-                    } else {
-                        shift_text(position.shift)
-                    };
-                    let button = egui::Button::selectable(position.current, label);
-                    // 今の位置のボタンを押しても何も変えない
-                    if ui.add_enabled(position.selectable, button).clicked() && !position.current {
-                        choice = Some(position.offset);
-                    }
+        body.horizontal_wrapped(|ui| {
+            for position in &alignment.positions {
+                let label = if position.kind == VocalPositionKind::Original {
+                    "元の位置".to_string()
+                } else {
+                    shift_text(position.shift)
+                };
+                let button = egui::Button::selectable(position.current, label);
+                // 今の位置のボタンを押しても何も変えない
+                if ui.add_enabled(position.selectable, button).clicked() && !position.current {
+                    choice = Some(position.offset);
                 }
-            });
+            }
         });
     }
     allocate_status_body(ui, row, top, &body);
@@ -973,28 +962,21 @@ fn show_export_step(ui: &mut egui::Ui, step: &GuideStep, export: &ExportStep) ->
     let center = step_center(row);
     paint_number(ui, center, step.number, theme::TEXT);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_export_step");
-    let button = |ui: &mut egui::Ui, label: &str| {
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.add_enabled(export.enabled, egui::Button::new(label))
-                .clicked()
-        })
-    };
     add_wrapped_sentence(&mut body, EXPORT_DESCRIPTION);
-    let requested = button(&mut body, "MIX 音源を書き出す…");
+    let requested =
+        theme::primary_button(&mut body, "MIX 音源を書き出す…", export.enabled).clicked();
     let mut open_folder = false;
     if let Some(percent) = export.percent {
         add_wrapped_sentence(&mut body, &format!("書き出しています… {percent}%"));
     } else if let Some(result) = &export.result {
         add_wrapped_sentence(&mut body, result);
-        open_folder = button(&mut body, "フォルダを開く");
+        open_folder = body
+            .add_enabled(export.enabled, egui::Button::new("フォルダを開く"))
+            .clicked();
     }
     allocate_status_body(ui, row, top, &body);
     (requested, open_folder)
@@ -1042,18 +1024,24 @@ fn allocate_status_body(ui: &mut egui::Ui, row: Rect, top: f32, body: &egui::Ui)
     );
 }
 
-/// 結果の行 (高さ 31 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。
-/// `center` は、直前の手順の行の番号の丸の中心。
-fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
-    let (result_row, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), RESULT_ROW_HEIGHT),
-        Sense::hover(),
-    );
+/// 結果の行の、左端 (題と同じ) と右端 (`SIDE_PADDING` 内側) の x。 `row` と `center` は、直前の手順の行と
+/// その番号の丸の中心。
+fn result_row_sides(row: Rect, center: Pos2) -> (f32, f32) {
+    let left = title_left(center).min(row.right());
+    (left, (row.right() - SIDE_PADDING).max(left))
+}
+
+/// 高さ `height` の結果の行を確保し、`result_row_sides` の間で左に詰めて並べる子の `Ui` を返す。 項目の間は
+/// `RESULT_GAP`。
+fn result_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2, height: f32) -> egui::Ui {
+    let (result_row, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (left, right) = result_row_sides(row, center);
     let mut result_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(Rect::from_min_max(
-                Pos2::new(title_left(center).min(result_row.right()), result_row.top()),
-                result_row.right_bottom(),
+                Pos2::new(left, result_row.top()),
+                Pos2::new(right, result_row.bottom()),
             ))
             .layout(Layout::left_to_right(Align::Center)),
     );
@@ -1091,11 +1079,7 @@ fn show_correction_step(
     let center = step_center(row);
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let left = (row.left() + SIDE_PADDING).min(row.right());
     let right = (row.right() - SIDE_PADDING).max(left);
@@ -1111,55 +1095,44 @@ fn show_correction_step(
     body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
 
     let mut key_choice = None;
-    body.horizontal(|ui| {
+    // 右ペインが狭くて横に入らないときは、選択を次の行に置く
+    body.horizontal_wrapped(|ui| {
         ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
         key_choice = toolbar::key_select(ui, &key);
     });
-    // 折り返す行は、行ごと余白を広げた `Ui` で描く (ボタンごとの `scope` だと、折り返した先の左端がずれる)
-    theme::with_roomy_buttons(&mut body, |body| {
-        body.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false),
-            );
-            for choice in CorrectionStrength::ALL {
-                ui.selectable_value(strength, choice, choice.label());
-            }
-        });
+    body.horizontal_wrapped(|ui| {
+        ui.add(egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false));
+        for choice in CorrectionStrength::ALL {
+            ui.selectable_value(strength, choice, choice.label());
+        }
     });
-    theme::with_roomy_buttons(&mut body, |body| {
-        body.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT))
-                    .selectable(false),
-            );
-            for choice in TimingStrength::ALL {
-                let response = ui.selectable_value(timing_strength, choice, choice.label());
-                // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
-                // `selectable_value` の分と合わせて `widget_info` は 2 件出て、後の方がノードの名前になる
-                let name = format!("{TIMING_STRENGTH_LABEL}: {}", choice.label());
-                let enabled = response.enabled();
-                response.widget_info(|| {
-                    WidgetInfo::selected(Role::Button, enabled, *timing_strength == choice, &name)
-                });
-            }
-        });
+    body.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT))
+                .selectable(false),
+        );
+        for choice in TimingStrength::ALL {
+            let response = ui.selectable_value(timing_strength, choice, choice.label());
+            // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
+            // `selectable_value` の分と合わせて `widget_info` は 2 件出て、後の方がノードの名前になる
+            let name = format!("{TIMING_STRENGTH_LABEL}: {}", choice.label());
+            let enabled = response.enabled();
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Button, enabled, *timing_strength == choice, &name)
+            });
+        }
     });
     let mut request = None;
-    theme::with_roomy_buttons(&mut body, |body| {
-        body.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(can_apply, egui::Button::new("補正する"))
-                .clicked()
-            {
-                request = Some(CorrectionRequest::Apply);
-            }
-            if ui
-                .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
-                .clicked()
-            {
-                request = Some(CorrectionRequest::Clear);
-            }
-        });
+    body.horizontal_wrapped(|ui| {
+        if theme::primary_button(ui, "補正する", can_apply).clicked() {
+            request = Some(CorrectionRequest::Apply);
+        }
+        if ui
+            .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
+            .clicked()
+        {
+            request = Some(CorrectionRequest::Clear);
+        }
     });
     for sentence in result.iter().map(String::as_str).chain(notices) {
         body.add(
@@ -1196,11 +1169,7 @@ fn show_manual_step(
     let center = step_center(row);
     paint_number(ui, center, step.number, theme::TEXT);
     let mut title_ui = title_ui(ui, row, center);
-    title_ui.add(
-        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
-            .selectable(false)
-            .truncate(),
-    );
+    theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
     let left = (row.left() + SIDE_PADDING).min(row.right());
     let right = (row.right() - SIDE_PADDING).max(left);
@@ -1219,9 +1188,9 @@ fn show_manual_step(
             .selectable(false)
             .wrap(),
     );
-    body.checkbox(snap_to_semitone, "半音に合わせる");
-    body.checkbox(snap_to_beat, "拍に合わせる");
-    show_snap_unit_row(&mut body, snap_unit);
+    theme::checkbox(&mut body, snap_to_semitone, "半音に合わせる", true);
+    theme::checkbox(&mut body, snap_to_beat, "拍に合わせる", true);
+    show_snap_unit_row(&mut body, snap_unit, true);
     let width = body.available_width();
     let slider = show_scale_slider(
         &mut body,

@@ -28,6 +28,9 @@ pub const TAB_ROW_HEIGHT: f32 = 28.0;
 const ACCENT_LINE_HEIGHT: f32 = 2.0;
 /// 見出しの行の下端の境界線の太さ (px)。
 const BORDER_LINE_HEIGHT: f32 = 1.0;
+/// 見出しの左右の余白と、角 (px)。
+const HEADING_PADDING: f32 = 8.0;
+const HEADING_CORNER_RADIUS: u8 = 6;
 
 /// 下段のタブ。 起動時は「ボーカル編集」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -282,6 +285,7 @@ pub fn show_tab_row<T: Copy + PartialEq>(
             .max_rect(buttons)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    heading_style(child.style_mut());
     let mut selected_rect = None;
     for (tab, label) in tabs {
         let selected = *tab == *current;
@@ -312,6 +316,16 @@ pub fn show_tab_row<T: Copy + PartialEq>(
             theme::ACCENT,
         );
     }
+}
+
+/// 見出しの部品の Style。 ボタンに共通の余白、高さ、角、枠線は使わない。 高さは行の高さで、上下の余白は 0 にする
+/// (文字の大きさに左右されない)。
+fn heading_style(style: &mut egui::Style) {
+    style.spacing.button_padding = egui::vec2(HEADING_PADDING, 0.0);
+    style.spacing.interact_size.y = 0.0;
+    theme::set_corner_radius(style, HEADING_CORNER_RADIUS);
+    let widgets = &mut style.visuals.widgets;
+    widgets.hovered.bg_stroke = egui::Stroke::new(1.0, theme::HOVERED_OUTLINE);
 }
 
 /// 下段の中身に背景だけを描く。 「ボーカル編集」は、トラック一覧と同じ幅の左の列 (`PANEL_BACKGROUND`) と、

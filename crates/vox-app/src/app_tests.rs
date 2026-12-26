@@ -73,6 +73,12 @@ mod pitch_move;
 mod pointer_and_zoom;
 mod project;
 mod recent;
+mod rhea_layout;
+mod rhea_menus;
+mod rhea_sizes;
+mod rhea_unchanged;
+mod rhea_widgets;
+mod rhea_windows;
 mod scale_slider;
 mod scrollbar;
 mod selection_band;
@@ -410,12 +416,24 @@ impl FileOps for FlakyFs {
 
 // ---- 書体 ----
 
-/// アプリと同じ書体を読むように組み立てる。 日本語と記号の書体の両方がある環境では、足りない文字を失敗にする。
+/// アプリと同じ書体と Style (`theme::apply`) を、最初のフレームの前に当てるように組み立てる (`VoxApp::new` と同じ)。
+/// 日本語と記号の書体の両方がある環境では、足りない文字を失敗にする。
 fn with_app_fonts<State>(builder: HarnessBuilder<State>) -> HarnessBuilder<State> {
+    with_fonts_and_setup(builder, crate::theme::apply)
+}
+
+/// アプリと同じ書体を読み、`setup` を最初のフレームの前に呼ぶように組み立てる。
+fn with_fonts_and_setup<State>(
+    builder: HarnessBuilder<State>,
+    setup: impl FnOnce(&egui::Context) + 'static,
+) -> HarnessBuilder<State> {
     let fonts = fonts::read_system_fonts(&fonts::default_font_dir());
     let has_font = fonts.japanese.is_some() && fonts.symbol.is_some();
     let definitions = fonts::font_definitions(fonts);
-    let builder = builder.with_context_setup(move |ctx| ctx.set_fonts(definitions));
+    let builder = builder.with_context_setup(move |ctx| {
+        ctx.set_fonts(definitions);
+        setup(ctx);
+    });
     if has_font {
         builder
     } else {
@@ -452,7 +470,8 @@ struct Fixture {
     startup_pane_heights: (f32, f32),
 }
 
-/// 位置の literal が前提にする、下段の高さ (px)。 直す前の書体で、最初の描画の左の列の高さ (705 px) の 0.6 倍。
+/// 位置の literal が前提にする、下段の高さ (px)。 直す前の書体で、メニューバーを 28 px にする前の最初の描画の
+/// 左の列の高さ (705 px) の 0.6 倍。
 const PREPARED_LOWER_HEIGHT: f32 = 423.0;
 
 impl Fixture {
@@ -518,9 +537,15 @@ impl Fixture {
         customize_app: impl FnOnce(VoxApp) -> VoxApp,
         system_theme: Option<egui::Theme>,
     ) -> Fixture {
+        // OS のテーマを指定するテストは、アプリが自分で Style を当てることを確かめるので、先に当てない
+        let builder = if system_theme.is_some() {
+            with_fonts_and_setup(Harness::builder(), |_| {})
+        } else {
+            with_app_fonts(Harness::builder())
+        };
         Self::launch_built(
             label,
-            with_app_fonts(Harness::builder()),
+            builder,
             size,
             setup,
             prepare_session,
@@ -627,6 +652,12 @@ impl Fixture {
         self.size = size;
         self.harness.set_size(size);
         self.harness.run();
+    }
+
+    /// ウィンドウを `extra` px 高くする (下段の高さは変えない)。 部品と欄が高くなって、下の部品が見えなくなる
+    /// テストで使う。
+    fn raise_window(&mut self, extra: f32) {
+        self.resize_keeping_lower_height(self.size + vec2(0.0, extra));
     }
 
     /// 表示幅 `width` (指定したとき) と表示の高さ `height` になるようにウィンドウの大きさを合わせる
@@ -854,17 +885,7 @@ impl Fixture {
     // ---- 描いた図形 ----
 
     fn shapes(&self) -> Vec<Shape> {
-        fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
-            match shape {
-                Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
-                other => out.push(other.clone()),
-            }
-        }
-        let mut out = Vec::new();
-        for clipped in &self.harness.output().shapes {
-            flatten(&clipped.shape, &mut out);
-        }
-        out
+        crate::test_shapes::painted_shapes(&self.harness)
     }
 
     fn painted_texts(&self) -> Vec<String> {
@@ -1606,8 +1627,8 @@ fn losing_the_window_focus_ends_a_track_list_border_drag_at_the_current_width() 
 
 #[test]
 fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
-    // 表示幅 1000 px、20 秒のトラック: S = 1000 − 72 = 928、つまみの長さは T = 928 × 10 ÷ 20 = 464 px、
-    // M = 20 − 10 = 10、1 px は 10 ÷ (928 − 464) = 10 ÷ 464 秒
+    // 表示幅 1000 px、20 秒のトラック: S = 1000 − 96 = 904、つまみの長さは T = 904 × 10 ÷ 20 = 452 px、
+    // M = 20 − 10 = 10、1 px は 10 ÷ (904 − 452) = 10 ÷ 452 秒
     let mut fixture = Fixture::new("thumb_threshold");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
@@ -1615,8 +1636,8 @@ fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
     fixture.drag(from, from + vec2(3.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     fixture.drag(from, from + vec2(4.0, 0.0));
-    // 4 px × 10 ÷ 464
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(40.0 / 464.0));
+    // 4 px × 10 ÷ 452
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(40.0 / 452.0));
 }
 
 #[test]
@@ -1628,17 +1649,17 @@ fn losing_the_window_focus_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
-    fixture.hover(from + vec2(232.0, 0.0));
+    // S = 904、T = 452、M = 10: 226 px × 10 ÷ 452 = 5 秒
+    fixture.hover(from + vec2(226.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     fixture.harness.event(egui::Event::WindowFocused(false));
     fixture.harness.run();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(464.0, 0.0));
+    fixture.hover(from + vec2(452.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
-    fixture.harness.drop_at(from + vec2(464.0, 0.0));
+    fixture.harness.drop_at(from + vec2(452.0, 0.0));
     fixture.harness.run();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
@@ -1763,15 +1784,15 @@ fn closing_the_window_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
-    fixture.hover(from + vec2(232.0, 0.0));
+    // S = 904、T = 452、M = 10: 226 px × 10 ÷ 452 = 5 秒
+    fixture.hover(from + vec2(226.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
     fixture.request_close();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(464.0, 0.0));
+    fixture.hover(from + vec2(452.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
-    fixture.harness.drop_at(from + vec2(464.0, 0.0));
+    fixture.harness.drop_at(from + vec2(452.0, 0.0));
     fixture.harness.run();
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
@@ -1940,17 +1961,17 @@ fn u13_thumb_drag_moves_the_view() {
     let mut fixture = Fixture::new("u13");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
-    // S = 1000 − 72 = 928、T = 928 × 10 ÷ 20 = 464、M = 10、S − T = 464
+    // S = 1000 − 96 = 904、T = 904 × 10 ÷ 20 = 452、M = 10、S − T = 452
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (0.0, 464.0));
+    assert_eq!((left, length), (0.0, 452.0));
 
-    // 232 px × 10 ÷ 464 = 5 秒。 つまみの左端は 464 × 5 ÷ 10 = 232
+    // 226 px × 10 ÷ 452 = 5 秒。 つまみの左端は 452 × 5 ÷ 10 = 226
     let from = fixture.scrollbar_pos(250.0);
-    fixture.drag(from, from + vec2(232.0, 0.0));
+    fixture.drag(from, from + vec2(226.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (232.0, 464.0));
+    assert_eq!((left, length), (226.0, 452.0));
     let from = fixture.scrollbar_pos(350.0);
     fixture.drag(from, from + vec2(1000.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
@@ -1980,12 +2001,12 @@ fn u17_c_a_wide_thumb_fits_in_the_scrollbar_at_the_upper_limit() {
     fixture.hover(pos);
     fixture.lines(690.0, SHIFT);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(690.0));
-    // S = 928、T = 928 × 10 ÷ 700 = 13.3 (下限の 16 に切り上げ)、左端 = (928 − 16) × 690 ÷ 690 = 912
+    // S = 904、T = 904 × 10 ÷ 700 = 12.9 (下限の 16 に切り上げ)、左端 = (904 − 16) × 690 ÷ 690 = 888
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, left + length), (912.0, 928.0));
+    assert_eq!((left, left + length), (888.0, 904.0));
 
-    let from = fixture.scrollbar_pos(920.0);
-    fixture.drag(from, from - vec2(912.0, 0.0));
+    let from = fixture.scrollbar_pos(896.0);
+    fixture.drag(from, from - vec2(888.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 

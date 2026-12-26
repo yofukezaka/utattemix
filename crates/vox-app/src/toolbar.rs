@@ -16,12 +16,15 @@ use eframe::egui::{
 
 use vox_core::{CompareTarget, GridPosition, KeyChoice, MusicalKey, SongKey, TrackKey};
 
-use crate::named_button;
-use crate::theme;
+use crate::{menu_style, named_button, theme};
 
-/// ボタンの大きさ (px)。
-const BUTTON_WIDTH: f32 = 28.0;
-const BUTTON_HEIGHT: f32 = 24.0;
+/// アイコンのボタンの大きさ (px)。 高さは、表示の部品、BPM と拍子のボタン、選択も同じ。
+const BUTTON_WIDTH: f32 = 32.0;
+const BUTTON_HEIGHT: f32 = 32.0;
+/// 表示の部品の枠線の太さ (px)。
+const READOUT_STROKE_WIDTH: i8 = 1;
+/// 表示の部品の、枠線の内側の左右の余白 (px)。 枠線と合わせて、ボタンの左右の余白と同じにする。
+const READOUT_MARGIN: i8 = theme::PART_PADDING.x as i8 - READOUT_STROKE_WIDTH;
 /// 同じ区分のボタンの間 (px)。
 const BUTTON_GAP: f32 = 4.0;
 /// 区分の間 (px)。 ボタンの端どうしの間隔 (直前のボタンの後ろの間隔 `BUTTON_GAP` を含む)。
@@ -33,19 +36,8 @@ const WIDEST_BAR_BEAT: GridPosition = GridPosition {
     bar: Some(999),
     beat: 6,
 };
-/// 表示の部品の枠の角丸 (px)。
-const READOUT_CORNER_RADIUS: u8 = 4;
-/// BPM と拍子のボタンの余白 (px)。 読み取り専用の欄の内側の余白 (8, 3) と枠線 1 px を合わせて、同じ幅にする
-/// (高さは、ほかのボタンと同じ `BUTTON_HEIGHT`)。
-const TEMPO_BUTTON_PADDING: egui::Vec2 = vec2(9.0, 4.0);
 /// BPM と拍子のボタンのツールチップ。
 const TEMPO_BUTTON_HINT: &str = "テンポと拍子";
-/// 再生のボタンの角丸 (px)。
-const PLAY_BUTTON_CORNER_RADIUS: u8 = 4;
-/// 再生のボタンの背景の色。 通常は強調の色、ホバーは明るく、押している間は暗くする。
-const PLAY_BUTTON_FILL: Color32 = theme::ACCENT;
-const PLAY_BUTTON_FILL_HOVERED: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x6A);
-const PLAY_BUTTON_FILL_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
 /// 小節と拍の、値がないときの表示。 BPM は `NO_BPM`。
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";
@@ -231,7 +223,7 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
         // 右端: 比較の部品。 右から左へ置くため、チェック、選択、文字の順に加える
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let mut split_compare = state.split_compare;
-            if ui.checkbox(&mut split_compare, "左右で比較").changed() {
+            if theme::checkbox(ui, &mut split_compare, "左右で比較", true).changed() {
                 command = Some(ToolbarCommand::SetSplitCompare(split_compare));
             }
             if let Some(target) = compare_select(ui, state.compare_target) {
@@ -245,29 +237,25 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
 
 /// 文字が `text` の、「テンポと拍子」の画面を開閉するボタン。 画面が開いている間は選択の見た目にする。
 fn tempo_button(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
-    let padding = ui.spacing().button_padding;
-    ui.spacing_mut().button_padding = TEMPO_BUTTON_PADDING;
-    let button = egui::Button::new(text)
-        .selected(open)
-        .min_size(vec2(0.0, BUTTON_HEIGHT))
-        .corner_radius(CornerRadius::same(READOUT_CORNER_RADIUS));
-    let response = ui.add(button);
-    ui.spacing_mut().button_padding = padding;
-    response.on_hover_text(TEMPO_BUTTON_HINT)
+    let button = egui::Button::new(text).selected(open);
+    theme::hover_text(ui.add(button), TEMPO_BUTTON_HINT)
 }
 
 /// 比較対象の選択を描く。 一覧は「比較なし」「補正前」「オリジナル」で、選ばれたものを返す。
 /// 「オリジナル」は無効の項目として並べる。 すでに選んでいるものを選んでも返さない。
 fn compare_select(ui: &mut Ui, current: CompareTarget) -> Option<CompareTarget> {
+    let width = select_width(ui, COMPARE_TARGETS.into_iter().map(compare_target_label));
     let mut chosen = None;
-    egui::ComboBox::from_id_salt("compare_target")
+    let combo = egui::ComboBox::from_id_salt("compare_target")
         .selected_text(compare_target_label(current))
-        .width(88.0)
+        .width(width);
+    menu_style::combo_box(combo)
         .show_ui(ui, |ui| {
             for target in COMPARE_TARGETS {
                 let is_selected = target == current;
-                let button = egui::Button::selectable(is_selected, compare_target_label(target));
-                let response = ui.add_enabled(compare_target_enabled(target), button);
+                let enabled = compare_target_enabled(target);
+                let label = compare_target_label(target);
+                let response = menu_style::list_item(ui, is_selected, enabled, label);
                 if response.clicked() && !is_selected {
                     chosen = Some(target);
                 }
@@ -302,30 +290,33 @@ pub(crate) fn key_select(ui: &mut Ui, song_key: &SongKey) -> Option<SongKeyChoic
     let marked: Vec<String> = key_items().map(|(_, name)| estimated_text(name)).collect();
     let width = select_width(ui, marked.iter().map(String::as_str));
     let mut chosen = None;
-    egui::ComboBox::from_id_salt("key_select")
+    let combo = egui::ComboBox::from_id_salt("key_select")
         .selected_text(selected)
-        .width(width)
+        .width(width);
+    menu_style::combo_box(combo)
         .show_ui(ui, |ui| {
             if let Some(candidates) = song_key.detected {
-                list_heading(ui, ESTIMATED);
+                menu_style::list_heading(ui, ESTIMATED);
                 // すべてのキーの側の同じ名前の項目と、部品の識別子と読み上げの名前が重ならないようにする
                 ui.push_id("candidates", |ui| {
                     for key in candidates {
-                        let response = ui
-                            .selectable_label(current == Some(key), key.name())
+                        let selected = current == Some(key);
+                        let response = menu_style::list_item(ui, selected, true, key.name())
                             .accessible_name(format!("{ESTIMATED} {}", key.name()));
                         if response.clicked() {
                             chosen = Some(SongKeyChoice::Set(Some(key)));
                         }
                     }
                 });
-                if song_key.manual.is_some() && ui.selectable_label(false, RESET_KEY).clicked() {
+                if song_key.manual.is_some()
+                    && menu_style::list_item(ui, false, true, RESET_KEY).clicked()
+                {
                     chosen = Some(SongKeyChoice::Reset);
                 }
-                list_heading(ui, ALL_KEYS);
+                menu_style::list_heading(ui, ALL_KEYS);
             }
             for (key, name) in key_items() {
-                if ui.selectable_label(key == current, name).clicked() {
+                if menu_style::list_item(ui, key == current, true, name).clicked() {
                     chosen = Some(SongKeyChoice::Set(key));
                 }
             }
@@ -338,12 +329,6 @@ pub(crate) fn key_select(ui: &mut Ui, song_key: &SongKey) -> Option<SongKeyChoic
 /// 判定値を使っているキーの表示 `E major 推定`。
 fn estimated_text(name: &str) -> String {
     format!("{name} {ESTIMATED}")
-}
-
-/// 一覧の中の、押せない見出し。
-fn list_heading(ui: &mut Ui, text: &str) {
-    let text = egui::RichText::new(text).color(theme::WEAK_TEXT);
-    ui.add(egui::Label::new(text).selectable(false));
 }
 
 /// トラックのキーの選択を描く。 一覧は「曲のキーと同じ」「キーなし」と 24 種のキーで、選ばれたものを返す。
@@ -377,13 +362,14 @@ pub(crate) fn list_select<T: Copy + PartialEq>(
         .find(|(value, _)| *value == current)
         .map_or("", |(_, text)| text);
     let mut chosen = None;
-    let response = egui::ComboBox::from_id_salt(id_salt)
+    let combo = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(selected)
-        .width(width)
+        .width(width);
+    let response = menu_style::combo_box(combo)
         .show_ui(ui, |ui| {
             for &(value, text) in items {
                 let is_selected = value == current;
-                if ui.selectable_label(is_selected, text).clicked() && !is_selected {
+                if menu_style::list_item(ui, is_selected, true, text).clicked() && !is_selected {
                     chosen = Some(value);
                 }
             }
@@ -410,7 +396,7 @@ fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
         .x
 }
 
-/// 名前が `name` のアイコンのボタンを 28 × 24 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、
+/// 名前が `name` のアイコンのボタンを 32 × 32 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、
 /// 背景を強調の色 (ホバーで明るく、押している間は暗く)、アイコンを濃い色で描く。
 fn icon_button(ui: &mut Ui, name: &str, enabled: bool, icon: Icon) -> bool {
     let rect = button_rect(ui);
@@ -436,7 +422,7 @@ fn loop_button(ui: &mut Ui, looping: bool) -> bool {
     .clicked()
 }
 
-/// ボタンを置く 28 × 24 px の場所を、配置のカーソルから取る。
+/// ボタンを置く 32 × 32 px の場所を、配置のカーソルから取る。
 fn button_rect(ui: &mut Ui) -> Rect {
     ui.allocate_space(vec2(BUTTON_WIDTH, BUTTON_HEIGHT)).1
 }
@@ -450,28 +436,33 @@ fn paint_button_icon(
 ) {
     if matches!(icon, Icon::Play | Icon::Pause) {
         let fill = if response.is_pointer_button_down_on() {
-            PLAY_BUTTON_FILL_PRESSED
+            theme::ACCENT_PRESSED
         } else if response.hovered() {
-            PLAY_BUTTON_FILL_HOVERED
+            theme::ACCENT_HOVERED
         } else {
-            PLAY_BUTTON_FILL
+            theme::ACCENT
         };
-        painter.rect_filled(rect, CornerRadius::same(PLAY_BUTTON_CORNER_RADIUS), fill);
-        paint_icon(painter, rect, theme::WINDOW_BACKGROUND, icon);
+        painter.rect_filled(rect, CornerRadius::same(theme::PART_CORNER_RADIUS), fill);
+        paint_icon(painter, rect, theme::ON_ACCENT, icon);
     } else {
         paint_icon(painter, rect, color, icon);
     }
 }
 
-/// 枠線 (`theme::BORDER`、角丸 4) の中に文字だけを置く表示の部品。 `min_width` は文字の最小の幅 (0 なら指定なし)。
+/// 枠線 (`theme::BORDER`) の中に文字だけを置く表示の部品。 高さは `BUTTON_HEIGHT` で、文字は縦の中央に置く。
+/// `min_width` は文字の最小の幅 (0 なら指定なし)。
 fn readout(ui: &mut Ui, text: &str, min_width: f32) {
     egui::Frame::NONE
-        .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(CornerRadius::same(READOUT_CORNER_RADIUS))
-        .inner_margin(Margin::symmetric(8, 3))
+        .stroke(Stroke::new(f32::from(READOUT_STROKE_WIDTH), theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::PART_CORNER_RADIUS))
+        .inner_margin(Margin::symmetric(READOUT_MARGIN, 0))
         .show(ui, |ui| {
-            ui.set_min_width(min_width);
-            ui.add(egui::Label::new(text).selectable(false));
+            let height = BUTTON_HEIGHT - 2.0 * f32::from(READOUT_STROKE_WIDTH);
+            let size = vec2(min_width, height);
+            ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_size(size);
+                ui.add(egui::Label::new(text).selectable(false));
+            });
         });
 }
 

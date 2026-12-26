@@ -4,17 +4,16 @@
 //! 選択とスライダーは UI 状態の値 (割合は `u8` の %) を直接書き換え、コマンドを出さない (履歴に積まない)。
 //! f054 の揺れ・ふらつきのスライダー (`scale_slider`) は 0〜200% 固定で `NoteScaleKind` の文言が決まっているため使わない。
 
-use eframe::egui::{
-    Align, Button, Layout, Rect, RichText, Slider, Stroke, TextStyle, Ui, UiBuilder, vec2,
-};
+use eframe::egui::{Align, Button, Layout, Rect, RichText, Stroke, TextStyle, Ui, UiBuilder, vec2};
 use vox_core::BeatResolution;
 
+use crate::slider::{SLIDER_HEIGHT, percent_slider};
 use crate::theme;
 use crate::toolbar::list_select;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、補正率・細かさ・タイミングの強さの行、ボタン 2 つ (上から下に 1 つずつ。
-/// 行の間隔 6 px) が入る大きさ。
-pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 169.0;
+/// 欄の高さ (px)。 区切りの線と上下の余白 (8 px ずつ)、見出し (19 px)、補正率とタイミングの強さの行 (24 px)、細かさの行
+/// (32 px)、ボタン 2 つ (32 px ずつ、上から下に 1 つずつ) が、行の間隔 6 px で入る大きさ。
+pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 209.0;
 /// 欄の内側の余白 (px)。 「音符」の欄とそろえる。
 const PADDING: f32 = 8.0;
 /// スライダーの幅の下限 (px)。 右ペインが最小の幅 (200 px) のとき、`タイミングの強さ` の行 (名前が長い) が欄に収まる値。
@@ -79,9 +78,7 @@ pub fn show(
         let items = BeatResolution::ALL.map(|item| (item, resolution_text(item)));
         let (chosen, response) =
             list_select(row, "correction_resolution_select", *resolution, &items);
-        response
-            .on_hover_text(RESOLUTION_TOOLTIP)
-            .accessible_name(RESOLUTION_NAME);
+        theme::hover_text(response, RESOLUTION_TOOLTIP).accessible_name(RESOLUTION_NAME);
         if let Some(chosen) = chosen {
             *resolution = chosen;
         }
@@ -98,19 +95,20 @@ pub fn show(
 
 /// 文字 `name`、0〜100 % のスライダー (読み上げの名前も `name`)、値の `<整数>%` の 1 行。
 fn show_percent_row(ui: &mut Ui, name: &str, percent: &mut u8) {
-    ui.horizontal(|row| {
-        row.label(name);
-        // 値の文字 (最大は `100%`) の分を残して、スライダーを行の残りいっぱいにする
-        let font = TextStyle::Body.resolve(row.style());
-        let value_width = row
-            .painter()
-            .layout_no_wrap("100%".to_owned(), font, theme::TEXT)
-            .size()
-            .x;
-        let width = row.available_width() - value_width - row.spacing().item_spacing.x;
-        row.spacing_mut().slider_width = width.max(MIN_SLIDER_WIDTH);
-        row.add(Slider::new(percent, 0..=100).step_by(1.0).show_value(false))
-            .accessible_name(name);
-        row.label(format!("{percent}%"));
+    // 行の高さをスライダーにそろえて、名前と値も行の縦の中央に置く
+    theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
+        ui.horizontal(|row| {
+            row.label(name);
+            // 値の文字 (最大は `100%`) の分を残して、スライダーを行の残りいっぱいにする
+            let font = TextStyle::Body.resolve(row.style());
+            let value_width = row
+                .painter()
+                .layout_no_wrap("100%".to_owned(), font, theme::TEXT)
+                .size()
+                .x;
+            let width = row.available_width() - value_width - row.spacing().item_spacing.x;
+            percent_slider(row, width.max(MIN_SLIDER_WIDTH), percent, name);
+            row.label(format!("{percent}%"));
+        });
     });
 }

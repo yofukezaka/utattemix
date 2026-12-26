@@ -7,6 +7,7 @@ use eframe::egui;
 use vox_core::{Session, buffer_options, device_options, find_device, rate_options};
 
 use crate::messages::{buffer_option_label, device_option_label, rate_option_label};
+use crate::{menu_style, theme};
 
 /// ウィンドウの題。
 const TITLE: &str = "オーディオ設定";
@@ -35,14 +36,14 @@ impl AudioSettingsWindow {
             return;
         }
         let mut open = true;
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            // 開き直しと書き込みはワーカーで動く。 結果は次の描画の `poll` が受け取る (アプリが停止中も一定の間隔で描画を要求する)
-            .show(ctx, |ui| show_choices(ui, session));
+            .default_pos(ctx.content_rect().center());
+        // 開き直しと書き込みはワーカーで動く。 結果は次の描画の `poll` が受け取る (アプリが停止中も一定の間隔で描画を要求する)
+        theme::show_window(window, ctx, |ui| show_choices(ui, session));
         self.open = open;
     }
 }
@@ -65,21 +66,20 @@ fn show_choices(ui: &mut egui::Ui, session: &mut Session) {
                 .map(device_option_label)
                 .unwrap_or_default();
             let mut chosen = None;
-            egui::ComboBox::from_label("出力デバイス")
+            let combo = egui::ComboBox::from_label("出力デバイス")
                 .selected_text(selected)
-                .width(COMBO_WIDTH)
-                .show_ui(ui, |ui| {
-                    for option in &device_choices {
-                        let is_selected = option.choice == settings.device;
-                        if ui
-                            .selectable_label(is_selected, device_option_label(option))
-                            .clicked()
-                            && !is_selected
-                        {
-                            chosen = Some(option.choice.clone());
-                        }
+                .width(COMBO_WIDTH);
+            menu_style::combo_box(combo).show_ui(ui, |ui| {
+                for option in &device_choices {
+                    let is_selected = option.choice == settings.device;
+                    let label = device_option_label(option);
+                    if menu_style::list_item(ui, is_selected, true, &label).clicked()
+                        && !is_selected
+                    {
+                        chosen = Some(option.choice.clone());
                     }
-                });
+                }
+            });
             if let Some(choice) = chosen {
                 session.set_output_device(choice);
             }
@@ -91,21 +91,20 @@ fn show_choices(ui: &mut egui::Ui, session: &mut Session) {
                 .map(rate_option_label)
                 .unwrap_or_default();
             let mut chosen = None;
-            egui::ComboBox::from_label("サンプルレート")
+            let combo = egui::ComboBox::from_label("サンプルレート")
                 .selected_text(selected)
-                .width(COMBO_WIDTH)
-                .show_ui(ui, |ui| {
-                    for option in &rate_choices {
-                        let is_selected = option.choice == settings.rate;
-                        if ui
-                            .selectable_label(is_selected, rate_option_label(option))
-                            .clicked()
-                            && !is_selected
-                        {
-                            chosen = Some(option.choice);
-                        }
+                .width(COMBO_WIDTH);
+            menu_style::combo_box(combo).show_ui(ui, |ui| {
+                for option in &rate_choices {
+                    let is_selected = option.choice == settings.rate;
+                    let label = rate_option_label(option);
+                    if menu_style::list_item(ui, is_selected, true, &label).clicked()
+                        && !is_selected
+                    {
+                        chosen = Some(option.choice);
                     }
-                });
+                }
+            });
             if let Some(choice) = chosen {
                 session.set_sample_rate(choice);
             }
@@ -117,21 +116,20 @@ fn show_choices(ui: &mut egui::Ui, session: &mut Session) {
                 .map(buffer_option_label)
                 .unwrap_or_default();
             let mut chosen = None;
-            egui::ComboBox::from_label("バッファサイズ")
+            let combo = egui::ComboBox::from_label("バッファサイズ")
                 .selected_text(selected)
-                .width(COMBO_WIDTH)
-                .show_ui(ui, |ui| {
-                    for option in &buffer_choices {
-                        let is_selected = option.choice == settings.buffer;
-                        if ui
-                            .selectable_label(is_selected, buffer_option_label(option))
-                            .clicked()
-                            && !is_selected
-                        {
-                            chosen = Some(option.choice);
-                        }
+                .width(COMBO_WIDTH);
+            menu_style::combo_box(combo).show_ui(ui, |ui| {
+                for option in &buffer_choices {
+                    let is_selected = option.choice == settings.buffer;
+                    let label = buffer_option_label(option);
+                    if menu_style::list_item(ui, is_selected, true, &label).clicked()
+                        && !is_selected
+                    {
+                        chosen = Some(option.choice);
                     }
-                });
+                }
+            });
             if let Some(choice) = chosen {
                 session.set_buffer_size(choice);
             }

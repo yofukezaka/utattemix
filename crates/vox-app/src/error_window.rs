@@ -40,24 +40,24 @@ impl ErrorWindow {
         } else {
             egui::Order::Middle
         };
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .order(order)
             .collapsible(false)
             .resizable(false)
             .default_width(WIDTH)
             // メニューやツールバーに重ならないよう、画面の中央に出す
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                ui.set_max_width(WIDTH);
-                for message in &self.messages {
-                    ui.label(message);
-                }
-                ui.add_space(4.0);
-                if theme::with_roomy_buttons(ui, |ui| ui.button("閉じる")).clicked() {
-                    close = true;
-                }
-            });
+            .default_pos(ctx.content_rect().center());
+        theme::show_window(window, ctx, |ui| {
+            ui.set_max_width(WIDTH);
+            for message in &self.messages {
+                ui.label(message);
+            }
+            ui.add_space(4.0);
+            if ui.button("閉じる").clicked() {
+                close = true;
+            }
+        });
         if close {
             self.messages.clear();
         }

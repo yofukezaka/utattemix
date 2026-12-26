@@ -905,7 +905,7 @@ fn the_toolbar_buttons_keep_the_places_of_the_readouts() {
         _ => None,
     });
     let frame = must(frame, "小節の欄の枠");
-    // 読み取り専用の欄は、文字の外側に余白 (左右 8 px、上下 3 px) と枠線 1 px があり、部品の間は 4 px
+    // 読み取り専用の欄は、文字の外側に左右の余白 11 px と枠線 1 px があり、部品の間は 4 px
     assert_close(f64::from(bpm.left() - frame.right()), 4.0, "小節と BPM");
     assert_close(f64::from(signature.left() - bpm.right()), 4.0, "BPM と拍子");
     assert_close(f64::from(key.left() - signature.right()), 4.0, "拍子とキー");
@@ -921,7 +921,7 @@ fn the_toolbar_buttons_keep_the_places_of_the_readouts() {
     assert!(text_width.is_some(), "BPM の文字を描く");
     assert_close(
         f64::from(bpm.width() - text_width.unwrap_or_default()),
-        18.0,
+        24.0,
         "欄の幅",
     );
 }

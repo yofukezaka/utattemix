@@ -17,6 +17,7 @@ use vox_core::{
     OutputSpan, SourceFrame, TrackCorrection, TrackId, TrackKey,
 };
 
+use super::fonts_layout::report_missing_app_fonts;
 use super::note_selection::{at, ids};
 use super::vocal_editor::{RATE, SCROLL_NOTCHES, frames_with_loudness, near, note};
 use super::*;
@@ -1124,6 +1125,7 @@ fn h_text_box_sits_at_the_pointer_offset_with_the_fixed_padding_font_and_colors(
 
 #[test]
 fn h_text_box_stays_inside_the_window_near_the_bottom_edge() {
+    report_missing_app_fonts("h_text_box_stays_inside_the_window_near_the_bottom_edge");
     // 声の大きさの欄を隠して、右の領域を下端まで使う。 本体の中央が領域の下端の 2 px 上になる音符
     // (中央 y = 領域の高さ − 2。 中心 = 6000 − (y − 41.5) ÷ 19 × 100)
     let mut fixture = Fixture::vocal_fixture_without_analysis("h-bottom");
@@ -1152,13 +1154,22 @@ fn h_text_box_stays_inside_the_window_near_the_bottom_edge() {
         window.contains_rect(bounds),
         "{bounds:?} は {window:?} の中"
     );
-    assert!(bounds.top() < pos.y + 18.0, "上へずらしている");
-    // 背景も収まる
+    // 背景も収まる。 文の背景は、文を含む塗りのうち、最後に描いたもの
     let background = fixture
         .rect_shapes()
         .into_iter()
+        .rev()
         .find(|rect| rect.rect.contains_rect(bounds) && rect.fill != Color32::TRANSPARENT);
-    assert!(background.is_some_and(|rect| window.contains_rect(rect.rect)));
+    assert!(
+        background
+            .as_ref()
+            .is_some_and(|rect| window.contains_rect(rect.rect))
+    );
+    // ずらさないときの背景の上端は、位置の 18 px 下。 字の形の上端は書体で変わるので、背景の上端で確かめる
+    assert!(
+        background.is_some_and(|rect| rect.rect.top() < pos.y + 18.0),
+        "上へずらしている"
+    );
 }
 
 #[test]

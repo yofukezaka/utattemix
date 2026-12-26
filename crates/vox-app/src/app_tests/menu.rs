@@ -175,7 +175,8 @@ impl Fixture {
     }
 
     /// 開いているメニューの区切り線を、(線の上の項目, 線の下の項目) の名前で返す (上から)。
-    /// 区切り線は、項目と同じ左右の端を持つ水平の線である。 どの項目の間にもない線があれば失敗する。
+    /// 区切り線は、枠の内側の端から端まで (項目の左右の端の 4 px 外まで) の水平の線である。 どの項目の間にもない線が
+    /// あれば失敗する。
     pub(super) fn popup_separators(&self) -> Vec<(String, String)> {
         let items = self.popup_items();
         assert!(!items.is_empty(), "メニューが開いている");
@@ -186,8 +187,8 @@ impl Fixture {
             .filter_map(|shape| match shape {
                 Shape::LineSegment { points, .. }
                     if points[0].y == points[1].y
-                        && (points[0].x - left).abs() < 0.5
-                        && (points[1].x - right).abs() < 0.5 =>
+                        && (points[0].x - (left - 4.0)).abs() < 0.5
+                        && (points[1].x - (right + 4.0)).abs() < 0.5 =>
                 {
                     Some(points[0].y)
                 }

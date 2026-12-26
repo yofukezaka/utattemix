@@ -8,6 +8,8 @@
 
 use eframe::egui::{Color32, Painter, Rect, Response, Role, Sense, Ui, UiBuilder, WidgetInfo};
 
+use crate::theme;
+
 /// `rect` に、名前が `name` のボタンを置く。 押せるのは `enabled` のときだけで、無効のときは押せず、無効の見た目にする。
 /// 押した状態の見た目が要るボタン (切り替えのボタン) は `show_toggle` を使う。
 /// 背景は部品の状態 (押下・ホバーなど) の色で塗り、中身は `paint` が描く。 `paint` には、描く先、ボタンの領域、
@@ -66,8 +68,8 @@ fn place(
         None => WidgetInfo::labeled(Role::Button, enabled, name),
     });
     if enabled {
-        response.on_hover_text(name)
+        theme::hover_text(response, name)
     } else {
-        response.on_disabled_hover_text(name)
+        theme::disabled_hover_text(response, name)
     }
 }

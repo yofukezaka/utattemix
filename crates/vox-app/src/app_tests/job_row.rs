@@ -9,8 +9,10 @@ use egui::{OutputCommand, Rect, pos2};
 use egui_kittest::HarnessBuilder;
 use vox_core::{JobKind, JobStatus};
 
+use super::fonts_layout::SCALES;
 use super::*;
 use crate::status::{self, ProjectStatus};
+use crate::test_shapes::{corners_at, painted_shapes};
 
 const CANCEL: &str = "キャンセル";
 const PROJECT_LINE: &str = "プロジェクト: p";
@@ -67,7 +69,8 @@ struct Plain {
     button: Rect,
 }
 
-/// 直す前と同じ、文とボタンを横に並べただけの画面。
+/// 文とボタン (左右の余白 12 px、上下の余白なし、高さは 13 px の文字の行に上下 2 px ずつを足した値) を、
+/// 高さ 20 px の行に横に並べただけの画面。
 struct Reference {
     harness: Harness<'static, Plain>,
 }
@@ -83,9 +86,13 @@ impl Reference {
             |ui, state: &mut Plain| {
                 status_panel(ui, |ui| {
                     ui.label(PROJECT_LINE);
+                    let height = text_row_height(ui.ctx(), 13.0) + 4.0;
+                    ui.spacing_mut().interact_size.y = 20.0;
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding = vec2(12.0, 0.0);
                         state.label = ui.label(&state.text).rect;
-                        state.button = ui.button(CANCEL).rect;
+                        let button = egui::Button::new(CANCEL).min_size(vec2(0.0, height));
+                        state.button = ui.add(button).rect;
                     });
                 });
             },
@@ -612,5 +619,56 @@ fn j8_copying_a_shortened_line_gives_the_text_as_drawn() {
         let labels = rows.label_nodes(&full);
         assert_eq!(labels.len(), 1, "{stage}");
         assert_eq!(rows.drag_and_copy(labels[0].0), vec![painted], "{stage}");
+    }
+}
+
+// ---- R3: 「キャンセル」の余白と形 ----
+
+#[test]
+fn r3_the_cancel_button_has_12_px_margins_round_ends_and_the_whole_text() {
+    for pixels_per_point in SCALES {
+        let what = format!("表示倍率 {pixels_per_point}");
+        let mut rows = Rows::new(pixels_per_point);
+        rows.set_jobs(vec![job(1, JobKind::Export, "mix.wav", 42)]);
+        rows.resize(1280.0);
+        let button = rows.buttons()[0];
+        let shapes = painted_shapes(&rows.harness);
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == CANCEL => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 1, "{what}: 文字");
+        let text = texts[0];
+        let left = text.pos.x - button.left();
+        assert!((left - 12.0).abs() <= 0.5, "{what}: 左の余白 {left}");
+        let padding = button.width() - text.galley.size().x;
+        assert!(
+            (padding - 24.0).abs() <= 0.5,
+            "{what}: 左右の余白の和 {padding}"
+        );
+        assert!(!text.galley.elided, "{what}: 省かない");
+        assert!(
+            text.galley.size().y <= button.height(),
+            "{what}: 文字の高さ {} {button:?}",
+            text.galley.size().y
+        );
+        let center = text.pos.y + text.galley.size().y / 2.0;
+        assert!(
+            (center - button.center().y).abs() <= 1.0,
+            "{what}: 縦の中央"
+        );
+        // 背景の角が高さの半分以上なら、両端が丸い
+        let corners = corners_at(&shapes, button);
+        assert_eq!(corners.len(), 1, "{what}: 背景 {corners:?}");
+        let corner = corners[0].1;
+        assert!(
+            [corner.nw, corner.ne, corner.sw, corner.se]
+                .into_iter()
+                .all(|radius| f32::from(radius) >= button.height() / 2.0),
+            "{what}: 角 {corner:?}"
+        );
     }
 }

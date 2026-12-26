@@ -34,6 +34,7 @@ mod log_bridge;
 mod loop_band;
 mod lower_pane;
 mod menu_items;
+mod menu_style;
 mod messages;
 mod named_button;
 mod note_menu;
@@ -54,10 +55,13 @@ mod selection;
 mod selection_band;
 mod shortcut_table;
 mod side_pane;
+mod slider;
 mod split_point;
 mod startup;
 mod status;
 mod tempo_window;
+#[cfg(test)]
+mod test_shapes;
 mod theme;
 mod time_axis;
 mod timeline;
@@ -70,7 +74,9 @@ mod track_time;
 mod vocal_editor;
 mod vocal_editor_view;
 mod wheel;
+mod widgets;
 mod window_placement;
+mod window_style;
 
 use eframe::egui;
 

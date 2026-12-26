@@ -394,17 +394,17 @@ fn m4_a_never_drawn_app_does_not_write_the_upper_height() {
 
 #[test]
 fn m4_the_upper_height_is_written_only_after_a_240_px_column() {
-    // 窓の高さ 334 px は、最初の描画の列が 239 px。 335 px は 240 px
-    let mut short = launch("layout-m4-239", 334.0, PaneSizes::default());
+    // 窓の高さ 350 px は、最初の描画の列が 239 px。 351 px は 240 px
+    let mut short = launch("layout-m4-239", 350.0, PaneSizes::default());
     let storage = short.save();
     assert_eq!(storage.value("upper_pane_height"), None);
     assert_eq!(storage.value("track_list_width"), Some("200.0"));
 
-    let mut enough = launch("layout-m4-240", 335.0, PaneSizes::default());
+    let mut enough = launch("layout-m4-240", 351.0, PaneSizes::default());
     assert_eq!(enough.save().value("upper_pane_height"), Some("120.0"));
 
     // 後から 240 px の列で描くと、決めて書く
-    let mut height = 334.0;
+    let mut height = 350.0;
     short.set_column(&mut height, 240.0);
     assert_eq!(short.save().value("upper_pane_height"), Some("120.0"));
 }
@@ -498,9 +498,9 @@ fn r1_without_a_stored_value_everything_starts_as_the_first_run() {
             Some(GEOMETRY_A)
         );
 
-        // 最初の描画の列 (705 px) の 4 割が上段の元の高さになり、幅は既定のまま
+        // 最初の描画の列 (689 px) の 4 割が上段の元の高さになり、幅は既定のまま
         let launched = launch("layout-r1", 800.0, saved.panes);
-        assert_eq!(launched.app().preferred_upper_height(), Some(282.0));
+        assert_eq!(launched.app().preferred_upper_height(), Some(275.6));
         assert_close(launched.app().track_list_width(), 200.0, "トラック一覧の幅");
         assert_close(launched.app().side_pane_width(), 280.0, "右ペインの幅");
     }
@@ -653,7 +653,7 @@ fn r4_a_save_rewrites_unreadable_values() {
         again.window.as_ref().map(settings_text).as_deref(),
         Some(WINDOW_A)
     );
-    assert_eq!(again.panes, panes(Some(282.0), Some(200.0), Some(280.0)));
+    assert_eq!(again.panes, panes(Some(275.6), Some(200.0), Some(280.0)));
 }
 
 #[test]

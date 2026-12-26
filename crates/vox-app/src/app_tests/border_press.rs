@@ -1097,6 +1097,9 @@ fn b8_the_range_edges_are_not_grabbed_on_the_side_pane_border() {
 #[test]
 fn b8_hovering_and_pressing_a_border_paints_nothing_new() {
     let mut fixture = border_scene("bp-b8b");
+    // インスペクターの中身がスクロールすると、ポインターを中に置いただけでスクロールバーが出る。 中身が入る高さにする
+    // (#417 で部品と下の 2 つの欄が高くなった)
+    fixture.raise_window(160.0);
     for mode in ["ガイド", "詳細"] {
         fixture.click_button(mode);
         let away = fixture.lanes_pos(500.0, 300.0);

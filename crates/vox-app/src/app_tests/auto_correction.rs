@@ -1119,6 +1119,8 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
     }));
     fixture.set_key(d_major());
     fixture.narrow_side_pane();
+    // ガイドの部品が 32 px になり (#417)、最小の幅で折り返す分、①-4 の題まで見える高さにする
+    fixture.raise_window(100.0);
     let side = must(fixture.app().layout().side_pane, "side_pane");
     let sentences = [
         "2 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです",
@@ -1580,6 +1582,77 @@ fn gc9_section_layout_and_slider_range() {
         history,
         "スライダーを動かしても履歴は増えない"
     );
+}
+
+// ---- f189 R5・R6・R9: 補正率とタイミングの強さの行 ----
+
+const TIMING_NAME: &str = "タイミングの強さ";
+
+#[test]
+fn r5_the_percent_rows_are_24_px_and_center_the_name_and_the_value() {
+    let mut fixture = Fixture::correction_fixture("r5-rows", &[plain(&[Kind::Plain])]);
+    fixture.show_detail();
+    for (name, value) in [(RATE_LABEL, "80%"), (TIMING_NAME, "50%")] {
+        let slider = must_part(fixture.side_part(Role::Slider, name)).0;
+        assert!((slider.height() - 24.0).abs() < 0.05, "{name}: {slider:?}");
+        for label in [name, value] {
+            let rect = must_part(fixture.side_part(Role::Label, label)).0;
+            assert!(
+                (rect.center().y - slider.center().y).abs() <= 0.5,
+                "「{label}」は {name} の行の縦の中央: {rect:?} {slider:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn r6_r9_the_percent_rows_move_by_one_with_arrows_and_are_framed_only_when_focused() {
+    let mut fixture = Fixture::correction_fixture("r6-keys", &[plain(&[Kind::Plain])]);
+    fixture.show_detail();
+    for name in [RATE_LABEL, TIMING_NAME] {
+        let rect = must_part(fixture.side_part(Role::Slider, name)).0;
+        let framed = |fixture: &Fixture| {
+            fixture.rect_shapes().iter().any(|shape| {
+                crate::test_shapes::near(shape.rect, rect)
+                    && shape.stroke == egui::Stroke::new(1.0, Color32::WHITE)
+            })
+        };
+        assert!(!framed(&fixture), "{name}: フォーカスを得る前は枠がない");
+        let node = fixture.side_node(Role::Slider, name);
+        assert!(node.is_some(), "{name}");
+        if let Some(node) = node {
+            node.focus();
+        }
+        fixture.harness.run();
+        assert!(framed(&fixture), "{name}: フォーカスがある間は枠がある");
+
+        for (start, key, expected) in [
+            (0.0, Key::ArrowLeft, 0),
+            (0.0, Key::ArrowRight, 1),
+            (100.0, Key::ArrowRight, 100),
+            (100.0, Key::ArrowLeft, 99),
+        ] {
+            if let Some(node) = fixture.side_node(Role::Slider, name) {
+                node.set_value_accesskit(start);
+            }
+            fixture.harness.run();
+            fixture.harness.key_press(key);
+            fixture.harness.run();
+            let percent = if name == RATE_LABEL {
+                fixture.app().correction_percent()
+            } else {
+                fixture.app().timing_percent()
+            };
+            let spoken = fixture
+                .side_node(Role::Slider, name)
+                .and_then(|node| node.accesskit_node().numeric_value());
+            assert_eq!(
+                (percent, spoken),
+                (expected, Some(f64::from(expected))),
+                "{name}: {start} で {key:?}"
+            );
+        }
+    }
 }
 
 #[test]

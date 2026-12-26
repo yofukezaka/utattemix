@@ -13,7 +13,7 @@ use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRendere
 use super::note_selection::{at, note_c, three_notes_fixture};
 use super::vocal_editor::{RATE, note_a, note_b};
 use super::*;
-use crate::inspector::SliderLayout;
+use crate::slider::SliderLayout;
 use crate::theme;
 
 const DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
@@ -685,7 +685,7 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
     );
 
     // 最小の幅 (内容の幅 178 px) でも、チェックボックスとスライダーの行がガイドの領域の内側に収まる。 スライダーの幅は
-    // 178 − 名前の列 64 − 値の列 48 − 間 6 × 2 = 54 px で、値が動くレールはつまみの半径 7 px を両端から引いた 40 px
+    // 178 − 名前の列 64 − 値の列 48 − 間 6 × 2 = 54 px で、値が動くレールはつまみの半径 8 px を両端から引いた 38 px
     let checkbox = fixture.guide_rect_must(Role::CheckBox, SNAP);
     let slider = fixture.guide_slider();
     let value = fixture.guide_rect_must(Role::Label, "100%");
@@ -696,7 +696,7 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
         );
     }
     assert_close(f64::from(slider.rect.width()), 54.0, "スライダーの幅");
-    assert_close(f64::from(slider.x1 - slider.x0), 40.0, "レールの幅");
+    assert_close(f64::from(slider.x1 - slider.x0), 38.0, "レールの幅");
     assert_close(
         f64::from(slider.rect.left()),
         f64::from(area.left() + HANDLE_WIDTH + SIDE_PADDING + 64.0 + 6.0),
@@ -837,14 +837,15 @@ fn dg7_switching_to_detail_mid_drag_leaves_no_transaction() {
     fixture.press_with(start, NONE);
     fixture.move_to(moved);
     assert!(fixture.session().in_transaction(), "ドラッグの最中");
-    let tab = fixture.button_rect("詳細").center();
+    // タブの文字が大きくなり (#417) 中央はレールの左端より右になったので、ボタンの左寄りを押す
+    let tab = fixture.button_rect("詳細").left_center() + vec2(4.0, 0.0);
     assert!(
         tab.x < fixture.guide_slider().x0,
         "「詳細」はレールの左にある"
     );
 
     let guide_rect = fixture.guide_slider().rect;
-    fixture.show_detail();
+    fixture.click_at(tab);
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.modulation_of(1), Some(0.0));
     assert_eq!(fixture.history(), history + 1);

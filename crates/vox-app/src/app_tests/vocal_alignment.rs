@@ -1139,7 +1139,7 @@ fn a_value_typed_in_the_tempo_window_is_committed_before_the_candidate() {
 fn a_value_typed_in_the_offset_field_is_committed_before_the_candidate() {
     let (mut fixture, _gates, _, vocal) = aligned("va-typing-offset");
     fixture.harness.state_mut().select_track_for_test(vocal);
-    fixture.click_button("詳細");
+    fixture.show_detail_with_room();
     fixture.replace_text("開始位置", "10.000");
     let before = fixture.history_count();
 

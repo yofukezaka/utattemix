@@ -1077,7 +1077,7 @@ fn o8_no_text_while_the_line_is_inside_the_range() {
 // ---- 欄の高さと配置 ----
 
 #[test]
-fn the_note_section_is_238_px_and_the_onset_checkbox_is_below_draw_curve() {
+fn the_note_section_is_253_px_and_the_onset_checkbox_is_below_draw_curve() {
     let mut fixture = Fixture::vocal_fixture("o-layout");
     fixture.show_detail();
     let content = fixture.inspector_rect();
@@ -1100,10 +1100,10 @@ fn the_note_section_is_238_px_and_the_onset_checkbox_is_below_draw_curve() {
     let (Some(heading), Some(draw), Some(onset)) = (heading, draw, onset) else {
         return;
     };
-    // 「自動補正」の欄は 169 px。 その上の「音符」の欄は 238 px で、見出しは欄の上端から 8 px
-    let section_bottom = content.bottom() - 169.0;
+    // 「自動補正」の欄は 209 px。 その上の「音符」の欄は 253 px で、見出しは欄の上端から 8 px
+    let section_bottom = content.bottom() - 209.0;
     assert!(
-        near(heading.top(), section_bottom - 238.0 + 8.0),
+        near(heading.top(), section_bottom - 253.0 + 8.0),
         "欄の上端: heading {heading:?}, content {content:?}"
     );
     assert!(draw.bottom() <= onset.top(), "「カーブを描く」の下");

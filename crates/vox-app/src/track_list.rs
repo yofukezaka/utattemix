@@ -136,11 +136,14 @@ pub fn show(
             name = name.color(ui.visuals().weak_text_color());
         }
         if missing.get(index).copied().unwrap_or(false) {
-            row_ui.horizontal(|ui| {
-                ui.add(Label::new(name).selectable(false));
-                ui.add(
-                    Label::new(RichText::new("参照切れ").color(MISSING_COLOR)).selectable(false),
-                );
+            theme::with_row_height(&mut row_ui, theme::TEXT_ROW_HEIGHT, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(Label::new(name).selectable(false));
+                    ui.add(
+                        Label::new(RichText::new("参照切れ").color(MISSING_COLOR))
+                            .selectable(false),
+                    );
+                });
             });
         } else {
             row_ui.add(Label::new(name).selectable(false));

@@ -39,12 +39,13 @@ use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
 use crate::grid_lines::{GridLine, visible_bar_numbers, visible_grid_lines};
 use crate::guide::{self, GuideStage};
-use crate::inspector::{self, InspectorState, SliderLayout};
+use crate::inspector::{self, InspectorState};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::layout_memory::{self, PaneSizes, WindowMemory};
 use crate::license_window::LicenseWindow;
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::lower_pane::{self, LowerBorderTool, LowerRects, LowerTab, UpperPaneHeight};
+use crate::menu_style;
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, onset_stop_message,
     output_unusable_message,
@@ -58,6 +59,7 @@ use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
+use crate::slider::SliderLayout;
 use crate::status;
 use crate::tempo_window::TempoWindow;
 use crate::theme;
@@ -82,10 +84,10 @@ const SIDE_PANE_DEFAULT_WIDTH: f32 = 280.0;
 const SIDE_PANE_MIN_WIDTH: f32 = 200.0;
 const SIDE_PANE_MAX_WIDTH: f32 = 480.0;
 
-/// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (72 px) になる (1 か所で定義した値から導く)。
+/// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (96 px) になる (1 か所で定義した値から導く)。
 const ZOOM_BUTTON_WIDTH: f32 = ZOOM_BUTTONS_WIDTH as f32 / 3.0;
 /// 拡大・縮小のボタンの記号の文字の大きさ。
-const ZOOM_BUTTON_FONT_SIZE: f32 = 11.0;
+const ZOOM_BUTTON_FONT_SIZE: f32 = 12.0;
 
 /// 「テンポと拍子」の画面を最初に開く位置の、時間ルーラーの下の間 (px)。
 const TEMPO_WINDOW_GAP: f32 = 8.0;
@@ -583,17 +585,25 @@ impl VoxApp {
             .map(|notice| notice.text.as_str());
         let reports = self.session.alignment_reports();
         let export_result = self.export_result_text();
-        let response = egui::Panel::bottom("status").show(ui, |ui| {
-            status::show(
-                ui,
-                &notices,
-                &jobs,
-                &project,
-                operation_notice,
-                reports,
-                export_result.as_deref(),
-            )
-        });
+        // egui は、前のフレームの記録がないパネルの高さを、部品の最小の高さと枠の余白にする。 上段の元の高さは最初の
+        // フレームの列の高さで決まるので、文字だけの行の高さにして、部品の高さの分だけ列を低くしない
+        let response = theme::with_style(
+            ui,
+            |style| style.spacing.interact_size.y = theme::TEXT_ROW_HEIGHT,
+            |ui| {
+                egui::Panel::bottom("status").show(ui, |ui| {
+                    status::show(
+                        ui,
+                        &notices,
+                        &jobs,
+                        &project,
+                        operation_notice,
+                        reports,
+                        export_result.as_deref(),
+                    )
+                })
+            },
+        );
         self.layout.status = Some(response.response.rect);
         // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
         // このフレームのパネルは前のフレームの高さで置かれるため、今の中央の高さからは求めない。 丸めはパネルの矩形と同じ
@@ -1616,7 +1626,7 @@ impl VoxApp {
         let shown = egui::Popup::new(id, ctx.clone(), open.pos, ui.layer_id())
             .kind(egui::PopupKind::Menu)
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
-            .style(egui::containers::menu::menu_style)
+            .style(menu_style::popup_style)
             .open_memory(set_open)
             .show(|ui| note_menu::show(ui, state));
         let Some(action) = shown.and_then(|shown| shown.inner) else {
@@ -1657,7 +1667,7 @@ impl VoxApp {
         }
     }
 
-    /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。
+    /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 32 px ずつ置く。
     /// 名前の文字は描かず、記号の文字だけを描く (名前は読み上げとツールチップで出す)。
     fn show_zoom_buttons(&mut self, ui: &mut egui::Ui, zoom_rect: Rect, project_len: Seconds) {
         const BUTTONS: [(&str, &str, ZoomAction); 3] = [

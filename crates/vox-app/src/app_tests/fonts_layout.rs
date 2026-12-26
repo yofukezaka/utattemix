@@ -10,7 +10,7 @@ use super::vocal_editor::{note_a, note_b};
 use super::*;
 use crate::lower_pane::LowerTab;
 
-const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
+pub(super) const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
 const SCREEN: egui::Vec2 = egui::Vec2::new(1280.0, 720.0);
 /// 切り抜きと画面からのはみ出しの判定で許す、浮動小数点の丸め (px)。
 const OVERFLOW_TOLERANCE: f32 = 0.01;
@@ -29,7 +29,7 @@ fn launch_screen(label: &str, builder: HarnessBuilder<VoxApp>) -> Fixture {
 }
 
 /// アプリと同じ書体で、表示倍率 `pixels_per_point` の画面を起動する。
-fn screen_fixture(label: &str, pixels_per_point: f32) -> Fixture {
+pub(super) fn screen_fixture(label: &str, pixels_per_point: f32) -> Fixture {
     launch_screen(
         label,
         with_app_fonts(Harness::builder().with_pixels_per_point(pixels_per_point)),
@@ -195,7 +195,7 @@ fn s7_the_text_sizes_are_not_changed() {
     let styles = fixture.harness.ctx.global_style().text_styles.clone();
     let sizes =
         [TextStyle::Body, TextStyle::Button, TextStyle::Heading].map(|style| styles[&style].size);
-    assert_eq!(sizes, [13.0, 13.0, 18.0]);
+    assert_eq!(sizes, [14.0, 14.0, 16.0]);
 }
 
 // ---- S8: 「詳細」の欄の下の余白 ----
@@ -217,9 +217,9 @@ fn s8_the_last_parts_of_the_detail_sections_keep_8_px_below() {
             side.bottom() - clear.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「自動補正」の欄の下 {clear:?} {side:?}"
         );
-        // 「自動補正」の欄は、右ペインの下端の 169 px
+        // 「自動補正」の欄は、右ペインの下端の 209 px
         assert!(
-            (side.bottom() - 169.0) - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
+            (side.bottom() - 209.0) - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「音符」の欄の下 {onsets:?} {side:?}"
         );
     }
@@ -228,13 +228,12 @@ fn s8_the_last_parts_of_the_detail_sections_keep_8_px_below() {
 // ---- S9: ガイドの手順の下のボタン ----
 
 #[test]
-fn s9_the_buttons_under_the_steps_keep_their_room_in_the_row() {
+fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
     report_missing_fonts(
-        "s9_the_buttons_under_the_steps_keep_their_room_in_the_row",
+        "s9_the_buttons_under_the_steps_stay_in_their_rows",
         &["segoeui.ttf"],
     );
-    // 直す前の、28 px の行の上下それぞれの余り (表示倍率ごと)
-    for (pixels_per_point, room) in [(1.0, 0.5), (1.25, 0.40625), (1.5, 0.672)] {
+    for pixels_per_point in SCALES {
         let fixture = screen_fixture("s9", pixels_per_point);
         let circles = fixture.guide_circle_centers();
         // ①-1 と ①-2 の、ボタンの行の下の文
@@ -245,18 +244,18 @@ fn s9_the_buttons_under_the_steps_keep_their_room_in_the_row() {
         for (step, sentence) in sentences.into_iter().enumerate() {
             let button = must_part(fixture.guide_step_part(step, Role::Button, "読み込む…")).0;
             let next = must_part(fixture.guide_part(Role::Label, sentence)).0;
-            // 行は、手順の題の行 (28 px。 丸の中心の 14 px 下まで) の下の 31 px
+            // 行は、手順の題の行 (28 px。 丸の中心の 14 px 下まで) の下の 32 px
             let row_top = circles[step].y + 14.0;
-            let row_bottom = row_top + 31.0;
+            let row_bottom = row_top + 32.0;
             let what = format!(
                 "表示倍率 {pixels_per_point} の手順 {}: ボタン {button:?}、行 {row_top}〜{row_bottom}",
                 step + 1
             );
-            assert!(button.top() - row_top >= room - 0.02, "上の余り。 {what}");
             assert!(
-                row_bottom - button.bottom() >= room - 0.02,
-                "下の余り。 {what}"
+                button.top() >= row_top - 0.02,
+                "上の行に重ならない。 {what}"
             );
+            assert!(button.bottom() <= row_bottom + 0.02, "行に入る。 {what}");
             assert!(button.bottom() <= next.top(), "次の文に重ならない。 {what}");
         }
     }
@@ -289,7 +288,7 @@ fn s10_the_tab_rows_and_the_ruler_keep_their_heights() {
 }
 
 /// `clipped_shapes` の文のうち、`near` に重なり、`matches` を満たすものの、文字の形の矩形。
-fn glyph_rects(
+pub(super) fn glyph_rects(
     fixture: &Fixture,
     near: egui::Rect,
     matches: impl Fn(&str) -> bool,
@@ -535,6 +534,7 @@ const GUIDE_CONTENT: &[&str] = &[
 ];
 /// 「詳細」のインスペクターの下に続いて、確かめから除いてよい文と部品。
 const INSPECTOR_CONTENT: &[&str] = &[
+    "フェードイン",
     "フェードアウト",
     "0.000",
     "ms",
@@ -543,12 +543,19 @@ const INSPECTOR_CONTENT: &[&str] = &[
     "表示",
     "キー",
     "曲のキーと同じ",
+    "dB",
+    "パン",
+    "C",
     "開始位置",
     "サンプル数",
 ];
 /// 「ライセンス表記」の本文の下に続いて、確かめから除いてよい行。 下端にかかる行は、行の高さ (Segoe UI があるか
 /// どうか) で変わる。
-const LICENSE_CONTENT: &[&str] = &["SOFTWARE.", "Microsoft の C ランタイムについて"];
+const LICENSE_CONTENT: &[&str] = &[
+    "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
+    "SOFTWARE.",
+    "Microsoft の C ランタイムについて",
+];
 
 /// 右ペインの、今の表示のスクロールする領域。
 fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
@@ -556,9 +563,9 @@ fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
     if let Some(guide) = layout.guide {
         return ScrollView::from_top(guide);
     }
-    // 「詳細」のインスペクターは、下の「音符」の欄 (238 px) と「自動補正」の欄 (169 px) より上
+    // 「詳細」のインスペクターは、下の「音符」の欄 (253 px) と「自動補正」の欄 (209 px) より上
     let inspector = must(layout.inspector, "inspector");
-    ScrollView::from_top(inspector.with_max_y(inspector.bottom() - 238.0 - 169.0))
+    ScrollView::from_top(inspector.with_max_y(inspector.bottom() - 253.0 - 209.0))
 }
 
 /// 開いている別ウィンドウ `title` があることを確かめる。
@@ -580,7 +587,7 @@ fn assert_painted(fixture: &Fixture, text: &str) {
 }
 
 /// 長さ 20 秒の 2 つのトラックを読み込んだ画面。
-fn loaded_fixture(label: &str, pixels_per_point: f32) -> Fixture {
+pub(super) fn loaded_fixture(label: &str, pixels_per_point: f32) -> Fixture {
     let mut fixture = screen_fixture(label, pixels_per_point);
     fixture.load_long_tracks(2);
     fixture
@@ -735,24 +742,26 @@ fn check_menus(pixels_per_point: f32) {
     }
 }
 
-fn report_missing_fonts_of_s10(test: &str) {
+/// アプリの画面の書体 (欧文、日本語の第 1 候補、記号) のうち、この環境にないものを知らせる。 文字の幅で結果が
+/// 変わりうるテストが呼ぶ。
+pub(super) fn report_missing_app_fonts(test: &str) {
     report_missing_fonts(test, &["segoeui.ttf", "NotoSansJP-VF.ttf", "seguisym.ttf"]);
 }
 
 #[test]
 fn s10_nothing_is_cut_on_the_main_screen() {
-    report_missing_fonts_of_s10("s10_nothing_is_cut_on_the_main_screen");
+    report_missing_app_fonts("s10_nothing_is_cut_on_the_main_screen");
     SCALES.into_iter().for_each(check_main_screen);
 }
 
 #[test]
 fn s10_nothing_is_cut_in_the_windows_and_dialogs() {
-    report_missing_fonts_of_s10("s10_nothing_is_cut_in_the_windows_and_dialogs");
+    report_missing_app_fonts("s10_nothing_is_cut_in_the_windows_and_dialogs");
     SCALES.into_iter().for_each(check_windows);
 }
 
 #[test]
 fn s10_nothing_is_cut_in_the_menus() {
-    report_missing_fonts_of_s10("s10_nothing_is_cut_in_the_menus");
+    report_missing_app_fonts("s10_nothing_is_cut_in_the_menus");
     SCALES.into_iter().for_each(check_menus);
 }

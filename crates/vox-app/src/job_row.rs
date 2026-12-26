@@ -1,8 +1,18 @@
 //! ステータス表示のジョブの行。 文が行に収まらないときは短くして、「キャンセル」をウィンドウの中に出す。
 
-use eframe::egui::{self, FontSelection, Sense, TextWrapMode, WidgetInfo, vec2};
+use eframe::egui::{
+    self, Button, FontId, FontSelection, RichText, Sense, TextWrapMode, WidgetInfo, vec2,
+};
+
+use crate::theme;
 
 const CANCEL_LABEL: &str = "キャンセル";
+/// 「キャンセル」の左右の余白 (px)。 角は全体の Style の 18 で、高さの半分より大きいので、両端が丸くなる。
+const CANCEL_PADDING: f32 = 12.0;
+/// 「キャンセル」の高さは、この大きさの文字の行の高さに、上下の余白を足した値にする。 ボタンの文字の大きさを
+/// 変えても、ボタンと行の高さは変わらない。
+const CANCEL_HEIGHT_FONT_SIZE: f32 = 13.0;
+const CANCEL_HEIGHT_MARGIN: f32 = 2.0;
 
 /// 短くしない行の文。
 pub fn full_line(head: &str, name: &str, percent: u8) -> String {
@@ -118,22 +128,36 @@ pub fn show_job_row(
     percent: u8,
     row_width: f32,
 ) -> bool {
-    ui.horizontal(|ui| {
-        // egui はボタンの文字も文と同じ書体 (`Body`) で描く
-        let button_width = text_width(ui, CANCEL_LABEL) + 2.0 * ui.spacing().button_padding.x;
-        let max_width = row_width - ui.spacing().item_spacing.x - button_width;
-        let fitted = fit_job_row(head, name, percent, max_width, |text| text_width(ui, text));
-        let full = full_line(head, name, percent);
-        match fitted {
-            JobRowText::Full => {
-                ui.label(full);
+    theme::with_row_height(ui, theme::TEXT_ROW_HEIGHT, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = vec2(CANCEL_PADDING, 0.0);
+            // egui はボタンの文字も文と同じ書体 (`Body`) で描く
+            let button_width = text_width(ui, CANCEL_LABEL) + 2.0 * ui.spacing().button_padding.x;
+            let max_width = row_width - ui.spacing().item_spacing.x - button_width;
+            let fitted = fit_job_row(head, name, percent, max_width, |text| text_width(ui, text));
+            let full = full_line(head, name, percent);
+            match fitted {
+                JobRowText::Full => {
+                    ui.label(full);
+                }
+                JobRowText::Shortened(text) => show_shortened(ui, text, full),
+                JobRowText::Hidden => describe_hidden(ui, &full),
             }
-            JobRowText::Shortened(text) => show_shortened(ui, text, full),
-            JobRowText::Hidden => describe_hidden(ui, &full),
-        }
-        ui.button(CANCEL_LABEL).clicked()
+            let height = cancel_height(ui);
+            let button = Button::new(CANCEL_LABEL).min_size(vec2(0.0, height));
+            ui.add(button).clicked()
+        })
+        .inner
     })
-    .inner
+}
+
+/// 「キャンセル」の高さ。 文字の行の高さは、描くときと同じく画素に丸めた値を使う (`Fonts::row_height` は丸めない)。
+fn cancel_height(ui: &egui::Ui) -> f32 {
+    let font = FontId::proportional(CANCEL_HEIGHT_FONT_SIZE);
+    let text = ui
+        .painter()
+        .layout_no_wrap(CANCEL_LABEL.to_owned(), font, theme::TEXT);
+    text.size().y + 2.0 * CANCEL_HEIGHT_MARGIN
 }
 
 /// 描くときと同じ組み方をした、折り返さない文の幅。
@@ -158,7 +182,7 @@ fn show_shortened(ui: &mut egui::Ui, text: String, full: String) {
     // `on_hover_text` は読み上げの説明も付けるので使わない
     response.on_hover_ui(|ui| {
         ui.set_max_width(ui.spacing().tooltip_width);
-        ui.label(full);
+        ui.label(RichText::new(full).size(theme::SMALL_TEXT_SIZE));
     });
 }
 

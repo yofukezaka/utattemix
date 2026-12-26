@@ -23,20 +23,18 @@ pub fn show(
     offset_seconds: i32,
 ) -> Option<RecoveryChoice> {
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("recovery_proposal_dialog")).show(ctx, |ui| {
+    theme::show_modal(ctx, egui::Id::unique("recovery_proposal_dialog"), |ui| {
         ui.label(RECOVERY_QUESTION);
         ui.label(recovery_saved_at_line(leftover.saved_at, offset_seconds));
         ui.label(recovery_project_line(leftover.project_path.as_deref()));
-        ui.add_space(8.0);
-        theme::with_roomy_buttons(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("復旧する").clicked() {
-                    choice = Some(RecoveryChoice::Recover);
-                }
-                if ui.button("破棄する").clicked() {
-                    choice = Some(RecoveryChoice::Discard);
-                }
-            });
+        ui.add_space(theme::DIALOG_BUTTON_GAP);
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, "復旧する", true).clicked() {
+                choice = Some(RecoveryChoice::Recover);
+            }
+            if ui.button("破棄する").clicked() {
+                choice = Some(RecoveryChoice::Discard);
+            }
         });
     });
     choice

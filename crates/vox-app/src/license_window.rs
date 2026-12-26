@@ -7,6 +7,8 @@ use std::cell::RefCell;
 
 use eframe::egui::{self, emath::GuiRounding as _};
 
+use crate::theme;
+
 /// ウィンドウの題。
 const TITLE: &str = "ライセンス表記";
 /// 本文の幅 (px)。
@@ -55,14 +57,14 @@ impl LicenseWindow {
             return;
         }
         let mut open = true;
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
-            .default_height(WINDOW_DEFAULT_HEIGHT)
-            .show(ctx, |ui| self.show_body(ui));
+            .default_height(WINDOW_DEFAULT_HEIGHT);
+        theme::show_window(window, ctx, |ui| self.show_body(ui));
         self.open = open;
     }
 

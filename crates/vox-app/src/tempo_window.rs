@@ -9,6 +9,7 @@ use vox_core::{Command, Seconds, Session, TEMPO_BPM_MAX, TEMPO_BPM_MIN, TimeSign
 
 use crate::number_input::parse_number;
 use crate::toolbar::format_bpm_value;
+use crate::{menu_style, theme};
 
 /// ウィンドウの題。
 const TITLE: &str = "テンポと拍子";
@@ -79,18 +80,18 @@ impl TempoWindow {
         }
         let mut open = true;
         let mut command = None;
-        egui::Window::new(TITLE)
+        let window = egui::Window::new(TITLE)
             .open(&mut open)
             .enabled(enabled)
             .collapsible(false)
             .resizable(false)
             // 指定しないと egui の既定の幅が残り、中身の右に余白ができる
             .default_width(CONTENT_WIDTH)
-            .default_pos(default_pos)
-            .show(ctx, |ui| {
-                ui.set_width(CONTENT_WIDTH);
-                command = self.show_rows(ui, session);
-            });
+            .default_pos(default_pos);
+        theme::show_window(window, ctx, |ui| {
+            ui.set_width(CONTENT_WIDTH);
+            command = self.show_rows(ui, session);
+        });
         if !open {
             // 題の横の閉じるボタン (×) で閉じたフレーム
             self.commit_pending(session);
@@ -104,7 +105,7 @@ impl TempoWindow {
     fn show_rows(&mut self, ui: &mut egui::Ui, session: &mut Session) -> Option<Command> {
         // 最上段の行は場所だけを先に空け、BPM の欄の後で描く (欄が入力を始めた・終えた描画でも、欄の区切りを示す)
         let (_, section_rect) =
-            ui.allocate_space(egui::vec2(CONTENT_WIDTH, ui.spacing().interact_size.y));
+            ui.allocate_space(egui::vec2(CONTENT_WIDTH, theme::TEXT_ROW_HEIGHT));
         self.bpm_row(ui, session);
         let at = self
             .edit
@@ -227,7 +228,7 @@ impl TempoWindow {
             let label = ui.label("BPM");
             let response = ui
                 .add(
-                    egui::TextEdit::singleline(&mut text)
+                    theme::text_field(&mut text)
                         .id(egui::Id::unique("tempo_window_bpm"))
                         .desired_width(FIELD_WIDTH),
                 )
@@ -290,15 +291,14 @@ fn time_signature_row(ui: &mut egui::Ui, current: TimeSignature) -> Option<TimeS
     let mut chosen = None;
     ui.horizontal(|ui| {
         let label = ui.label("拍子");
-        egui::ComboBox::from_id_salt("tempo_window_time_signature")
-            .selected_text(current.name())
+        let combo = egui::ComboBox::from_id_salt("tempo_window_time_signature")
+            .selected_text(current.name());
+        menu_style::combo_box(combo)
             .show_ui(ui, |ui| {
                 for time_signature in TimeSignature::ALL {
                     let is_selected = time_signature == current;
-                    if ui
-                        .selectable_label(is_selected, time_signature.name())
-                        .clicked()
-                        && !is_selected
+                    let name = time_signature.name();
+                    if menu_style::list_item(ui, is_selected, true, name).clicked() && !is_selected
                     {
                         chosen = Some(time_signature);
                     }

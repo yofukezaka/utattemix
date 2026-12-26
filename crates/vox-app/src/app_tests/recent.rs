@@ -213,8 +213,8 @@ impl Fixture {
             .filter_map(|shape| match shape {
                 Shape::LineSegment { points, .. }
                     if points[0].y == points[1].y
-                        && (points[0].x - left).abs() < 0.5
-                        && (points[1].x - right).abs() < 0.5 =>
+                        && (points[0].x - (left - 4.0)).abs() < 0.5
+                        && (points[1].x - (right + 4.0)).abs() < 0.5 =>
                 {
                     Some(points[0].y)
                 }

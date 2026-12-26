@@ -72,7 +72,7 @@ pub struct TimelineRects {
 
 impl TimelineRects {
     /// タイムライン全体の領域を、上から時間ルーラー (40 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
-    /// 行は左から、スクロールバー (幅 S = 幅 − 72 px)、拡大・縮小のボタンの領域 (幅 72 px) に分ける。
+    /// 行は左から、スクロールバー (幅 S = 幅 − 96 px)、拡大・縮小のボタンの領域 (幅 96 px) に分ける。
     pub fn new(timeline: Rect) -> Self {
         let ruler_bottom = (timeline.top() + RULER_HEIGHT as f32).min(timeline.bottom());
         let lanes_bottom = (timeline.bottom() - SCROLLBAR_HEIGHT as f32).max(ruler_bottom);
@@ -1303,27 +1303,27 @@ mod tests {
 
     #[test]
     fn b7_scrollbar_row_is_split_into_the_scrollbar_and_the_zoom_buttons() {
-        // 下端の 16 px (y 434..450) の行。 右端の 72 px (x 1128..1200) が拡大・縮小のボタン、残り (幅 928) がスクロールバー
+        // 下端の 16 px (y 434..450) の行。 右端の 96 px (x 1104..1200) が拡大・縮小のボタン、残り (幅 904) がスクロールバー
         let rects = rects();
         assert_eq!(
             rects.scrollbar,
-            Rect::from_min_max(Pos2::new(200.0, 434.0), Pos2::new(1128.0, 450.0))
+            Rect::from_min_max(Pos2::new(200.0, 434.0), Pos2::new(1104.0, 450.0))
         );
         assert_eq!(
             rects.zoom_buttons,
-            Rect::from_min_max(Pos2::new(1128.0, 434.0), Pos2::new(1200.0, 450.0))
+            Rect::from_min_max(Pos2::new(1104.0, 434.0), Pos2::new(1200.0, 450.0))
         );
     }
 
     #[test]
     fn b7_region_at_zoom_buttons_is_none_and_just_left_of_them_is_the_scrollbar() {
         let rects = rects();
-        // 境界 x = 1128: 左 (1127.5) はスクロールバー、境界とその右はボタンの領域でどの領域でもない
+        // 境界 x = 1104: 左 (1103.5) はスクロールバー、境界とその右はボタンの領域でどの領域でもない
         assert_eq!(
-            rects.region_at(Pos2::new(1127.5, 442.0)),
+            rects.region_at(Pos2::new(1103.5, 442.0)),
             Some(TimelineRegion::Scrollbar)
         );
-        for x in [1128.0, 1129.0, 1164.0, 1199.0, 1200.0] {
+        for x in [1104.0, 1105.0, 1152.0, 1199.0, 1200.0] {
             assert_eq!(rects.region_at(Pos2::new(x, 442.0)), None, "x {x}");
         }
         // スクロールバーの左端と、時間ルーラー・レーンは変わらない
