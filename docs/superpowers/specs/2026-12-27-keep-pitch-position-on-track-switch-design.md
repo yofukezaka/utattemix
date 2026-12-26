@@ -117,4 +117,4 @@
 
 ## 登録 Issue
 
-- f194: 未登録
+- f194: [#426](https://github.com/yofukezaka/utattemix/issues/426)

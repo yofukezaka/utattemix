@@ -85,7 +85,7 @@ f031 の E11、f069 の G3、f175 の P2 と P10 は、design doc の `## 以前
 - 歌ってみたボーカルがない間の、目に見えない縦位置の持ち方。 新規の直後に C4 へ合わせることを確かめる既存のテスト (`p1_a_new_project_centers_c4_at_the_height_before_the_new_project`、`e11_a_new_project_keeps_the_zoom_and_the_curve_visibility`) の期待値は変えない (f175 の P1 と K12)。 計画で決めるのは、それを満たす持ち方である。 0 本になっただけのときは動かさない (K7)
 - 同じ描画で、差し替えと半透明の音符のクリックが重なったときの実現方法。 design doc の表の順のとおり、差し替えを優先する
 - 期待値を変えるテストの全一覧と直し方。 見込みは次のとおり
-  - `app_tests/pitch_centering.rs`: `p2_selecting_a_track_in_the_list_centers_its_median_pitch`、`p2_removing_the_target_track_and_undoing_it_recenters` (削除の後の期待値)
+  - `app_tests/pitch_centering.rs`: `p2_selecting_a_track_in_the_list_centers_its_median_pitch`、`p2_removing_the_target_track_and_undoing_it_recenters` (削除の後の期待値と、音符 0 個の場合の元に戻した後の期待値)
   - `app_tests/vocal_editor.rs`: `e11_a_new_target_centers_the_median_pitch_and_no_notes_centers_c4`、`e11_notes_going_from_zero_to_some_recenter_but_other_changes_keep_the_scroll`、`removing_the_target_track_leaves_the_background_only_and_undo_brings_it_back` (削除の後の期待値)
   - `vocal_editor.rs` の単体テスト: `prepare_recenters_when_the_target_changes_even_with_notes`、`prepare_recenters_again_after_the_notes_disappear_and_return`、`keep_position_for_skips_the_recenter_for_that_target_only`、`without_keep_position_for_the_same_switch_recenters`。 起動時の状態の持ち方しだいで、`new_state_shows_the_curve_and_has_no_pending_recenter` と `prepare_sets_the_view_height_and_keeps_the_scroll_without_a_target`
 - 期待値は変わらないが、確かめる内容かコメントを見直すテスト。 `app_tests/pointer_and_zoom.rs` の `s1_a_lane_click_refits_the_vocal_editor_like_a_row_click` は、まだ合わせていない間の切り替えなので通る見込みだが、理由の説明が古くなる。 `app_tests/onset_edit.rs` 345 行のコメントも古くなる
