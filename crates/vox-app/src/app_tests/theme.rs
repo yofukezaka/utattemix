@@ -226,6 +226,13 @@ fn c5_clicks_and_drags_follow_the_display_order() {
     // 表示の 1 段目のレーンを横にドラッグ (拡大率 100: 100 px = 1 秒 = 8000 フレーム)
     fixture.calibrate_default(Some(1000.0));
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    // レーンのクリックも、見えている段のトラックを選ぶ (直前の選択は TrackId(4))
+    let first_lane = fixture.lanes_pos(100.0, 40.0);
+    fixture.click_at(first_lane);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(3)));
+    let second_lane = fixture.lanes_pos(100.0, 80.0 + 40.0);
+    fixture.click_at(second_lane);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(1)));
     let from = fixture.lanes_pos(100.0, 40.0);
     let to = fixture.lanes_pos(200.0, 40.0);
     fixture.drag(from, to);

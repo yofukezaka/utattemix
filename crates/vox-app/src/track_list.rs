@@ -39,7 +39,8 @@ fn display_tier(role: TrackRole) -> u8 {
 }
 
 /// 表示の順のトラック。 カラオケ音源、歌ってみたボーカル、オリジナル (オリジナル音源とオリジナルボーカル) の順に
-/// 並べる。 同じ段の中はドキュメントの順。 トラック一覧・レーン・入力処理はこの順だけを使う。
+/// 並べる。 同じ段の中はドキュメントの順。 トラック一覧とレーンはこの順で描く。 入力処理は、描いたときのこの順の
+/// 写し (`Layout::lane_tracks`) で、押したレーンのトラックを引く。
 pub fn display_order(tracks: &[Arc<Track>]) -> Vec<Arc<Track>> {
     let mut ordered = tracks.to_vec();
     // `sort_by_key` は安定ソートなので、同じ段の中はドキュメントの順が残る
