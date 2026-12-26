@@ -925,6 +925,8 @@ fn r3_the_menu_bar_row_stays_28_when_the_common_row_height_is_32() {
     let mut fixture = Fixture::new("rm-bar-height");
     let toolbar_top = |fixture: &Fixture| must(fixture.app().layout().toolbar, "toolbar").top();
     let before = toolbar_top(&fixture);
+    // 行の高さ 28 px に、パネルの上下の余白と境界線が加わった下端
+    assert_eq!(before, 41.0, "メニューバーの下端");
     fixture
         .harness
         .ctx

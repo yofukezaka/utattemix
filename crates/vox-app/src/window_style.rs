@@ -92,27 +92,40 @@ pub fn show_modal<R>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use egui_kittest::Harness;
 
     use super::*;
     use crate::theme;
 
-    /// ウィンドウを `show_window` で表示した後の全体の Style が、前と同じであること。 `drawn` は、中身を描いたか。
+    /// 中身を描いている間の、全体の Style と中身の `Ui` の Style。 中身を描かなければ `None`。
+    type ContentStyles = Option<(Arc<Style>, Arc<Style>)>;
+
+    /// ウィンドウを `show_window` で表示した後の全体の Style が、前と同じであること。 中身を描く間の全体の Style と
+    /// 中身の `Ui` の Style も、前と同じであること。 `drawn` は、中身を描いたか。
     #[track_caller]
     fn assert_style_is_restored(window: impl Fn() -> egui::Window<'static> + 'static, drawn: bool) {
         let mut harness = Harness::new_ui_state(
-            move |ui, state: &mut bool| {
+            move |ui, state: &mut ContentStyles| {
                 let ctx = ui.ctx().clone();
-                let response = show_window(window(), &ctx, |_| {});
-                *state = response.is_some_and(|response| response.inner.is_some());
+                let response = show_window(window(), &ctx, |ui| {
+                    (ui.ctx().global_style(), ui.style().clone())
+                });
+                *state = response.and_then(|response| response.inner);
             },
-            false,
+            None,
         );
         theme::apply(&harness.ctx);
         let before = harness.ctx.global_style();
         harness.run();
-        assert_eq!(*harness.state(), drawn, "中身を描いたか");
         assert!(harness.ctx.global_style() == before, "全体の Style");
+        let contents = harness.state();
+        assert_eq!(contents.is_some(), drawn, "中身を描いたか");
+        if let Some((global, local)) = contents {
+            assert!(*global == before, "中身を描く間の全体の Style");
+            assert!(*local == before, "中身の `Ui` の Style");
+        }
     }
 
     #[test]
