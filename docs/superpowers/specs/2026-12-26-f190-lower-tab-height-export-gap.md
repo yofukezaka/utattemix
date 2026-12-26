@@ -87,7 +87,7 @@
 - 書き出しの画面の間を足すコードの場所
 - 書き出しのウィンドウの高さの実測と、収まらないときの `NOTICES_MAX_HEIGHT` の値 (design doc の規則に従う)
 - 高さを literal で確かめる既存のテストの直し方
-- `app_tests/rhea_unchanged.rs` の `r3_the_tabs_and_the_underline_are_unchanged` の名前と説明の扱い
+- 行の高さを名前やコメントに書いた既存のテストの扱い。 例: `app_tests/rhea_unchanged.rs` の `r3_the_tabs_and_the_underline_are_unchanged`、`app_tests/panes.rs` 408 行 (`p4_tab_row_is_28_px_high_at_the_top_of_the_lower_pane`)・511 行、`app_tests/fonts_layout.rs` 266 行、`app_tests/layout_and_hints.rs` 81 行、`app_tests/loudness_graph.rs` 176 行
 
 ## 範囲外
 

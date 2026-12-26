@@ -110,4 +110,4 @@ f190 は Phase 3 の Issue なので、#288 ([f158](2026-12-22-f158-release-0-1-
 
 ## 登録 Issue
 
-(未登録)
+- #419 ([f190](2026-12-26-f190-lower-tab-height-export-gap.md))
