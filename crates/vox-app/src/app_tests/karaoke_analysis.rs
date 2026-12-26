@@ -28,7 +28,7 @@ const NOT_ANALYZED: &str = "テンポとキーは、まだ判定していませ�
 const NO_TEMPO: &str = "テンポを判定できませんでした。ツールバーの BPM を押して入力してください";
 const NO_KEY_DETECTED: &str = "キーを判定できませんでした。キーの一覧から選んでください";
 const RESULT: &str = "テンポ 114 BPM（推定）、キー E major（推定）";
-const MENU_ITEM: &str = "テンポとキー";
+const MENU_ITEM: &str = "テンポとキーを解析し直す";
 
 // ---- 決めた結果 ----
 
@@ -171,19 +171,19 @@ impl Fixture {
         self.painted_texts_in(toolbar.expand(1.0))
     }
 
-    /// 「補正」>「解析し直す」を開き、「テンポとキー」が無効かを読んで、メニューを閉じる。
+    /// 「解析」を開き、「テンポとキーを解析し直す」が無効かを読んで、メニューを閉じる。
     #[track_caller]
     fn reanalyze_disabled(&mut self) -> bool {
-        self.open_reanalyze();
+        self.open_analysis_menu();
         let disabled = self.item_disabled(MENU_ITEM);
-        self.click_menu("補正");
+        self.click_menu("解析");
         disabled
     }
 
-    /// 「補正」>「解析し直す」>「テンポとキー」を選ぶ。
+    /// 「解析」>「テンポとキーを解析し直す」を選ぶ。
     #[track_caller]
     fn choose_reanalyze_karaoke(&mut self) {
-        self.open_reanalyze();
+        self.open_analysis_menu();
         let node = self.menu_item(MENU_ITEM);
         assert!(node.is_some(), "「{MENU_ITEM}」の項目が表示されている");
         if let Some(node) = node {
@@ -813,7 +813,7 @@ fn j13_the_failure_sentences_name_the_karaoke_and_the_cause() {
     for (failure, expected) in [
         (
             AnalysisFailure::SourceUnreadable,
-            "「karaoke」のテンポとキーを判定できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「補正」→「解析し直す」→「テンポとキー」でやり直してください。",
+            "「karaoke」のテンポとキーを判定できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「解析」→「テンポとキーを解析し直す」でやり直してください。",
         ),
         (
             AnalysisFailure::UnsupportedSampleRate { sample_rate: 7999 },
@@ -821,7 +821,7 @@ fn j13_the_failure_sentences_name_the_karaoke_and_the_cause() {
         ),
         (
             AnalysisFailure::Internal,
-            "「karaoke」のテンポとキーの判定に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「テンポとキー」でやり直してください。",
+            "「karaoke」のテンポとキーの判定に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「テンポとキーを解析し直す」でやり直してください。",
         ),
     ] {
         assert_eq!(
@@ -842,7 +842,7 @@ fn j13_a_failed_analysis_shows_the_error_window_and_changes_nothing() {
     assert_eq!(
         fixture.error_messages(),
         [
-            "「karaoke」のテンポとキーの判定に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「テンポとキー」でやり直してください。"
+            "「karaoke」のテンポとキーの判定に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「テンポとキーを解析し直す」でやり直してください。"
         ]
     );
     assert_eq!(fixture.history(), 1);

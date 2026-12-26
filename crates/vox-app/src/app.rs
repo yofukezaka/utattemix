@@ -21,6 +21,8 @@ mod project_flow;
 mod timing_nudge;
 
 use export_flow::ExportFlow;
+#[cfg(test)]
+pub(crate) use menu::AnalysisAction;
 use menu::EditAction;
 use project_flow::{Env, Flow};
 

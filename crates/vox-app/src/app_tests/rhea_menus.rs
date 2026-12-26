@@ -10,6 +10,7 @@ use vox_core::{MusicalKey, SongKey};
 use super::fonts_layout::loaded_fixture;
 use super::vocal_editor::{note_a, note_b, note_fill};
 use super::*;
+use crate::menu_items::SubmenuEntry;
 use crate::test_shapes::{near, painted_shapes};
 use crate::{menu_items, menu_style, theme, toolbar};
 
@@ -462,10 +463,9 @@ fn r7_the_note_menu_has_the_same_frame_and_rows() {
 
 #[test]
 fn r7_a_submenu_item_stays_pressed_while_the_pointer_is_on_it() {
-    // `menu_items::submenu_entries`、`menu_items::submenu`、`app/menu.rs` の 2 か所
+    // `menu_items::submenu_entries`、`app/menu.rs` の 2 か所
     for (menu, item) in [
         ("ファイル", "最近使ったプロジェクト"),
-        ("補正", "解析し直す"),
         ("再生", "比較して聴く"),
         ("表示", "パネル"),
     ] {
@@ -691,7 +691,7 @@ fn menu_screen() -> Harness<'static, ()> {
                     menu_items::radio_item(ui, "Unpicked", true, false);
                     menu_items::radio_item(ui, "Picked", true, true);
                     menu_items::check_item(ui, "Locked", false, true);
-                    menu_items::submenu(ui, "More", &[("Child", true)]);
+                    menu_items::submenu_entries(ui, "More", &[SubmenuEntry::Item("Child", true)]);
                 });
             });
         },
@@ -1018,6 +1018,7 @@ fn r7_the_app_menu_bar_headers_are_28_px() {
         "ファイル",
         "編集",
         "トラック",
+        "解析",
         "補正",
         "再生",
         "表示",

@@ -99,7 +99,7 @@ pub fn source_in_use_message(dest: &Path) -> String {
 pub fn export_failure_message(dest: &Path, failure: &ExportFailure) -> String {
     match failure {
         ExportFailure::MissingAnalysis { track_name } => format!(
-            "「{track_name}」の解析のデータがないため、編集した音を作れません。 「補正」→「解析し直す」→「音符」でやり直してから、もう一度書き出してください。"
+            "「{track_name}」の解析のデータがないため、編集した音を作れません。 「解析」→「音符を解析し直す」でやり直してから、もう一度書き出してください。"
         ),
         ExportFailure::RenderFailed { track_name, at } => format!(
             "「{track_name}」の {} 付近の音を作れなかったため、書き出しを中止しました。 その付近の音符を選び、「編集」→「音符を解析値に戻す」を試してから、もう一度書き出してください。",
@@ -342,7 +342,7 @@ mod tests {
                 ExportFailure::MissingAnalysis {
                     track_name: "歌".to_string(),
                 },
-                "「歌」の解析のデータがないため、編集した音を作れません。 「補正」→「解析し直す」→「音符」でやり直してから、もう一度書き出してください。",
+                "「歌」の解析のデータがないため、編集した音を作れません。 「解析」→「音符を解析し直す」でやり直してから、もう一度書き出してください。",
             ),
             (
                 ExportFailure::RenderFailed {

@@ -25,6 +25,9 @@ const RESET: &str = "自動判定の値に戻す";
 /// 48000 Hz の出力の 1 フレーム (秒)。
 const OUTPUT_FRAME: f64 = 1.0 / 48000.0;
 
+/// 「解析」メニューの、画面を開く項目。
+const MENU_ITEM: &str = "テンポと拍子…";
+
 /// (始まり, BPM, 小節の頭)。
 type Section = (Option<f64>, f64, f64);
 
@@ -47,6 +50,18 @@ impl Fixture {
     pub(super) fn open_tempo_window(&mut self, text: &str) {
         self.press(text);
         assert!(self.tempo_window_open(), "「{text}」で画面が開く");
+    }
+
+    /// 「解析」メニューの「テンポと拍子…」を選ぶ。
+    #[track_caller]
+    fn open_tempo_window_from_the_menu(&mut self) {
+        self.choose_menu_item("解析", MENU_ITEM);
+    }
+
+    fn tempo_window_count(&self) -> usize {
+        self.harness
+            .query_all_by_role_and_label(Role::Window, TITLE)
+            .count()
     }
 
     #[track_caller]
@@ -924,4 +939,119 @@ fn the_toolbar_buttons_keep_the_places_of_the_readouts() {
         24.0,
         "欄の幅",
     );
+}
+
+// ---- f191: メニューから開く ----
+
+/// A4 の場面の名前と、組み立て。 BPM のボタンの文字と組にする。
+type Scene = (&'static str, &'static str, fn(&str) -> Fixture);
+
+fn scenes_for_the_menu() -> [Scene; 3] {
+    [
+        ("起動直後", "— BPM", |label| Fixture::new(label)),
+        ("カラオケだけ", "— BPM", with_karaoke),
+        ("カラオケと 120 BPM", "120 BPM", |label| {
+            let mut fixture = with_karaoke(label);
+            fixture.set_bpm(0.0, 120.0);
+            fixture
+        }),
+    ]
+}
+
+#[test]
+fn a4_the_menu_opens_the_same_window_at_the_same_place() {
+    for (name, button, scene) in scenes_for_the_menu() {
+        let mut by_button = scene("tw-a4-button");
+        by_button.open_tempo_window(button);
+        let expected = by_button.tempo_window_rect();
+
+        let mut by_menu = scene("tw-a4-menu");
+        assert!(!by_menu.tempo_window_open(), "{name}: 閉じている");
+        by_menu.open_tempo_window_from_the_menu();
+        assert!(by_menu.tempo_window_open(), "{name}: メニューで開く");
+        assert_eq!(by_menu.tempo_window_rect(), expected, "{name}: 同じ位置");
+        for text in [button, "4/4"] {
+            assert_eq!(
+                by_menu.part(Role::Button, text).accesskit_node().toggled(),
+                Some(Toggled::True),
+                "{name}: {text} が選択中の見た目"
+            );
+        }
+    }
+}
+
+#[test]
+fn a4_the_menu_opens_the_window_while_playing() {
+    let mut fixture = with_karaoke("tw-a4-playing");
+    fixture.harness.key_press(Key::Space);
+    fixture.harness.run_steps(3);
+    assert!(fixture.session().is_playing(), "前提: 再生中");
+
+    fixture.choose_menu_item_stepping("解析", MENU_ITEM);
+
+    assert!(fixture.tempo_window_open());
+    assert!(fixture.session().is_playing(), "再生が続く");
+}
+
+#[test]
+fn a5_the_menu_keeps_an_open_window_and_brings_it_to_the_front() {
+    let mut fixture = with_karaoke("tw-a5-front");
+    fixture.set_bpm(0.0, 120.0);
+    fixture.open_tempo_window("120 BPM");
+    let first = fixture.tempo_window_rect();
+    let title = first.center_top() + vec2(0.0, 12.0);
+    fixture.drag(title, title + vec2(120.0, 60.0));
+    let moved = fixture.tempo_window_rect();
+    assert_ne!(moved, first, "前提: 動かした");
+    let front = fixture.harness.ctx.top_layer_id();
+    assert!(front.is_some());
+
+    // すでに前にあるときに選んでも、開いたままで動かない
+    fixture.open_tempo_window_from_the_menu();
+    assert_eq!(fixture.tempo_window_count(), 1);
+    assert_eq!(fixture.tempo_window_rect(), moved);
+    assert_eq!(fixture.harness.ctx.top_layer_id(), front);
+
+    // 別のウィンドウを手前に開いてから選ぶと、前に出る
+    fixture.click_menu("ヘルプ");
+    fixture.press("ライセンス表記");
+    assert_ne!(
+        fixture.harness.ctx.top_layer_id(),
+        front,
+        "前提: 後ろになる"
+    );
+    fixture.open_tempo_window_from_the_menu();
+    assert_eq!(fixture.tempo_window_count(), 1);
+    assert_eq!(fixture.tempo_window_rect(), moved, "位置は変わらない");
+    assert_eq!(fixture.harness.ctx.top_layer_id(), front, "前に出る");
+}
+
+#[test]
+fn a5_the_menu_commits_a_typed_bpm() {
+    let mut fixture = Fixture::new("tw-a5-commit");
+    fixture.set_bpm(0.0, 120.0);
+    fixture.open_tempo_window("120 BPM");
+    fixture.type_tempo("90");
+    assert_eq!(fixture.bpms(), [120.0], "前提: まだ確定していない");
+
+    fixture.open_tempo_window_from_the_menu();
+
+    assert!(fixture.tempo_window_open(), "開いたまま");
+    assert_eq!(fixture.bpms(), [90.0]);
+}
+
+#[test]
+fn a6_a_window_opened_from_the_menu_closes_from_each_control() {
+    let mut fixture = Fixture::new("tw-a6");
+    fixture.set_bpm(0.0, 120.0);
+    for close in ["120 BPM", "4/4", "Close window"] {
+        fixture.open_tempo_window_from_the_menu();
+        assert!(fixture.tempo_window_open(), "{close}: メニューで開く");
+        fixture.click_button(close);
+        assert!(!fixture.tempo_window_open(), "{close} で閉じる");
+        // BPM のボタンは、閉じていれば開き、開いていれば閉じる
+        fixture.open_tempo_window("120 BPM");
+        fixture.press("120 BPM");
+        assert!(!fixture.tempo_window_open(), "もう一度押すと閉じる");
+    }
 }

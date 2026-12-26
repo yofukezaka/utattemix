@@ -46,20 +46,6 @@ pub fn disabled_item(ui: &mut egui::Ui, label: &str) {
     ui.add_enabled(false, egui::Button::new(label));
 }
 
-/// 開けるサブメニューを持つ項目。 `children` は、サブメニューの中の項目の (名前, 有効か) で、上から並べる。
-/// 押された子の項目の番号を返す (押された項目は、メニューを閉じる)。
-pub fn submenu(ui: &mut egui::Ui, label: &str, children: &[(&str, bool)]) -> Option<usize> {
-    let mut chosen = None;
-    menu_style::submenu_button(ui, label, |ui| {
-        for (index, (child, enabled)) in children.iter().enumerate() {
-            if item(ui, child, *enabled, None) {
-                chosen = Some(index);
-            }
-        }
-    });
-    chosen
-}
-
 /// サブメニューの中の 1 つの行。
 pub enum SubmenuEntry<'a> {
     /// 押せる項目。 (名前, 有効か)。

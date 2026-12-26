@@ -41,6 +41,11 @@ struct BpmEdit {
     text: String,
 }
 
+/// ウィンドウの識別子。 前に出すときに、描くときと同じ層を指せるように固定する。
+fn window_id() -> egui::Id {
+    egui::Id::unique("tempo_window")
+}
+
 impl TempoWindow {
     pub fn is_open(&self) -> bool {
         self.open
@@ -54,6 +59,15 @@ impl TempoWindow {
         } else {
             self.open = true;
         }
+    }
+
+    /// 「解析」の「テンポと拍子…」を選んだとき。 すでに開いていれば、閉じずに前に出す (閉じていたウィンドウは、
+    /// egui が前に出す)。
+    pub fn open(&mut self, ctx: &egui::Context) {
+        if self.open {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, window_id()));
+        }
+        self.open = true;
     }
 
     /// 入力中の欄があれば、フォーカスが外れたときと同じ規則で確定する。
@@ -81,6 +95,7 @@ impl TempoWindow {
         let mut open = true;
         let mut command = None;
         let window = egui::Window::new(TITLE)
+            .id(window_id())
             .open(&mut open)
             .enabled(enabled)
             .collapsible(false)

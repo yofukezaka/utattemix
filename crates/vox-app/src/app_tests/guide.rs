@@ -9,7 +9,7 @@ use vox_core::{
 };
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
-use super::auto_correction::{APPLY, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, with_auto};
+use super::auto_correction::{APPLY, CLEAR, CLEAR_SELECTED, Kind, plain, with_auto};
 use super::fonts_layout::report_missing_app_fonts;
 use super::*;
 use crate::guide::{CoverVocalStep, GuideStage, cover_vocal_step};
@@ -1055,7 +1055,7 @@ fn j12_not_analyzed_shows_the_number_and_not_yet() {
     assert_eq!(
         fixture.error_messages(),
         [
-            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「音符を解析し直す」でやり直してください。"
         ]
     );
     assert!(!fixture.session().analysis_running(TrackId(1)));
@@ -1885,8 +1885,8 @@ fn g2_correction_shows_the_done_mark_on_step_3() {
     assert_eq!(flags(&fixture), mark_state);
     assert_eq!(fixture.number_text_count(3), 0);
 
-    // 「補正」メニューの「補正を取り消す」> 「自動補正」 → 番号
-    fixture.choose_correction_child(CLEAR_PARENT, "自動補正");
+    // 「補正」メニューの「補正を取り消す」 → 番号
+    fixture.choose_correction_item(CLEAR);
     assert_eq!(flags(&fixture), number_state);
     assert_eq!(fixture.number_text_count(3), 1);
 }
@@ -2320,7 +2320,7 @@ fn f130_g4_everything_from_step_2_works_without_karaoke() {
             "音符に分けています… 0%",
             "カラオケ音源を読み込むと、歌い出しを自動で合わせます"
         ],
-        "「解析し直す」>「音符」の進み具合"
+        "「解析」>「音符を解析し直す」の進み具合"
     );
     estimator.hold.store(false, Ordering::SeqCst);
     fixture.wait_jobs();

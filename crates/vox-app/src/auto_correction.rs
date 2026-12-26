@@ -195,7 +195,7 @@ impl CorrectionResult {
 /// ①-3 のボタンと「補正」メニューが求める操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorrectionRequest {
-    /// `補正する` / `全体を補正`。
+    /// `補正する` / `ボーカルを自動補正`。
     Apply,
     /// `補正を取り消す`。
     Clear,
