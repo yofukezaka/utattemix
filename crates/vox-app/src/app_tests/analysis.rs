@@ -279,8 +279,8 @@ fn j10_notes_targets_the_topmost_cover_vocal_while_a_karaoke_is_selected() {
     fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 3);
 
-    // カラオケ音源 (識別子 3、表示順で最も下) を選んでいる
-    fixture.click_row(2);
+    // カラオケ音源 (識別子 3、表示順で最も上) を選んでいる
+    fixture.click_row(0);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(3)));
     fixture.choose_notes();
     fixture.wait_started(&gate);

@@ -101,7 +101,7 @@ impl VoxApp {
             (events, i.pointer.latest_pos())
         });
 
-        // レーンは表示の順に並ぶ (歌ってみたボーカルが先)
+        // レーンは表示の順に並ぶ (カラオケ音源、歌ってみたボーカル、オリジナルの順)
         let track_ids: Vec<TrackId> = track_list::display_order(self.session.document().tracks())
             .iter()
             .map(|track| track.id)

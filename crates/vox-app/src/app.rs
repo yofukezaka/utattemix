@@ -936,7 +936,7 @@ impl VoxApp {
                 self.layout.lower = Some(lower_rect);
                 self.layout.lower_handle = Some(lower_pane::handle_rect(lower_rect));
                 let rects = TimelineRects::new(timeline_rect);
-                // 表示の順 (歌ってみたボーカルが先)。 行・レーン・参照切れの表示は、この順で作る
+                // 表示の順 (カラオケ音源、歌ってみたボーカル、オリジナルの順)。 行・レーン・参照切れの表示は、この順で作る
                 let tracks = track_list::display_order(self.session.document().tracks());
                 self.timeline.set_geometry(
                     f64::from(timeline_rect.width()),
