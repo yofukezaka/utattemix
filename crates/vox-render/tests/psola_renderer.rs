@@ -799,7 +799,7 @@ fn the_end_margin_after_an_edited_note_is_continuous_at_44100_hz() {
     }
 }
 
-/// 「解析し直す」の後は、フレーズの間が 100 ms 未満になりうる。 隣の音符を 480 フレーム (10 ms) 後ろに置くと、
+/// 「音符を解析し直す」の後は、フレーズの間が 100 ms 未満になりうる。 隣の音符を 480 フレーム (10 ms) 後ろに置くと、
 /// のりしろは 20 ms と間の半分の小さい方の 240 フレーム (5 ms) になり、2.5 ms ごとの 2 窓で測る。
 #[test]
 fn a_short_end_margin_of_5ms_after_an_edited_note_is_continuous() {

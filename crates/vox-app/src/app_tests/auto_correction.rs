@@ -2041,6 +2041,10 @@ fn gc10_menu_clear_matches_the_step_3_button() {
     assert_eq!(by_menu.session().document().auto_pitch(), None);
     assert_eq!(by_menu.history(), history + 1, "履歴は 1 段");
     assert_eq!(by_menu.history(), by_button.history());
+    assert_eq!(
+        by_menu.app().correction_result_text().as_deref(),
+        Some(expected)
+    );
 }
 
 #[test]
@@ -2065,20 +2069,8 @@ fn gc10_menu_clear_is_enabled_only_with_a_value_or_record() {
     }
     fixture.click_menu("補正");
 
-    // 押すと、①-3 の `補正を取り消す` と同じ取り消しになる
-    let history = fixture.history();
+    // 取り消した後は無効 (取り消しの結果は `gc10_menu_clear_matches_the_step_3_button` が確かめる)
     fixture.choose_correction_item(CLEAR);
-    assert_eq!(
-        fixture.autos(0),
-        vec![(1, None), (2, None), (3, None), (4, None)]
-    );
-    assert_eq!(fixture.session().document().auto_pitch(), None);
-    assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
-    assert_eq!(
-        fixture.app().correction_result_text().as_deref(),
-        Some("7 個の音符の補正を取り消しました。手で直した 4 個の高さはそのままです")
-    );
-    // 取り消した後は無効
     assert!(!fixture.correction_item_enabled(CLEAR));
 }
 
