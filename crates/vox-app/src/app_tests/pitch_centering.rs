@@ -307,7 +307,7 @@ fn p3_the_position_does_not_depend_on_the_status_rows_at_the_time() {
     // (f) 知らせが折り返す幅
     let width = fixture.size.x;
     let toolbar = must(fixture.app().layout().toolbar, "toolbar").height();
-    fixture.set_width(600.0);
+    fixture.set_width(480.0);
     assert!(
         fixture.status_height() > notice_status,
         "知らせが折り返す: {} と {notice_status}",
@@ -597,7 +597,8 @@ fn p2_removing_the_target_track_and_undoing_it_recenters() {
 #[test]
 fn p4_a_wrapping_project_name_is_part_of_the_name_row() {
     let (mut fixture, short, _) = saved_song("pitch-p4", vec![single_note()]);
-    let long = fixture.save_as(&"あ".repeat(60));
+    // どの日本語の書体でも幅が同じ (全角) 漢字で、折り返す長さにする。 かなは、書体によって詰まる
+    let long = fixture.save_as(&"亜".repeat(60));
     let mut status_heights = Vec::new();
     // 収まる幅と折り返す幅
     for width in [1400.0, 800.0] {
