@@ -168,6 +168,7 @@ mod vocal_alignment_store;
 #[cfg(test)]
 mod vocal_alignment_tests;
 mod worker_pool;
+mod write_worker;
 
 pub use analyze_job::AnalysisFailure;
 pub use audio_settings::{

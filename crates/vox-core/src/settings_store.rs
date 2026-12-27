@@ -6,14 +6,11 @@
 
 use std::fmt;
 use std::io::{self, Write};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, Sender};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -21,7 +18,7 @@ use crate::audio_settings::{
     AudioSettings, BUFFER_CHOICES, BufferChoice, DeviceChoice, RATE_CHOICES, RateChoice,
 };
 use crate::cache_limit::{CACHE_LIMIT_DEFAULT_GB, CACHE_LIMIT_MAX_GB, CACHE_LIMIT_MIN_GB};
-use crate::logging;
+use crate::write_worker::{WAIT_IDLE_LIMIT, WriteHandler, WriteWorker};
 
 /// 設定のファイル名。
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -318,87 +315,62 @@ fn write_tmp_file(fs: &dyn SettingsFs, path: &Path, bytes: &[u8]) -> io::Result<
     Ok(())
 }
 
-/// 書き込みを待っている件数と、それが 0 になったことの通知。
-pub(crate) type Pending = Arc<(Mutex<usize>, Condvar)>;
-
-/// `wait_idle` が待つ上限。 止まったテストを失敗させるためだけの値。
-pub(crate) const WAIT_IDLE_LIMIT: Duration = Duration::from_secs(30);
-
 /// 書き込み 1 件の結果。 依頼の種類を付ける。
 type WriteResult = (SettingsWriteKind, Result<(), SettingsWriteError>);
 
-/// `settings.json` をワーカースレッドで、`write` を呼んだ順に書く。
+/// ワーカースレッドで `settings.json` を書く部分。
+struct SettingsHandler {
+    dir: PathBuf,
+    fs: Arc<dyn SettingsFs>,
+}
+
+impl WriteHandler for SettingsHandler {
+    type Request = (SettingsWriteKind, StoredSettings);
+    type Output = WriteResult;
+    const THREAD_NAME: &'static str = "settings-writer";
+    const PANIC_LOG_NAME: &'static str = "settings_write";
+
+    fn handle(&mut self, (kind, values): &Self::Request) -> WriteResult {
+        (*kind, write_settings(&self.dir, values, self.fs.as_ref()))
+    }
+
+    fn after_panic(&mut self, (kind, _): &Self::Request) -> WriteResult {
+        (*kind, Err(SettingsWriteError::for_dir(&self.dir)))
+    }
+}
+
+/// `settings.json` をワーカースレッドで、`write` を呼んだ順に書く。 捨てるときは、待っている書き込みを
+/// 終えてから戻る。
 ///
 /// 一時ファイル名にプロセスの中の連番が入るので、同じフォルダに 2 つ作っても一時ファイルは衝突しない。
 pub struct SettingsWriter {
-    requests: Option<Sender<(SettingsWriteKind, StoredSettings)>>,
-    results_tx: Sender<WriteResult>,
-    results: Receiver<WriteResult>,
-    pending: Pending,
+    worker: WriteWorker<SettingsHandler>,
     dir: PathBuf,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl SettingsWriter {
     /// `dir` を設定フォルダとして、書き込みのワーカースレッドを始める。
     pub fn new(dir: PathBuf, fs: Arc<dyn SettingsFs>) -> SettingsWriter {
-        let (requests_tx, requests_rx) =
-            crossbeam_channel::unbounded::<(SettingsWriteKind, StoredSettings)>();
-        let (results_tx, results) = crossbeam_channel::unbounded();
-        let pending: Pending = Arc::new((Mutex::new(0), Condvar::new()));
-
-        let worker_dir = dir.clone();
-        let worker_results = results_tx.clone();
-        let worker_pending = Arc::clone(&pending);
-        let worker = std::thread::Builder::new()
-            .name("settings-writer".to_string())
-            .spawn(logging::inherit(move || {
-                for (kind, settings) in requests_rx {
-                    // ワーカーのパニックは失敗として報告し、次の書き込みを続ける
-                    let result = catch_unwind(AssertUnwindSafe(|| {
-                        write_settings(&worker_dir, &settings, fs.as_ref())
-                    }))
-                    .unwrap_or_else(|payload| {
-                        logging::log_panic("settings_write", payload.as_ref());
-                        Err(SettingsWriteError::for_dir(&worker_dir))
-                    });
-                    let _ = worker_results.send((kind, result));
-                    finish_one(&worker_pending);
-                }
-            }))
-            .ok();
-
+        let handler = SettingsHandler {
+            dir: dir.clone(),
+            fs,
+        };
         SettingsWriter {
-            requests: worker.as_ref().map(|_| requests_tx),
-            results_tx,
-            results,
-            pending,
+            worker: WriteWorker::start(handler),
             dir,
-            worker,
         }
     }
 
     /// 書く設定を渡す。 待たずに戻る。
     pub fn write(&self, kind: SettingsWriteKind, values: StoredSettings) {
-        let Some(requests) = &self.requests else {
-            // ワーカーを始められなかった。 書けなかったことにする
-            let _ = self
-                .results_tx
-                .send((kind, Err(SettingsWriteError::for_dir(&self.dir))));
-            return;
-        };
-        *lock(&self.pending.0) += 1;
-        if requests.send((kind, values)).is_err() {
-            finish_one(&self.pending);
-            let _ = self
-                .results_tx
-                .send((kind, Err(SettingsWriteError::for_dir(&self.dir))));
-        }
+        self.worker.submit((kind, values), |(kind, _)| {
+            (kind, Err(SettingsWriteError::for_dir(&self.dir)))
+        });
     }
 
     /// 書き込みの結果を、依頼の種類を付けて 1 件取り出す (書いた順)。 なければ `None`。
     pub fn try_recv_result(&self) -> Option<WriteResult> {
-        self.results.try_recv().ok()
+        self.worker.try_recv_result()
     }
 
     /// 渡した設定の書き込みがすべて終わるまで待つ (テスト用)。 30 秒で打ち切り、終わっていなければ `false`。
@@ -410,35 +382,6 @@ impl SettingsWriter {
     /// `wait_idle` の待つ上限を指定する版。
     #[must_use]
     pub(crate) fn wait_idle_for(&self, limit: Duration) -> bool {
-        let (count, idle) = &*self.pending;
-        let guard = lock(count);
-        let (guard, _) = idle
-            .wait_timeout_while(guard, limit, |count| *count > 0)
-            .unwrap_or_else(PoisonError::into_inner);
-        *guard == 0
-    }
-}
-
-impl Drop for SettingsWriter {
-    /// 待っている書き込みを終えてから戻る。
-    fn drop(&mut self) {
-        self.requests = None;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// 書き込み 1 件の終わりを数える。
-pub(crate) fn finish_one(pending: &Pending) {
-    let (count, idle) = &**pending;
-    let mut guard = lock(count);
-    *guard = guard.saturating_sub(1);
-    if *guard == 0 {
-        idle.notify_all();
+        self.worker.wait_idle_for(limit)
     }
 }
