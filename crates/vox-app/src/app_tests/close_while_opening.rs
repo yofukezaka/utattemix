@@ -8,12 +8,12 @@ use std::thread::JoinHandle;
 
 use eframe::egui::Key;
 use vox_core::JobKind;
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 
 use super::autosave::{lock_is_free, recovering_scene};
 use super::edit_during_save::{Entrance, Progress, saved_scene, stayed};
 use super::project::CONFIRM;
 use super::*;
-use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 
 const CLOSE_ENTRANCES: [Entrance; 2] = [Entrance::WindowClose, Entrance::MenuQuit];
 

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Shape};
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 use vox_core::{BeatResolution, Command, Note, NoteId};
 
 use super::auto_correction::{APPLY, Kind, Spec, plain, with_auto};
@@ -19,7 +20,6 @@ use super::timing_drag::{hand, note_of, timed, timing_of};
 use super::timing_nudge::rows_below_name;
 use super::vocal_editor::{RATE, note};
 use super::*;
-use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 
 const ITEM: &str = "手で直した音符も補正する…";
 const TITLE: &str = "手で直した音符も補正しますか？";
