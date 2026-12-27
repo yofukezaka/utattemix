@@ -82,6 +82,21 @@ impl Fixture {
         self.session().playhead_seconds().0
     }
 
+    /// 開いているメニューが占める四角。
+    #[track_caller]
+    fn open_menu_rect(&self) -> Rect {
+        let rects: Vec<Rect> = self.harness.ctx.memory(|memory| {
+            let layers = memory.areas().visible_layer_ids();
+            layers
+                .into_iter()
+                .filter(|layer| layer.order == Order::Foreground)
+                .filter_map(|layer| memory.area_rect(layer.id))
+                .collect()
+        });
+        assert_eq!(rects.len(), 1, "開いているメニューが 1 つある: {rects:?}");
+        rects[0]
+    }
+
     /// 再生中は描画が落ち着かないので、1 回ずつ描画してメニューを開く。
     #[track_caller]
     fn open_menu_stepping(&mut self, label: &str) {
@@ -158,7 +173,9 @@ fn e8_the_button_shows_only_while_the_paging_rests_during_playback() {
     fixture.harness.step();
     assert_eq!(fixture.other_part_rects(), before, "ほかの部品は動かない");
     let lanes = must(fixture.app().layout().lanes, "lanes");
-    assert!(near(button.center().x, lanes.center().x), "{button:?}");
+    // ボタンの幅は日本語の書体で変わる。 egui は部品の四角を 1/32 px の目に丸めるので、中央のずれはそこまで許す
+    let off_center = button.center().x - lanes.center().x;
+    assert!(off_center.abs() <= 1.0 / 32.0, "{button:?}");
     assert!(near(button.bottom(), lanes.bottom() - 8.0), "{button:?}");
     assert!(near(button.height(), 32.0), "{button:?}");
 
@@ -449,20 +466,25 @@ fn e12_an_open_window_stays_above_the_button() {
     fixture.assert_start(0.5, "閉じた後");
 }
 
-/// 低い上段と狭いレーン (幅 600 px) で「表示」のメニューを開くと、メニューがボタンに重なる。
+/// 低い上段と狭いウィンドウ (幅 800 px) で「表示」のメニューを開くと、メニューがボタンに重なる。 メニューとボタンの
+/// 幅と位置は日本語の書体で変わるので、押す点は、両方の四角が重なる所から求める。
 #[test]
 fn e12_an_open_menu_stays_above_the_button() {
     let (mut fixture, _fake) = resting_scene("rp-e12-menu");
     let size = fixture.size;
     fixture.harness.state_mut().set_preferred_upper_height(0.0);
-    fixture.harness.set_size(vec2(size.x - 400.0, size.y));
+    fixture.harness.set_size(vec2(800.0, size.y));
     fixture.harness.step();
     fixture.harness.step();
-    let button = fixture.shown_button();
-    // ボタンの中で、メニューの項目と項目の間の点
-    let point = Pos2::new(button.left() + 10.0, button.bottom() - 6.0);
     fixture.open_menu_stepping("表示");
-    fixture.shown_button();
+    let button = fixture.shown_button();
+    let menu = fixture.open_menu_rect();
+    let overlap = button.intersect(menu);
+    assert!(
+        overlap.is_positive(),
+        "前提: メニュー {menu:?} がボタン {button:?} に重なる"
+    );
+    let point = overlap.center();
     let layer = fixture.harness.ctx.layer_id_at(point);
     assert!(
         layer.is_some_and(|layer| layer.order != Order::Background),
@@ -475,6 +497,10 @@ fn e12_an_open_menu_stays_above_the_button() {
 
     // 閉じれば、同じ点で押せる
     fixture.press_escape();
+    assert!(
+        fixture.shown_button().contains(point),
+        "前提: 同じ点がボタンの上"
+    );
     fixture.click_stepping(point, PointerButton::Primary);
     fixture.assert_start(0.5, "閉じた後");
 }
