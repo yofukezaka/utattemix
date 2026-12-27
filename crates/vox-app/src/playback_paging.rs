@@ -63,6 +63,24 @@ impl PlaybackPaging {
         self.play_started = true;
     }
 
+    /// 手の操作で再生位置が見えなくなり、ページ送りが休んでいるか。
+    pub fn is_resting(&self) -> bool {
+        self.resting
+    }
+
+    /// 休みを解き、`playhead` が左端に来るように表示を動かす (曲の終わりより先は表示しない)。 手の操作には数えない。
+    pub fn return_to_playhead(
+        &mut self,
+        viewport: &mut TimeAxis,
+        playhead: Seconds,
+        project_len: Seconds,
+    ) {
+        self.resting = false;
+        self.jumped = false;
+        self.moved_by_hand = false;
+        move_to(viewport, playhead, project_len);
+    }
+
     /// 描画のたびに 1 回呼び、必要なら `viewport` の表示開始時刻を動かす。 手順の順序に意味がある。
     pub fn update(&mut self, viewport: &mut TimeAxis, input: PagingInput) {
         // 表示幅がない間は、印も状態も変えない
@@ -305,6 +323,58 @@ mod tests {
         scene.move_by_hand(20.0);
         assert_eq!(scene.at(12.0), 20.0);
         assert_eq!(scene.at(31.0), 20.0, "先へ進んでも休んだまま");
+    }
+
+    // ---- f201: ボタンで再生位置へ戻る ----
+
+    impl Scene {
+        fn return_to(&mut self, playhead: f64) -> f64 {
+            self.paging.return_to_playhead(
+                &mut self.axis,
+                Seconds(playhead),
+                Seconds(self.project_len),
+            );
+            self.axis.start_sec.0
+        }
+    }
+
+    #[test]
+    fn f201_resting_is_reported_only_while_the_paging_rests() {
+        let mut scene = Scene::playing_at(0.0, 5.0);
+        assert!(!scene.paging.is_resting(), "見えている");
+        scene.move_by_hand(20.0);
+        assert_eq!(scene.at(5.0), 20.0);
+        assert!(scene.paging.is_resting(), "手で動かして見えない");
+        scene.move_by_hand(0.0);
+        assert_eq!(scene.at(5.0), 0.0);
+        assert!(!scene.paging.is_resting(), "手で戻した");
+    }
+
+    #[test]
+    fn f201_returning_shows_the_playhead_at_the_left_edge_and_pages_again() {
+        let mut scene = Scene::resting_right_of_view();
+        assert_eq!(scene.return_to(12.0), 12.0);
+        assert!(!scene.paging.is_resting());
+        assert_eq!(scene.at(12.0), 12.0);
+        assert_eq!(scene.at(22.0), 12.0, "右端ちょうど");
+        assert_eq!(scene.at(22.001), 22.0, "右端を越えた");
+    }
+
+    #[test]
+    fn f201_returning_near_the_end_keeps_the_view_inside_the_song() {
+        for (playhead, expected) in [(49.999, 49.999), (50.0, 50.0), (55.0, 50.0)] {
+            let mut scene = Scene::resting_right_of_view();
+            assert_eq!(scene.return_to(playhead), expected, "{playhead}");
+        }
+    }
+
+    #[test]
+    fn f201_returning_forgets_a_hand_move_not_yet_judged() {
+        let mut scene = Scene::resting_right_of_view();
+        scene.paging.note_moved_by_hand();
+        assert_eq!(scene.return_to(12.0), 12.0);
+        // 手の操作の印が残っていれば、表示の外の 30 秒で休んで 12 秒のままになる
+        assert_eq!(scene.at(30.0), 22.0);
     }
 
     // ---- P5: 再開 ----

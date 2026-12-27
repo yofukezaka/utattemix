@@ -386,10 +386,10 @@ fn u3_the_cursor_changes_near_the_edges_on_both_ruler_rows() {
             assert_eq!(fixture.cursor_icon(), expected, "x {x}, dy {dy}");
         }
     }
-    // レーンの上では変わらない
+    // レーンの上では左右の矢印にならない (レーンのつかめる形)
     let pos = fixture.lanes_pos(100.0, 40.0);
     fixture.hover(pos);
-    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Default);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grab);
 }
 
 #[test]
@@ -612,7 +612,7 @@ fn u4_the_cursor_stays_while_an_edge_is_held() {
     assert_eq!(fixture.cursor_icon(), egui::CursorIcon::ResizeHorizontal);
     fixture.release_with(lanes, Modifiers::NONE);
     fixture.harness.run();
-    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Default);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grab, "レーンの上");
 
     // 端のほかで始めたドラッグは、端の上を通っても変えない
     fixture.put_loop_range(1.0, 3.0);

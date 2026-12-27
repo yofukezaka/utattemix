@@ -1117,7 +1117,7 @@ impl Fixture {
     }
 
     /// トラック一覧で `参照切れ` を出している行の番号 (上から 0 始まり)。
-    fn missing_rows(&self) -> Vec<usize> {
+    pub(super) fn missing_rows(&self) -> Vec<usize> {
         let tops = self.app().layout().track_list_row_tops.clone();
         self.harness
             .query_all_by_label("参照切れ")

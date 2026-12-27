@@ -30,12 +30,12 @@ impl Fixture {
         self.drag_through(&points);
     }
 
-    fn offset_of(&self, index: usize) -> i64 {
+    pub(super) fn offset_of(&self, index: usize) -> i64 {
         self.track_at(index).offset.0
     }
 
     /// 44100 Hz、1 秒のトラックを 1 つ読み込み、表示幅 1000 px、拡大率 100 にそろえる。
-    fn lane_fixture(label: &str, rate: u32) -> Fixture {
+    pub(super) fn lane_fixture(label: &str, rate: u32) -> Fixture {
         let mut fixture = Fixture::new(label);
         fixture.load_wav("lane.wav", rate, rate as usize);
         fixture.calibrate_default(Some(1000.0));

@@ -7,7 +7,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 use vox_core::{
     Command, FrameOffset, PeakSource, Seconds, Session, Source, SourceFrame, TimeMap, TrackId,
     TrackTimebase, WaveformPeaks, ZOOMED_LEVEL, select_zoomed_source, visible_range,
@@ -51,6 +51,9 @@ const TICK_LENGTH: f32 = 8.0;
 /// 波形の 1 本の線の最小の長さ (px)。 振幅が 0 のところも線にして見えるようにする。
 const MIN_WAVEFORM_LINE: f32 = 1.0;
 
+/// `再生位置へ戻る` のボタンと、レーンの表示領域の下端との間隔 (px)。 左右と上にも、この余白が要る。
+const RETURN_BUTTON_MARGIN: f32 = 8.0;
+
 /// 押した場所 (領域)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineRegion {
@@ -69,6 +72,8 @@ pub struct TimelineRects {
     pub scrollbar: Rect,
     /// スクロールバーの行の右端の、拡大・縮小のボタンの領域。
     pub zoom_buttons: Rect,
+    /// レーンに重ねて描いた `再生位置へ戻る` のボタン。 描いていなければ `None`。
+    pub return_button: Option<Rect>,
 }
 
 impl TimelineRects {
@@ -93,7 +98,22 @@ impl TimelineRects {
                 Pos2::new(scrollbar_right, lanes_bottom),
                 timeline.max,
             ),
+            return_button: None,
         }
+    }
+
+    /// 大きさ `size` の `再生位置へ戻る` のボタンを置く四角。 レーンの表示領域の下端の中央で、下端から
+    /// `RETURN_BUTTON_MARGIN` 空ける。 上下左右に同じ余白を足した大きさがレーンの表示領域に入らなければ `None`。
+    pub fn return_button_rect(&self, size: Vec2) -> Option<Rect> {
+        let needed = size + Vec2::splat(2.0 * RETURN_BUTTON_MARGIN);
+        if self.lanes.width() < needed.x || self.lanes.height() < needed.y {
+            return None;
+        }
+        let min = Pos2::new(
+            self.lanes.center().x - size.x / 2.0,
+            self.lanes.bottom() - RETURN_BUTTON_MARGIN - size.y,
+        );
+        Some(Rect::from_min_size(min, size))
     }
 
     /// レーンの表示領域の高さ (表示の高さ)。
@@ -108,9 +128,12 @@ impl TimelineRects {
     }
 
     /// `pos` が、時間ルーラー・レーン・スクロールバーのどこかを調べる。 どれでもなければ `None`。
-    /// 拡大・縮小のボタンの領域の上は、スクロールバーの操作にしないため `None` を返す。
+    /// 拡大・縮小のボタンの領域の上は、スクロールバーの操作にしないため `None` を返す。 `再生位置へ戻る` の
+    /// ボタンの上も、下のレーンの操作にしないため `None` を返す。
     pub fn region_at(&self, pos: Pos2) -> Option<TimelineRegion> {
-        if self.ruler.contains(pos) {
+        if self.return_button.is_some_and(|rect| rect.contains(pos)) {
+            None
+        } else if self.ruler.contains(pos) {
             Some(TimelineRegion::Ruler)
         } else if self.lanes.contains(pos) {
             Some(TimelineRegion::Lanes)
@@ -647,11 +670,24 @@ impl EditTool for LaneTool {
     }
 }
 
+/// レーンで開始位置を動かしているドラッグの値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaneDrag {
+    pub track: TrackId,
+    /// ドラッグを始めた時点の開始位置補正。
+    pub base_offset: FrameOffset,
+    pub sample_rate: u32,
+    /// ポインターの画面上の位置。
+    pub pointer: Pos2,
+}
+
 /// タイムラインの 3 つの操作 (時間ルーラー・レーン・スクロールバー)。 同時に押しているのは高々 1 つ。
 pub struct TimelineTools {
     ruler: ToolMachine<RulerTool>,
     lane: ToolMachine<LaneTool>,
     scrollbar: ToolMachine<ScrollbarTool>,
+    /// 最後に知らされたポインターの画面上の位置 (`track_pointer`)。 レーンの量の文の位置に使う。
+    pointer: Pos2,
 }
 
 impl TimelineTools {
@@ -660,7 +696,31 @@ impl TimelineTools {
             ruler: ToolMachine::new(RulerTool::new()),
             lane: ToolMachine::new(LaneTool::new()),
             scrollbar: ToolMachine::new(ScrollbarTool::new()),
+            pointer: Pos2::ZERO,
         }
+    }
+
+    /// ポインターの画面上の位置を覚える。 `move_to` が受け取る位置はタイムラインの左端を 0 とした x なので、別に受け取る。
+    pub fn track_pointer(&mut self, pos: Pos2) {
+        self.pointer = pos;
+    }
+
+    /// 開始位置を動かしているドラッグ (4 px 動いた後だけ)。
+    pub fn lane_drag(&self) -> Option<LaneDrag> {
+        if !matches!(self.lane.state(), ToolState::Dragging { .. }) {
+            return None;
+        }
+        self.lane.tool().begun.map(|begun| LaneDrag {
+            track: begun.track,
+            base_offset: begun.base_offset,
+            sample_rate: begun.sample_rate,
+            pointer: self.pointer,
+        })
+    }
+
+    /// 動かせるレーンを押しているか (ドラッグになる前も含む)。
+    pub fn holds_lane(&self) -> bool {
+        self.lane.state() != ToolState::Idle && self.lane.tool().pressed.is_some()
     }
 
     /// 新しい押しの前に、レーンの操作を終える。 離されずに残っていたレーンのドラッグは確定し、ドラッグになる
@@ -754,6 +814,20 @@ impl TimelineTools {
         self.lane.handle(session, env, event);
         self.scrollbar.handle(session, env, event);
     }
+}
+
+/// 開始位置を動かした量の文。 `+0.120 秒`・`-0.120 秒` の形 (秒の小数 3 桁に四捨五入する)。 丸めて 0 になる量は、
+/// 符号なしの `0.000 秒`。
+pub fn lane_offset_text(samples: i64, sample_rate: u32) -> String {
+    let rate = u128::from(sample_rate);
+    // ミリ秒の四捨五入を整数で行う (ちょうど 0.5 ms を、浮動小数の誤差で切り捨てない)
+    let millis = (u128::from(samples.unsigned_abs()) * 2000 + rate) / (2 * rate);
+    let sign = match millis {
+        0 => "",
+        _ if samples < 0 => "-",
+        _ => "+",
+    };
+    format!("{sign}{}.{:03} 秒", millis / 1000, millis % 1000)
 }
 
 /// 1 本のレーンが描くソース。
@@ -1287,6 +1361,59 @@ mod tests {
             Pos2::new(200.0, 50.0),
             Pos2::new(1200.0, 450.0),
         ))
+    }
+
+    /// 左端 200、上端 50、幅 `width`、レーンの領域の高さ `lanes_height` のタイムライン。
+    fn sized(width: f32, lanes_height: f32) -> TimelineRects {
+        TimelineRects::new(Rect::from_min_size(
+            Pos2::new(200.0, 50.0),
+            vec2(width, 40.0 + lanes_height + 16.0),
+        ))
+    }
+
+    #[test]
+    fn lane_offset_text_rounds_to_three_decimals_and_drops_the_sign_of_zero() {
+        for (samples, expected) in [
+            (5760, "+0.120 秒"),
+            (-5760, "-0.120 秒"),
+            (0, "0.000 秒"),
+            (23, "0.000 秒"),
+            (-23, "0.000 秒"),
+            (24, "+0.001 秒"),
+            (-24, "-0.001 秒"),
+            (172_800_000, "+3600.000 秒"),
+        ] {
+            assert_eq!(lane_offset_text(samples, 48000), expected, "{samples}");
+        }
+    }
+
+    #[test]
+    fn the_return_button_sits_8px_above_the_bottom_center_of_the_lanes() {
+        // レーンの領域は x 200〜1200、y 90〜434
+        assert_eq!(
+            rects().return_button_rect(vec2(120.0, 32.0)),
+            Some(Rect::from_min_max(
+                Pos2::new(640.0, 394.0),
+                Pos2::new(760.0, 426.0),
+            ))
+        );
+    }
+
+    #[test]
+    fn the_return_button_needs_8px_on_every_side_in_the_lanes() {
+        // 大きさ 120×32 は、136×48 の領域にちょうど入る
+        for (width, lanes_height, fits) in [
+            (136.0, 48.0, true),
+            (135.0, 48.0, false),
+            (136.0, 47.0, false),
+        ] {
+            let rects = sized(width, lanes_height);
+            assert_eq!(
+                rects.return_button_rect(vec2(120.0, 32.0)).is_some(),
+                fits,
+                "幅 {width}、高さ {lanes_height}"
+            );
+        }
     }
 
     fn column(x: f64, min: f32, max: f32) -> Column {

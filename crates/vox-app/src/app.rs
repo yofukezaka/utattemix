@@ -158,6 +158,8 @@ pub struct Layout {
     pub lane_tops: Vec<f32>,
     /// 描いたレーンのトラック (表示の順。 表示の外のレーンも含む)。
     pub lane_tracks: Vec<TrackId>,
+    /// レーンに重ねた `再生位置へ戻る` のボタン。 描いていなければ `None`。
+    pub return_button: Option<Rect>,
 }
 
 impl Layout {
@@ -664,6 +666,9 @@ impl VoxApp {
             drop_hint::show(&ctx);
         }
 
+        // 下段のタブと表示対象に依らず出すので、下段の描画とは別に呼ぶ
+        self.show_lane_drag_text(&ctx);
+
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
         self.text_edit_was_focused = ctx.text_edit_focused();
@@ -1084,6 +1089,9 @@ impl VoxApp {
                     export_percent,
                 );
 
+                // レーンの描画の上に置く。 押して表示が動くのを、このフレームの描画がすべて済んだ後にする
+                self.show_return_button(ui, &rects, project_len);
+
                 // 境界の押しを受け止める部品は、ほかの部品の後に置く
                 border_press::show(
                     ui,
@@ -1110,6 +1118,53 @@ impl VoxApp {
         self.timeline
             .paging
             .update(&mut self.timeline.viewport, input);
+    }
+
+    /// ページ送りが休んでいる間、`再生位置へ戻る` のボタンをレーンに重ねて置く。 押すと、再生位置が左端に来るように
+    /// 表示を動かして、ページ送りを再開する。
+    fn show_return_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        rects: &TimelineRects,
+        project_len: Seconds,
+    ) {
+        const LABEL: &str = "再生位置へ戻る";
+        self.layout.return_button = None;
+        if !self.timeline.paging.is_resting() {
+            return;
+        }
+        let text = egui::WidgetText::from(LABEL).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        );
+        let spacing = ui.spacing();
+        let padded = text.size() + 2.0 * spacing.button_padding;
+        let size = egui::vec2(padded.x, padded.y.max(spacing.interact_size.y));
+        let Some(rect) = rects.return_button_rect(size) else {
+            return;
+        };
+        self.layout.return_button = Some(rect);
+        // egui は、直接当たる部品のない位置を、`interact_radius` までの近くの部品の上とみなす。 ボタンのすぐ外は
+        // レーンの操作なので、ボタンより先に受け止める部品を置いて、ボタンが重ねた見た目になったり押されたりしないようにする
+        ui.interact(
+            rect.expand(ui.style().interaction.interact_radius),
+            ui.scope_id().with("return_button_margin"),
+            egui::Sense::CLICK,
+        );
+        // 子の `Ui` に置いて、親の配置のカーソルを動かさない
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        ));
+        let button = egui::Button::new(LABEL).wrap_mode(egui::TextWrapMode::Extend);
+        if child.add(button).clicked() {
+            self.timeline.paging.return_to_playhead(
+                &mut self.timeline.viewport,
+                self.timeline.playhead,
+                project_len,
+            );
+        }
     }
 
     /// 右ペイン (`side_pane_rect`。 隠していれば `None`) に、切り替えの行と、その下の領域を描く。 「詳細」のときだけ
@@ -1586,6 +1641,24 @@ impl VoxApp {
         );
     }
 
+    /// レーンで開始位置を動かしている間、動かした量をポインターの近くに出す。 量は、今の仮の版の開始位置 (限度に
+    /// 収めた後の値) と、ドラッグを始めた時点の開始位置の差。 トラックが版になければ出さない。
+    fn show_lane_drag_text(&self, ctx: &egui::Context) {
+        let Some(drag) = self.timeline_tools.lane_drag() else {
+            return;
+        };
+        let tracks = self.session.document().tracks();
+        let Some(track) = tracks.iter().find(|track| track.id == drag.track) else {
+            return;
+        };
+        let samples = track.offset.0.saturating_sub(drag.base_offset.0);
+        vocal_editor_view::paint_wrapped_hover_text(
+            ctx,
+            drag.pointer,
+            &timeline::lane_offset_text(samples, drag.sample_rate),
+        );
+    }
+
     /// トラックの時刻と画面の秒の対応 (開始位置補正と、今の版の時間マップ)。 音源の登録か解析結果がなければ `None`。
     /// ボーカル編集の描画と当たり判定は、すべてこれで位置を求める。
     fn track_time(&self, track: &Track) -> Option<TrackTime> {
@@ -1627,8 +1700,9 @@ impl VoxApp {
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
     /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
-    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まり、
-    /// タイミングの自動の値で開始が動いた音符と、伸縮比が判定の範囲を外れた音符は行が増える (両方なら 3 行)。
+    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) と手で決めた
+    /// 高さの有無で形が決まり、手で直した音符、タイミングの自動の値で開始が動いた音符、伸縮比が判定の範囲を外れた音符は
+    /// 行が増える (すべて当てはまれば 4 行)。
     fn show_hover_text(
         &self,
         ui: &egui::Ui,

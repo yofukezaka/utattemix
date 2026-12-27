@@ -195,15 +195,8 @@ impl VoxApp {
                         // 押した位置のレーンは、画面に見えている (前のフレームに描いた) 順で引く。 引いたトラックが
                         // ドキュメントにもうなければ、レーンのない領域と同じに扱う
                         let track = (region == TimelineRegion::Lanes)
-                            .then(|| {
-                                self.timeline
-                                    .track_at(&rects, pos, &self.layout.lane_tracks)
-                            })
-                            .flatten()
-                            .filter(|id| {
-                                let tracks = self.session.document().tracks();
-                                tracks.iter().any(|track| track.id == *id)
-                            });
+                            .then(|| self.lane_track_at(&rects, pos))
+                            .flatten();
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
                             time_selection: &mut self.selection.time,
@@ -262,6 +255,7 @@ impl VoxApp {
                         &mut NoteScaleEnv::idle(),
                         ToolEvent::Move(pos),
                     );
+                    self.timeline_tools.track_pointer(pos);
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
@@ -315,6 +309,14 @@ impl VoxApp {
             }
         }
         self.reapply_timing_snap(ctx);
+        // ポインターの形は、後に設定したものが勝つので、弱い順に設定する (つかめる形、左右の矢印、十字、パネルの境界、
+        // ドラッグしている間の形)
+        if let Some(pos) = pos
+            && !ctx.input(|i| i.pointer.any_down())
+            && (self.over_note_body(ctx, pos) || self.over_movable_lane(ctx, pos))
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
         // 右端の範囲と始まりの線と、ループ範囲と範囲選択の端の上は左右の矢印のポインター (境界のカーソルは、
         // これより後に設定して勝たせる)
         if let Some(pos) = pos
@@ -344,7 +346,8 @@ impl VoxApp {
         self.side_pane_width
             .show_cursor(ctx, self.layout.side_pane_handle, pos);
         // 右端と始まりの線を横にドラッグしている間と、時間ルーラーで範囲の端をつかんでいる間は、ポインターの位置によらず
-        // 左右の矢印 (境界の上へ動いても変えないので、後に設定する)
+        // 左右の矢印。 ほかに音符の本体か動かせるレーンを押している間は、つかんでいる形 (ドラッグになる前も含む)。
+        // どちらも境界の上へ動いても変えないので、後に設定する
         let tool = self.note_select.tool();
         if self.timeline_tools.holds_edge()
             || tool.onset_drag().is_some()
@@ -353,6 +356,10 @@ impl VoxApp {
                 .is_some_and(|drag| drag.edit == TimingEdit::RightEdge)
         {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if (self.note_select_pressed() && tool.pressed_body())
+            || self.timeline_tools.holds_lane()
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(tracks, self.project_len_sec());
@@ -374,14 +381,49 @@ impl VoxApp {
         }
     }
 
-    /// `pos` が、右端のドラッグを始められる音符の右端の上か。 音符の領域の上で、ほかの層 (音符のメニューなど) に
-    /// 隠れておらず、「カーブを描く」と「発音位置を直す」が OFF で、表示対象に解析のフレームの値があるときだけ真になる。
+    /// `pos` が、音符の本体と右端をつかめる領域の上か。 「カーブを描く」と「発音位置を直す」が OFF で、音符の領域の
+    /// 上で、ほかの層 (音符のメニューなど) に隠れていないときだけ真になる。
+    fn over_draggable_note_area(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        !self.vocal_editor.draw_curve
+            && !self.onset_edit_active()
+            && self.layout.over_note_area(pos)
+            && panels::is_base_layer_at(ctx, pos)
+    }
+
+    /// `pos` が、つかめる音符の本体の上か。 `over_draggable_note_area` で、表示対象の音符の本体に当たるときだけ
+    /// 真になる (半透明の音符は数えない)。
+    fn over_note_body(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        if !self.over_draggable_note_area(ctx, pos) {
+            return false;
+        }
+        let (_, notes) = self.note_body_rects();
+        notes.iter().any(|(_, rect)| rect.contains(pos))
+    }
+
+    /// `pos` が、ドラッグで動かせるレーンの上か。 `再生位置へ戻る` のボタンの上と、ほかの層に隠れている所は偽。
+    fn over_movable_lane(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        self.timeline_rects().is_some_and(|rects| {
+            rects.region_at(pos) == Some(TimelineRegion::Lanes)
+                && panels::is_base_layer_at(ctx, pos)
+                && self.lane_track_at(&rects, pos).is_some()
+        })
+    }
+
+    /// `pos` のレーンのトラック。 画面に見えている (前のフレームに描いた) 順で引き、引いたトラックがドキュメントに
+    /// もうなければ、レーンのない領域と同じに `None`。
+    fn lane_track_at(&self, rects: &TimelineRects, pos: Pos2) -> Option<TrackId> {
+        self.timeline
+            .track_at(rects, pos, &self.layout.lane_tracks)
+            .filter(|id| {
+                let tracks = self.session.document().tracks();
+                tracks.iter().any(|track| track.id == *id)
+            })
+    }
+
+    /// `pos` が、右端のドラッグを始められる音符の右端の上か。 `over_draggable_note_area` で、表示対象に解析の
+    /// フレームの値があるときだけ真になる。
     fn over_right_edge(&self, ctx: &egui::Context, pos: Pos2) -> bool {
-        if self.vocal_editor.draw_curve
-            || self.onset_edit_active()
-            || !self.layout.over_note_area(pos)
-            || !panels::is_base_layer_at(ctx, pos)
-        {
+        if !self.over_draggable_note_area(ctx, pos) {
             return false;
         }
         let (target, notes) = self.note_body_rects();
@@ -452,7 +494,8 @@ impl VoxApp {
 
     /// `pos` で中ボタンを押したときに、中クリックが効く場所か。 浮いたウィンドウ・メニューの上とパネルの境界の上は効かない。
     /// 効くのは、時間ルーラーとレーンの表示領域 (レーンのない下の部分を含む) と、ボーカル編集の音符の領域のうち、
-    /// 表示対象の音符の本体の外。 スクロールバー、拡大・縮小のボタン、トラック一覧、ボーカル編集の左の列と声の大きさの欄は効かない。
+    /// 表示対象の音符の本体の外。 スクロールバー、拡大・縮小のボタン、`再生位置へ戻る` の上、トラック一覧、ボーカル編集の
+    /// 左の列と声の大きさの欄は効かない。
     fn middle_click_applies_at(&self, ctx: &egui::Context, pos: Pos2) -> bool {
         if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {
             return false;
@@ -944,7 +987,10 @@ impl VoxApp {
 
     /// 前のフレームで置いたタイムラインの領域。
     fn timeline_rects(&self) -> Option<TimelineRects> {
-        self.layout.timeline.map(TimelineRects::new)
+        self.layout.timeline.map(|timeline| TimelineRects {
+            return_button: self.layout.return_button,
+            ..TimelineRects::new(timeline)
+        })
     }
 }
 

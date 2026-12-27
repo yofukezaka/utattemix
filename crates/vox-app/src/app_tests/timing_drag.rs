@@ -806,7 +806,7 @@ fn d5_the_pointer_is_a_resize_cursor_only_over_the_right_edge() {
     for (x, expected) in [
         (130.0, RESIZE),
         (124.0, RESIZE),
-        (123.5, egui::CursorIcon::Default),
+        (123.5, egui::CursorIcon::Grab),
         (130.5, egui::CursorIcon::Default),
     ] {
         assert_eq!(cursor_at(&mut fixture, x, BODY_Y), expected, "x {x}");
@@ -819,7 +819,7 @@ fn d5_a_press_that_is_not_yet_a_drag_does_not_keep_the_resize_cursor() {
     assert_eq!(cursor_at(&mut fixture, 128.0, BODY_Y), RESIZE, "前提");
     let press = at(&fixture, 128.0, BODY_Y);
     fixture.press_with(press, NONE);
-    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Default);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grabbing);
 }
 
 #[test]
@@ -867,7 +867,7 @@ fn d5_vertical_and_body_drags_do_not_show_the_resize_cursor() {
             fixture.session().in_transaction(),
             "{label}: ドラッグの最中"
         );
-        assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Default, "{label}");
+        assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grabbing, "{label}");
     }
 }
 
@@ -885,7 +885,7 @@ fn d5_no_resize_cursor_where_the_right_edge_does_not_work() {
     let mut no_frames = scene("d5-no-frames", vec![timed(1, 1000, 1300)], None);
     assert_eq!(
         cursor_at(&mut no_frames, 128.0, BODY_Y),
-        egui::CursorIcon::Default,
+        egui::CursorIcon::Grab,
         "解析のフレームなし"
     );
 }
