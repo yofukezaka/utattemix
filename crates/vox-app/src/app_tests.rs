@@ -57,6 +57,7 @@ mod lane;
 mod layout_and_hints;
 mod layout_memory;
 mod license_window;
+mod loading_hints;
 mod logging;
 mod loop_from_selection;
 mod loop_range;
@@ -191,6 +192,7 @@ struct FakeDialog {
     folder_calls: Arc<AtomicUsize>,
     export_answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
     export_names: Arc<Mutex<Vec<String>>>,
+    audio_titles: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeDialog {
@@ -229,13 +231,19 @@ impl FakeDialog {
     }
 
     /// 書き出し先のダイアログに渡されたファイル名 (呼ばれた順)。
+    /// `pick_audio` に渡された題 (呼ばれた順)。
+    fn audio_titles(&self) -> Vec<String> {
+        self.audio_titles.lock().unwrap().clone()
+    }
+
     fn export_names(&self) -> Vec<String> {
         self.export_names.lock().unwrap().clone()
     }
 }
 
 impl FileDialog for FakeDialog {
-    fn pick_audio(&mut self) -> Option<PathBuf> {
+    fn pick_audio(&mut self, title: &str) -> Option<PathBuf> {
+        self.audio_titles.lock().unwrap().push(title.to_string());
         self.answers.lock().unwrap().pop_front().flatten()
     }
 

@@ -2,17 +2,28 @@
 
 use std::path::PathBuf;
 
+use vox_core::TrackRole;
+
+/// 音声ファイルを選ぶダイアログの題。 `role` は読み込むトラックの役割で、`None` は再リンク。
+pub fn audio_title(role: Option<TrackRole>) -> &'static str {
+    match role {
+        Some(TrackRole::CoverVocal) => "歌ってみたボーカルのファイルを選ぶ",
+        Some(TrackRole::Karaoke) => "カラオケ音源のファイルを選ぶ",
+        Some(TrackRole::OriginalMix | TrackRole::OriginalVocal) | None => "音声ファイルを選ぶ",
+    }
+}
+
 /// 音声ファイルを選ばせるダイアログ、プロジェクトの保存先を決めるダイアログ、プロジェクトのフォルダを選ばせるダイアログ、
 /// 書き出し先を決めるダイアログ。
 pub trait FileDialog {
-    /// ダイアログを開いて、選んだファイルのパスを返す。 キャンセルした (閉じた) ときは `None`。
-    fn pick_audio(&mut self) -> Option<PathBuf>;
+    /// 題が `title` のダイアログを開いて、選んだファイルのパスを返す。 キャンセルした (閉じた) ときは `None`。
+    fn pick_audio(&mut self, title: &str) -> Option<PathBuf>;
 
     /// `parent` のウィンドウを親にしたモーダルのダイアログを開く。 表示中は親のウィンドウの操作を受け付けない。
     /// 既定は親なしの `pick_audio`。
-    fn pick_audio_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
+    fn pick_audio_modal(&mut self, parent: &eframe::Frame, title: &str) -> Option<PathBuf> {
         let _ = parent;
-        self.pick_audio()
+        self.pick_audio(title)
     }
 
     /// プロジェクトの保存先を決める保存用のダイアログ (まだないフォルダ名を入力できる)。 決めた保存先のパスを返す。
@@ -53,9 +64,9 @@ pub trait FileDialog {
 pub struct RfdFileDialog;
 
 impl RfdFileDialog {
-    fn audio_dialog() -> rfd::FileDialog {
+    fn audio_dialog(title: &str) -> rfd::FileDialog {
         rfd::FileDialog::new()
-            .set_title("音声ファイルを選ぶ")
+            .set_title(title)
             .add_filter("音声ファイル", &["wav", "flac", "mp3", "ogg"])
     }
 
@@ -76,12 +87,12 @@ impl RfdFileDialog {
 }
 
 impl FileDialog for RfdFileDialog {
-    fn pick_audio(&mut self) -> Option<PathBuf> {
-        Self::audio_dialog().pick_file()
+    fn pick_audio(&mut self, title: &str) -> Option<PathBuf> {
+        Self::audio_dialog(title).pick_file()
     }
 
-    fn pick_audio_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
-        Self::audio_dialog().set_parent(parent).pick_file()
+    fn pick_audio_modal(&mut self, parent: &eframe::Frame, title: &str) -> Option<PathBuf> {
+        Self::audio_dialog(title).set_parent(parent).pick_file()
     }
 
     fn pick_save_project(&mut self) -> Option<PathBuf> {

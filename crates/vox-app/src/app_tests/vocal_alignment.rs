@@ -247,16 +247,18 @@ impl Fixture {
         self.session().history_len()
     }
 
-    /// ①-2 の、読み込みのボタンの行より下の範囲 (y)。
+    /// ①-2 の、読み込みのボタンの行より下の範囲 (y)。 未解析のときは、`音符に分ける` より下。
     #[track_caller]
     fn alignment_band(&self) -> (f32, f32) {
-        let add = self
-            .guide_step_nodes(1)
-            .into_iter()
-            .find(|(role, text, _, _)| {
-                *role == Role::Button && (text == "＋ 追加" || text == "読み込む…")
-            });
-        let top = add.expect("読み込みのボタンがある").3.bottom();
+        let nodes = self.guide_step_nodes(1);
+        let add = nodes.iter().find(|(role, text, _, _)| {
+            *role == Role::Button && (text == "＋ 追加" || text == "読み込む…")
+        });
+        let add_bottom = add.expect("読み込みのボタンがある").3.bottom();
+        let top = nodes
+            .iter()
+            .find(|(role, text, _, _)| *role == Role::Button && text == "音符に分ける")
+            .map_or(add_bottom, |(_, _, _, rect)| rect.bottom());
         let next = must_part(self.guide_part(Role::Label, CORRECT_TITLE)).0;
         (top, next.center().y - 14.0)
     }

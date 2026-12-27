@@ -633,6 +633,7 @@ fn record(output: &GuideOutput, pressed: &mut Vec<&'static str>) {
         (output.load_requested, "load"),
         (output.karaoke_load_requested, "karaoke_load"),
         (output.karaoke_analysis_requested, "analyze"),
+        (output.notes_analysis_requested, "notes"),
         (output.alignment_requested, "align"),
         (output.position_choice.is_some(), "position"),
         (output.correction == Some(CorrectionRequest::Apply), "apply"),
@@ -873,7 +874,7 @@ const STEP_TITLES: &[&str] = &[
 ];
 
 /// 最小の幅のガイドで出る部品を、まとめて出す場面。
-fn narrowest_scenes() -> [GuideScene; 2] {
+fn narrowest_scenes() -> [GuideScene; 3] {
     let position = |kind, shift: f64, offset, current| VocalPosition {
         kind,
         shift: Seconds(shift),
@@ -899,6 +900,11 @@ fn narrowest_scenes() -> [GuideScene; 2] {
                 target: None,
                 searching: false,
             }),
+            ..GuideScene::default()
+        },
+        // 未解析のボーカル: ①-2 の `音符に分ける` がある
+        GuideScene {
+            cover: CoverVocalStep::NotAnalyzed { can_start: true },
             ..GuideScene::default()
         },
         GuideScene {
@@ -970,6 +976,9 @@ fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
         for scene in narrowest_scenes() {
             let what = format!("表示倍率 {pixels_per_point} の {:?}", scene.stage);
             let buttons: &[&str] = match scene.stage {
+                GuideStage::Basic if matches!(scene.cover, CoverVocalStep::NotAnalyzed { .. }) => {
+                    &["音符に分ける"]
+                }
                 GuideStage::Basic => &[
                     "読み込む…",
                     "判定する",
@@ -1006,6 +1015,7 @@ fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
                 "position",
                 "apply",
                 "clear",
+                "notes",
                 "export",
                 "folder"
             ],

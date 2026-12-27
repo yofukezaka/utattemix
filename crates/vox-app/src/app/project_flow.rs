@@ -14,6 +14,7 @@ use super::export_flow::ExportResult;
 use crate::confirm_dialog::ManualOverwriteTarget;
 use crate::edit_tool::CancelKind;
 use crate::export_messages::export_failure_message;
+use crate::file_dialog::audio_title;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
     open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
@@ -586,9 +587,10 @@ impl VoxApp {
         let Some(hash) = self.flow.relink.take() else {
             return;
         };
+        let title = audio_title(None);
         let picked = match env.frame {
-            Some(frame) => self.dialog.pick_audio_modal(frame),
-            None => self.dialog.pick_audio(),
+            Some(frame) => self.dialog.pick_audio_modal(frame, title),
+            None => self.dialog.pick_audio(title),
         };
         if let Some(path) = picked {
             self.session.start_relink(hash, path);

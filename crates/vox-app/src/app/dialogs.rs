@@ -13,6 +13,7 @@ use crate::confirm_dialog::{
     self, ManualOverwriteChoice, ManualOverwriteCounts, ManualOverwriteTarget, MissingRecentChoice,
     OverwriteChoice, UnsavedChoice,
 };
+use crate::file_dialog::audio_title;
 use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
@@ -45,9 +46,10 @@ impl VoxApp {
         // ファイル選択ダイアログ (メニューの項目を選んだフレームの最後に開く)。
         // 読み込みを始めてから、再描画の間隔を決める。 閉じる要求のフレームでは、新しいジョブを始めない
         if let Some(role) = pending_role.filter(|_| !closing) {
+            let title = audio_title(Some(role));
             let picked = match env.frame {
-                Some(frame) => self.dialog.pick_audio_modal(frame),
-                None => self.dialog.pick_audio(),
+                Some(frame) => self.dialog.pick_audio_modal(frame, title),
+                None => self.dialog.pick_audio(title),
             };
             if let Some(path) = picked {
                 self.session.start_load(role, path);

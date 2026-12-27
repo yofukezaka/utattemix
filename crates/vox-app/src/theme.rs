@@ -75,6 +75,7 @@ const POPUP_SHADOW: Shadow = Shadow {
 pub use crate::widgets::{
     checkbox, disabled_hover_text, hover_text, primary_button, radio, text_field, truncated_label,
 };
+pub(crate) use crate::window_style::dialog_frame;
 pub use crate::window_style::{DIALOG_BUTTON_GAP, show_modal, show_window};
 
 /// `add` の間だけ、`ui` の Style を `change` で替える。 子の `Ui` を作らないので、配置と部品の識別子は変わらない。
