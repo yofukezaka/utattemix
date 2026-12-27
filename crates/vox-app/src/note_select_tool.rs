@@ -261,6 +261,12 @@ impl NoteSelectTool {
         }
     }
 
+    /// 押している (状態機械が `Idle` でない) 間に呼んで、音符の本体をつかんでいるかを返す。 「カーブを描く」と
+    /// 「発音位置を直す」が効いている押下は、本体の上でもつかんでいない。 離した後の値は、最後の押下のまま残る。
+    pub fn pressed_body(&self) -> bool {
+        self.pressed_on.is_some() && !self.draw_mode && !self.onset_mode
+    }
+
     /// 左右と右端のドラッグの最中で、計画があるときの、そのドラッグの値。 それ以外は `None`。
     pub fn timing_drag(&self) -> Option<&TimingDrag> {
         match &self.drag {

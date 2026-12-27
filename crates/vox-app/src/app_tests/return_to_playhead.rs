@@ -82,6 +82,31 @@ impl Fixture {
         self.session().playhead_seconds().0
     }
 
+    /// 再生中は描画が落ち着かないので、1 回ずつ描画してメニューを開く。
+    #[track_caller]
+    fn open_menu_stepping(&mut self, label: &str) {
+        let nodes: Vec<_> = self
+            .harness
+            .query_all_by_label(label)
+            .filter(|node| self.is_menu_bar_button(node))
+            .collect();
+        assert_eq!(nodes.len(), 1, "メニュー「{label}」が 1 つある");
+        nodes[0].click();
+        drop(nodes);
+        self.harness.run_steps(3);
+    }
+
+    fn press_escape(&mut self) {
+        self.frame_with(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        self.harness.run_steps(3);
+    }
+
     fn drag_stepping(&mut self, from: Pos2, to: Pos2) {
         self.pointer_to(from);
         self.button_down(from, PointerButton::Primary);
@@ -107,7 +132,7 @@ fn resting_scene(label: &str) -> (Fixture, FakeOutput) {
 
 /// 5 本のトラックのレーンが、レーンの表示領域 (400 px) を下まで埋める場面。 下端の中央のボタンは、5 本目のレーンに重なる。
 #[track_caller]
-fn five_lane_scene(label: &str) -> (Fixture, FakeOutput) {
+pub(super) fn five_lane_scene(label: &str) -> (Fixture, FakeOutput) {
     let (mut fixture, fake) = paging_scene(label, 40);
     let path = fixture.tmp.path().join("paging.wav");
     for _ in 0..4 {
@@ -421,6 +446,36 @@ fn e12_an_open_window_stays_above_the_button() {
     // 閉じれば押せる
     fixture.press("— BPM");
     fixture.click_stepping(button.center(), PointerButton::Primary);
+    fixture.assert_start(0.5, "閉じた後");
+}
+
+/// 低い上段と狭いレーン (幅 600 px) で「表示」のメニューを開くと、メニューがボタンに重なる。
+#[test]
+fn e12_an_open_menu_stays_above_the_button() {
+    let (mut fixture, _fake) = resting_scene("rp-e12-menu");
+    let size = fixture.size;
+    fixture.harness.state_mut().set_preferred_upper_height(0.0);
+    fixture.harness.set_size(vec2(size.x - 400.0, size.y));
+    fixture.harness.step();
+    fixture.harness.step();
+    let button = fixture.shown_button();
+    // ボタンの中で、メニューの項目と項目の間の点
+    let point = Pos2::new(button.left() + 10.0, button.bottom() - 6.0);
+    fixture.open_menu_stepping("表示");
+    fixture.shown_button();
+    let layer = fixture.harness.ctx.layer_id_at(point);
+    assert!(
+        layer.is_some_and(|layer| layer.order != Order::Background),
+        "メニューが手前: {layer:?}"
+    );
+
+    fixture.click_stepping(point, PointerButton::Primary);
+    fixture.harness.run_steps(3);
+    fixture.assert_start(10.0, "メニューの下のボタンは押せない");
+
+    // 閉じれば、同じ点で押せる
+    fixture.press_escape();
+    fixture.click_stepping(point, PointerButton::Primary);
     fixture.assert_start(0.5, "閉じた後");
 }
 

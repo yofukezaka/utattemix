@@ -666,6 +666,9 @@ impl VoxApp {
             drop_hint::show(&ctx);
         }
 
+        // 下段のタブと表示対象に依らず出すので、下段の描画とは別に呼ぶ
+        self.show_lane_drag_text(&ctx);
+
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
         self.text_edit_was_focused = ctx.text_edit_focused();
@@ -1635,6 +1638,24 @@ impl VoxApp {
             ctx,
             drag.pointer,
             &drag_text(drag, &now, sample_rate),
+        );
+    }
+
+    /// レーンで開始位置を動かしている間、動かした量をポインターの近くに出す。 量は、今の仮の版の開始位置 (限度に
+    /// 収めた後の値) と、ドラッグを始めた時点の開始位置の差。 トラックが版になければ出さない。
+    fn show_lane_drag_text(&self, ctx: &egui::Context) {
+        let Some(drag) = self.timeline_tools.lane_drag() else {
+            return;
+        };
+        let tracks = self.session.document().tracks();
+        let Some(track) = tracks.iter().find(|track| track.id == drag.track) else {
+            return;
+        };
+        let samples = track.offset.0.saturating_sub(drag.base_offset.0);
+        vocal_editor_view::paint_wrapped_hover_text(
+            ctx,
+            drag.pointer,
+            &timeline::lane_offset_text(samples, drag.sample_rate),
         );
     }
 

@@ -670,11 +670,24 @@ impl EditTool for LaneTool {
     }
 }
 
+/// レーンで開始位置を動かしているドラッグの値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaneDrag {
+    pub track: TrackId,
+    /// ドラッグを始めた時点の開始位置補正。
+    pub base_offset: FrameOffset,
+    pub sample_rate: u32,
+    /// ポインターの画面上の位置。
+    pub pointer: Pos2,
+}
+
 /// タイムラインの 3 つの操作 (時間ルーラー・レーン・スクロールバー)。 同時に押しているのは高々 1 つ。
 pub struct TimelineTools {
     ruler: ToolMachine<RulerTool>,
     lane: ToolMachine<LaneTool>,
     scrollbar: ToolMachine<ScrollbarTool>,
+    /// 最後に知らされたポインターの画面上の位置 (`track_pointer`)。 レーンの量の文の位置に使う。
+    pointer: Pos2,
 }
 
 impl TimelineTools {
@@ -683,7 +696,31 @@ impl TimelineTools {
             ruler: ToolMachine::new(RulerTool::new()),
             lane: ToolMachine::new(LaneTool::new()),
             scrollbar: ToolMachine::new(ScrollbarTool::new()),
+            pointer: Pos2::ZERO,
         }
+    }
+
+    /// ポインターの画面上の位置を覚える。 `move_to` が受け取る位置はタイムラインの左端を 0 とした x なので、別に受け取る。
+    pub fn track_pointer(&mut self, pos: Pos2) {
+        self.pointer = pos;
+    }
+
+    /// 開始位置を動かしているドラッグ (4 px 動いた後だけ)。
+    pub fn lane_drag(&self) -> Option<LaneDrag> {
+        if !matches!(self.lane.state(), ToolState::Dragging { .. }) {
+            return None;
+        }
+        self.lane.tool().begun.map(|begun| LaneDrag {
+            track: begun.track,
+            base_offset: begun.base_offset,
+            sample_rate: begun.sample_rate,
+            pointer: self.pointer,
+        })
+    }
+
+    /// 動かせるレーンを押しているか (ドラッグになる前も含む)。
+    pub fn holds_lane(&self) -> bool {
+        self.lane.state() != ToolState::Idle && self.lane.tool().pressed.is_some()
     }
 
     /// 新しい押しの前に、レーンの操作を終える。 離されずに残っていたレーンのドラッグは確定し、ドラッグになる
@@ -777,6 +814,20 @@ impl TimelineTools {
         self.lane.handle(session, env, event);
         self.scrollbar.handle(session, env, event);
     }
+}
+
+/// 開始位置を動かした量の文。 `+0.120 秒`・`-0.120 秒` の形 (秒の小数 3 桁に四捨五入する)。 丸めて 0 になる量は、
+/// 符号なしの `0.000 秒`。
+pub fn lane_offset_text(samples: i64, sample_rate: u32) -> String {
+    let rate = u128::from(sample_rate);
+    // ミリ秒の四捨五入を整数で行う (ちょうど 0.5 ms を、浮動小数の誤差で切り捨てない)
+    let millis = (u128::from(samples.unsigned_abs()) * 2000 + rate) / (2 * rate);
+    let sign = match millis {
+        0 => "",
+        _ if samples < 0 => "-",
+        _ => "+",
+    };
+    format!("{sign}{}.{:03} 秒", millis / 1000, millis % 1000)
 }
 
 /// 1 本のレーンが描くソース。
@@ -1318,6 +1369,22 @@ mod tests {
             Pos2::new(200.0, 50.0),
             vec2(width, 40.0 + lanes_height + 16.0),
         ))
+    }
+
+    #[test]
+    fn lane_offset_text_rounds_to_three_decimals_and_drops_the_sign_of_zero() {
+        for (samples, expected) in [
+            (5760, "+0.120 秒"),
+            (-5760, "-0.120 秒"),
+            (0, "0.000 秒"),
+            (23, "0.000 秒"),
+            (-23, "0.000 秒"),
+            (24, "+0.001 秒"),
+            (-24, "-0.001 秒"),
+            (172_800_000, "+3600.000 秒"),
+        ] {
+            assert_eq!(lane_offset_text(samples, 48000), expected, "{samples}");
+        }
     }
 
     #[test]

@@ -265,7 +265,7 @@ fn u3_the_cursor_changes_near_the_selection_edges_on_both_ruler_rows() {
     }
     let pos = fixture.lanes_pos(200.0, 40.0);
     fixture.hover(pos);
-    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Default);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grab, "レーンの上");
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn u3_the_cursor_stays_while_an_edge_is_held_and_does_not_change_during_a_new_dr
     assert_eq!(fixture.cursor_icon(), egui::CursorIcon::ResizeHorizontal);
     fixture.release_with(lanes, Modifiers::NONE);
     fixture.harness.run();
-    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Default);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grab, "レーンの上");
 
     // 新しく選ぶドラッグは、端の上を通っても変えない
     fixture.put_selection(2.0, 4.0);
