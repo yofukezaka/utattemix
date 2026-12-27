@@ -18,7 +18,9 @@ use vox_io::autosave_files::SessionDir;
 use vox_io::project::{
     HistoryData, Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix,
 };
-use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
+use vox_io::{
+    Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps, app_data_base,
+};
 use vox_model::{
     AlignmentOutcome, AnalysisFrames, AnalysisHash, Document, FrameOffset, Grid, NoteId,
     PitchMarks, PitchMarksHash, Seconds, SourceFrame, SourceHash, TimeMap, TimeMapInput,
@@ -183,11 +185,7 @@ pub struct SessionConfig {
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
 pub fn default_settings_dir() -> PathBuf {
-    let base = match std::env::var_os("LOCALAPPDATA") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => std::env::temp_dir(),
-    };
-    base.join("Utattemix")
+    app_data_base().join("Utattemix")
 }
 
 impl Default for SessionConfig {

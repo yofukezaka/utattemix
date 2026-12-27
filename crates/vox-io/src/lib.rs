@@ -1,6 +1,7 @@
 //! vox-io: 音声のデコード・書き出し、ソース管理、プロジェクトの保存・読み込み。
 
 mod analysis_file;
+mod app_data;
 pub mod autosave_files;
 mod byte_reader;
 mod cache;
@@ -59,6 +60,7 @@ mod wav_write_tests;
 pub use analysis_file::{
     ANALYSIS_DIR, analysis_file_name, analysis_hash, decode_analysis_frames, encode_analysis_frames,
 };
+pub use app_data::{app_data_base, app_data_base_from};
 pub use cache::PcmMap;
 pub use cache_cleanup::{CleanupReport, clean_cache, measure_cache};
 pub use decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek, check_format};

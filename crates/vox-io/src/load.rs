@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use vox_model::{Source, SourceHash};
 
+use crate::app_data::app_data_base_from;
 use crate::cache::{
     FRAMES_OFFSET, HEADER_LEN, PcmHeader, PcmMap, is_outdated_version, pcm_path, tmp_path,
 };
@@ -711,9 +712,7 @@ pub fn default_cache_dir() -> PathBuf {
 
 /// `%LOCALAPPDATA%` の値からキャッシュフォルダを決める。 値がない (空を含む) ときは一時フォルダの下にする。
 pub(crate) fn cache_dir_under(local_app_data: Option<OsString>) -> PathBuf {
-    let base = match local_app_data {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => std::env::temp_dir(),
-    };
-    base.join("Utattemix").join("cache")
+    app_data_base_from(local_app_data, &std::env::temp_dir())
+        .join("Utattemix")
+        .join("cache")
 }

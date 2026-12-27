@@ -237,6 +237,8 @@ pub use vox_engine::{
     fake_device,
 };
 pub use vox_io::LoadError;
+// アプリのデータを置くフォルダの基準。 vox-app は vox-io に依存しない。
+pub use vox_io::{app_data_base, app_data_base_from};
 pub use vox_render::{
     FrameWindow, phrase_render_range, phrase_render_ranges, target_pitch_curve,
     target_pitch_curve_in, target_pitch_curve_window,
