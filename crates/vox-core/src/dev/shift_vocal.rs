@@ -13,14 +13,15 @@ use vox_analysis::{
     AnalysisProgress, PITCH_MARK_METHOD_VERSION, Pyin, analyze_vocal, estimate_pitch_marks,
 };
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, FrameCount, Phrase, PitchMarks, SourceHash, SourceRange,
+    AnalysisFrames, AnalysisHash, Cents, FrameCount, Phrase, PitchMarks, SAMPLE_RATE_RANGE,
+    SourceHash, SourceRange,
 };
 use vox_render::{
     PhraseRenderInput, PlannedSegment, PsolaRenderer, SourceSamples, VoiceRenderer, plan_segments,
 };
 
 use crate::analysis_result::merge_analysis;
-use crate::analyze_job::{SAMPLE_RATE_RANGE, to_mono};
+use crate::analyze_job::to_mono;
 
 use super::safe_output::{check_paths, read_input, write_new_wav};
 

@@ -7,8 +7,9 @@ use std::ops::Range;
 
 use rayon::prelude::*;
 use vox_dsp::Stft;
-use vox_model::{KeyMode, MusicalKey};
+use vox_model::{KeyMode, MusicalKey, SAMPLE_RATE_RANGE};
 
+use crate::AnalysisProgress;
 use crate::karaoke::{KARAOKE_SAMPLE_RATE, resample_karaoke};
 use crate::karaoke_tuning::{
     KEY_BAND_FLOOR_RATIO, KEY_CONTRAST_MIN, KEY_HIGHEST_NOTE, KEY_HOP_SAMPLES,
@@ -16,7 +17,6 @@ use crate::karaoke_tuning::{
     KEY_WINDOW_SAMPLES, MIN_SECONDS,
 };
 use crate::progress::{OverallProgress, StageProgress};
-use crate::{AnalysisProgress, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 /// `analyze_key` の進捗の重み: 12 kHz への変換は 0.0 以上 `RESAMPLE_END` 以下、スペクトルは 1.0 まで。
 const RESAMPLE_END: f64 = 0.6;
@@ -58,7 +58,7 @@ pub fn analyze_key(
     progress: &dyn AnalysisProgress,
 ) -> Option<KeyAnalysis> {
     assert!(
-        (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+        SAMPLE_RATE_RANGE.contains(&sample_rate),
         "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
     );
     let overall = OverallProgress::new(progress);

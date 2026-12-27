@@ -1,12 +1,12 @@
 //! カラオケのテンポ・拍・小節の頭の判定。
 
-use vox_model::TempoSections;
+use vox_model::{SAMPLE_RATE_RANGE, TempoSections};
 
+use crate::AnalysisProgress;
 use crate::karaoke::resample_karaoke;
 use crate::karaoke_tuning::MIN_SECONDS;
 use crate::onset_envelope::envelope_of;
 use crate::progress::{OverallProgress, StageProgress};
-use crate::{AnalysisProgress, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 use periodicity::fit_beat;
 use sections::find_sections;
@@ -47,7 +47,7 @@ pub fn analyze_tempo(
     progress: &dyn AnalysisProgress,
 ) -> Option<TempoAnalysis> {
     assert!(
-        (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+        SAMPLE_RATE_RANGE.contains(&sample_rate),
         "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
     );
     let overall = OverallProgress::new(progress);

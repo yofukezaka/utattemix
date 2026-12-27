@@ -11,6 +11,7 @@ mod key;
 mod pitch_correction;
 mod pitch_marks;
 mod pitch_target;
+mod sample_rate;
 mod song_key;
 mod source;
 mod tempo;
@@ -35,6 +36,7 @@ pub use key::{KeyMode, MusicalKey};
 pub use pitch_correction::{corrected_center, correction_target};
 pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use pitch_target::pitch_target_centers;
+pub use sample_rate::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, SAMPLE_RATE_RANGE};
 pub use song_key::{KeyChoice, SongKey, TrackKey};
 pub use source::{Source, SourceHash};
 pub use tempo::{

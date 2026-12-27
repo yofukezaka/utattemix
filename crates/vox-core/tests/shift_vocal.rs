@@ -406,6 +406,13 @@ fn r12_prepare_rejects_a_sample_rate_outside_the_analysis_range() {
     }
 }
 
+#[test]
+fn r12_prepare_accepts_the_upper_end_of_the_analysis_range() {
+    let samples = vec![0.0f32; 1000];
+    let result = prepare(&samples, 1, 384_000, 100);
+    assert_eq!(result.err(), None);
+}
+
 // ---- R13 ----
 
 /// `input` を読んで `output` へ書く `run` が、`accepts` の通る文で `Err` になり、何も書かず (一時フォルダの

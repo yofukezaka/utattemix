@@ -5,7 +5,9 @@
 //! 音源のハッシュ (32 バイト)、解析のフレームの値のハッシュ (32 バイト)、マークの数 N (u64)、
 //! マーク (u64 ×N。 元音源時刻で狭義に増える)。
 
-use vox_model::{AnalysisHash, PitchMarks, PitchMarksHash, SourceFrame, SourceHash};
+use vox_model::{
+    AnalysisHash, PitchMarks, PitchMarksHash, SAMPLE_RATE_RANGE, SourceFrame, SourceHash,
+};
 
 /// ファイルの先頭のマジック。
 const MAGIC: &[u8; 8] = b"VOXPMRK1";
@@ -15,10 +17,6 @@ const FORMAT_VERSION: u32 = 1;
 const HEADER_LEN: usize = 92;
 /// 1 マークあたりのバイト数。
 const BYTES_PER_MARK: usize = 8;
-/// 受け付けるサンプルレートの下限。
-const MIN_SAMPLE_RATE: u32 = 8000;
-/// 受け付けるサンプルレートの上限。
-const MAX_SAMPLE_RATE: u32 = 384_000;
 
 /// `PitchMarks` をピッチマークのファイルのバイト列にする。 同じ値からはいつも同じバイト列になる。
 pub fn encode_pitch_marks(marks: &PitchMarks) -> Vec<u8> {
@@ -55,7 +53,7 @@ pub fn decode_pitch_marks(bytes: &[u8]) -> Option<PitchMarks> {
     let source = SourceHash(reader.read_hash()?);
     let analysis = AnalysisHash(reader.read_hash()?);
     let count = usize::try_from(reader.read_u64()?).ok()?;
-    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
+    if !SAMPLE_RATE_RANGE.contains(&sample_rate) {
         return None;
     }
     let expected_len = count.checked_mul(BYTES_PER_MARK)?.checked_add(HEADER_LEN)?;

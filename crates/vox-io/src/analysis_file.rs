@@ -5,7 +5,7 @@
 //! (u32 ×3)、フレームの数 N (u64)、F0 (f64 ×N、値なしは NaN)、ドリフト (f64 ×N、値なしは NaN)、
 //! 有声確率 (f32 ×N)、音量 (f32 ×N)、区別 (u8 ×N。 0: `Silence`、1: `Unvoiced`、2: `Voiced`)。
 
-use vox_model::{AnalysisFrames, AnalysisHash, Cents, FrameClass};
+use vox_model::{AnalysisFrames, AnalysisHash, Cents, FrameClass, SAMPLE_RATE_RANGE};
 
 /// プロジェクトのフォルダの中の、解析結果のファイルを置くフォルダの名前。
 pub const ANALYSIS_DIR: &str = "analysis";
@@ -18,10 +18,6 @@ const FORMAT_VERSION: u32 = 1;
 const HEADER_LEN: usize = 32;
 /// 1 フレームあたりのバイト数 (F0 8 + ドリフト 8 + 有声確率 4 + 音量 4 + 区別 1)。
 const BYTES_PER_FRAME: usize = 25;
-/// 受け付けるサンプルレートの下限。
-const MIN_SAMPLE_RATE: u32 = 8000;
-/// 受け付けるサンプルレートの上限。
-const MAX_SAMPLE_RATE: u32 = 384_000;
 
 /// `AnalysisFrames` を解析結果のファイルのバイト列にする。 同じ値からはいつも同じバイト列になる。
 pub fn encode_analysis_frames(frames: &AnalysisFrames) -> Vec<u8> {
@@ -68,7 +64,7 @@ pub fn decode_analysis_frames(bytes: &[u8]) -> Option<AnalysisFrames> {
     let hop = reader.read_u32()?;
     let method_version = reader.read_u32()?;
     let count = usize::try_from(reader.read_u64()?).ok()?;
-    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
+    if !SAMPLE_RATE_RANGE.contains(&sample_rate) {
         return None;
     }
     let expected_len = count

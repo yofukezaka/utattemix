@@ -13,9 +13,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use memmap2::Mmap;
-use vox_model::FrameCount;
+use vox_model::{FrameCount, SAMPLE_RATE_RANGE};
 
-use crate::decode::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 use crate::pins::PcmPin;
 
 // サンプルはファイルの f32 をそのまま読むため、リトルエンディアンの環境だけを対象にする (Windows x64)。
@@ -66,9 +65,7 @@ impl PcmHeader {
         let sample_rate = u32::from_le_bytes(head[8..12].try_into().ok()?);
         let channels = u16::from_le_bytes(head[12..14].try_into().ok()?);
         let frames = u64::from_le_bytes(head[16..24].try_into().ok()?);
-        if !(1..=2).contains(&channels)
-            || !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate)
-            || frames == 0
+        if !(1..=2).contains(&channels) || !SAMPLE_RATE_RANGE.contains(&sample_rate) || frames == 0
         {
             return None;
         }

@@ -17,11 +17,11 @@ use serde_json::Value;
 use vox_model::{
     AlignmentOutcome, AnalysisHash, AutoPitchRecord, BeatResolution, Cents, CurveOverride,
     CurveSpan, Document, Estimated, ExpressionTag, FrameCount, FrameOffset, KeyChoice, KeyMode,
-    Layered, MusicalKey, Note, NoteId, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
-    PitchMarksHash, Seconds, SongKey, SongTempo, Source, SourceFrame, SourceHash, SourceRange,
-    TempoOrigin, TempoSection, TempoSections, TimeSignature, TimingLayers, TimingRecord, Track,
-    TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
-    ViewSettings, VocalAlignment, VocalAnalysis,
+    Layered, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, MusicalKey, Note, NoteId, OutputSpan, PAN_MAX,
+    PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey, SongTempo, Source,
+    SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection, TempoSections, TimeSignature,
+    TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -30,10 +30,6 @@ use crate::project::{HistoryData, ProjectData};
 pub(crate) const HISTORY_MAGIC: &[u8; 8] = b"VOXHIST1";
 /// `history.bin` のヘッダー (マジック 8 バイトとスキーマバージョン 4 バイト) の長さ。
 pub(crate) const HISTORY_HEADER_LEN: usize = 12;
-
-/// `sources[].sample_rate` の下限と上限 (f003 の受け付ける範囲)。
-const SAMPLE_RATE_MIN: u64 = 8000;
-const SAMPLE_RATE_MAX: u64 = 384_000;
 
 /// `vocal_alignments[].found.others` の数の上限。
 const ALIGNMENT_OTHERS_MAX: usize = 2;
@@ -1051,7 +1047,8 @@ fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
     let mut sources = Vec::new();
     for item in items {
         let hash = SourceHash::from_hex(&item.hash)?;
-        if !(SAMPLE_RATE_MIN..=SAMPLE_RATE_MAX).contains(&item.sample_rate)
+        // `sources[].sample_rate` は f003 の受け付ける範囲。 `u32` に入らない値も範囲の外
+        if !(u64::from(MIN_SAMPLE_RATE)..=u64::from(MAX_SAMPLE_RATE)).contains(&item.sample_rate)
             || !(1..=2).contains(&item.channels)
             || item.frames < 1
             || !seen.insert(hash)
