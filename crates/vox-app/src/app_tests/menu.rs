@@ -10,11 +10,12 @@ use egui::ViewportCommand;
 use egui::accesskit::{Role, Toggled};
 
 use super::audio::{read_left, speakers};
-use super::project::{CONFIRM, Op, ScriptFs, accepts_close, make_project};
+use super::project::{CONFIRM, accepts_close, make_project};
 use super::vocal_editor::note_a;
 use super::*;
 use crate::lower_pane::LowerTab;
 use crate::side_pane::SidePaneMode;
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 
 /// 開いているメニューの項目 1 つ。
 pub(super) struct PopupItem {

@@ -20,12 +20,14 @@ use vox_testkit::wav_f32;
 use super::autosave::stopped_write_scene;
 use super::guide::two_note_wav;
 use super::loop_range::one_second_fixture;
-use super::project::{CONFIRM, Op, ScriptFs, StopSignal, file_names, make_project};
+use super::project::{CONFIRM, file_names, make_project};
 use super::timing_nudge::rows_below_name;
 use super::*;
 use crate::export_window::{BitDepth, ExportView, ExportWindow};
 use crate::guide::{CoverVocalStep, ExportStep, GuideStage, KaraokeStep};
 use crate::os_features::OsFeatures;
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
+use vox_core::test_doubles::stop::StopSignal;
 
 const TITLE: &str = "MIX 音源を書き出す";
 const MENU: &str = "MIX 音源を書き出す…";

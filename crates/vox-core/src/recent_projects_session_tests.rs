@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::autosave_tests::{AutosaveRig, s};
-use crate::project_test_support::{Op, ScriptFs};
 use crate::project_tests::{
     Rig, RigOptions, open_failed, opened, project_events, rewrite_json, save_failed, saved,
 };
@@ -18,7 +17,9 @@ use crate::recent_projects::{
     read_recent_projects,
 };
 use crate::settings_store::{RealSettingsFs, SettingsFs};
-use crate::test_support::{FakeSettingsFs, StopHandle, settings_dir_beside};
+use crate::test_doubles::project_fs::{Op, ScriptFs};
+use crate::test_doubles::stop::StopHandle;
+use crate::test_support::{FakeSettingsFs, settings_dir_beside};
 use crate::{ProjectOpenFailure, SaveError, Session, SessionEvent};
 
 fn recent(rig: &Rig) -> Vec<PathBuf> {

@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use vox_io::Stage;
 
+use crate::test_doubles::stop::{Gate, StopHandle};
 use crate::test_support::{
-    Capture, CountingDecoder, FakeFs, Gate, L1_SAMPLES, L14_BYTES, StopHandle, TempDir, WAIT_LIMIT,
-    blake3_hex, config, l1_wav, load_and_wait, long_wav, panicking_hook, pcm_file, place_pcm,
-    stepping_hook, stopping_hook, wait_events, wait_idle,
+    Capture, CountingDecoder, FakeFs, L1_SAMPLES, L14_BYTES, TempDir, WAIT_LIMIT, blake3_hex,
+    config, l1_wav, load_and_wait, long_wav, panicking_hook, pcm_file, place_pcm, stepping_hook,
+    stopping_hook, wait_events, wait_idle,
 };
 use crate::{
     Command, FrameCount, JobId, JobKind, JobStatus, LoadError, ObserverHook, Session, SessionEvent,

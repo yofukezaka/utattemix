@@ -8,9 +8,10 @@ use vox_core::{RECENT_PROJECTS_FILE, RecentProjects, encode_recent_projects};
 
 use super::menu::PopupItem;
 use super::panes::set_switch_view;
-use super::project::{CONFIRM, Op, ScriptFs, cannot_open_message, make_project};
+use super::project::{CONFIRM, cannot_open_message, make_project};
 use super::*;
 use crate::recent_menu::{elide_location, recent_labels};
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 
 const SUBMENU: &str = "最近使ったプロジェクト";
 const EMPTY_ITEM: &str = "最近使ったプロジェクトはありません";

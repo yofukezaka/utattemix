@@ -15,10 +15,11 @@ use super::inspector::volume_ratio;
 use super::note_selection::{at, ids};
 use super::onset_edit::src_of;
 use super::pitch_move::select_in_order;
-use super::project::{CONFIRM, Op, ScriptFs};
+use super::project::CONFIRM;
 use super::timing_drag::{BODY_Y, note_of, timed, timing_of, voiced};
 use super::vocal_editor::{SCROLL_NOTCHES, note_a, note_b};
 use super::*;
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 
 /// 6100 セントの y と、6200 セントの y (右の領域の上端から)。
 const Y_6100: f32 = 22.5;

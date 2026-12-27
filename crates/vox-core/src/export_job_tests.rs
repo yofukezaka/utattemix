@@ -18,12 +18,13 @@ use vox_testkit::{noise, wav_f32, wav_pcm16, wav_pcm24};
 
 use crate::export_audio_tests::{UNKNOWN_ANALYSIS, push_tracks};
 use crate::export_job::{ExportJob, ExportStep};
-use crate::project_test_support::{Op, ScriptFs, StopSignal};
 use crate::project_tests::{Rig, RigOptions, file_names, read_bytes};
 use crate::recovery_tests::app_with_leftover;
 use crate::render_playback_tests::{
     PanickingRenderer, Rig as EditRig, equal_manuals, phrases_with, raise,
 };
+use crate::test_doubles::project_fs::{Op, ScriptFs};
+use crate::test_doubles::stop::{StopHandle, StopSignal};
 use crate::test_support::{Capture, FakeFs, TempDir, WAIT_LIMIT, wait_events, wait_idle};
 use crate::timed_playback_tests::{marked, moved_b, show_and_wait};
 use crate::{
@@ -222,7 +223,7 @@ fn assert_arrived(receiver: &Receiver<()>) {
 }
 
 /// 書き出しの段の区切りで、テストが再開させるまで 1 回だけ止まる。
-fn stop_at(session: &mut Session, step: ExportStep) -> Arc<crate::test_support::StopHandle> {
+fn stop_at(session: &mut Session, step: ExportStep) -> Arc<StopHandle> {
     let (signal, handle) = StopSignal::new();
     session.set_export_step_hook_for_test(Some(Arc::new(move |at, _ctx| {
         if at == step {

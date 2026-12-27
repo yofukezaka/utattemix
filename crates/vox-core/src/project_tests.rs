@@ -1,6 +1,6 @@
 //! プロジェクトの保存・開く・新規・ドキュメントの差し替え・未保存の変更のテスト
 //! (feature doc f006 の `## テスト` の S・U のうち vox-core の部分)。
-//! 期待値は feature doc の表の literal。 止められる偽のファイル操作は `project_test_support::ScriptFs`。
+//! 期待値は feature doc の表の literal。 止められる偽のファイル操作は `test_doubles::project_fs::ScriptFs`。
 //! 同期は、チャンネルと条件変数 (`StopHandle`) と、状態の変化を待つ `poll` で取り、時間では待たない。
 // 期待値はサンプルの値を正確に書いた小数 (仕様の値そのまま) で、f32 で正確に表せる。
 #![allow(clippy::excessive_precision)]
@@ -22,9 +22,11 @@ use vox_io::{
 use crate::cache_job_tests::NoTouchFs;
 use crate::job::StageProgress;
 use crate::project_session::open_percent;
-use crate::project_test_support::{Op, ScriptFs, StopSignal, stop_job_hook};
+use crate::project_test_support::stop_job_hook;
+use crate::test_doubles::project_fs::{Op, ScriptFs};
+use crate::test_doubles::stop::{StopHandle, StopSignal};
 use crate::test_support::{
-    Capture, L1_SAMPLES, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, long_wav,
+    Capture, L1_SAMPLES, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, long_wav,
     panicking_hook, stopping_hook,
 };
 use crate::{

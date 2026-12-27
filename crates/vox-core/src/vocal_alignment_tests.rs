@@ -3,8 +3,9 @@
 
 use serde_json::json;
 
-use crate::autosave_tests::{AutosaveRig, ScriptAutosaveFs, s};
+use crate::autosave_tests::{AutosaveRig, s};
 use crate::project_tests::{Rig, opened, read_json, saved};
+use crate::test_doubles::autosave_fs::ScriptAutosaveFs;
 use crate::{AlignmentOutcome, Seconds, SourceHash, TrackId, VocalAlignment};
 
 /// 48000 Hz のトラックの中身。 `level` が違えば、音源のハッシュが違う。

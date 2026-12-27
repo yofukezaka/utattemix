@@ -3,23 +3,22 @@
 //! 壁時計は別に書かない限り同じ値)。 止められる偽のファイル操作は `ScriptAutosaveFs`。
 //! 同期は、チャンネルと条件変数 (`StopHandle`) と、状態の変化を待つ `poll` で取り、時間では待たない。
 
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use vox_io::RealFileOps;
-use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};
+use vox_io::autosave_files::{AutosaveFs, RealAutosaveFs};
 use vox_io::project::{OpenedProject, read_project};
 
 use crate::autosave::{AutosaveSession, AutosaveStatus, default_autosave_dir, format_saved_at};
 use crate::clock::Clock;
-use crate::project_test_support::StopSignal;
 use crate::project_tests::{
     Rig, RigOptions, history_header, missing_project, newer_than_default_migrations, read_json,
 };
-use crate::test_support::{StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
+use crate::test_doubles::autosave_fs::{Op, ScriptAutosaveFs, file_name};
+use crate::test_doubles::clock::FakeClock;
+use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
 use crate::{Command, Migrations, Session, TrackId, ViewSettings};
 
 /// テストのプロセス ID (セッションのフォルダ名に入る)。
@@ -33,206 +32,6 @@ pub(crate) fn s(seconds: u64) -> u64 {
 /// ミリ秒をナノ秒にする。
 pub(crate) fn ms(milliseconds: u64) -> u64 {
     milliseconds * 1_000_000
-}
-
-// ---- 偽の時刻 ----
-
-/// テストから与える時刻。 単調な時刻と壁時計の時刻を別々に動かせる。
-pub(crate) struct FakeClock {
-    monotonic: AtomicU64,
-    wall: Mutex<i128>,
-}
-
-impl FakeClock {
-    pub(crate) fn new(wall_ns: i128) -> Arc<FakeClock> {
-        Arc::new(FakeClock {
-            monotonic: AtomicU64::new(0),
-            wall: Mutex::new(wall_ns),
-        })
-    }
-
-    /// 単調な時刻と壁時計の時刻を同じ値にする。
-    pub(crate) fn set(&self, ns: u64) {
-        self.set_both(ns, i128::from(ns));
-    }
-
-    pub(crate) fn set_both(&self, monotonic_ns: u64, wall_ns: i128) {
-        self.monotonic.store(monotonic_ns, Ordering::SeqCst);
-        *self.wall.lock().unwrap() = wall_ns;
-    }
-}
-
-impl Clock for FakeClock {
-    fn monotonic_ns(&self) -> u64 {
-        self.monotonic.load(Ordering::SeqCst)
-    }
-
-    fn wall_ns(&self) -> i128 {
-        *self.wall.lock().unwrap()
-    }
-}
-
-// ---- 偽のファイル操作 ----
-
-/// 差し替えられる自動保存のファイル操作の種類。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    CreateDirAll,
-    CreateDir,
-    CreateLock,
-    WriteFile,
-    /// 書き込んだ一時ファイルをディスクに書き出す。
-    SyncFile,
-    /// 名前は移動先で照合する。
-    Rename,
-    RemoveFile,
-    RemoveDir,
-}
-
-/// 操作を記録し、指定した操作を失敗させる・止める偽のファイル操作。 規則のない操作は実ファイルに委ねる。
-/// 規則のファイル名 `pattern` は、空なら任意のパスに合う。
-pub(crate) struct ScriptAutosaveFs {
-    calls: Mutex<Vec<(Op, PathBuf)>>,
-    failing: Mutex<Vec<(Op, String)>>,
-    stops: Mutex<Vec<(Op, &'static str, Arc<StopSignal>)>>,
-    /// 読み取り (`read_file`) に失敗させるファイル名。 操作の記録 (`calls`) には載せない。
-    unreadable: Mutex<Vec<String>>,
-}
-
-impl ScriptAutosaveFs {
-    pub(crate) fn new() -> Arc<ScriptAutosaveFs> {
-        Arc::new(ScriptAutosaveFs {
-            calls: Mutex::new(Vec::new()),
-            failing: Mutex::new(Vec::new()),
-            stops: Mutex::new(Vec::new()),
-            unreadable: Mutex::new(Vec::new()),
-        })
-    }
-
-    /// ファイル名が `name` のファイルの `read_file` を、`allow` を呼ぶまで失敗させる (操作の記録には載せない)。
-    pub(crate) fn make_unreadable(&self, name: &str) {
-        self.unreadable.lock().unwrap().push(name.to_string());
-    }
-
-    /// `op` で `pattern` に合うパスの操作を、`allow` を呼ぶまで失敗させる。
-    pub(crate) fn fail(&self, op: Op, pattern: &str) {
-        self.failing.lock().unwrap().push((op, pattern.to_string()));
-    }
-
-    /// 失敗させる規則 (`fail` と `make_unreadable`) をすべて外す。
-    pub(crate) fn allow(&self) {
-        self.failing.lock().unwrap().clear();
-        self.unreadable.lock().unwrap().clear();
-    }
-
-    /// `op` で `pattern` に合うパスの最初の操作を、テストが再開させるまで止める。
-    pub(crate) fn stop(&self, op: Op, pattern: &'static str) -> Arc<StopHandle> {
-        let (signal, handle) = StopSignal::new();
-        self.stops.lock().unwrap().push((op, pattern, signal));
-        handle
-    }
-
-    /// `op` を呼んだ順に、パスのファイル名 (フォルダ名)。
-    pub(crate) fn names(&self, op: Op) -> Vec<String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(called, _)| *called == op)
-            .map(|(_, path)| file_name(path))
-            .collect()
-    }
-
-    fn apply(&self, op: Op, path: &Path) -> io::Result<()> {
-        self.calls.lock().unwrap().push((op, path.to_path_buf()));
-        let name = file_name(path);
-        let matches =
-            |rule_op: Op, pattern: &str| rule_op == op && (pattern.is_empty() || pattern == name);
-        let stop = self
-            .stops
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(rule_op, pattern, _)| matches(*rule_op, pattern))
-            .map(|(_, _, signal)| Arc::clone(signal));
-        // 止まる間は、規則の表のロックを持たない
-        if let Some(signal) = stop {
-            signal.fire();
-        }
-        let failing = self
-            .failing
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(rule_op, pattern)| matches(*rule_op, pattern));
-        if failing {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "偽のファイル操作の失敗 (テスト)",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-}
-
-pub(crate) fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-impl AutosaveFs for ScriptAutosaveFs {
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.apply(Op::CreateDirAll, path)?;
-        RealAutosaveFs.create_dir_all(path)
-    }
-
-    fn create_dir(&self, path: &Path) -> io::Result<()> {
-        self.apply(Op::CreateDir, path)?;
-        RealAutosaveFs.create_dir(path)
-    }
-
-    fn create_lock(&self, path: &Path) -> io::Result<Box<dyn LockHandle>> {
-        self.apply(Op::CreateLock, path)?;
-        RealAutosaveFs.create_lock(path)
-    }
-
-    fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.apply(Op::WriteFile, path)?;
-        RealAutosaveFs.write_file(path, bytes)
-    }
-
-    fn sync_file(&self, path: &Path) -> io::Result<()> {
-        self.apply(Op::SyncFile, path)?;
-        RealAutosaveFs.sync_file(path)
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.apply(Op::Rename, to)?;
-        RealAutosaveFs.rename(from, to)
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.apply(Op::RemoveFile, path)?;
-        RealAutosaveFs.remove_file(path)
-    }
-
-    fn remove_dir(&self, path: &Path) -> io::Result<()> {
-        self.apply(Op::RemoveDir, path)?;
-        RealAutosaveFs.remove_dir(path)
-    }
-
-    /// 操作の記録には載せない (既存の操作の記録の期待値を変えない)。
-    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
-        if self.unreadable.lock().unwrap().contains(&file_name(path)) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "偽の読み取りの失敗 (テスト)",
-            ));
-        }
-        RealAutosaveFs.read_file(path)
-    }
 }
 
 // ---- 治具 ----
