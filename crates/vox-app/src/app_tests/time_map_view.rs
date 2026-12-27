@@ -313,7 +313,10 @@ fn w3_a_moved_note_and_its_stretched_neighbor_are_drawn_and_hit_at_the_resolved_
     assert_click_selects(&mut fixture, 300.5, 41.5, &[]);
     // ホバーも同じ四角で当たる
     assert_eq!(hover_at(&mut fixture, 109.5, 41.5), Vec::<String>::new());
-    assert_eq!(hover_at(&mut fixture, 110.5, 41.5), ["元の高さ C4"]);
+    assert_eq!(
+        hover_at(&mut fixture, 110.5, 41.5),
+        ["元の高さ C4\n手で直した音符"]
+    );
     assert_eq!(hover_at(&mut fixture, 299.5, 41.5), ["元の高さ C4"]);
     assert_eq!(hover_at(&mut fixture, 300.5, 41.5), Vec::<String>::new());
     // 右クリックも同じ。 左端 110 と右端 300 の外は、何も選ばず、メニューも開かない
@@ -866,8 +869,15 @@ fn w7_a_drawn_curve_on_a_moved_note_uses_its_resolved_position() {
 
 // ---- W9: ホバーの文の 2 行目 ----
 
-/// 2 行目が出るホバーの文。
+/// 伸び縮みの警告の行が出るホバーの文 (手で直していない音符)。
 const WARNED_TEXT: &str = "元の高さ C4\n伸び縮みが大きいため、不自然に聞こえることがあります。";
+
+/// 長さや開始を手で決めた音符の、警告の行がないホバーの文。
+const HAND_TEXT: &str = "元の高さ C4\n手で直した音符";
+
+/// 長さや開始を手で決めた音符の、警告の行が出るホバーの文。
+const WARNED_HAND_TEXT: &str =
+    "元の高さ C4\n手で直した音符\n伸び縮みが大きいため、不自然に聞こえることがあります。";
 
 /// 音符 48000..96000 (有声) の長さを手で `len` にした場面。 伸ばし部分は出だし 2400 を除いた 45600。
 fn lengthened_scene(label: &str, len: u64) -> Fixture {
@@ -882,10 +892,10 @@ fn lengthened_scene(label: &str, len: u64) -> Fixture {
 fn w9_the_second_line_appears_only_outside_the_ratio_limits() {
     // (長さ, 出る文)。 伸縮比 = (長さ − 2400) ÷ 45600。 93600 は上限の 2.0 ちょうど、25200 は下限の 0.5 ちょうど
     for (len, expected) in [
-        (93600, "元の高さ C4"),
-        (93601, WARNED_TEXT),
-        (25200, "元の高さ C4"),
-        (25199, WARNED_TEXT),
+        (93600, HAND_TEXT),
+        (93601, WARNED_HAND_TEXT),
+        (25200, HAND_TEXT),
+        (25199, WARNED_HAND_TEXT),
     ] {
         let mut fixture = lengthened_scene("w9-limits", len);
         assert_eq!(hover_at(&mut fixture, 110.0, 41.5), [expected], "{len}");
@@ -901,7 +911,7 @@ fn w9_a_note_that_cannot_stretch_has_no_second_line() {
         Some(voiced_at(&[])),
     );
     assert_bodies(&fixture, note_fill(), &[(110.0, 210.0, 33.5)]);
-    assert_eq!(hover_at(&mut fixture, 150.0, 41.5), ["元の高さ C4"]);
+    assert_eq!(hover_at(&mut fixture, 150.0, 41.5), [HAND_TEXT]);
 }
 
 #[test]
@@ -918,11 +928,7 @@ fn w9_a_neighbor_shrunk_by_a_moved_note_gets_the_second_line() {
             Some(voiced_at(&[(200, 600)])),
         );
         assert_eq!(hover_at(&mut fixture, 270.0, 41.5), [expected], "{len}");
-        assert_eq!(
-            hover_at(&mut fixture, 150.0, 41.5),
-            ["元の高さ C4"],
-            "{len}"
-        );
+        assert_eq!(hover_at(&mut fixture, 150.0, 41.5), [HAND_TEXT], "{len}");
     }
 }
 
@@ -941,7 +947,7 @@ fn w9_no_text_while_a_button_is_held() {
     );
     fixture.release_with(pos, NONE);
     fixture.harness.run();
-    assert_eq!(hover_at(&mut fixture, 110.0, 41.5), [WARNED_TEXT]);
+    assert_eq!(hover_at(&mut fixture, 110.0, 41.5), [WARNED_HAND_TEXT]);
 }
 
 #[test]

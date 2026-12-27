@@ -45,6 +45,19 @@ fn deviation_text(base: Cents, semitone: i64) -> Option<String> {
     Some(format!("{sign}{}.{}", magnitude / 10, magnitude % 10))
 }
 
+/// `cents` に最も近い半音の音名と、ずれがあればその値 (`C4 -0.3`)。 ホバーの文の `→` の前と後ろで使う。
+fn pitch_text(cents: Cents) -> String {
+    let semitone = nearest_semitone(cents);
+    let name = pitch_name(semitone);
+    match deviation_text(cents, semitone) {
+        Some(deviation) => format!("{name} {deviation}"),
+        None => name,
+    }
+}
+
+/// 手で直した音符 (本体の下端に白い線が付く音符) の、ホバーの文の行。
+const HAND_EDITED_TEXT: &str = "手で直した音符";
+
 /// `stretch_warning` のときの、ホバーの文の最後の行。 左右と右端のドラッグの文の警告の行にも使う。
 pub(crate) const STRETCH_WARNING_TEXT: &str =
     "伸び縮みが大きいため、不自然に聞こえることがあります。";
@@ -61,20 +74,19 @@ pub fn timing_shift_text(note: &Note, sample_rate: u32) -> Option<String> {
     (millis != 0).then(|| format!("タイミング {millis:+} ms"))
 }
 
-/// ホバーの文。 `applied` が偽なら補正の前の形 (`元の高さ ...`)、真なら補正後の音名を `→` でつなぐ。
-/// 次の行は、タイミングが動いていれば `timing_shift_text`、その後に、`stretch_warning` (伸縮比が判定の範囲を外れた)
+/// ホバーの文。 1 行目は `元の高さ <音名> <ずれ>` で、`applied` (補正の済み) が真か、手で決めた高さ (`center.manual`)
+/// があれば、今の高さを `→` でつなぐ。 次の行は、順に、手で直した音符 (`Note::has_manual_edit`) なら
+/// `HAND_EDITED_TEXT`、タイミングが動いていれば `timing_shift_text`、`stretch_warning` (伸縮比が判定の範囲を外れた)
 /// が真なら `STRETCH_WARNING_TEXT`。 `sample_rate` はその音符のトラックの値。
 pub fn hover_text(note: &Note, applied: bool, sample_rate: u32, stretch_warning: bool) -> String {
-    let base = note.center.base;
-    let original = nearest_semitone(base);
-    let mut text = format!("元の高さ {}", pitch_name(original));
-    if let Some(deviation) = deviation_text(base, original) {
-        text.push(' ');
-        text.push_str(&deviation);
-    }
-    if applied {
+    let mut text = format!("元の高さ {}", pitch_text(note.center.base));
+    if applied || note.center.manual.is_some() {
         text.push_str(" → ");
-        text.push_str(&pitch_name(nearest_semitone(effective_center(note))));
+        text.push_str(&pitch_text(effective_center(note)));
+    }
+    if note.has_manual_edit() {
+        text.push('\n');
+        text.push_str(HAND_EDITED_TEXT);
     }
     if let Some(shift) = timing_shift_text(note, sample_rate) {
         text.push('\n');
@@ -214,18 +226,9 @@ mod tests {
     }
 
     #[test]
-    fn hover_text_before_correction_ignores_auto_and_manual() {
+    fn hover_text_before_correction_ignores_auto() {
         assert_eq!(
             hover_text(&note(5970.0, Some(5900.0)), false, RATE, false),
-            "元の高さ C4 -0.3"
-        );
-        assert_eq!(
-            hover_text(
-                &with_manual(note(5970.0, Some(5900.0)), 6200.0),
-                false,
-                RATE,
-                false
-            ),
             "元の高さ C4 -0.3"
         );
     }
@@ -240,9 +243,66 @@ mod tests {
             hover_text(&note(6000.0, Some(6000.0)), true, RATE, false),
             "元の高さ C4 → C4"
         );
+    }
+
+    /// 補正後の音名にも、元の音名と同じ決まりのずれが付く (f201 の E1)。
+    #[test]
+    fn hover_text_after_correction_adds_the_deviation_to_the_corrected_name() {
+        let cases: [(f64, &str); 3] = [
+            (5940.0, "元の高さ C4 -0.3 → B3 +0.4"),
+            (6070.0, "元の高さ C4 -0.3 → C#4 -0.3"),
+            (6230.0, "元の高さ C4 -0.3 → D4 +0.3"),
+        ];
+        for (auto, expected) in cases {
+            assert_eq!(
+                hover_text(&note(5970.0, Some(auto)), true, RATE, false),
+                expected,
+                "auto {auto}"
+            );
+        }
+    }
+
+    /// `→` の後ろのずれは、5 セント未満なら省き、半音のちょうど中間は高い方の音名と負のずれにする (f201 の E2)。
+    #[test]
+    fn hover_text_rounds_the_deviation_after_the_arrow_like_before_it() {
+        let cases: [(f64, &str); 8] = [
+            (6004.9, "元の高さ C4 → C4"),
+            (6005.0, "元の高さ C4 → C4 +0.1"),
+            (5995.1, "元の高さ C4 → C4"),
+            (5995.0, "元の高さ C4 → C4 -0.1"),
+            (6050.0, "元の高さ C4 → C#4 -0.5"),
+            (6049.9, "元の高さ C4 → C4 +0.5"),
+            (6015.0, "元の高さ C4 → C4 +0.2"),
+            (6014.9, "元の高さ C4 → C4 +0.1"),
+        ];
+        for (auto, expected) in cases {
+            assert_eq!(
+                hover_text(&note(6000.0, Some(auto)), true, RATE, false),
+                expected,
+                "auto {auto}"
+            );
+        }
+    }
+
+    /// 補正後の、補正の値がない音符は解析した値、保留の印がある音符も解析した値、手で決めた高さがある音符は手の値 (f201 の E3)。
+    #[test]
+    fn hover_text_after_correction_shows_the_value_in_effect() {
+        assert_eq!(
+            hover_text(&note(5970.0, None), true, RATE, false),
+            "元の高さ C4 -0.3 → C4 -0.3"
+        );
         assert_eq!(
             hover_text(&note(6000.0, None), true, RATE, false),
             "元の高さ C4 → C4"
+        );
+        let held = Note {
+            muted: true,
+            pitch_correction_held: true,
+            ..note(5970.0, Some(5900.0))
+        };
+        assert_eq!(
+            hover_text(&held, true, RATE, false),
+            "元の高さ C4 -0.3 → C4 -0.3\n手で直した音符"
         );
         assert_eq!(
             hover_text(
@@ -251,15 +311,185 @@ mod tests {
                 RATE,
                 false
             ),
-            "元の高さ C4 -0.3 → D4"
+            "元の高さ C4 -0.3 → D4\n手で直した音符"
+        );
+    }
+
+    /// 補正の前でも、手で決めた高さがある音符には `→` の後ろを出す。 解析した値と同じ高さでも出す (f201 の E4)。
+    #[test]
+    fn hover_text_before_correction_shows_a_hand_decided_pitch() {
+        let cases: [(Note, &str); 4] = [
+            (
+                with_manual(note(5970.0, None), 5970.0),
+                "元の高さ C4 -0.3 → C4 -0.3\n手で直した音符",
+            ),
+            (
+                with_manual(note(6000.0, None), 6000.0),
+                "元の高さ C4 → C4\n手で直した音符",
+            ),
+            (
+                with_manual(note(5970.0, Some(5900.0)), 6200.0),
+                "元の高さ C4 -0.3 → D4\n手で直した音符",
+            ),
+            (
+                with_manual(note(5970.0, None), 6230.0),
+                "元の高さ C4 -0.3 → D4 +0.3\n手で直した音符",
+            ),
+        ];
+        for (made, expected) in cases {
+            assert_eq!(hover_text(&made, false, RATE, false), expected);
+        }
+    }
+
+    /// 音符の元の範囲に重なる、描いたカーブ。
+    fn curve_over(made: &Note) -> Option<CurveOverride> {
+        let span = CurveSpan::new(vec![
+            (SourceFrame(5000), Cents(0.0)),
+            (SourceFrame(6000), Cents(-40.0)),
+        ]);
+        CurveOverride::new(span.into_iter().collect(), made.src)
+    }
+
+    /// 補正の前と取り消しの後 (どちらも `applied` が偽) は、手で決めた高さのない音符に `→` を出さない。 補正の後は出す
+    /// (f201 の E5)。
+    #[test]
+    fn hover_text_without_correction_has_no_arrow_without_a_hand_decided_pitch() {
+        let base = note(5970.0, None);
+        let curve = Note {
+            curve_override: curve_over(&base),
+            ..base.clone()
+        };
+        assert!(curve.curve_override.is_some());
+        let mut modulation = base.clone();
+        modulation.modulation_scale.manual = Some(0.5);
+        let muted = Note {
+            muted: true,
+            ..base.clone()
+        };
+        let mut placed = base.clone();
+        placed.timing.manual = Some(OutputSpan {
+            start: TrackFrame(4900),
+            len: FrameCount(4800),
+        });
+        for (name, made) in [
+            ("カーブ", curve),
+            ("揺れ", modulation),
+            ("無音", muted),
+            ("位置だけ", placed),
+        ] {
+            assert_eq!(
+                hover_text(&made, false, RATE, false),
+                "元の高さ C4 -0.3\n手で直した音符",
+                "{name}: 補正の前と取り消しの後"
+            );
+            assert_eq!(
+                hover_text(&made, true, RATE, false),
+                "元の高さ C4 -0.3 → C4 -0.3\n手で直した音符",
+                "{name}: 補正の後"
+            );
+        }
+    }
+
+    /// `手で直した音符` の行は、白い線の付く音符 (`Note::has_manual_edit`) にいつも出て、値を消すと消える (f201 の E6)。
+    #[test]
+    fn hover_text_has_the_hand_edited_line_exactly_while_a_hand_value_remains() {
+        type Edit = fn(&mut Note);
+        const PLAIN: &str = "元の高さ C4 -0.3";
+        const EDITED: &str = "元の高さ C4 -0.3\n手で直した音符";
+        let cases: [(&str, Edit, Edit, &str); 8] = [
+            (
+                "center.manual",
+                |note| note.center.manual = Some(Cents(6000.0)),
+                |note| note.center.manual = None,
+                "元の高さ C4 -0.3 → C4\n手で直した音符",
+            ),
+            (
+                "modulation_scale.manual",
+                |note| note.modulation_scale.manual = Some(0.5),
+                |note| note.modulation_scale.manual = None,
+                EDITED,
+            ),
+            (
+                "drift_scale.manual",
+                |note| note.drift_scale.manual = Some(0.5),
+                |note| note.drift_scale.manual = None,
+                EDITED,
+            ),
+            (
+                "gain_db.manual",
+                |note| note.gain_db.manual = Some(-3.0),
+                |note| note.gain_db.manual = None,
+                EDITED,
+            ),
+            (
+                "timing.manual",
+                |note| {
+                    note.timing.manual = Some(OutputSpan {
+                        start: TrackFrame(4900),
+                        len: FrameCount(4800),
+                    });
+                },
+                |note| note.timing.manual = None,
+                EDITED,
+            ),
+            (
+                "muted",
+                |note| note.muted = true,
+                |note| note.muted = false,
+                EDITED,
+            ),
+            (
+                "curve_override",
+                |note| note.curve_override = curve_over(note),
+                |note| note.curve_override = None,
+                EDITED,
+            ),
+            (
+                "boundaries_edited",
+                |note| note.boundaries_edited = true,
+                |note| note.boundaries_edited = false,
+                EDITED,
+            ),
+        ];
+        for (name, set, clear, expected) in cases {
+            let mut made = note(5970.0, None);
+            set(&mut made);
+            assert_eq!(hover_text(&made, false, RATE, false), expected, "{name}");
+            clear(&mut made);
+            assert_eq!(
+                hover_text(&made, false, RATE, false),
+                PLAIN,
+                "{name}: 消した後"
+            );
+        }
+
+        // 2 つの値は、片方を消しても行が残り、両方消すと消える
+        let mut two = note(5970.0, None);
+        two.muted = true;
+        two.gain_db.manual = Some(-3.0);
+        two.muted = false;
+        assert_eq!(hover_text(&two, false, RATE, false), EDITED);
+        two.gain_db.manual = None;
+        assert_eq!(hover_text(&two, false, RATE, false), PLAIN);
+
+        // 補正だけの音符 (高さの補正の値、タイミングの補正の値) には出ない
+        assert_eq!(
+            hover_text(&note(5970.0, Some(5900.0)), true, RATE, false),
+            "元の高さ C4 -0.3 → B3"
         );
         assert_eq!(
-            hover_text(&note(6000.0, Some(6050.0)), true, RATE, false),
-            "元の高さ C4 → C#4"
+            hover_text(&shifted(1680), false, RATE, false),
+            "元の高さ C4 -0.3\nタイミング +35 ms"
         );
+    }
+
+    /// 4 行がすべて当てはまる音符の行の順 (f201 の E7)。
+    #[test]
+    fn hover_text_orders_pitch_hand_edited_timing_and_stretch_warning() {
+        let made = with_manual(shifted(1680), 6200.0);
         assert_eq!(
-            hover_text(&note(6000.0, Some(6049.9)), true, RATE, false),
-            "元の高さ C4 → C4"
+            hover_text(&made, true, RATE, true),
+            "元の高さ C4 -0.3 → D4\n手で直した音符\nタイミング +35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります。"
         );
     }
 
@@ -337,7 +567,7 @@ mod tests {
         );
         assert_eq!(
             hover_text(&shifted(-1680), true, RATE, true),
-            "元の高さ C4 -0.3 → C4\nタイミング -35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります。"
+            "元の高さ C4 -0.3 → C4 -0.3\nタイミング -35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります。"
         );
     }
 

@@ -880,7 +880,7 @@ fn h1_text_form_follows_the_correction_state() {
     fixture.harness.run();
     assert_eq!(
         fixture.hover_texts_at(125.0, 3.5),
-        ["元の高さ C4 -0.3 → D4"],
+        ["元の高さ C4 -0.3 → D4\n手で直した音符"],
         "手で直した後"
     );
 
@@ -955,7 +955,7 @@ fn h3_corrected_name_uses_the_effective_center() {
     assert_eq!(fixture.hover_texts_at(325.0, 41.5), ["元の高さ C4 → C4"]);
     assert_eq!(
         fixture.hover_texts_at(525.0, 3.5),
-        ["元の高さ C4 -0.3 → D4"]
+        ["元の高さ C4 -0.3 → D4\n手で直した音符"]
     );
 }
 
@@ -1182,7 +1182,7 @@ fn e3_a_held_note_is_drawn_and_named_at_its_analyzed_pitch() {
     let mut fixture = scene("e3", vec![held], true);
     assert_eq!(
         fixture.hover_texts_at(125.0, 47.2),
-        ["元の高さ C4 -0.3 → C4"]
+        ["元の高さ C4 -0.3 → C4 -0.3\n手で直した音符"]
     );
 
     // 印のない同じ音符 (無音): 有効な中心音高は補正の値の 5900 で、本体の中央 y は 60.5、文は `→ B3`
@@ -1191,7 +1191,7 @@ fn e3_a_held_note_is_drawn_and_named_at_its_analyzed_pitch() {
     let mut fixture = scene("e3-unheld", vec![unheld], true);
     assert_eq!(
         fixture.hover_texts_at(125.0, 60.5),
-        ["元の高さ C4 -0.3 → B3"]
+        ["元の高さ C4 -0.3 → B3\n手で直した音符"]
     );
 }
 
@@ -1205,7 +1205,7 @@ fn s1_the_first_correction_of_only_hand_edited_notes_shows_the_arrow_and_no_chec
     let mut fixture = scene("s1", vec![muted, manual], false);
     assert_eq!(
         fixture.hover_texts_at(125.0, 47.2),
-        ["元の高さ C4 -0.3"],
+        ["元の高さ C4 -0.3\n手で直した音符"],
         "補正の前は `→` 以降がない"
     );
     assert_eq!(fixture.check_count(), 0);
@@ -1219,11 +1219,55 @@ fn s1_the_first_correction_of_only_hand_edited_notes_shows_the_arrow_and_no_chec
     fixture.harness.run();
     assert_eq!(
         fixture.hover_texts_at(125.0, 47.2),
-        ["元の高さ C4 -0.3 → C4"]
+        ["元の高さ C4 -0.3 → C4 -0.3\n手で直した音符"]
     );
     assert_eq!(
         fixture.hover_texts_at(325.0, 3.5),
-        ["元の高さ C4 -0.3 → D4"]
+        ["元の高さ C4 -0.3 → D4\n手で直した音符"]
     );
     assert_eq!(fixture.check_count(), 0, "チェックはどの音符にも付かない");
+}
+
+// ---- f201: 手で決めた高さと、手で直した音符の行 ----
+
+#[test]
+fn f201_e4_before_correction_only_a_hand_decided_pitch_adds_the_arrow() {
+    // 識別子 1: 解析値と同じ 5970 を手で決めた音符。 2: 手で決めた高さのない音符。 どちらも本体の中央 y は 47.2
+    let mut same = based(1, 100, 50, 5970.0, None);
+    same.center.manual = Some(Cents(5970.0));
+    let mut fixture = scene(
+        "f201-e4",
+        vec![same, based(2, 300, 50, 5970.0, None)],
+        false,
+    );
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 47.2),
+        ["元の高さ C4 -0.3 → C4 -0.3\n手で直した音符"]
+    );
+    assert_eq!(fixture.hover_texts_at(325.0, 47.2), ["元の高さ C4 -0.3"]);
+}
+
+#[test]
+fn f201_e5_after_clearing_the_correction_only_a_hand_decided_pitch_keeps_the_arrow() {
+    // 識別子 1: 手で 6200 にした音符 (中央 y 3.5)。 2: 無音の音符 (47.2)
+    let mut manual = based(1, 100, 50, 5970.0, None);
+    manual.center.manual = Some(Cents(6200.0));
+    let mut muted = based(2, 300, 50, 5970.0, None);
+    muted.muted = true;
+    let mut fixture = scene("f201-e5", vec![manual, muted], false);
+    assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
+    fixture.harness.run();
+    assert!(fixture.session_mut().apply(Command::ClearPitchCorrection));
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 3.5),
+        ["元の高さ C4 -0.3 → D4\n手で直した音符"]
+    );
+    assert_eq!(
+        fixture.hover_texts_at(325.0, 47.2),
+        ["元の高さ C4 -0.3\n手で直した音符"]
+    );
 }

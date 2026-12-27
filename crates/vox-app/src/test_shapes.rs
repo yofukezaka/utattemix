@@ -18,6 +18,19 @@ pub(crate) fn painted_shapes<State>(harness: &Harness<'_, State>) -> Vec<Shape> 
     out
 }
 
+/// 直近の描画の、12 px の文 (吹き出しとメニューのショートカットの文字の大きさ)。 描いた順に並べる。
+pub(crate) fn small_texts<State>(harness: &Harness<'_, State>) -> Vec<String> {
+    painted_shapes(harness)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.job.sections[0].format.font_id.size == 12.0 => {
+                Some(text.galley.text().to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// 同じ四角とみなすか (四隅の差が 0.1 px 未満)。
 pub(crate) fn near(a: Rect, b: Rect) -> bool {
     (a.min - b.min).length() < 0.1 && (a.max - b.max).length() < 0.1

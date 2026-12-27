@@ -11,6 +11,7 @@ use super::project::{make_project, s14};
 use super::time_map_view::voiced_at;
 use super::vocal_editor::note;
 use super::*;
+use crate::test_shapes::small_texts;
 
 const SNAP_TO_BEAT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします。";
 const SNAP_UNIT: &str = "音符を手で動かすときに吸い付く線の細かさです。 自動補正には使いません。";
@@ -45,27 +46,14 @@ impl Fixture {
         self.harness.run();
     }
 
-    /// いま描いている 12 px の文 (吹き出しとメニューのショートカットの文字の大きさ)。
-    fn small_texts(&self) -> Vec<String> {
-        self.shapes()
-            .into_iter()
-            .filter_map(|shape| match shape {
-                Shape::Text(text) if text.galley.job.sections[0].format.font_id.size == 12.0 => {
-                    Some(text.galley.text().to_string())
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     /// ポインターを外して前の吹き出しを消してから `pos` に置いて待ち、新しく出た 12 px の文を行に分けて返す。
     pub(super) fn tooltip_lines(&mut self, pos: Pos2) -> Vec<String> {
         self.harness.remove_cursor();
         self.harness.run_steps(30);
-        let mut before = self.small_texts();
+        let mut before = small_texts(&self.harness);
         self.hover_and_wait(pos);
         let mut added = Vec::new();
-        for text in self.small_texts() {
+        for text in small_texts(&self.harness) {
             match before.iter().position(|old| *old == text) {
                 Some(index) => {
                     before.remove(index);

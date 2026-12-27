@@ -16,6 +16,7 @@ use super::logging::{keep_interest_dispatch, lines_with, start_in};
 use super::rhea_widgets::{assert_button_fill, scene};
 use super::*;
 use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget, OverwriteChoice};
+use crate::test_shapes::small_texts;
 use crate::{recovery_dialog, startup};
 
 const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません。";
@@ -95,19 +96,6 @@ fn texts(harness: &Harness<'_, ()>) -> Vec<String> {
         .collect()
 }
 
-/// いま描いている 12 px の文 (吹き出しの文字の大きさ)。 確認の画面は、ほかに 12 px の文を持たない。
-fn small_texts(harness: &Harness<'_, ()>) -> Vec<String> {
-    crate::test_shapes::painted_shapes(harness)
-        .into_iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(text) if text.galley.job.sections[0].format.font_id.size == 12.0 => {
-                Some(text.galley.text().to_string())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 #[track_caller]
 fn button_rect(harness: &Harness<'_, ()>, label: &str) -> egui::Rect {
     harness.get_by_role_and_label(Role::Button, label).rect()
@@ -121,7 +109,8 @@ fn hover_button(harness: &mut Harness<'_, ()>, label: &str) {
     harness.run_steps(30);
 }
 
-/// 名前が `label` のボタンに重ねたときに出る吹き出しの文。 重ねる前に、吹き出しがないことを確かめる。
+/// 名前が `label` のボタンに重ねたときに出る吹き出しの文 (12 px の文。 確認の画面は、ほかに 12 px の文を持たない)。 重ねる
+/// 前に、吹き出しがないことを確かめる。
 #[track_caller]
 fn tooltip_of(mut harness: Harness<'static, ()>, label: &str) -> Vec<String> {
     harness.run_steps(30);

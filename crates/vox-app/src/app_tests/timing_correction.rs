@@ -1210,14 +1210,20 @@ fn z9_the_hover_text_names_the_shift_only_for_the_note_moved_by_the_correction()
         ["元の高さ C4 → C4\nタイミング -50 ms"]
     );
     assert_eq!(fixture.hover_texts_on_body(215.0), ["元の高さ C4 → C4"]);
-    assert_eq!(fixture.hover_texts_on_body(430.0), ["元の高さ C4 → C4"]);
+    assert_eq!(
+        fixture.hover_texts_on_body(430.0),
+        ["元の高さ C4 → C4\n手で直した音符"]
+    );
 
     // 自動で動いた音符も、手で動かすと出なくなる
     fixture.select_notes_of(0, &[1]);
     fixture.harness.key_press(Key::ArrowRight);
     fixture.harness.run();
     assert_eq!(timing_of(&fixture, 1), span(1060, 300), "前提");
-    assert_eq!(fixture.hover_texts_on_body(121.0), ["元の高さ C4 → C4"]);
+    assert_eq!(
+        fixture.hover_texts_on_body(121.0),
+        ["元の高さ C4 → C4\n手で直した音符"]
+    );
 }
 
 #[test]
