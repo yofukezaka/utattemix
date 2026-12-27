@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::source::hex_digit;
+use crate::hex::{parse_hex, write_hex};
 use crate::{AnalysisHash, SourceFrame, SourceHash};
 
 /// ピッチマークのファイルの内容のハッシュ (blake3 の 32 バイト)。
@@ -13,25 +13,14 @@ pub struct PitchMarksHash(pub [u8; 32]);
 
 impl fmt::Display for PitchMarksHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        write_hex(&self.0, f)
     }
 }
 
 impl PitchMarksHash {
     /// 64 桁の小文字 16 進数から作る。 桁数が違う、大文字を含む、16 進数でない文字を含む場合は `None`。
     pub fn from_hex(text: &str) -> Option<PitchMarksHash> {
-        let bytes = text.as_bytes();
-        if bytes.len() != 64 {
-            return None;
-        }
-        let mut out = [0u8; 32];
-        for (index, byte) in out.iter_mut().enumerate() {
-            *byte = (hex_digit(bytes[2 * index])? << 4) | hex_digit(bytes[2 * index + 1])?;
-        }
-        Some(PitchMarksHash(out))
+        parse_hex(text).map(PitchMarksHash)
     }
 }
 

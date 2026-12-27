@@ -6,6 +6,7 @@ mod curve;
 mod document;
 mod estimated;
 mod grid;
+mod hex;
 mod key;
 mod pitch_correction;
 mod pitch_marks;
