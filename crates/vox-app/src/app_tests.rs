@@ -43,6 +43,7 @@ mod compare;
 mod correction_result;
 mod curve_draw;
 mod disabled_reasons_notes;
+mod disabled_reasons_rest;
 mod drop_load;
 mod edit_during_save;
 mod export;

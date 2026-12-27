@@ -6,7 +6,7 @@
 
 use vox_core::{Document, NoteId, SourceFrame, Track, TrackId, TrackRole, overwritable_note_count};
 
-use super::VoxApp;
+use super::{VoxApp, has_notes};
 use crate::availability::{
     ANALYSIS_NOT_LOADED, ANALYZING, Availability, KARAOKE_SOURCE_MISSING, NO_KARAOKE, NO_NOTES,
     NO_SELECTION, NO_VOCAL, NOT_ANALYZED, SOURCE_MISSING,
@@ -31,6 +31,13 @@ const SEARCHING: &str = "歌い出しの位置を探し終わると使えます�
 const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません。";
 const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません。";
 const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません。";
+const NOTHING_TO_UNDO: &str = "元に戻せる操作がありません。";
+const NOTHING_TO_REDO: &str = "やり直せる操作がありません。";
+const NOTHING_RECENT: &str = "消せる項目がありません。";
+const NO_TRACK: &str = "トラックを選ぶと使えます。";
+const NO_RANGE: &str = "タイムラインをドラッグして範囲を選ぶと使えます。";
+const SHORT_RANGE: &str = "曲の中で 0.1 秒以上選んでください。";
+const NO_LOOP_RANGE: &str = "ループ範囲がありません。";
 
 /// 識別子 `id` のトラック。
 fn track_of(document: &Document, id: TrackId) -> Option<&Track> {
@@ -41,17 +48,49 @@ fn track_of(document: &Document, id: TrackId) -> Option<&Track> {
         .map(|track| track.as_ref())
 }
 
-/// トラックが音符を 1 つ以上持つか。
-fn has_notes(track: &Track) -> bool {
-    track.analysis.as_ref().is_some_and(|analysis| {
-        analysis
-            .phrases
-            .iter()
-            .any(|phrase| !phrase.notes().is_empty())
-    })
-}
-
 impl VoxApp {
+    // ---- 履歴、ファイル、トラック、再生 ----
+
+    /// 「元に戻す」 (ツールバーと「編集」)。 ドラッグの間は理由を出さない (戻せる操作があるかは、ドラッグを終えるまで
+    /// 決まらない)。
+    pub(super) fn undo_availability(&self) -> Availability {
+        Availability::when(self.session.can_undo(), || {
+            (!self.session.in_transaction()).then_some(NOTHING_TO_UNDO)
+        })
+    }
+
+    /// 「やり直す」 (ツールバーと「編集」)。 ドラッグの間は理由を出さない。
+    pub(super) fn redo_availability(&self) -> Availability {
+        Availability::when(self.session.can_redo(), || {
+            (!self.session.in_transaction()).then_some(NOTHING_TO_REDO)
+        })
+    }
+
+    /// 「一覧をすべて消す」。
+    pub(super) fn clear_recent_availability(&self) -> Availability {
+        Availability::when(!self.session.recent_projects().is_empty(), || {
+            Some(NOTHING_RECENT)
+        })
+    }
+
+    /// 「トラックを削除」。
+    pub(super) fn delete_track_availability(&self) -> Availability {
+        Availability::when(self.selection.track.is_some(), || Some(NO_TRACK))
+    }
+
+    /// 「選択範囲をループ範囲にする」。
+    pub(super) fn loop_selection_availability(&self) -> Availability {
+        let selected = self.selection.time.is_some();
+        Availability::when(selected && self.session.can_loop_selection(), || {
+            Some(if selected { SHORT_RANGE } else { NO_RANGE })
+        })
+    }
+
+    /// 「ループ範囲を消す」。
+    pub(super) fn clear_loop_range_availability(&self) -> Availability {
+        Availability::when(self.session.loop_range().is_some(), || Some(NO_LOOP_RANGE))
+    }
+
     // ---- 音符の操作の対象 ----
 
     /// 音源が参照切れか。
@@ -67,7 +106,7 @@ impl VoxApp {
         else {
             return Some(NO_VOCAL);
         };
-        let has_notes = has_notes(track);
+        let has_notes = has_notes(track.analysis.as_ref());
         if !has_notes && self.session.analysis_running(track.id) {
             return Some(ANALYZING);
         }
@@ -131,16 +170,13 @@ impl VoxApp {
         Availability::when(self.can_merge_selected_notes(), || {
             let document = self.session.document();
             // 自動か手の値を持つ音符があるトラックは、解析のフレームの値がないと結合の計画を作れない
-            let needs_frames = vocal_editor_target(self.selection.track, document)
-                .and_then(|target| track_of(document, target))
-                .and_then(|track| track.analysis.as_ref())
-                .is_some_and(|analysis| {
-                    analysis
-                        .phrases
-                        .iter()
-                        .flat_map(|phrase| phrase.notes())
-                        .any(|note| note.timing.quantize.is_some() || note.timing.manual.is_some())
-                });
+            let needs_frames = self.target_analysis().is_some_and(|analysis| {
+                analysis
+                    .phrases
+                    .iter()
+                    .flat_map(|phrase| phrase.notes())
+                    .any(|note| note.timing.quantize.is_some() || note.timing.manual.is_some())
+            });
             self.target_reason(document, needs_frames).or_else(|| {
                 if self.selected_notes_of_target().is_none() {
                     Some(NO_SELECTION)
@@ -245,7 +281,10 @@ impl VoxApp {
         if vocals.is_empty() {
             return Some(NO_VOCAL);
         }
-        if vocals.iter().any(|track| has_notes(track)) {
+        if vocals
+            .iter()
+            .any(|track| has_notes(track.analysis.as_ref()))
+        {
             return None;
         }
         if vocals
@@ -335,7 +374,7 @@ impl VoxApp {
                 if self.is_missing(karaoke) {
                     return Some(KARAOKE_SOURCE_MISSING);
                 }
-                if !has_notes(track) && self.session.analysis_running(track.id) {
+                if !has_notes(track.analysis.as_ref()) && self.session.analysis_running(track.id) {
                     return Some(ANALYZING);
                 }
                 if self.session.vocal_alignment_percent(track.id).is_some() {

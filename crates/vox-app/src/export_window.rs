@@ -7,6 +7,7 @@ use vox_core::{
     Seconds,
 };
 
+use crate::availability::Availability;
 use crate::export_messages::{khz_text, match_rate_label, range_label};
 use crate::{menu_style, theme};
 
@@ -28,6 +29,9 @@ const RATE_DESCRIPTION: &str =
 const DEPTH_DESCRIPTION: &str = "音の大きさを、どれだけ細かく記録するかです。 迷ったら 24 bit のままにしてください。 16 bit は投稿先に指定されたとき、32 bit float はほかの音楽ソフトで続きを作るときに選びます。";
 const DITHER_DESCRIPTION: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
 const DITHER_DESCRIPTION_FLOAT: &str = "32 bit float では必要ありません。";
+/// 範囲の一覧の、選べない項目の理由。
+const NO_SELECTION_IN_SONG: &str = "タイムラインで、曲の中の範囲を選ぶと使えます。";
+const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます。";
 
 /// 書き出す範囲の選択。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,13 +210,19 @@ impl ExportWindow {
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.range));
         menu_style::combo_box(combo).show_ui(ui, |ui| {
-            for (choice, available) in [
-                (RangeChoice::Whole, true),
-                (RangeChoice::Selection, view.selection.is_some()),
-                (RangeChoice::Loop, view.loop_range.is_some()),
+            let selection =
+                Availability::when(view.selection.is_some(), || Some(NO_SELECTION_IN_SONG));
+            let loop_range =
+                Availability::when(view.loop_range.is_some(), || Some(NO_LOOP_IN_SONG));
+            for (choice, availability) in [
+                (RangeChoice::Whole, Availability::ENABLED),
+                (RangeChoice::Selection, selection),
+                (RangeChoice::Loop, loop_range),
             ] {
                 let selected = self.choices.range == choice;
-                if menu_style::list_item(ui, selected, available, &name(choice)).clicked() {
+                let response =
+                    menu_style::list_item(ui, selected, availability.enabled(), &name(choice));
+                if theme::hints(response, None, availability.reason()).clicked() {
                     self.choices.range = choice;
                 }
             }

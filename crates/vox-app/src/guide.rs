@@ -22,7 +22,7 @@ use vox_core::{
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
 use crate::auto_correction_section::TIMING_STRENGTH_HINT;
-use crate::availability::Availability;
+use crate::availability::{Availability, NOT_YET};
 use crate::messages::{alignment_moved_text, shift_text};
 use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row, visible_part};
 use crate::panels::HANDLE_WIDTH;
@@ -376,17 +376,12 @@ impl AlignmentAction {
     }
 }
 
-/// ①-2 の歌い出しの行のボタン。 押せるかどうかは `GuideView::alignment_availability`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AlignmentButton {
-    pub action: AlignmentAction,
-}
-
 /// ①-2 の歌い出しの行。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlignmentRow {
     pub text: String,
-    pub button: Option<AlignmentButton>,
+    /// 行のボタン。 押せるかどうかは `GuideView::alignment_availability`。
+    pub button: Option<AlignmentAction>,
     /// 候補のボタンに出す位置 (元の位置、最良、ほかの順)。
     pub positions: Vec<VocalPosition>,
     /// ボタンと候補が操作するトラック (表示対象)。 歌ってみたボーカルがなければ `None`。
@@ -446,7 +441,6 @@ fn alignment_row_contents(session: &Session, target: Option<TrackId>) -> Option<
     if analyzing {
         return None;
     }
-    let button = |action| Some(AlignmentButton { action });
     let not_moved = if vocal.offset_by_hand {
         ALIGNMENT_KEPT_BY_HAND
     } else {
@@ -457,13 +451,13 @@ fn alignment_row_contents(session: &Session, target: Option<TrackId>) -> Option<
             return Some(AlignmentRow::sentence(ALIGNMENT_UNREADABLE));
         }
         return Some(AlignmentRow {
-            button: button(AlignmentAction::Align),
+            button: Some(AlignmentAction::Align),
             ..AlignmentRow::sentence(not_moved)
         });
     };
     if result.outcome == AlignmentOutcome::NotFound {
         return Some(AlignmentRow {
-            button: button(AlignmentAction::Retry),
+            button: Some(AlignmentAction::Retry),
             ..AlignmentRow::sentence(ALIGNMENT_NOT_FOUND)
         });
     }
@@ -482,7 +476,7 @@ fn alignment_row_contents(session: &Session, target: Option<TrackId>) -> Option<
             (text.to_string(), None)
         }
         Some(position) => (alignment_moved_text(position.shift), None),
-        None => (not_moved.to_string(), button(AlignmentAction::Align)),
+        None => (not_moved.to_string(), Some(AlignmentAction::Align)),
     };
     Some(AlignmentRow {
         button,
@@ -763,7 +757,8 @@ fn show_step(ui: &mut egui::Ui, step: &GuideStep) {
     let mut title_ui = title_ui(ui, row, center);
     // 右ペインが狭いときは、右端で途中から欠けずに、省略記号で終える (読み上げの文言は全文)
     title_ui.disable();
-    theme::truncated_label(&mut title_ui, RichText::new(step.title));
+    let reason = (step.kind == GuideStepKind::Unavailable).then_some(NOT_YET);
+    theme::truncated_label_with_reason(&mut title_ui, RichText::new(step.title), reason);
 }
 
 /// 手順の行 `row` の、番号の丸の中心。
@@ -990,11 +985,8 @@ fn show_alignment_row(
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_alignment_row");
     add_wrapped_sentence(&mut body, &alignment.text);
-    let pressed = alignment.button.is_some_and(|button| {
-        let response = body.add_enabled(
-            availability.enabled(),
-            egui::Button::new(button.action.label()),
-        );
+    let pressed = alignment.button.is_some_and(|action| {
+        let response = body.add_enabled(availability.enabled(), egui::Button::new(action.label()));
         theme::hints(response, None, availability.reason()).clicked()
     });
     let mut choice = None;

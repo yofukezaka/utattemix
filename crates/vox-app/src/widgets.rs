@@ -205,6 +205,11 @@ fn small_text(text: &str) -> RichText {
 /// 幅に入らなければ `…` で省く、選択できないラベル。 省いたときだけ、全文を `hover_text` で出す。 読み上げの値は、
 /// 省いても全文になる (egui の `Label` が付ける)。
 pub fn truncated_label(ui: &mut Ui, text: RichText) -> Response {
+    truncated_label_with_reason(ui, text, None)
+}
+
+/// `truncated_label` と同じで、部品が無効のときは `reason` も出す。 省いていれば、1 行目を全文、2 行目を理由にする。
+pub fn truncated_label_with_reason(ui: &mut Ui, text: RichText, reason: Option<&str>) -> Response {
     let full = text.text().to_owned();
     let label = Label::new(text)
         .selectable(false)
@@ -216,10 +221,15 @@ pub fn truncated_label(ui: &mut Ui, text: RichText) -> Response {
         size.x > response.rect.width() + ELISION_TOLERANCE
             || size.y > response.rect.height() + ELISION_TOLERANCE
     });
-    if elided {
+    let response = if elided {
         hover_text(response, &full)
     } else {
         response
+    };
+    match reason {
+        Some(reason) if elided => disabled_hover_text(response, &format!("{full}\n{reason}")),
+        Some(reason) => disabled_hover_text(response, reason),
+        None => response,
     }
 }
 

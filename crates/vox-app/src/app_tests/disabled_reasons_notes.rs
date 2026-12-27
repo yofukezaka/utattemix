@@ -58,27 +58,27 @@ const DRIFT_HINT: &str =
 const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します。";
 
 /// (有効か, ホバーで出た行)。
-type Shown = (bool, Vec<String>);
+pub(super) type Shown = (bool, Vec<String>);
 
 /// 押せず、理由 `reason` の 1 行を出す。
-fn blocked(reason: &str) -> Shown {
+pub(super) fn blocked(reason: &str) -> Shown {
     (false, vec![reason.to_string()])
 }
 
 /// 押せて、何も出さない。
-fn open() -> Shown {
+pub(super) fn open() -> Shown {
     (true, Vec::new())
 }
 
 /// 押せず、何も出さない。
-fn silent() -> Shown {
+pub(super) fn silent() -> Shown {
     (false, Vec::new())
 }
 
 impl Fixture {
     /// 開いているメニューの項目 `item` の (有効か, ホバーの行)。
     #[track_caller]
-    fn item_shown(&mut self, item: &str) -> Shown {
+    pub(super) fn item_shown(&mut self, item: &str) -> Shown {
         let node = self.menu_item(item).expect(item);
         let enabled = !node.accesskit_node().is_disabled();
         let pos = node.rect().center();
@@ -87,7 +87,7 @@ impl Fixture {
 
     /// メニュー `menu` を開いて、項目 `item` の (有効か, ホバーの行) を読み、閉じる。
     #[track_caller]
-    fn menu_shown(&mut self, menu: &str, item: &str) -> Shown {
+    pub(super) fn menu_shown(&mut self, menu: &str, item: &str) -> Shown {
         self.open_menu(&[menu]);
         let shown = self.item_shown(item);
         self.click_menu(menu);
@@ -106,7 +106,7 @@ impl Fixture {
 
     /// 役割が `role` で名前が `name` の部品 (メニューバーを除く) の (有効か, ホバーの行)。
     #[track_caller]
-    fn part_shown(&mut self, role: Role, name: &str) -> Shown {
+    pub(super) fn part_shown(&mut self, role: Role, name: &str) -> Shown {
         let node = self.part(role, name);
         let enabled = !node.accesskit_node().is_disabled();
         let pos = node.rect().center();
@@ -115,7 +115,7 @@ impl Fixture {
 
     /// ガイドの中の、役割が `role` で文言が `label` の部品の (有効か, ホバーの行)。
     #[track_caller]
-    fn guide_shown(&mut self, role: Role, label: &str) -> Shown {
+    pub(super) fn guide_shown(&mut self, role: Role, label: &str) -> Shown {
         let (rect, disabled) = self.guide_part(role, label).expect(label);
         (!disabled, self.tooltip_lines(rect.center()))
     }
@@ -188,7 +188,7 @@ impl Fixture {
     }
 
     /// 「詳細」を開き、部品が隠れない高さにして、先頭の行を選ぶ。
-    fn open_detail_of_first(&mut self) {
+    pub(super) fn open_detail_of_first(&mut self) {
         self.show_detail_with_room();
         if self.track_count() > 0 {
             self.click_row(0);
@@ -196,7 +196,7 @@ impl Fixture {
     }
 
     /// ガイドを開き、手順 4 まで隠れない高さにする。
-    fn open_guide(&mut self) {
+    pub(super) fn open_guide(&mut self) {
         self.show_guide();
         self.make_taller(1400.0);
     }
@@ -996,6 +996,34 @@ fn h5_the_retry_button_explains_a_missing_karaoke() {
 
     assert_eq!(
         fixture.guide_shown(Role::Button, "もう一度試す"),
+        blocked(KARAOKE_MISSING)
+    );
+}
+
+#[test]
+fn h5_the_align_button_explains_a_missing_karaoke() {
+    let (mut fixture, gates) = Fixture::with_alignment("dr-align", true);
+    fixture.add_judged_backing(100);
+    fixture.add_voice("vocal.wav");
+    fixture.finish_search(&gates, 0);
+    // 今の位置が候補のどれでもなければ、試した結果があってもボタンが出る
+    let vocal = fixture.track_id(1);
+    assert!(fixture.session_mut().apply(Command::SetOffset {
+        track: vocal,
+        samples: FrameOffset(2400),
+    }));
+    fixture.open_guide();
+    assert_eq!(
+        fixture.guide_shown(Role::Button, "歌い出しを合わせる"),
+        open()
+    );
+
+    let dir = fixture.save_as("align");
+    std::fs::remove_file(fixture.tmp.path().join("karaoke100.wav")).unwrap();
+    fixture.open_dir(&dir);
+
+    assert_eq!(
+        fixture.guide_shown(Role::Button, "歌い出しを合わせる"),
         blocked(KARAOKE_MISSING)
     );
 }

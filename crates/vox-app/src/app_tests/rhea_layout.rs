@@ -25,8 +25,8 @@ use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::error_window::ErrorWindow;
 use crate::export_window::{ExportView, ExportWindow};
 use crate::guide::{
-    self, AlignmentAction, AlignmentButton, AlignmentRow, CorrectionView, CoverVocalStep,
-    ExportStep, GuideOutput, GuideStage, GuideView, KaraokeStep,
+    self, AlignmentAction, AlignmentRow, CorrectionView, CoverVocalStep, ExportStep, GuideOutput,
+    GuideStage, GuideView, KaraokeStep,
 };
 use crate::note_section::ScaleView;
 use crate::recovery_dialog;
@@ -892,9 +892,7 @@ fn narrowest_scenes() -> [GuideScene; 3] {
             karaoke: KaraokeStep::NotAnalyzed,
             alignment: Some(AlignmentRow {
                 text: "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください".to_string(),
-                button: Some(AlignmentButton {
-                    action: AlignmentAction::Align,
-                }),
+                button: Some(AlignmentAction::Align),
                 positions: vec![
                     position(VocalPositionKind::Original, 0.0, 0, true),
                     position(VocalPositionKind::Best, -12.34, -1, false),

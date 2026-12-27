@@ -139,7 +139,7 @@ impl Fixture {
 
     /// (始まり, BPM, 小節の頭) の区切りの列を、カラオケの判定値にする。
     #[track_caller]
-    fn detect_sections(&mut self, list: &[Section], on_detected_beats: bool) {
+    pub(super) fn detect_sections(&mut self, list: &[Section], on_detected_beats: bool) {
         let sections = list
             .iter()
             .map(|&(start, bpm, bar_start)| TempoSection {

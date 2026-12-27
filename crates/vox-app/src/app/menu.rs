@@ -8,7 +8,7 @@ use vox_core::{Command, TrackId, TrackRole};
 use super::VoxApp;
 use super::project_flow::Env;
 use crate::auto_correction::CorrectionRequest;
-use crate::availability::Availability;
+use crate::availability::{Availability, NOT_YET};
 use crate::lower_pane::LowerTab;
 use crate::menu_items::{self, SubmenuEntry};
 use crate::menu_style;
@@ -281,21 +281,20 @@ impl VoxApp {
     /// 「新規プロジェクト」と「開く…」と、「最近使ったプロジェクト」の一覧の項目を無効にする (「一覧をすべて消す」は無効にしない)。
     /// 「保存」にだけショートカットの表記を出す。
     fn file_menu(&self, ui: &mut egui::Ui, state: MenuState) -> Option<FileAction> {
-        let replaceable = !state.saving && !state.opening;
         let mut action = None;
-        let replace = Availability::when(replaceable, || None);
+        let replace = state.replace();
         if menu_items::item(ui, "新規プロジェクト", replace, None) {
             action = Some(FileAction::New);
         }
         if menu_items::item(ui, "開く…", replace, None) {
             action = Some(FileAction::Open);
         }
-        if let Some(recent_action) = self.recent_submenu(ui, replaceable) {
+        if let Some(recent_action) = self.recent_submenu(ui, replace) {
             action = Some(recent_action);
         }
         menu_style::separator(ui);
         let save_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::SaveProject));
-        let save = Availability::when(!state.saving, || None);
+        let save = state.save();
         if menu_items::item(ui, "保存", save, save_shortcut) {
             action = Some(FileAction::Save);
         }
@@ -315,18 +314,18 @@ impl VoxApp {
 
     /// 「最近使ったプロジェクト」のサブメニューを並べ、選ばれた項目を返す。 一覧が空のときは、選べない
     /// 「最近使ったプロジェクトはありません」、区切り線、選べない「一覧をすべて消す」。 空でないときは、一覧の項目
-    /// (`replaceable` が偽なら無効)、区切り線、「一覧をすべて消す」(いつでも有効)。
-    fn recent_submenu(&self, ui: &mut egui::Ui, replaceable: bool) -> Option<FileAction> {
+    /// (`replace` が押せなければ無効)、区切り線、「一覧をすべて消す」(いつでも有効)。
+    fn recent_submenu(&self, ui: &mut egui::Ui, replace: Availability) -> Option<FileAction> {
         let recent = self.session.recent_projects();
         let labels = recent_labels(recent);
         let mut entries: Vec<SubmenuEntry<'_>> = Vec::new();
         if labels.is_empty() {
+            // 項目の文がそのまま理由なので、ホバーの理由は出さない
             entries.push(SubmenuEntry::Item(
                 "最近使ったプロジェクトはありません",
                 Availability::when(false, || None),
             ));
         } else {
-            let replace = Availability::when(replaceable, || None);
             entries.extend(
                 labels
                     .iter()
@@ -334,7 +333,7 @@ impl VoxApp {
             );
         }
         entries.push(SubmenuEntry::Separator);
-        let clear = Availability::when(!labels.is_empty(), || None);
+        let clear = self.clear_recent_availability();
         entries.push(SubmenuEntry::Item("一覧をすべて消す", clear));
         let chosen = menu_items::submenu_entries(ui, "最近使ったプロジェクト", &entries)?;
         match recent.get(chosen) {
@@ -352,12 +351,12 @@ impl VoxApp {
     fn edit_menu(&self, ui: &mut egui::Ui) -> Option<EditAction> {
         let mut action = None;
         let undo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Undo));
-        let undo = Availability::when(self.session.can_undo(), || None);
+        let undo = self.undo_availability();
         if menu_items::item(ui, "元に戻す", undo, undo_shortcut) {
             action = Some(EditAction::Undo);
         }
         let redo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Redo));
-        let redo = Availability::when(self.session.can_redo(), || None);
+        let redo = self.redo_availability();
         if menu_items::item(ui, "やり直す", redo, redo_shortcut) {
             action = Some(EditAction::Redo);
         }
@@ -401,7 +400,7 @@ impl VoxApp {
             }
         }
         menu_style::separator(ui);
-        let delete = Availability::when(self.selection.track.is_some(), || None);
+        let delete = self.delete_track_availability();
         if menu_items::item(ui, "トラックを削除", delete, None) {
             action = Some(TrackAction::Delete);
         }
@@ -480,13 +479,11 @@ impl VoxApp {
         if menu_items::check_item(ui, "ループ再生", always, looping) {
             command = Some(ToolbarCommand::SetLoop(!looping));
         }
-        let can_loop_selection = self.selection.time.is_some() && self.session.can_loop_selection();
-        let loop_selection = Availability::when(can_loop_selection, || None);
+        let loop_selection = self.loop_selection_availability();
         if menu_items::item(ui, "選択範囲をループ範囲にする", loop_selection, None) {
             command = Some(ToolbarCommand::LoopSelection);
         }
-        let has_loop_range = self.session.loop_range().is_some();
-        let clear_loop = Availability::when(has_loop_range, || None);
+        let clear_loop = self.clear_loop_range_availability();
         if menu_items::item(ui, "ループ範囲を消す", clear_loop, None) {
             command = Some(ToolbarCommand::ClearLoopRange);
         }
@@ -496,7 +493,7 @@ impl VoxApp {
         menu_style::submenu_button(ui, "比較して聴く", |ui| {
             for target in toolbar::COMPARE_TARGETS {
                 let label = toolbar::compare_target_label(target);
-                let enabled = Availability::when(toolbar::compare_target_enabled(target), || None);
+                let enabled = toolbar::compare_target_availability(target);
                 if menu_items::radio_item(ui, label, enabled, target == compare_target) {
                     command = Some(ToolbarCommand::SetCompareTarget(target));
                 }
@@ -528,7 +525,7 @@ impl VoxApp {
             }
         }
         menu_style::separator(ui);
-        let reference = Availability::when(false, || None);
+        let reference = Availability::disabled(NOT_YET);
         menu_items::check_item(ui, "お手本のピッチ", reference, false);
         // 「ピッチカーブ」は、ボーカル編集のカーブの表示・非表示 (UI 状態で、保存しない)。 パネルの項目と同じく直接切り替える
         let show_curve = self.vocal_editor.show_curve;

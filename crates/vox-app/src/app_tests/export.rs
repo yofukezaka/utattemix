@@ -174,7 +174,7 @@ impl Fixture {
 
     /// コンボボックス `combo` で、文言 `choice` の選択肢を選ぶ。
     #[track_caller]
-    fn choose_export(&mut self, combo: &str, choice: &str) {
+    pub(super) fn choose_export(&mut self, combo: &str, choice: &str) {
         let choices = self.combo_choices(combo);
         let target = self
             .popup_choices()
@@ -212,7 +212,7 @@ impl Fixture {
     }
 
     /// 画面の操作を通さずに、範囲選択を置いて描き直す。
-    fn select_range(&mut self, start: f64, end: f64) {
+    pub(super) fn select_range(&mut self, start: f64, end: f64) {
         self.harness
             .state_mut()
             .put_selection_for_test(Seconds(start), Seconds(end));

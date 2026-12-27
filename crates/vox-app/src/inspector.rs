@@ -140,6 +140,8 @@ const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
 const PADDING: f32 = 8.0;
 /// 「再リンク」の説明。
 const RELINK_HINT: &str = "元の音源ファイルを選び直すと、また使えるようになります。";
+/// 再リンクのファイルを確かめている間の、「再リンク」の理由。
+const RELINKING_REASON: &str = "ファイルを確かめ終わると使えます。";
 /// 数値の入力欄の幅 (px)。
 const NUMBER_FIELD_WIDTH: f32 = 72.0;
 
@@ -455,7 +457,7 @@ impl Panel<'_> {
         let mut relink = None;
         if self.session.missing_source(&self.track.source).is_some() {
             let running = self.session.relink_running(&self.track.source);
-            let availability = Availability::when(!running, || None);
+            let availability = Availability::when(!running, || Some(RELINKING_REASON));
             let response = ui.add_enabled(availability.enabled(), egui::Button::new("再リンク"));
             if theme::hints(response, Some(RELINK_HINT), availability.reason()).clicked() {
                 relink = Some(self.track.source);

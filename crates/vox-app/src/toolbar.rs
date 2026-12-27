@@ -17,7 +17,7 @@ use eframe::egui::{
 
 use vox_core::{CompareTarget, GridPosition, KeyChoice, MusicalKey, SongKey, TrackKey};
 
-use crate::availability::Availability;
+use crate::availability::{Availability, NOT_YET};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::{menu_style, named_button, theme};
 
@@ -81,6 +81,11 @@ pub(crate) fn compare_target_label(target: CompareTarget) -> &'static str {
 /// 比較対象のうち、選べるもの。 「オリジナル」は Phase 4 まで選べない。
 pub(crate) fn compare_target_enabled(target: CompareTarget) -> bool {
     target != CompareTarget::Original
+}
+
+/// 比較対象を選べるかと、選べないときの理由。 ツールバーの一覧と「再生」メニューで使う。
+pub(crate) fn compare_target_availability(target: CompareTarget) -> Availability {
+    Availability::when(compare_target_enabled(target), || Some(NOT_YET))
 }
 /// アイコンの線の太さ (px)。
 const ICON_STROKE_WIDTH: f32 = 1.6;
@@ -273,10 +278,11 @@ fn compare_select(ui: &mut Ui, current: CompareTarget) -> Option<CompareTarget> 
         .show_ui(ui, |ui| {
             for target in COMPARE_TARGETS {
                 let is_selected = target == current;
-                let enabled = compare_target_enabled(target);
+                let availability = compare_target_availability(target);
                 let label = compare_target_label(target);
-                let response = menu_style::list_item(ui, is_selected, enabled, label);
-                if response.clicked() && !is_selected {
+                let response =
+                    menu_style::list_item(ui, is_selected, availability.enabled(), label);
+                if theme::hints(response, None, availability.reason()).clicked() && !is_selected {
                     chosen = Some(target);
                 }
             }

@@ -313,6 +313,16 @@ pub struct VoxApp {
     window_memory: WindowMemory,
 }
 
+/// 解析結果が音符を 1 つ以上持つか。 解析結果がなければ偽。
+fn has_notes(analysis: Option<&VocalAnalysis>) -> bool {
+    analysis.is_some_and(|analysis| {
+        analysis
+            .phrases
+            .iter()
+            .any(|phrase| !phrase.notes().is_empty())
+    })
+}
+
 impl VoxApp {
     /// `session` は、ウィンドウを出す前の起動処理 (設定の読み込みと出力のストリームを開く) を済ませたもの。
     /// `panes` は読んだペインの大きさ、`window_memory` はウィンドウの最初の写しを取ったもの (`layout_memory`)。
@@ -702,15 +712,9 @@ impl VoxApp {
         let grid = self.session.grid();
         let playhead = self.session.playhead_seconds();
         let tempo = self.session.document().tempo();
-        // ドラッグの最中の理由は出さない (戻せる操作があるかは、ドラッグを終えるまで決まらない)
-        let quiet = self.session.in_transaction();
         ToolbarState {
-            undo: Availability::when(self.session.can_undo(), || {
-                (!quiet).then_some("元に戻せる操作がありません。")
-            }),
-            redo: Availability::when(self.session.can_redo(), || {
-                (!quiet).then_some("やり直せる操作がありません。")
-            }),
+            undo: self.undo_availability(),
+            redo: self.redo_availability(),
             playing: self.session.is_playing(),
             looping: self.session.is_looping(),
             position: toolbar::format_position(
@@ -1991,12 +1995,7 @@ impl VoxApp {
     /// 表示対象のトラックが、音符を 1 つ以上持つか (今の版 = トランザクションの最中は仮の版で見る)。
     /// 「すべての音符を選択」を有効にする条件。 実行する `select_all_notes` と Ctrl+A の判定も同じ版を読む。
     pub(crate) fn target_has_notes(&self) -> bool {
-        self.target_analysis().is_some_and(|analysis| {
-            analysis
-                .phrases
-                .iter()
-                .any(|phrase| !phrase.notes().is_empty())
-        })
+        has_notes(self.target_analysis())
     }
 
     /// 表示対象のトラックの解析結果 (今の版)。 表示対象がないか、解析結果がなければ `None`。

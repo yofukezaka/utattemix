@@ -124,7 +124,7 @@ impl Fixture {
 
     /// 開いている選択の一覧の、項目 `name` の中心。
     #[track_caller]
-    fn choice_center(&self, name: &str) -> Pos2 {
+    pub(super) fn choice_center(&self, name: &str) -> Pos2 {
         let node = self
             .popup_choices()
             .into_iter()
