@@ -230,12 +230,12 @@ impl FakeDialog {
         self.export_names.lock().unwrap().len()
     }
 
-    /// 書き出し先のダイアログに渡されたファイル名 (呼ばれた順)。
     /// `pick_audio` に渡された題 (呼ばれた順)。
     fn audio_titles(&self) -> Vec<String> {
         self.audio_titles.lock().unwrap().clone()
     }
 
+    /// 書き出し先のダイアログに渡されたファイル名 (呼ばれた順)。
     fn export_names(&self) -> Vec<String> {
         self.export_names.lock().unwrap().clone()
     }
