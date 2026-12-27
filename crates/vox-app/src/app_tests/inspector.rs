@@ -193,6 +193,7 @@ impl Fixture {
     }
 
     /// 開いているメニューの項目が無効か。
+    #[track_caller]
     pub(super) fn item_disabled(&self, item: &str) -> bool {
         let button = self.menu_item(item);
         assert!(button.is_some(), "「{item}」の項目が表示されている");

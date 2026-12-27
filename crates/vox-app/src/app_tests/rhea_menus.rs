@@ -622,7 +622,7 @@ fn r7_the_list_headings_are_small_and_weak_with_their_own_padding() {
     let frame = frame_of(&shapes, rows[0].rect);
     let headings: Vec<TextShape> = ["推定", "すべてのキー"]
         .into_iter()
-        .map(|heading| text_in(&painted_shapes(&harness), frame.rect, heading))
+        .map(|heading| text_in(&shapes, frame.rect, heading))
         .collect();
     for heading in &headings {
         let format = &heading.galley.job.sections[0].format;

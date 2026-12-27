@@ -74,6 +74,7 @@ impl Fixture {
     }
 
     /// 開いているメニューのチェック付きの項目のチェックの状態。 項目がなければ失敗する。
+    #[track_caller]
     pub(super) fn menu_checked(&self, item: &str) -> Option<Toggled> {
         let node = self.menu_check(item);
         assert!(node.is_some(), "「{item}」のチェック付きの項目がある");

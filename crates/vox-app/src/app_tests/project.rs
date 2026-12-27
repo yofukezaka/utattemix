@@ -296,6 +296,7 @@ impl Fixture {
     }
 
     /// メニューの項目が無効か (メニューは開いたままにする)。
+    #[track_caller]
     pub(super) fn file_item_disabled(&self, item: &str) -> bool {
         self.item_disabled(item)
     }
