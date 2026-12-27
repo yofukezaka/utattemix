@@ -411,6 +411,25 @@ fn e15_the_panel_borders_beat_the_grab_cursor_of_a_lane() {
     }
 }
 
+/// 右ペインの境界の左端の線は、音符の領域にも含まれる。 そこでは、十字より境界の形が勝つ。
+#[test]
+fn e15_the_panel_border_beats_the_crosshair() {
+    let mut fixture = Fixture::vocal_fixture("gc-e15-cross");
+    fixture.turn_draw_on();
+    let left = must(fixture.app().layout().side_pane_handle, "side_pane_handle").left();
+    let y = at(&fixture, 150.0, 41.5).y;
+    for (x, expected) in [
+        (left - 0.5, CursorIcon::Crosshair),
+        (left, CursorIcon::ResizeHorizontal),
+    ] {
+        assert!(
+            fixture.app().layout().over_note_area(Pos2::new(x, y)),
+            "前提"
+        );
+        assert_eq!(fixture.icon_at(Pos2::new(x, y)), expected, "x {x}");
+    }
+}
+
 // ---- Review Focus ----
 
 /// 重なる位置では、押したときに動く音符で決める。 前に描いた半透明の音符が重なっていても、表示対象の音符の上は
