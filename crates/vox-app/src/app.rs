@@ -12,6 +12,7 @@ use vox_core::{
     TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
+mod availability;
 mod dialogs;
 mod export_flow;
 mod input;
@@ -1164,9 +1165,8 @@ impl VoxApp {
                     &mut self.inspector,
                 );
                 let scales = self.scale_view();
-                let draw_curve_availability = Availability::when(self.target_has_notes(), || None);
-                let edit_onsets_availability =
-                    Availability::when(self.onset_edit_available(), || None);
+                let draw_curve_availability = self.draw_curve_availability();
+                let edit_onsets_availability = self.edit_onsets_availability();
                 let scale_sliders = note_section::show(
                     ui,
                     section_rect,
@@ -1179,12 +1179,8 @@ impl VoxApp {
                     edit_onsets_availability,
                     &scales,
                 );
-                let apply_availability =
-                    Availability::when(self.can_apply_correction_to_selected_notes(), || None)
-                        .and_quiet(!self.flow.closing);
-                let clear_availability =
-                    Availability::when(self.can_clear_correction_of_selected_notes(), || None)
-                        .and_quiet(!self.flow.closing);
+                let apply_availability = self.apply_to_selection_availability();
+                let clear_availability = self.clear_selection_correction_availability();
                 let correction = auto_correction_section::show(
                     ui,
                     auto_rect,
@@ -1225,7 +1221,16 @@ impl VoxApp {
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
                 let scales = self.scale_view();
-                let (can_apply, can_clear) = self.correction_enabled();
+                // ①-1・①-2 のボタンは「解析」メニューの項目と、①-3 の 2 つは「補正」メニューの項目と同じ条件と理由。
+                // 閉じる処理の最中は `draw` が画面全体を無効にする (`ui.disable()`)。 `closing` の項はそれに重ねた防御
+                let karaoke_analysis = self.karaoke_analysis_availability();
+                let notes_analysis = self.reanalyze_notes_availability().and_quiet(load_enabled);
+                let apply = self
+                    .apply_correction_availability()
+                    .and_quiet(!self.flow.closing);
+                let clear = self
+                    .clear_correction_availability()
+                    .and_quiet(!self.flow.closing);
                 // 線とずれたかも、知らせのほかの条件と同じく最後に commit した版で決める
                 let committed = self.session.committed_document();
                 let timing_off = self
@@ -1235,6 +1240,7 @@ impl VoxApp {
                 // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
                 let alignment = guide::alignment_row(&self.session, self.selection.track);
                 let alignment_target = alignment.as_ref().and_then(|row| row.target);
+                let alignment_availability = self.vocal_alignment_availability(alignment_target);
                 let export = guide::ExportStep {
                     percent: export_percent,
                     result: self.export_result_text(),
@@ -1247,7 +1253,10 @@ impl VoxApp {
                     guide::GuideView {
                         cover,
                         karaoke,
+                        karaoke_analysis,
+                        notes_analysis,
                         alignment,
+                        alignment_availability,
                         correction_done,
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
@@ -1258,9 +1267,8 @@ impl VoxApp {
                         correction: guide::CorrectionView {
                             key: *self.session.document().song_key(),
                             strength: &mut self.correction_strength,
-                            // 閉じる処理の最中は `draw` が画面全体を無効にする (`ui.disable()`)。 `closing` の項はそれに重ねた防御
-                            can_apply: can_apply && !self.flow.closing,
-                            can_clear: can_clear && !self.flow.closing,
+                            apply,
+                            clear,
                             timing_strength: &mut self.timing_strength,
                             result: self
                                 .correction_result
@@ -1328,14 +1336,16 @@ impl VoxApp {
         let notes = vocal_editor_target(self.selection.track, document)
             .map(|target| selected_notes(document, &self.selection.notes, target))
             .unwrap_or_default();
-        match reference_note(&notes, self.selection.notes.anchor()) {
+        let reference = reference_note(&notes, self.selection.notes.anchor());
+        let availability = self.scale_availability(reference.is_some());
+        match reference {
             Some(note) => ScaleView {
-                enabled: true,
+                availability,
                 modulation_percent: percent_of_scale(note.modulation_scale),
                 drift_percent: percent_of_scale(note.drift_scale),
             },
             None => ScaleView {
-                enabled: false,
+                availability,
                 modulation_percent: 100,
                 drift_percent: 100,
             },
@@ -1703,22 +1713,18 @@ impl VoxApp {
             self.note_menu = None;
             return;
         }
-        let can_select_connected = !self.selection.notes.connected_after(&document).is_empty();
         let can_reset_pitch = notes.iter().any(|note| note.has_manual);
         // 「ここで分割」は、開いたときに決めた分割の計画が、今の版でコマンドを返すときだけ有効 (表示が動いても変わらない。
         // Undo などで文書が変わると無効になる)
-        let can_split = open
-            .split
-            .is_some_and(|(track, note, at)| self.can_split_note(track, note, at));
         let state = NoteMenuState {
-            select_connected: Availability::when(can_select_connected, || None),
-            reset_timing: Availability::when(self.can_reset_selected_timings(), || None),
-            reset_pitch: Availability::when(can_reset_pitch, || None),
-            clear_curves: Availability::when(self.can_clear_selected_curves(), || None),
-            split: Availability::when(can_split, || None),
-            merge: Availability::when(self.can_merge_selected_notes(), || self.merge_refusal()),
-            mute: Availability::when(self.can_set_selected_notes_muted(true), || None),
-            unmute: Availability::when(self.can_set_selected_notes_muted(false), || None),
+            select_connected: self.select_connected_availability(),
+            reset_timing: self.reset_timing_availability(),
+            reset_pitch: self.reset_pitch_availability(can_reset_pitch),
+            clear_curves: self.clear_curves_availability(),
+            split: self.split_availability(open.split),
+            merge: self.merge_availability(),
+            mute: self.mute_availability(),
+            unmute: self.unmute_availability(),
         };
         // 開き直すときは `Bool(true)` を渡す (egui が「開いたばかり」とみなし、右クリックを離したときに閉じない)
         let set_open = open.reopened.then_some(egui::SetOpenCommand::Bool(true));
@@ -1795,8 +1801,7 @@ impl VoxApp {
                 slot,
                 name,
                 name,
-                true,
-                None,
+                Availability::ENABLED,
                 |painter, rect, color, _| {
                     painter.text(
                         rect.center(),

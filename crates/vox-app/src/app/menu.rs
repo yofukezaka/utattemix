@@ -3,7 +3,7 @@
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use eframe::egui;
-use vox_core::{Command, TrackId, TrackRole, overwritable_note_count};
+use vox_core::{Command, TrackId, TrackRole};
 
 use super::VoxApp;
 use super::project_flow::Env;
@@ -21,6 +21,10 @@ use crate::timeline::ZoomAction;
 use crate::toolbar::{self, ToolbarCommand};
 use crate::track_list::role_label;
 use crate::vocal_editor::vocal_editor_target;
+
+/// 「編集」の「音符を分割」の理由。 分割はポインターの位置が要るため、この項目はいつも押せない。
+const SPLIT_IN_MENU: &str =
+    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください。";
 
 /// 「編集」メニューの項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,24 +363,25 @@ impl VoxApp {
         }
         menu_style::separator(ui);
         let select_all_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::SelectAllNotes));
-        let select_all = Availability::when(self.target_has_notes(), || None);
+        let select_all = self.select_all_availability();
         if menu_items::item(ui, "すべての音符を選択", select_all, select_all_shortcut) {
             action = Some(EditAction::SelectAllNotes);
         }
         // 「音符を分割」は、ポインターの位置が要るため常に無効 (S と音符のメニューの「ここで分割」で分割する)
-        menu_items::disabled_item(ui, "音符を分割");
+        let split = Availability::disabled(SPLIT_IN_MENU);
+        menu_items::item(ui, "音符を分割", split, None);
         let merge_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::MergeSelectedNotes));
-        let merge = Availability::when(self.can_merge_selected_notes(), || self.merge_refusal());
+        let merge = self.merge_availability();
         if menu_items::item(ui, "音符を結合", merge, merge_shortcut) {
             action = Some(EditAction::MergeNotes);
         }
         let mute_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::MuteSelectedNotes));
-        let mute = Availability::when(self.can_set_selected_notes_muted(true), || None);
+        let mute = self.mute_availability();
         if menu_items::item(ui, "音符を無音化", mute, mute_shortcut) {
             action = Some(EditAction::MuteNotes);
         }
         menu_style::separator(ui);
-        let reset = Availability::when(self.can_reset_selected_notes_to_analysis(), || None);
+        let reset = self.reset_to_analysis_availability();
         if menu_items::item(ui, "音符を解析値に戻す", reset, None) {
             action = Some(EditAction::ResetNotesToAnalysis);
         }
@@ -415,20 +420,17 @@ impl VoxApp {
         }
         menu_style::separator(ui);
         let shown = vocal_editor_target(self.selection.track, self.session.committed_document());
-        let notes_target = shown.filter(|track| self.session.can_start_analysis(*track));
-        let position_target = shown.filter(|track| self.session.can_start_vocal_alignment(*track));
-        let can_judge = self.session.can_start_karaoke_analysis();
-        let judge = Availability::when(can_judge, || None);
+        let judge = self.karaoke_analysis_availability();
         if menu_items::item(ui, "テンポとキーを解析し直す", judge, None) {
             outcome.analysis_action = Some(AnalysisAction::ReanalyzeTempoAndKey);
         }
-        let position = Availability::when(position_target.is_some(), || None);
+        let position = self.vocal_alignment_availability(shown);
         if menu_items::item(ui, "歌い出しの位置を解析し直す", position, None) {
-            outcome.analysis_action = position_target.map(AnalysisAction::ReanalyzeVocalPosition);
+            outcome.analysis_action = shown.map(AnalysisAction::ReanalyzeVocalPosition);
         }
-        let notes = Availability::when(notes_target.is_some(), || None);
+        let notes = self.reanalyze_notes_availability();
         if menu_items::item(ui, "音符を解析し直す", notes, None) {
-            outcome.analysis_action = notes_target.map(AnalysisAction::ReanalyzeNotes);
+            outcome.analysis_action = shown.map(AnalysisAction::ReanalyzeNotes);
         }
     }
 
@@ -438,20 +440,17 @@ impl VoxApp {
     /// - `手で直した音符も補正する…` は、手で直した値を持つ音符 (`overwritable_note_count`) がどれかの歌ってみたボーカルに
     ///   1 つ以上あり、トランザクションの最中でないときだけ有効。 確認の画面を開く
     fn correction_menu(&self, ui: &mut egui::Ui) -> Option<CorrectionAction> {
-        let (can_apply, can_clear) = self.correction_enabled();
         let mut action = None;
-        let apply = Availability::when(can_apply, || None);
+        let apply = self.apply_correction_availability();
         if menu_items::item(ui, "ボーカルを自動補正", apply, None) {
             action = Some(CorrectionAction::ApplyAll);
         }
-        let can_overwrite = !self.session.in_transaction()
-            && overwritable_note_count(self.session.committed_document()) >= 1;
-        let overwrite = Availability::when(can_overwrite, || None);
+        let overwrite = self.overwrite_manual_availability();
         if menu_items::item(ui, "手で直した音符も補正する…", overwrite, None) {
             action = Some(CorrectionAction::OverwriteManual);
         }
         menu_style::separator(ui);
-        let clear = Availability::when(can_clear, || None);
+        let clear = self.clear_correction_availability();
         if menu_items::item(ui, "補正を取り消す", clear, None) {
             action = Some(CorrectionAction::ClearAll);
         }

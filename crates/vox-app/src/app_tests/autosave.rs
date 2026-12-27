@@ -2644,11 +2644,20 @@ fn a41_a_second_app_does_not_touch_a_session_that_is_being_removed() {
 /// 保存済みのプロジェクトで音量を変え、自動保存の書き込みを止めた場面。 この後の閉じる要求は、返した停止を放すまで
 /// 終了の待ちになる。
 pub(super) fn stopped_write_scene(label: &str) -> (AutoFixture, Arc<StopHandle>) {
+    stopped_write_scene_with(label, |_| {})
+}
+
+/// `stopped_write_scene` の、保存の前に `prepare` で画面とドキュメントを整えた場面。
+pub(super) fn stopped_write_scene_with(
+    label: &str,
+    prepare: impl FnOnce(&mut Fixture),
+) -> (AutoFixture, Arc<StopHandle>) {
     let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start(label, Opts::new().fs(&fs));
     fixture.load_a();
     fixture.click_row(0);
     fixture.set_volume(2.0);
+    prepare(&mut fixture);
     fixture.save_as("p0");
     let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
     fixture.at(s(60));

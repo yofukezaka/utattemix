@@ -9,10 +9,11 @@
 
 use eframe::egui::{Color32, Painter, Rect, Response, Role, Sense, Ui, UiBuilder, WidgetInfo};
 
+use crate::availability::Availability;
 use crate::theme;
 
-/// `rect` に、名前が `name` のボタンを置く。 押せるのは `enabled` のときだけで、無効のときは押せず、無効の見た目にする。
-/// ツールチップには `hint` を出し、無効で `reason` があれば、その下の行に理由を足す。
+/// `rect` に、名前が `name` のボタンを置く。 押せるのは `availability` が使えるときだけで、使えないときは押せず、無効の
+/// 見た目にする。 ツールチップには `hint` を出し、使えなくて理由があれば、その下の行に理由を足す。
 /// 押した状態の見た目が要るボタン (切り替えのボタン) は `show_toggle` を使う。
 /// 背景は部品の状態 (押下・ホバーなど) の色で塗り、中身は `paint` が描く。 `paint` には、描く先、ボタンの領域、
 /// 中身を描く文字・線の色、部品の応答 (ホバー・押下の判定) を渡す。
@@ -21,40 +22,36 @@ pub fn show(
     rect: Rect,
     name: &str,
     hint: &str,
-    enabled: bool,
-    reason: Option<&str>,
+    availability: Availability,
     paint: impl FnOnce(&Painter, Rect, Color32, &Response),
 ) -> Response {
-    place(ui, rect, name, hint, enabled, reason, None, paint)
+    place(ui, rect, name, hint, availability, None, paint)
 }
 
 /// `show` と同じだが、オンとオフを切り替えるボタン。 `on` のときは押した状態の見た目にし、読み上げにも
 /// 切り替えの状態 (オン・オフ) を出す。
-#[allow(clippy::too_many_arguments)]
 pub fn show_toggle(
     ui: &mut Ui,
     rect: Rect,
     name: &str,
     hint: &str,
-    enabled: bool,
-    reason: Option<&str>,
+    availability: Availability,
     on: bool,
     paint: impl FnOnce(&Painter, Rect, Color32, &Response),
 ) -> Response {
-    place(ui, rect, name, hint, enabled, reason, Some(on), paint)
+    place(ui, rect, name, hint, availability, Some(on), paint)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn place(
     ui: &mut Ui,
     rect: Rect,
     name: &str,
     hint: &str,
-    enabled: bool,
-    reason: Option<&str>,
+    availability: Availability,
     toggled: Option<bool>,
     paint: impl FnOnce(&Painter, Rect, Color32, &Response),
 ) -> Response {
+    let enabled = availability.enabled();
     // 子の `Ui` は、親の配置のカーソルを動かさない (`scope` と違い、使った領域を親に取らせない)
     let id = ui.scope_id().with(("named_button", name));
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
@@ -80,7 +77,7 @@ fn place(
     });
     if enabled {
         theme::hover_text(response, hint)
-    } else if let Some(reason) = reason {
+    } else if let Some(reason) = availability.reason() {
         theme::disabled_hover_text(response, &format!("{hint}\n{reason}"))
     } else {
         theme::disabled_hover_text(response, hint)

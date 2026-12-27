@@ -1,0 +1,354 @@
+//! 操作ごとの、押せるかどうかと理由 (feature doc f199 の `### 理由の表` と `### 分割と結合の理由`)。
+//!
+//! メニュー、音符のメニュー、ガイド、「詳細」は、同じ操作の部品にここの関数の値を渡す。 押せる条件は各操作の今の条件を
+//! そのまま呼び、押せないときだけ、理由を表に書いた順に見る (`Availability::when`)。 理由を出さない条件 (閉じる処理、
+//! ドラッグ中) は `and_quiet` で重ねる。 `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読む。
+
+use vox_core::{Document, NoteId, SourceFrame, Track, TrackId, TrackRole, overwritable_note_count};
+
+use super::VoxApp;
+use crate::availability::{
+    ANALYSIS_NOT_LOADED, ANALYZING, Availability, KARAOKE_SOURCE_MISSING, NO_KARAOKE, NO_NOTES,
+    NO_SELECTION, NO_VOCAL, NOT_ANALYZED, SOURCE_MISSING,
+};
+use crate::vocal_editor::vocal_editor_target;
+
+/// まとめられる列がないときの、結合の理由。
+const MERGE_NO_RUN: &str = "すき間なくつながった音符を 2 つ以上選ぶと結合できます。";
+/// ほかの原因で結合できないときの理由。
+const MERGE_OTHER: &str = "この音符は結合できません。";
+/// メニューを開いた位置で分割できないときの理由。
+const SPLIT_HERE: &str = "この位置では分割できません。";
+const ALREADY_MUTED: &str = "選んだ音符は、もう無音です。";
+const NOTHING_MUTED: &str = "選んだ音符に、無音のものがありません。";
+const NOTHING_TO_RESET: &str = "選んだ音符に、解析した値へ戻せるものがありません。";
+const NOTHING_CONNECTED: &str = "後ろに、まだ選んでいない、すき間なくつながった音符がありません。";
+const NOTHING_PITCH: &str = "選んだ音符の音の高さは、手で変えていません。";
+const NOTHING_TIMING: &str = "選んだ音符の開始位置と長さは、手で変えていません。";
+const NOTHING_CURVE: &str = "選んだ音符に、描いたカーブがありません。";
+const JUDGING: &str = "テンポとキーの判定が終わると使えます。";
+const SEARCHING: &str = "歌い出しの位置を探し終わると使えます。";
+const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません。";
+const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません。";
+const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません。";
+
+/// 識別子 `id` のトラック。
+fn track_of(document: &Document, id: TrackId) -> Option<&Track> {
+    document
+        .tracks()
+        .iter()
+        .find(|track| track.id == id)
+        .map(|track| track.as_ref())
+}
+
+/// トラックが音符を 1 つ以上持つか。
+fn has_notes(track: &Track) -> bool {
+    track.analysis.as_ref().is_some_and(|analysis| {
+        analysis
+            .phrases
+            .iter()
+            .any(|phrase| !phrase.notes().is_empty())
+    })
+}
+
+impl VoxApp {
+    // ---- 音符の操作の対象 ----
+
+    /// 音源が参照切れか。
+    fn is_missing(&self, track: &Track) -> bool {
+        self.session.missing_source(&track.source).is_some()
+    }
+
+    /// 表示対象のトラックの状態の理由を、ボーカルなし、解析中、未解析、読み込めていない、音符なしの順に見る。
+    /// `document` は、呼び出し側の操作の押せる条件が読む版。 読み込めていないは、`needs_frames` が真の操作だけで見る。
+    fn target_reason(&self, document: &Document, needs_frames: bool) -> Option<&'static str> {
+        let Some(track) = vocal_editor_target(self.selection.track, document)
+            .and_then(|target| track_of(document, target))
+        else {
+            return Some(NO_VOCAL);
+        };
+        let has_notes = has_notes(track);
+        if !has_notes && self.session.analysis_running(track.id) {
+            return Some(ANALYZING);
+        }
+        // 未解析と読み込めていないは、「音符を解析し直す」を案内する。 参照切れではそれが選べないので、参照切れの文にする
+        let unless_missing = |reason| {
+            if self.is_missing(track) {
+                SOURCE_MISSING
+            } else {
+                reason
+            }
+        };
+        let Some(analysis) = &track.analysis else {
+            return Some(unless_missing(NOT_ANALYZED));
+        };
+        if needs_frames && self.session.analysis_frames(&analysis.frames).is_none() {
+            return Some(unless_missing(ANALYSIS_NOT_LOADED));
+        }
+        (!has_notes).then_some(NO_NOTES)
+    }
+
+    /// 今の版の表示対象の状態の理由に、選択なしを足したもの。
+    fn selection_reason(&self) -> Option<&'static str> {
+        self.target_reason(self.session.document(), false)
+            .or_else(|| {
+                self.selected_notes_of_target()
+                    .is_none()
+                    .then_some(NO_SELECTION)
+            })
+    }
+
+    /// 「すべての音符を選択」。
+    pub(super) fn select_all_availability(&self) -> Availability {
+        Availability::when(self.target_has_notes(), || {
+            self.target_reason(self.session.document(), false)
+        })
+    }
+
+    /// 「カーブを描く」。
+    pub(super) fn draw_curve_availability(&self) -> Availability {
+        Availability::when(self.target_has_notes(), || {
+            self.target_reason(self.session.document(), false)
+        })
+    }
+
+    /// 「発音位置を直す」。
+    pub(super) fn edit_onsets_availability(&self) -> Availability {
+        Availability::when(self.onset_edit_available(), || {
+            self.target_reason(self.session.document(), true)
+        })
+    }
+
+    /// 揺れとふらつきのスライダー。 `has_reference` は、値を出す基準の音符があるか (倍率を変える音符を選んでいるか)。
+    pub(super) fn scale_availability(&self, has_reference: bool) -> Availability {
+        Availability::when(has_reference, || self.selection_reason())
+    }
+
+    // ---- 分割と結合 ----
+
+    /// 「音符を結合」と「結合」。
+    pub(super) fn merge_availability(&self) -> Availability {
+        Availability::when(self.can_merge_selected_notes(), || {
+            let document = self.session.document();
+            // 自動か手の値を持つ音符があるトラックは、解析のフレームの値がないと結合の計画を作れない
+            let needs_frames = vocal_editor_target(self.selection.track, document)
+                .and_then(|target| track_of(document, target))
+                .and_then(|track| track.analysis.as_ref())
+                .is_some_and(|analysis| {
+                    analysis
+                        .phrases
+                        .iter()
+                        .flat_map(|phrase| phrase.notes())
+                        .any(|note| note.timing.quantize.is_some() || note.timing.manual.is_some())
+                });
+            self.target_reason(document, needs_frames).or_else(|| {
+                if self.selected_notes_of_target().is_none() {
+                    Some(NO_SELECTION)
+                } else if !self.selection.notes.has_connected_run(document) {
+                    Some(MERGE_NO_RUN)
+                } else {
+                    Some(self.merge_refusal().unwrap_or(MERGE_OTHER))
+                }
+            })
+        })
+    }
+
+    /// 音符のメニューの「ここで分割」。 `split` は、メニューを開いた位置の分割の計画の対象 (分割できない位置なら `None`)。
+    pub(super) fn split_availability(
+        &self,
+        split: Option<(TrackId, NoteId, SourceFrame)>,
+    ) -> Availability {
+        let can_split = split.is_some_and(|(track, note, at)| self.can_split_note(track, note, at));
+        Availability::when(can_split, || {
+            // 音符のメニューは音符の上でだけ開くので、残るのは読み込めていない (か参照切れ) と、位置の理由だけ
+            self.target_reason(self.session.document(), true)
+                .or(Some(SPLIT_HERE))
+        })
+    }
+
+    // ---- 選んだ音符の操作 ----
+
+    /// 「音符を無音化」と「無音にする」。
+    pub(super) fn mute_availability(&self) -> Availability {
+        Availability::when(self.can_set_selected_notes_muted(true), || {
+            self.selection_reason().or(Some(ALREADY_MUTED))
+        })
+    }
+
+    /// 「無音を解除」 (音符のメニューだけ)。
+    pub(super) fn unmute_availability(&self) -> Availability {
+        Availability::when(self.can_set_selected_notes_muted(false), || {
+            Some(NOTHING_MUTED)
+        })
+    }
+
+    /// 「音符を解析値に戻す」。
+    pub(super) fn reset_to_analysis_availability(&self) -> Availability {
+        Availability::when(self.can_reset_selected_notes_to_analysis(), || {
+            self.selection_reason().or(Some(NOTHING_TO_RESET))
+        })
+    }
+
+    /// 「後ろのつながった音符も選ぶ」 (音符のメニューだけ)。
+    pub(super) fn select_connected_availability(&self) -> Availability {
+        let connected = self
+            .selection
+            .notes
+            .connected_after(self.session.document());
+        Availability::when(!connected.is_empty(), || Some(NOTHING_CONNECTED))
+    }
+
+    /// 「音高を元に戻す」 (音符のメニューだけ)。 `has_manual_center` は、選んだ音符のどれかが中心音高の手の値を持つか。
+    pub(super) fn reset_pitch_availability(&self, has_manual_center: bool) -> Availability {
+        Availability::when(has_manual_center, || Some(NOTHING_PITCH))
+    }
+
+    /// 「タイミングを元に戻す」 (音符のメニューだけ)。
+    pub(super) fn reset_timing_availability(&self) -> Availability {
+        Availability::when(self.can_reset_selected_timings(), || Some(NOTHING_TIMING))
+    }
+
+    /// 「描いたカーブを消す」 (音符のメニューだけ)。
+    pub(super) fn clear_curves_availability(&self) -> Availability {
+        Availability::when(self.can_clear_selected_curves(), || Some(NOTHING_CURVE))
+    }
+
+    /// 「選択中の音符を補正」。
+    pub(super) fn apply_to_selection_availability(&self) -> Availability {
+        Availability::when(self.can_apply_correction_to_selected_notes(), || {
+            self.selection_reason()
+        })
+        .and_quiet(!self.flow.closing)
+    }
+
+    /// 「選択中の音符の補正を消す」。
+    pub(super) fn clear_selection_correction_availability(&self) -> Availability {
+        Availability::when(self.can_clear_correction_of_selected_notes(), || {
+            self.selection_reason().or(Some(NOTHING_TO_CLEAR_SELECTED))
+        })
+        .and_quiet(!self.flow.closing)
+    }
+
+    // ---- 全体にかける補正 ----
+
+    /// 全体にかける操作の理由。 最後に commit した版のすべての歌ってみたボーカルで、ボーカルなし、解析中、未解析、
+    /// 音符なしの順に見る。 解析中から後は、どのボーカルにも音符がないときだけ当てはまる。
+    fn all_vocals_reason(&self) -> Option<&'static str> {
+        let vocals: Vec<&Track> = self
+            .session
+            .committed_document()
+            .tracks()
+            .iter()
+            .map(|track| track.as_ref())
+            .filter(|track| track.role == TrackRole::CoverVocal)
+            .collect();
+        if vocals.is_empty() {
+            return Some(NO_VOCAL);
+        }
+        if vocals.iter().any(|track| has_notes(track)) {
+            return None;
+        }
+        if vocals
+            .iter()
+            .any(|track| self.session.analysis_running(track.id))
+        {
+            return Some(ANALYZING);
+        }
+        let mut unanalyzed = vocals
+            .iter()
+            .filter(|track| track.analysis.is_none())
+            .peekable();
+        if unanalyzed.peek().is_some() {
+            return Some(if unanalyzed.all(|track| self.is_missing(track)) {
+                SOURCE_MISSING
+            } else {
+                NOT_ANALYZED
+            });
+        }
+        Some(NO_NOTES)
+    }
+
+    /// 「ボーカルを自動補正」と ①-3 の `補正する`。
+    pub(super) fn apply_correction_availability(&self) -> Availability {
+        Availability::when(self.correction_enabled().0, || self.all_vocals_reason())
+    }
+
+    /// 「手で直した音符も補正する…」。 ドラッグの間は、理由を出さずに無効にする。
+    pub(super) fn overwrite_manual_availability(&self) -> Availability {
+        let has_manual = overwritable_note_count(self.session.committed_document()) >= 1;
+        Availability::when(has_manual, || {
+            self.all_vocals_reason().or(Some(NOTHING_MANUAL))
+        })
+        .and_quiet(!self.session.in_transaction())
+    }
+
+    /// 「補正を取り消す」と ①-3 の `補正を取り消す`。
+    pub(super) fn clear_correction_availability(&self) -> Availability {
+        Availability::when(self.correction_enabled().1, || Some(NOTHING_TO_CLEAR))
+    }
+
+    // ---- 解析 ----
+
+    /// 「テンポとキーを解析し直す」と ①-1 の `判定する`。
+    pub(super) fn karaoke_analysis_availability(&self) -> Availability {
+        Availability::when(self.session.can_start_karaoke_analysis(), || {
+            let Some(karaoke) = self.session.committed_document().used_karaoke() else {
+                return Some(NO_KARAOKE);
+            };
+            if self.is_missing(karaoke) {
+                return Some(KARAOKE_SOURCE_MISSING);
+            }
+            self.session.karaoke_analysis_percent().map(|_| JUDGING)
+        })
+    }
+
+    /// 「音符を解析し直す」と ①-2 の `音符に分ける`。 解析中は、音符の有無を問わない。
+    pub(super) fn reanalyze_notes_availability(&self) -> Availability {
+        let document = self.session.committed_document();
+        let target = vocal_editor_target(self.selection.track, document);
+        Availability::when(
+            target.is_some_and(|track| self.session.can_start_analysis(track)),
+            || {
+                let Some(track) = target.and_then(|target| track_of(document, target)) else {
+                    return Some(NO_VOCAL);
+                };
+                if self.is_missing(track) {
+                    return Some(SOURCE_MISSING);
+                }
+                self.session.analysis_running(track.id).then_some(ANALYZING)
+            },
+        )
+    }
+
+    /// 「歌い出しの位置を解析し直す」と ①-2 の `歌い出しを合わせる`・`もう一度試す`。 `target` は、探索するボーカル。
+    pub(super) fn vocal_alignment_availability(&self, target: Option<TrackId>) -> Availability {
+        Availability::when(
+            target.is_some_and(|track| self.session.can_start_vocal_alignment(track)),
+            || {
+                let document = self.session.committed_document();
+                let Some(track) = target.and_then(|target| track_of(document, target)) else {
+                    return Some(NO_VOCAL);
+                };
+                let Some(karaoke) = document.used_karaoke() else {
+                    return Some(NO_KARAOKE);
+                };
+                if self.is_missing(karaoke) {
+                    return Some(KARAOKE_SOURCE_MISSING);
+                }
+                if !has_notes(track) && self.session.analysis_running(track.id) {
+                    return Some(ANALYZING);
+                }
+                if self.session.vocal_alignment_percent(track.id).is_some() {
+                    return Some(SEARCHING);
+                }
+                track.analysis.is_none().then(|| {
+                    if self.is_missing(track) {
+                        SOURCE_MISSING
+                    } else {
+                        NOT_ANALYZED
+                    }
+                })
+            },
+        )
+    }
+}

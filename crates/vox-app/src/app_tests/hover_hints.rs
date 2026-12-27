@@ -8,6 +8,8 @@ use vox_core::{Command, NoteId};
 
 use super::note_selection::at;
 use super::project::{make_project, s14};
+use super::time_map_view::voiced_at;
+use super::vocal_editor::note;
 use super::*;
 
 const SNAP_TO_BEAT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします。";
@@ -37,7 +39,7 @@ const RESOLUTION: &str = "歌を合わせる拍の細かさです。自動では
 
 impl Fixture {
     /// ウィンドウの高さを `height` にして描き直す (右ペインの下の方の部品を、隠れないようにする)。
-    fn make_taller(&mut self, height: f32) {
+    pub(super) fn make_taller(&mut self, height: f32) {
         let size = vec2(self.size.x, height);
         self.harness.set_size(size);
         self.harness.run();
@@ -57,7 +59,7 @@ impl Fixture {
     }
 
     /// ポインターを外して前の吹き出しを消してから `pos` に置いて待ち、新しく出た 12 px の文を行に分けて返す。
-    fn tooltip_lines(&mut self, pos: Pos2) -> Vec<String> {
+    pub(super) fn tooltip_lines(&mut self, pos: Pos2) -> Vec<String> {
         self.harness.remove_cursor();
         self.harness.run_steps(30);
         let mut before = self.small_texts();
@@ -84,14 +86,14 @@ impl Fixture {
 
     /// 役割が `role` で名前が `name` の部品の中心に置いたときの吹き出しの行。
     #[track_caller]
-    fn tooltip_of(&mut self, role: Role, name: &str) -> Vec<String> {
+    pub(super) fn tooltip_of(&mut self, role: Role, name: &str) -> Vec<String> {
         let pos = self.part(role, name).rect().center();
         self.tooltip_lines(pos)
     }
 
     /// 選択の部品 (読み上げの名前が `name`) の吹き出しの行。
     #[track_caller]
-    fn tooltip_of_combo(&mut self, name: &str) -> Vec<String> {
+    pub(super) fn tooltip_of_combo(&mut self, name: &str) -> Vec<String> {
         let pos = must(self.combo_node(name).map(|node| node.rect()), name).center();
         self.tooltip_lines(pos)
     }
@@ -157,6 +159,15 @@ fn h1_no_description_is_painted_without_the_pointer() {
     fixture.harness.remove_cursor();
     fixture.harness.run_steps(30);
     fixture.assert_no_description_is_painted("「詳細」");
+
+    // 参照切れのトラックは、`再リンク` と `参照切れ` が見えるが、説明は重ねるまで出さない
+    let (mut fixture, _a, _project) = s14("hh-h1-missing", None);
+    fixture.show_detail();
+    fixture.click_row(0);
+    assert!(fixture.query_part(Role::Button, "再リンク").is_some());
+    fixture.harness.remove_cursor();
+    fixture.harness.run_steps(30);
+    fixture.assert_no_description_is_painted("参照切れのトラックの「詳細」");
 }
 
 // ---- H2: 説明の表のすべての部品と場所 ----
@@ -264,9 +275,10 @@ fn h3_edit_onsets_shows_no_description_while_disabled() {
     fixture.click_row(0);
     let node = fixture.part(Role::CheckBox, "発音位置を直す");
     assert!(node.accesskit_node().is_disabled());
+    // 説明ではなく、選べない理由 (まだ音符に分けていない) だけを出す
     assert_eq!(
         fixture.tooltip_of(Role::CheckBox, "発音位置を直す"),
-        Vec::<String>::new()
+        ["「解析」→「音符を解析し直す」で音符に分けると使えます。"]
     );
 }
 
@@ -499,4 +511,23 @@ fn h15_only_split_merge_and_mute_show_their_keys_in_the_note_menu() {
             "{label}: {items:?}"
         );
     }
+    fixture.harness.key_press(Key::Escape);
+    fixture.harness.run_steps(3);
+
+    // 「結合」が選べるとき (すき間なくつながった 2 つを選ぶ) も同じキーを出す
+    fixture.install_analysis(
+        vec![
+            note(1, 48_000, 48_000, 6000.0, 1.0),
+            note(2, 96_000, 48_000, 6000.0, 1.0),
+        ],
+        Some(voiced_at(&[(200, 600)])),
+    );
+    fixture.select_notes_of(0, &[1, 2]);
+    let pos = at(&fixture, 150.0, 41.5);
+    fixture.open_note_menu_at(pos);
+    let items = note_menu_keys(&fixture);
+    assert!(
+        items.contains(&("結合".to_string(), false, vec!["J".to_string()])),
+        "{items:?}"
+    );
 }

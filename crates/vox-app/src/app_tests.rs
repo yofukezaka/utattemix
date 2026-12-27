@@ -42,6 +42,7 @@ mod commit_after_save;
 mod compare;
 mod correction_result;
 mod curve_draw;
+mod disabled_reasons_notes;
 mod drop_load;
 mod edit_during_save;
 mod export;

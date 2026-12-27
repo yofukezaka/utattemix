@@ -466,14 +466,17 @@ impl Panel<'_> {
         let mut sliders = SliderLayouts::default();
         ui.horizontal(|ui| {
             let slider_width = (width - NUMBER_FIELD_WIDTH - 40.0).max(40.0);
-            sliders.volume = Some(draw_slider(
-                ui,
-                slider_width,
-                ratio_of_volume(self.track.volume_db),
-                self.track.volume_db,
-                "音量スライダー",
-                false,
-            ));
+            sliders.volume = Some(
+                draw_slider(
+                    ui,
+                    slider_width,
+                    ratio_of_volume(self.track.volume_db),
+                    self.track.volume_db,
+                    "音量スライダー",
+                    false,
+                )
+                .1,
+            );
             self.text_field(ui, Field::Volume, label.id, NUMBER_FIELD_WIDTH);
             ui.label("dB");
         });
@@ -483,14 +486,17 @@ impl Panel<'_> {
         theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
             ui.horizontal(|ui| {
                 let slider_width = (width - 48.0).max(40.0);
-                sliders.pan = Some(draw_slider(
-                    ui,
-                    slider_width,
-                    ratio_of_pan(self.track.pan),
-                    self.track.pan,
-                    "パンスライダー",
-                    true,
-                ));
+                sliders.pan = Some(
+                    draw_slider(
+                        ui,
+                        slider_width,
+                        ratio_of_pan(self.track.pan),
+                        self.track.pan,
+                        "パンスライダー",
+                        true,
+                    )
+                    .1,
+                );
                 ui.label(format_pan(self.track.pan));
             });
         });

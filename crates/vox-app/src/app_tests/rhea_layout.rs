@@ -676,7 +676,7 @@ fn guide_screen(
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(screen.width, 1400.0));
             let key = MusicalKey::new(1, KeyMode::Minor).unwrap();
             let scale = ScaleView {
-                enabled: true,
+                availability: crate::availability::Availability::ENABLED,
                 modulation_percent: 100,
                 drift_percent: 100,
             };
@@ -687,7 +687,10 @@ fn guide_screen(
                 GuideView {
                     cover: scene.cover,
                     karaoke: scene.karaoke.clone(),
+                    karaoke_analysis: crate::availability::Availability::ENABLED,
+                    notes_analysis: crate::availability::Availability::ENABLED,
                     alignment: scene.alignment.clone(),
+                    alignment_availability: crate::availability::Availability::ENABLED,
                     correction_done: false,
                     load_enabled: true,
                     snap_to_semitone: &mut snap,
@@ -706,8 +709,8 @@ fn guide_screen(
                         },
                         strength: &mut strength,
                         timing_strength: &mut timing_strength,
-                        can_apply: true,
-                        can_clear: true,
+                        apply: crate::availability::Availability::ENABLED,
+                        clear: crate::availability::Availability::ENABLED,
                         result: vec!["123456 個の音符を補正しました".to_string()],
                         notices: Vec::new(),
                     },
@@ -886,12 +889,11 @@ fn narrowest_scenes() -> [GuideScene; 3] {
     [
         GuideScene {
             cover: CoverVocalStep::Analyzed { notes: 12345 },
-            karaoke: KaraokeStep::NotAnalyzed { can_start: true },
+            karaoke: KaraokeStep::NotAnalyzed,
             alignment: Some(AlignmentRow {
                 text: "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください".to_string(),
                 button: Some(AlignmentButton {
                     action: AlignmentAction::Align,
-                    enabled: true,
                 }),
                 positions: vec![
                     position(VocalPositionKind::Original, 0.0, 0, true),
@@ -905,7 +907,7 @@ fn narrowest_scenes() -> [GuideScene; 3] {
         },
         // 未解析のボーカル: ①-2 の `音符に分ける` がある
         GuideScene {
-            cover: CoverVocalStep::NotAnalyzed { can_start: true },
+            cover: CoverVocalStep::NotAnalyzed,
             ..GuideScene::default()
         },
         GuideScene {
@@ -977,7 +979,7 @@ fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
         for scene in narrowest_scenes() {
             let what = format!("表示倍率 {pixels_per_point} の {:?}", scene.stage);
             let buttons: &[&str] = match scene.stage {
-                GuideStage::Basic if matches!(scene.cover, CoverVocalStep::NotAnalyzed { .. }) => {
+                GuideStage::Basic if matches!(scene.cover, CoverVocalStep::NotAnalyzed) => {
                     &["音符に分ける"]
                 }
                 GuideStage::Basic => &[

@@ -140,6 +140,19 @@ impl NoteSelection {
         added
     }
 
+    /// 選んだ音符に、すき間なくつながって並ぶ 2 つ以上の列があるか (結合でまとめられる列)。 「つながった」は
+    /// `connected_after` と同じ。 `target` がないときは偽。
+    pub fn has_connected_run(&self, document: &Document) -> bool {
+        let Some(target) = self.target else {
+            return false;
+        };
+        note_ranges_in_source_order(document, target)
+            .windows(2)
+            .any(|pair| {
+                pair.iter().all(|(_, id)| self.ids.contains(id)) && pair[0].0.end == pair[1].0.start
+            })
+    }
+
     /// `connected_after` の音符を選択に加える。 起点は変えない。
     pub fn extend_connected(&mut self, document: &Document) {
         let added = self.connected_after(document);

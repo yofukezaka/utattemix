@@ -64,8 +64,8 @@ pub(crate) fn show_snap_unit_row(ui: &mut Ui, unit: &mut SnapUnit, wrap: bool) {
 /// 揺れとふらつきのスライダーに出す値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScaleView {
-    /// 倍率を変える音符を選んでいるか。 偽なら、スライダーは無効。
-    pub enabled: bool,
+    /// スライダーを使えるか (倍率を変える音符を選んでいれば使える) と、使えないときの理由。
+    pub availability: Availability,
     /// 揺れの値 (整数の %)。
     pub modulation_percent: u32,
     /// ふらつきの値 (整数の %)。
@@ -125,7 +125,7 @@ pub fn show(
         width,
         NoteScaleKind::Modulation,
         scales.modulation_percent,
-        scales.enabled,
+        scales.availability,
         true,
     );
     let drift = show_scale_slider(
@@ -133,7 +133,7 @@ pub fn show(
         width,
         NoteScaleKind::Drift,
         scales.drift_percent,
-        scales.enabled,
+        scales.availability,
         true,
     );
     let draw_response = theme::checkbox(

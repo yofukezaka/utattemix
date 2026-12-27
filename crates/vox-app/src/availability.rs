@@ -6,27 +6,19 @@
 /// まだない機能の部品の理由。
 #[allow(dead_code)]
 pub const NOT_YET: &str = "今後のバージョンで使えるようになります";
-#[allow(dead_code)]
 pub const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます。";
-#[allow(dead_code)]
 pub const NO_KARAOKE: &str = "カラオケ音源を読み込むと使えます。";
 /// 参照切れのトラックの理由。 トラック一覧の `参照切れ` の説明も同じ文。
 pub const SOURCE_MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-#[allow(dead_code)]
 pub const KARAOKE_SOURCE_MISSING: &str = "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-#[allow(dead_code)]
 pub const ANALYZING: &str = "音符に分け終わると使えます。";
-#[allow(dead_code)]
 pub const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます。";
-#[allow(dead_code)]
 pub const NO_NOTES: &str = "このトラックには音符がありません。";
-#[allow(dead_code)]
 pub const NO_SELECTION: &str = "音符を選ぶと使えます。";
 #[allow(dead_code)]
 pub const SAVING: &str = "保存が終わると使えます。";
 #[allow(dead_code)]
 pub const OPENING: &str = "プロジェクトを開き終わると使えます。";
-#[allow(dead_code)]
 pub const ANALYSIS_NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください。";
 
 /// 押せるかどうかと、押せないときにホバーで出す理由。
@@ -52,7 +44,6 @@ impl Availability {
     }
 
     /// いつも押せない。
-    #[allow(dead_code)]
     pub const fn disabled(reason: &'static str) -> Self {
         Self {
             enabled: false,

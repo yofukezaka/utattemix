@@ -52,7 +52,8 @@ pub struct SliderLayout {
     pub id: Id,
 }
 
-/// 横向きのスライダーを描く。 左端が最小、右端が最大。 描いた位置を返す。
+/// 横向きのスライダーを描く。 左端が最小、右端が最大。 部品の応答 (ホバーの文を付ける呼び出し側が使う) と、
+/// 描いた位置を返す。
 /// 値の割り当ては呼び出し側が決める (音量・パンは x に対して線形。 「音符」の欄のスライダーは、100% の位置だけ物理画素に合わせる)。 クリックとドラッグは `InspectorState` が、押したイベントから扱う
 /// (「音符」の欄のスライダーは `scale_slider::NoteScaleTool`)。
 pub(crate) fn draw_slider(
@@ -62,7 +63,7 @@ pub(crate) fn draw_slider(
     value: f64,
     accessible_label: &str,
     with_center_mark: bool,
-) -> SliderLayout {
+) -> (Response, SliderLayout) {
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, SLIDER_HEIGHT), Sense::click_and_drag());
     let (x0, x1) = knob_range(rect);
@@ -82,12 +83,13 @@ pub(crate) fn draw_slider(
             );
         });
     }
-    SliderLayout {
+    let layout = SliderLayout {
         rect,
         x0,
         x1,
         id: response.id,
-    }
+    };
+    (response, layout)
 }
 
 /// 0〜100 % の整数を選ぶスライダーを、幅 `width` で描く。 `name` は読み上げの名前。 左右の矢印キーで 1 ずつ動き、
@@ -215,7 +217,7 @@ mod tests {
                         let response = percent_slider(ui, 200.0, &mut state.percent, "Rate");
                         (state.rect, state.id) = (response.rect, response.id);
                     } else {
-                        let layout = draw_slider(
+                        let (_, layout) = draw_slider(
                             ui,
                             200.0,
                             state.ratio,

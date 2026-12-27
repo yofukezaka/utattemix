@@ -22,6 +22,7 @@ use vox_core::{
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
 use crate::auto_correction_section::TIMING_STRENGTH_HINT;
+use crate::availability::Availability;
 use crate::messages::{alignment_moved_text, shift_text};
 use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row, visible_part};
 use crate::panels::HANDLE_WIDTH;
@@ -76,6 +77,8 @@ const ALIGNMENT_NOT_YET: &str = "歌い出しは、まだ合わせていませ�
 const ALIGNMENT_UNREADABLE: &str = "カラオケ音源を読み込めないため、歌い出しを合わせられません";
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
+/// 開始位置補正の限度を超える候補の理由。
+const BEYOND_OFFSET_LIMIT: &str = "動かせる範囲を超えるため、選べません。";
 /// ④ の手順 1 の説明の文。
 const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
 
@@ -215,8 +218,8 @@ pub enum CoverVocalStep {
     Analyzing { percent: u8 },
     /// 表示対象が解析結果を持つ。 `notes` は表示対象の音符の数。
     Analyzed { notes: usize },
-    /// 表示対象が解析結果を持たず、ジョブも動いていない。 `can_start` は、解析を始められるか。
-    NotAnalyzed { can_start: bool },
+    /// 表示対象が解析結果を持たず、ジョブも動いていない。
+    NotAnalyzed,
 }
 
 /// 手順 2 の状態を、最後に commit した版のドキュメントとジョブの一覧から決める。 上の行から順に判定し、最初に
@@ -242,9 +245,7 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
                 .map(|phrase| phrase.notes().len())
                 .sum(),
         },
-        None => CoverVocalStep::NotAnalyzed {
-            can_start: session.can_start_analysis(target),
-        },
+        None => CoverVocalStep::NotAnalyzed,
     }
 }
 
@@ -279,8 +280,8 @@ pub enum KaraokeStep {
     NoKaraoke,
     /// 使うカラオケの判定が動いている。 `percent` はそのジョブの進捗 (0〜100)。
     Analyzing { percent: u8 },
-    /// 使うカラオケが未判定。 「まだ判定していません」と `判定する` を出す。 `can_start` は `判定する` を押せるか。
-    NotAnalyzed { can_start: bool },
+    /// 使うカラオケが未判定。 「まだ判定していません」と `判定する` を出す。
+    NotAnalyzed,
     /// 判定の結果。 文を上から並べる (テンポとキーの両方に有効な値があれば 1 行、なければ 2 行)。
     Result { lines: Vec<String> },
 }
@@ -303,9 +304,7 @@ pub fn karaoke_step(session: &Session) -> KaraokeStep {
         && document.tempo().layers.detected.is_none()
         && document.song_key().detected.is_none();
     if !analyzed && !nothing_detected {
-        return KaraokeStep::NotAnalyzed {
-            can_start: session.can_start_karaoke_analysis(),
-        };
+        return KaraokeStep::NotAnalyzed;
     }
     KaraokeStep::Result {
         lines: result_lines(document),
@@ -377,12 +376,10 @@ impl AlignmentAction {
     }
 }
 
-/// ①-2 の歌い出しの行のボタン。
+/// ①-2 の歌い出しの行のボタン。 押せるかどうかは `GuideView::alignment_availability`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlignmentButton {
     pub action: AlignmentAction,
-    /// 押せるか。
-    pub enabled: bool,
 }
 
 /// ①-2 の歌い出しの行。
@@ -449,12 +446,7 @@ fn alignment_row_contents(session: &Session, target: Option<TrackId>) -> Option<
     if analyzing {
         return None;
     }
-    let button = |action| {
-        Some(AlignmentButton {
-            action,
-            enabled: session.can_start_vocal_alignment(target),
-        })
-    };
+    let button = |action| Some(AlignmentButton { action });
     let not_moved = if vocal.offset_by_hand {
         ALIGNMENT_KEPT_BY_HAND
     } else {
@@ -542,8 +534,14 @@ pub struct GuideView<'a> {
     pub cover: CoverVocalStep,
     /// ① の手順 1 の状態。
     pub karaoke: KaraokeStep,
+    /// ① の手順 1 の `判定する` を押せるかと、押せない理由。
+    pub karaoke_analysis: Availability,
+    /// ① の手順 2 の `音符に分ける` を押せるかと、押せない理由。
+    pub notes_analysis: Availability,
     /// ① の手順 2 の歌い出しの行。
     pub alignment: Option<AlignmentRow>,
+    /// 歌い出しの行のボタンを押せるかと、押せない理由。
+    pub alignment_availability: Availability,
     /// ① の手順 3 が済みか (`correction_step_done`)。
     pub correction_done: bool,
     /// 読み込みのボタン (① の手順 1 と手順 2) を押せるか。 `false` なら無効にする。
@@ -570,10 +568,10 @@ pub struct CorrectionView<'a> {
     pub strength: &'a mut CorrectionStrength,
     /// タイミングの強さ。 読み書きする。
     pub timing_strength: &'a mut TimingStrength,
-    /// `補正する` を押せるか。
-    pub can_apply: bool,
-    /// `補正を取り消す` を押せるか。
-    pub can_clear: bool,
+    /// `補正する` を押せるかと、押せない理由。
+    pub apply: Availability,
+    /// `補正を取り消す` を押せるかと、押せない理由。
+    pub clear: Availability,
     /// 結果の行の文。 なければ空。
     pub result: Vec<String>,
     /// 結果の行の下に並べる知らせの文 (上から順)。
@@ -586,7 +584,7 @@ pub struct CorrectionView<'a> {
 /// 真になる (`view.load_enabled` が `false` のときは押せない)。 その下に `view.karaoke` の状態の文を出し、`判定する` が
 /// 押されたら `karaoke_analysis_requested` が真になる。 ① の手順 2 は `view.cover` の状態で描く。 `読み込む…` か
 /// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 `view.cover` が未解析なら、その下に
-/// `音符に分ける` を置き (`can_start` が偽か、`view.load_enabled` が `false` なら無効)、押されたら `notes_analysis_requested` が
+/// `音符に分ける` を置き (`view.notes_analysis` が使えなければ無効)、押されたら `notes_analysis_requested` が
 /// 真になる。 その下に `view.alignment` の行を描き、
 /// その行のボタンが押されたら `alignment_requested` が真、今の位置でない候補が押されたら `position_choice` がその位置になる。
 /// `view.alignment` の `searching` が真の間は、手順 2 に済みの印を出さない。 ① の手順 1・3 は、
@@ -608,7 +606,10 @@ pub fn show(
     let GuideView {
         cover,
         karaoke,
+        karaoke_analysis,
+        notes_analysis,
         alignment,
+        alignment_availability,
         correction_done,
         load_enabled,
         snap_to_semitone,
@@ -657,8 +658,13 @@ pub fn show(
                     for step in steps(stage) {
                         match step.kind {
                             GuideStepKind::LoadKaraoke => {
-                                let (load, analyze) =
-                                    show_karaoke_step(ui, step, &karaoke, load_enabled);
+                                let (load, analyze) = show_karaoke_step(
+                                    ui,
+                                    step,
+                                    &karaoke,
+                                    karaoke_analysis,
+                                    load_enabled,
+                                );
                                 karaoke_pressed |= load;
                                 analyze_pressed |= analyze;
                             }
@@ -667,7 +673,8 @@ pub fn show(
                                     ui,
                                     step,
                                     cover,
-                                    alignment.as_ref(),
+                                    notes_analysis,
+                                    alignment.as_ref().map(|row| (row, alignment_availability)),
                                     load_enabled,
                                 );
                                 load_pressed |= pressed.load;
@@ -817,12 +824,13 @@ fn show_cover_vocal_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
     cover: CoverVocalStep,
-    alignment: Option<&AlignmentRow>,
+    notes_analysis: Availability,
+    alignment: Option<(&AlignmentRow, Availability)>,
     load_enabled: bool,
 ) -> CoverVocalPressed {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
-    let searching = alignment.is_some_and(|row| row.searching);
+    let searching = alignment.is_some_and(|(row, _)| row.searching);
     let done = matches!(cover, CoverVocalStep::Analyzed { .. }) && !searching;
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
@@ -836,9 +844,7 @@ fn show_cover_vocal_step(
         CoverVocalStep::Analyzed { notes } => {
             (Some(format!("音符に分けました（{notes} 個）")), "＋ 追加")
         }
-        CoverVocalStep::NotAnalyzed { .. } => {
-            (Some("まだ音符に分けていません".to_string()), "＋ 追加")
-        }
+        CoverVocalStep::NotAnalyzed => (Some("まだ音符に分けていません".to_string()), "＋ 追加"),
     };
     // ボタンの幅を先に取り、文は残りの幅で折り返す。 行の高さは、折り返した文の高さで決める。 測った組版をそのまま
     // 描くので、行の高さと描く行数は食い違わない
@@ -866,14 +872,11 @@ fn show_cover_vocal_step(
         .add_enabled(load_enabled, egui::Button::new(button))
         .clicked();
     let notes = match cover {
-        // 解析を始めるのも、読み込みと同じく閉じる処理の最中は押せない
-        CoverVocalStep::NotAnalyzed { can_start } => {
-            show_notes_button(ui, row, center, can_start && load_enabled)
-        }
+        CoverVocalStep::NotAnalyzed => show_notes_button(ui, row, center, notes_analysis),
         _ => false,
     };
-    let (align, choice) = alignment.map_or((false, None), |alignment| {
-        show_alignment_row(ui, row, center, alignment)
+    let (align, choice) = alignment.map_or((false, None), |(alignment, availability)| {
+        show_alignment_row(ui, row, center, alignment, availability)
     });
     CoverVocalPressed {
         load,
@@ -897,13 +900,17 @@ struct CoverVocalPressed {
 
 /// ① の手順 2 の結果の行の下に、間 `MANUAL_ITEM_GAP` を空けて、`音符に分ける` を題の左端に置く。 下に
 /// `MANUAL_BOTTOM_PADDING` を空ける。 押されたら `true`。
-fn show_notes_button(ui: &mut egui::Ui, row: Rect, center: Pos2, enabled: bool) -> bool {
+fn show_notes_button(
+    ui: &mut egui::Ui,
+    row: Rect,
+    center: Pos2,
+    availability: Availability,
+) -> bool {
     ui.add_space(MANUAL_ITEM_GAP);
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_notes_analysis");
-    let pressed = body
-        .add_enabled(enabled, egui::Button::new("音符に分ける"))
-        .clicked();
+    let button = body.add_enabled(availability.enabled(), egui::Button::new("音符に分ける"));
+    let pressed = theme::hints(button, None, availability.reason()).clicked();
     allocate_status_body(ui, row, top, &body);
     pressed
 }
@@ -916,6 +923,7 @@ fn show_karaoke_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
     karaoke: &KaraokeStep,
+    karaoke_analysis: Availability,
     load_enabled: bool,
 ) -> (bool, bool) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
@@ -932,23 +940,27 @@ fn show_karaoke_step(
     let pressed = result_ui
         .add_enabled(load_enabled, egui::Button::new("読み込む…"))
         .clicked();
-    let analyze_pressed = show_karaoke_status(ui, row, center, karaoke);
+    let analyze_pressed = show_karaoke_status(ui, row, center, karaoke, karaoke_analysis);
     (pressed, analyze_pressed)
 }
 
 /// ① の手順 1 の文を、ボタンの行の下に描く。 題の左端から、右は `SIDE_PADDING` 内側までの幅で折り返し (選択できない)、
 /// 未判定なら文の下の独立した行に `判定する` を置き、下に `MANUAL_BOTTOM_PADDING` を空ける。 `判定する` が押されたら `true`。
 /// `row` と `center` は、手順の行とその番号の丸の中心。
-fn show_karaoke_status(ui: &mut egui::Ui, row: Rect, center: Pos2, karaoke: &KaraokeStep) -> bool {
-    let (sentences, can_start) = match karaoke {
+fn show_karaoke_status(
+    ui: &mut egui::Ui,
+    row: Rect,
+    center: Pos2,
+    karaoke: &KaraokeStep,
+    karaoke_analysis: Availability,
+) -> bool {
+    let (sentences, analyze) = match karaoke {
         KaraokeStep::NoKaraoke => (vec![KARAOKE_OPTIONAL.to_string()], None),
         KaraokeStep::Analyzing { percent } => (
             vec![format!("テンポとキーを判定しています… {percent}%")],
             None,
         ),
-        KaraokeStep::NotAnalyzed { can_start } => {
-            (vec![NOT_ANALYZED.to_string()], Some(*can_start))
-        }
+        KaraokeStep::NotAnalyzed => (vec![NOT_ANALYZED.to_string()], Some(karaoke_analysis)),
         KaraokeStep::Result { lines } => (lines.clone(), None),
     };
     let top = ui.cursor().top();
@@ -956,9 +968,9 @@ fn show_karaoke_status(ui: &mut egui::Ui, row: Rect, center: Pos2, karaoke: &Kar
     for sentence in sentences {
         add_wrapped_sentence(&mut body, &sentence);
     }
-    let pressed = can_start.is_some_and(|can_start| {
-        body.add_enabled(can_start, egui::Button::new("判定する"))
-            .clicked()
+    let pressed = analyze.is_some_and(|availability| {
+        let button = body.add_enabled(availability.enabled(), egui::Button::new("判定する"));
+        theme::hints(button, None, availability.reason()).clicked()
     });
     allocate_status_body(ui, row, top, &body);
     pressed
@@ -973,13 +985,17 @@ fn show_alignment_row(
     row: Rect,
     center: Pos2,
     alignment: &AlignmentRow,
+    availability: Availability,
 ) -> (bool, Option<FrameOffset>) {
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_alignment_row");
     add_wrapped_sentence(&mut body, &alignment.text);
     let pressed = alignment.button.is_some_and(|button| {
-        body.add_enabled(button.enabled, egui::Button::new(button.action.label()))
-            .clicked()
+        let response = body.add_enabled(
+            availability.enabled(),
+            egui::Button::new(button.action.label()),
+        );
+        theme::hints(response, None, availability.reason()).clicked()
     });
     let mut choice = None;
     if !alignment.positions.is_empty() {
@@ -991,8 +1007,10 @@ fn show_alignment_row(
                     shift_text(position.shift)
                 };
                 let button = egui::Button::selectable(position.current, label);
+                let response = ui.add_enabled(position.selectable, button);
+                let beyond_limit = (!position.selectable).then_some(BEYOND_OFFSET_LIMIT);
                 // 今の位置のボタンを押しても何も変えない
-                if ui.add_enabled(position.selectable, button).clicked() && !position.current {
+                if theme::hints(response, None, beyond_limit).clicked() && !position.current {
                     choice = Some(position.offset);
                 }
             }
@@ -1105,7 +1123,7 @@ fn result_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2, height: f32) -> egu
 /// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景)
 /// - 文字 `タイミングの強さ` と、`しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (見た目は `補正の強さ` と同じ。
 ///   読み上げの名前は `タイミングの強さ: 弱い` の形)
-/// - ボタン `補正する` と `補正を取り消す` (`can_apply`・`can_clear` が偽なら無効)
+/// - ボタン `補正する` と `補正を取り消す` (`apply`・`clear` が使えなければ無効で、重ねると理由を出す)
 /// - 結果の行 (あれば) と知らせ。 どれも折り返して全文を出す
 ///
 /// キーの選択で選ばれたものと、押されたボタンを返す。
@@ -1119,8 +1137,8 @@ fn show_correction_step(
         key,
         strength,
         timing_strength,
-        can_apply,
-        can_clear,
+        apply,
+        clear,
         result,
         notices,
     } = view;
@@ -1175,13 +1193,12 @@ fn show_correction_step(
     });
     let mut request = None;
     body.horizontal_wrapped(|ui| {
-        if theme::primary_button(ui, "補正する", can_apply).clicked() {
+        let apply_button = theme::primary_button(ui, "補正する", apply.enabled());
+        if theme::hints(apply_button, None, apply.reason()).clicked() {
             request = Some(CorrectionRequest::Apply);
         }
-        if ui
-            .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
-            .clicked()
-        {
+        let clear_button = ui.add_enabled(clear.enabled(), egui::Button::new("補正を取り消す"));
+        if theme::hints(clear_button, None, clear.reason()).clicked() {
             request = Some(CorrectionRequest::Clear);
         }
     });
@@ -1249,7 +1266,7 @@ fn show_manual_step(
         width,
         NoteScaleKind::Modulation,
         scale.modulation_percent,
-        scale.enabled,
+        scale.availability,
         false,
     );
     // 中身の高さと、スライダーの下の余白を、スクロールの領域の高さに入れる

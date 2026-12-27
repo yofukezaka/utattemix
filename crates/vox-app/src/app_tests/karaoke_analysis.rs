@@ -248,7 +248,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
         let mut strength = crate::auto_correction::CorrectionStrength::default();
         let mut timing_strength = crate::auto_correction::TimingStrength::default();
         let scale = crate::note_section::ScaleView {
-            enabled: false,
+            availability: crate::availability::Availability::when(false, || None),
             modulation_percent: 100,
             drift_percent: 100,
         };
@@ -264,7 +264,10 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                     crate::guide::GuideView {
                         cover: crate::guide::CoverVocalStep::NoVocal,
                         karaoke: KaraokeStep::Analyzing { percent },
+                        karaoke_analysis: crate::availability::Availability::ENABLED,
+                        notes_analysis: crate::availability::Availability::ENABLED,
                         alignment: None,
+                        alignment_availability: crate::availability::Availability::ENABLED,
                         correction_done: false,
                         load_enabled: true,
                         snap_to_semitone: &mut snap,
@@ -280,8 +283,8 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,
-                            can_apply: false,
-                            can_clear: false,
+                            apply: crate::availability::Availability::when(false, || None),
+                            clear: crate::availability::Availability::when(false, || None),
                             result: Vec::new(),
                             notices: Vec::new(),
                         },

@@ -84,7 +84,7 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
     let mut strength = CorrectionStrength::default();
     let mut timing_strength = TimingStrength::default();
     let scale = ScaleView {
-        enabled: false,
+        availability: crate::availability::Availability::when(false, || None),
         modulation_percent: 100,
         drift_percent: 100,
     };
@@ -97,7 +97,10 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
             guide::GuideView {
                 cover,
                 karaoke: KaraokeStep::NoKaraoke,
+                karaoke_analysis: crate::availability::Availability::ENABLED,
+                notes_analysis: crate::availability::Availability::ENABLED,
                 alignment: None,
+                alignment_availability: crate::availability::Availability::ENABLED,
                 correction_done: false,
                 load_enabled: true,
                 snap_to_semitone: &mut snap,
@@ -113,8 +116,8 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
                     key: SongKey::default(),
                     strength: &mut strength,
                     timing_strength: &mut timing_strength,
-                    can_apply: true,
-                    can_clear: true,
+                    apply: crate::availability::Availability::ENABLED,
+                    clear: crate::availability::Availability::ENABLED,
                     result: Vec::new(),
                     notices: Vec::new(),
                 },

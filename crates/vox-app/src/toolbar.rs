@@ -459,8 +459,7 @@ fn icon_button(
         rect,
         name,
         &hint,
-        availability.enabled(),
-        availability.reason(),
+        availability,
         |painter, rect, color, response| {
             paint_button_icon(painter, rect, color, response, icon);
         },
@@ -476,8 +475,7 @@ fn loop_button(ui: &mut Ui, looping: bool) -> bool {
         rect,
         "ループ再生",
         "ループ再生",
-        true,
-        None,
+        Availability::ENABLED,
         looping,
         |painter, rect, color, _| {
             paint_icon(painter, rect, color, Icon::Loop);
