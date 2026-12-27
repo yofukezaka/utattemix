@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Shape};
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 use vox_core::{BeatResolution, Command, Note, NoteId};
 
 use super::auto_correction::{APPLY, Kind, Spec, plain, with_auto};
-use super::project::{CONFIRM, Op, ScriptFs, accepts_close, make_project};
+use super::project::{CONFIRM, accepts_close, make_project};
 use super::time_map_view::quantized;
 use super::timing_correction::{auto_of, quantize_of, with_tempo, without_tempo};
 use super::timing_drag::{hand, note_of, timed, timing_of};
@@ -52,13 +53,7 @@ impl Fixture {
     /// 「補正」メニューの上書きの項目を押す。
     #[track_caller]
     fn choose_overwrite(&mut self) {
-        self.click_menu("補正");
-        let node = self.menu_item(ITEM);
-        assert!(node.is_some(), "「{ITEM}」の項目が表示されている");
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
+        self.choose_menu_item("補正", ITEM);
     }
 
     /// メニューから確認の画面を開く。

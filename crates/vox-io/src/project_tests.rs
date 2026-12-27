@@ -3750,6 +3750,8 @@ fn three_track_document() -> Document {
     )
 }
 
+/// 新しい一時フォルダの `song.voxproj` に、保存形式の版 9 で書く。 一時フォルダとプロジェクトのフォルダを返す。
+#[track_caller]
 fn save_to_new_dir(label: &str, data: &ProjectData, history: &HistoryData) -> (TempDir, PathBuf) {
     let tmp = TempDir::new(label);
     let dir = tmp.path().join("song.voxproj");
@@ -8554,18 +8556,6 @@ fn write_project_v9(
     write_project(dir, data, history, fs, 9)
 }
 
-fn save_v9_to_new_dir(
-    label: &str,
-    data: &ProjectData,
-    history: &HistoryData,
-) -> (TempDir, PathBuf) {
-    let tmp = TempDir::new(label);
-    let dir = tmp.path().join("song.voxproj");
-    let result = write_project_v9(&dir, data, history, &RealFileOps);
-    assert_eq!(result, Ok(()), "保存できる");
-    (tmp, dir)
-}
-
 /// 印を付けられる音符 1: `muted` (手で直した音符)、`center.auto` は 6950 (`center.base` は 6900)。
 fn held_candidate1(held: bool) -> Note {
     let note = note1();
@@ -8675,7 +8665,7 @@ fn p1_the_hold_mark_round_trips_in_project_json_and_history_bin() {
         current: 2,
     };
     let data = project_with(with_marks.clone());
-    let (_tmp, dir) = save_v9_to_new_dir("p1", &data, &history);
+    let (_tmp, dir) = save_to_new_dir("p1", &data, &history);
 
     // 保存したファイルの版が 9
     assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(9));
@@ -8806,7 +8796,7 @@ fn p2_v5_projects_open_with_every_mark_off() {
         ],
         current: 2,
     };
-    let (_tmp, dir) = save_v9_to_new_dir("p2-v5", &project_with(f080_document(true)), &history);
+    let (_tmp, dir) = save_to_new_dir("p2-v5", &project_with(f080_document(true)), &history);
     reshape_to_v7(&dir);
     strip_pitch_correction_held(&dir, 5);
     // 前提: 版 5 の形になっている
@@ -9929,7 +9919,7 @@ fn m12_every_new_field_is_written_in_the_version_9_shape_and_read_back() {
         current: 2,
     };
     let data = project_with(rich_document());
-    let (_tmp, dir) = save_v9_to_new_dir("m12", &data, &history);
+    let (_tmp, dir) = save_to_new_dir("m12", &data, &history);
 
     let project = read_json(&dir, "project.json");
     assert_eq!(project["vocal_alignments"], json!([]));
@@ -10020,7 +10010,7 @@ fn open_rich_project_edited(
         versions: vec![document.clone()],
         current: 0,
     };
-    let (_tmp, dir) = save_v9_to_new_dir("m13", &project_with(document.clone()), &history);
+    let (_tmp, dir) = save_to_new_dir("m13", &project_with(document.clone()), &history);
     edit_json(&dir, "project.json", edit);
     open(&dir)
 }
@@ -10425,7 +10415,7 @@ fn m13_a_broken_value_only_in_history_bin_drops_the_history() {
     };
     let data = project_with(rich_document());
     for (label, edit) in edits {
-        let (_tmp, dir) = save_v9_to_new_dir("m13-history", &data, &history);
+        let (_tmp, dir) = save_to_new_dir("m13-history", &data, &history);
         edit_history_json_v9(&dir, |json| edit(&mut json["versions"][0]));
         let opened = open_ok(&dir);
         assert_eq!(opened.project, data, "{label}");

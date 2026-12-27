@@ -8,9 +8,10 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use vox_io::Stage;
 
+use crate::test_doubles::stop::StopHandle;
 use crate::test_support::{
-    CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, example_analysis, key_of, l1_wav,
-    load_and_wait, stopping_hook, wait_idle,
+    CountingDecoder, TempDir, WAIT_LIMIT, config, example_analysis, key_of, l1_wav, load_and_wait,
+    stopping_hook, wait_idle,
 };
 use crate::{
     Cents, Command, Document, FrameOffset, KeyChoice, KeyMode, NoteId, Seconds, Session,

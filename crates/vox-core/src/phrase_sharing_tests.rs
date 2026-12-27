@@ -16,8 +16,9 @@ use super::{
     builds_during, correction_frames, phrases_with, with_correction_base,
 };
 use crate::autosave::AutosaveSession;
-use crate::autosave_tests::{FakeClock, PID};
+use crate::autosave_tests::PID;
 use crate::clock::Clock;
+use crate::test_doubles::clock::FakeClock;
 use crate::{AnalysisHash, Cents, Document, FrameOffset, NoteId, SessionEvent, TrackId};
 
 // ---- 治具 ----

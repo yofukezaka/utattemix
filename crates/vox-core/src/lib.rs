@@ -139,6 +139,8 @@ mod tempo_edit;
 #[cfg(test)]
 mod tempo_edit_tests;
 #[cfg(any(test, feature = "test-hooks"))]
+pub mod test_doubles;
+#[cfg(any(test, feature = "test-hooks"))]
 pub mod test_estimator;
 #[cfg(test)]
 mod test_support;

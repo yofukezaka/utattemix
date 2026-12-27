@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::json;
 use vox_io::{EntryInfo, FileOps, RealFileOps};
 
 use crate::cache_cleaner::CacheCleaner;
+use crate::test_doubles::stop::{StopHandle, StopPoint};
 use crate::test_support::{
-    Capture, FakeSettingsFs, Gate, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait,
-    pcm_file, settings_dir_beside,
+    Capture, FakeSettingsFs, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, pcm_file,
+    settings_dir_beside,
 };
 use crate::{CacheUsage, Command, Session, SessionEvent, TrackId, TrackRole};
 
@@ -28,9 +28,6 @@ enum Op {
     RemoveFile,
 }
 
-/// 操作に入ったことを知らせる送り口と、止める門。
-type Block = (Sender<()>, Arc<Gate>);
-
 /// 掃除のスレッドが呼ぶ `list_dir`・`inspect`・`remove_file` を記録し、止め、失敗や panic をさせられる `FileOps`。
 /// 差し替えない操作は実ファイルに委ねる。
 #[derive(Default)]
@@ -40,8 +37,8 @@ struct CleanupFs {
     /// 0 より大きければ、`inspect` が 1 回につき 1 減らして panic する。
     panics_left: AtomicUsize,
     fail_remove: AtomicBool,
-    /// 操作ごとの止める門。 その操作に入った時点で到着を知らせ、門が開くまで止まる。
-    blocks: Mutex<HashMap<Op, Block>>,
+    /// 操作ごとの止める仕掛け。 その操作に入った時点で到着を知らせ、再開するまで止まる。
+    blocks: Mutex<HashMap<Op, StopPoint>>,
 }
 
 impl CleanupFs {
@@ -66,19 +63,15 @@ impl CleanupFs {
 
     /// 以後の `op` を、テストが `release` するまで止める。
     fn block(&self, op: Op) -> StopHandle {
-        let (arrived_tx, arrived_rx): (Sender<()>, Receiver<()>) = unbounded();
-        let gate = Gate::new();
-        self.blocks
-            .lock()
-            .unwrap()
-            .insert(op, (arrived_tx, Arc::clone(&gate)));
-        StopHandle::new(arrived_rx, gate)
+        let (point, handle) = StopPoint::new();
+        self.blocks.lock().unwrap().insert(op, point);
+        handle
     }
 
     /// 止めているすべての門を開ける (テストの後始末)。
     fn release_all(&self) {
-        for (_, gate) in self.blocks.lock().unwrap().values() {
-            gate.open();
+        for point in self.blocks.lock().unwrap().values() {
+            point.release();
         }
     }
 
@@ -90,9 +83,8 @@ impl CleanupFs {
         let name = std::thread::current().name().unwrap_or("").to_string();
         self.calls.lock().unwrap().push((op, name));
         let block = self.blocks.lock().unwrap().get(&op).cloned();
-        if let Some((arrived, gate)) = block {
-            let _ = arrived.send(());
-            gate.wait_open();
+        if let Some(point) = block {
+            point.stop();
         }
         if op == Op::Inspect {
             let left = self.panics_left.load(Ordering::SeqCst);

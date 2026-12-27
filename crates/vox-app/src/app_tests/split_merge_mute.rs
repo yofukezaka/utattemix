@@ -139,14 +139,6 @@ impl Fixture {
         self.harness.run();
     }
 
-    /// 「編集」メニューを開いて、項目が無効かを読み、閉じる。
-    fn edit_item_is_disabled(&mut self, item: &str) -> bool {
-        self.click_menu("編集");
-        let disabled = self.item_disabled(item);
-        self.click_menu("編集");
-        disabled
-    }
-
     fn any_popup_open(&self) -> bool {
         egui::Popup::is_any_open(&self.harness.ctx)
     }
@@ -410,7 +402,7 @@ fn sm6_the_edit_menu_merges_like_j() {
     let mut fixture = Fixture::scene("sm6-menu");
     fixture.select(&[1, 2]);
     let history = fixture.history();
-    assert!(!fixture.edit_item_is_disabled("音符を結合"));
+    assert!(!fixture.edit_item_disabled("音符を結合"));
     fixture.edit_menu("音符を結合");
     assert_eq!(fixture.note_ids(), [1, 3]);
     assert_eq!(fixture.src_of(1), (48000, 96000));
@@ -427,7 +419,7 @@ fn sm6_j_with_a_one_frame_gap_does_nothing() {
     fixture.select(&[1, 2]);
     let history = fixture.history();
     assert!(
-        fixture.edit_item_is_disabled("音符を結合"),
+        fixture.edit_item_disabled("音符を結合"),
         "まとめられる列がないときは無効"
     );
     fixture.press_key_in_one_frame(NONE, Key::J);
@@ -442,15 +434,15 @@ fn sm6_j_with_one_selected_note_or_none_does_nothing() {
     let history = fixture.history();
     // 選んでいない: J を消費せず、「音符を結合」は無効
     assert!(fixture.press_key_in_one_frame(NONE, Key::J));
-    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    assert!(fixture.edit_item_disabled("音符を結合"));
     fixture.select(&[1]);
-    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    assert!(fixture.edit_item_disabled("音符を結合"));
     fixture.press_key_in_one_frame(NONE, Key::J);
     assert_eq!(fixture.note_ids(), [1, 2, 3]);
     assert_eq!(fixture.history(), history);
     // 2 つ選ぶと有効になる
     fixture.select(&[1, 2]);
-    assert!(!fixture.edit_item_is_disabled("音符を結合"));
+    assert!(!fixture.edit_item_disabled("音符を結合"));
 }
 
 #[test]
@@ -518,7 +510,7 @@ fn sm7_the_edit_menu_mutes_like_delete() {
     let mut fixture = Fixture::scene("sm7-menu");
     fixture.select(&[1, 3]);
     let history = fixture.history();
-    assert!(!fixture.edit_item_is_disabled("音符を無音化"));
+    assert!(!fixture.edit_item_disabled("音符を無音化"));
     fixture.edit_menu("音符を無音化");
     assert_eq!(fixture.muted_ids(), [1, 3]);
     assert_eq!(fixture.history(), history + 1);
@@ -532,7 +524,7 @@ fn sm7_delete_with_a_mix_of_muted_and_unmuted_notes_mutes_the_rest() {
     fixture.select(&[1, 2]);
     let history = fixture.history();
     assert!(
-        !fixture.edit_item_is_disabled("音符を無音化"),
+        !fixture.edit_item_disabled("音符を無音化"),
         "どれかが無音でなければ有効"
     );
     fixture.press_key_in_one_frame(NONE, Key::Delete);
@@ -547,7 +539,7 @@ fn sm7_delete_when_all_are_muted_does_nothing() {
     fixture.select(&[1, 3]);
     let history = fixture.history();
     assert!(
-        fixture.edit_item_is_disabled("音符を無音化"),
+        fixture.edit_item_disabled("音符を無音化"),
         "選んだ音符がすべて無音なら無効"
     );
     fixture.press_key_in_one_frame(NONE, Key::Delete);
@@ -563,7 +555,7 @@ fn sm7_delete_without_a_selection_does_nothing() {
         fixture.press_key_in_one_frame(NONE, Key::Delete),
         "選んでいなければ消費しない"
     );
-    assert!(fixture.edit_item_is_disabled("音符を無音化"));
+    assert!(fixture.edit_item_disabled("音符を無音化"));
     assert!(fixture.muted_ids().is_empty());
     assert_eq!(fixture.history(), history);
 }
@@ -747,13 +739,9 @@ impl Fixture {
     }
 
     /// 開いている音符のメニューの項目 `label` を押して、落ち着くまで描く。
+    #[track_caller]
     pub(super) fn press_note_menu_item(&mut self, label: &str) {
-        let item = self.menu_item(label);
-        assert!(item.is_some(), "「{label}」の項目がある");
-        if let Some(item) = item {
-            item.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item(label);
     }
 }
 
@@ -1341,7 +1329,7 @@ impl Fixture {
             "J" => {
                 self.press_key_in_one_frame(NONE, Key::J);
             }
-            "音符を結合" => assert!(self.edit_item_is_disabled(name), "{context}"),
+            "音符を結合" => assert!(self.edit_item_disabled(name), "{context}"),
             _ => {
                 self.open_note_menu_at(at(self, x, BODY_Y));
                 assert!(self.item_disabled(MERGE_LABEL), "{context}");
@@ -1450,7 +1438,7 @@ fn m9_without_the_analysis_frames_a_track_with_a_moved_note_cannot_split_or_merg
     fixture.select(&[1, 2]);
     let before = Arc::clone(fixture.session().document());
     let history = fixture.history();
-    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    assert!(fixture.edit_item_disabled("音符を結合"));
     fixture.press_key_in_one_frame(NONE, Key::J);
     fixture.hover(at(&fixture, 125.4, BODY_Y));
     fixture.press_key_in_one_frame(NONE, Key::S);
@@ -1567,7 +1555,7 @@ fn a_plan_kept_for_one_track_is_not_used_for_another() {
 
     // 先頭のトラックで結合の計画を作らせる (「編集」メニューを開く)
     select_on(&mut fixture, 0);
-    assert!(!fixture.edit_item_is_disabled("音符を結合"));
+    assert!(!fixture.edit_item_disabled("音符を結合"));
 
     select_on(&mut fixture, 1);
     fixture.press_key_in_one_frame(NONE, Key::J);
@@ -2012,7 +2000,7 @@ fn f138_quantized_notes_cannot_be_split_or_merged_without_the_analysis_frames() 
     fixture.hover(at(&fixture, 125.0, BODY_Y));
     fixture.press_key_in_one_frame(NONE, Key::S);
     fixture.press_key_in_one_frame(NONE, Key::J);
-    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    assert!(fixture.edit_item_disabled("音符を結合"));
     fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
     assert!(fixture.item_disabled(SPLIT_LABEL));
     assert!(fixture.item_disabled(MERGE_LABEL));

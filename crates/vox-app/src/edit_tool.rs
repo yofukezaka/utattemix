@@ -249,45 +249,18 @@ impl<T: EditTool> ToolMachine<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use vox_core::{
         AudioFormat, Command, DecodeError, DecodeSink, Decoder, FakeOutput, ReadSeek,
         SessionConfig, TrackId, TrackRole, fake_device,
     };
+    use vox_testkit::TempDir;
 
     use super::*;
 
     // ---- 準備 ----
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    /// 一時フォルダ。 捨てるときに消す。
-    struct TempDir {
-        path: PathBuf,
-    }
-
-    impl TempDir {
-        fn new() -> TempDir {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "utattemix-edit-tool-{}-{}",
-                std::process::id(),
-                n
-            ));
-            std::fs::create_dir_all(&path).expect("一時フォルダを作れる");
-            TempDir { path }
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
 
     /// ファイルの中身を読まず、44100 Hz のモノラルの 4 サンプルを渡す。
     struct StubDecoder;
@@ -313,15 +286,15 @@ mod tests {
     /// 1 つのトラックを読み込んだセッション。
     fn loaded_session(tmp: &TempDir) -> Session {
         let config = SessionConfig {
-            cache_dir: tmp.path.join("cache"),
+            cache_dir: tmp.path().join("cache"),
             decoder: Arc::new(StubDecoder),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
-            settings_dir: tmp.path.join("settings"),
+            settings_dir: tmp.path().join("settings"),
             auto_analyze: false,
             ..SessionConfig::default()
         };
         let mut session = Session::new(config);
-        let file = tmp.path.join("stub.wav");
+        let file = tmp.path().join("stub.wav");
         std::fs::write(&file, b"stub").expect("ファイルを書ける");
         session.start_load(TrackRole::CoverVocal, file);
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -490,7 +463,7 @@ mod tests {
 
     impl Rig {
         fn new(tool: ProbeTool) -> Rig {
-            let tmp = TempDir::new();
+            let tmp = TempDir::new("edit-tool");
             let session = loaded_session(&tmp);
             Rig {
                 session,

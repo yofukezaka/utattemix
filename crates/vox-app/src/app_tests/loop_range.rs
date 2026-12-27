@@ -762,6 +762,7 @@ const CLEAR_LOOP: &str = "ループ範囲を消す";
 
 impl Fixture {
     /// 「再生」メニューの項目 `item` が無効か。 見た後にメニューを閉じる。
+    #[track_caller]
     pub(super) fn playback_item_disabled(&mut self, item: &str) -> bool {
         self.click_menu("再生");
         let disabled = self.item_disabled(item);

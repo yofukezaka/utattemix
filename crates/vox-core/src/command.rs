@@ -2292,18 +2292,16 @@ mod tests {
         }
     }
 
-    /// フレーズ 1 (音符 1・2。 `base` は 6000・6200) とフレーズ 2 (音符 3。 `base` は 6400) の解析結果。
-    fn pm_analysis(manual: &[(u64, f64)]) -> VocalAnalysis {
+    /// フレーズ 1 (音符 1・2。 `base` は 6000・6200) とフレーズ 2 (音符 3。 `base` は 6400) の解析結果。 音符のそれぞれに
+    /// `edit` を当てる。
+    #[track_caller]
+    fn three_note_analysis(edit: impl Fn(&mut Note)) -> VocalAnalysis {
         let mut notes = [
             pm_note(1, 0, 4800, 6000.0),
             pm_note(2, 4800, 9600, 6200.0),
             pm_note(3, 14400, 19200, 6400.0),
         ];
-        for note in &mut notes {
-            if let Some((_, value)) = manual.iter().find(|(id, _)| *id == note.id.0) {
-                note.center.manual = Some(Cents(*value));
-            }
-        }
+        notes.iter_mut().for_each(edit);
         let [first, second, third] = notes;
         let phrase1 = Phrase::new(vec![first, second]);
         let phrase2 = Phrase::new(vec![third]);
@@ -2313,6 +2311,16 @@ mod tests {
             phrases: vec![Arc::new(phrase1.unwrap()), Arc::new(phrase2.unwrap())],
             next_note_id: NoteId(4),
         }
+    }
+
+    /// `three_note_analysis` の音符に、中心音高の手動値を音符ごとに指定した解析結果。 指定のない音符は `None`。
+    #[track_caller]
+    fn pm_analysis(manual: &[(u64, f64)]) -> VocalAnalysis {
+        three_note_analysis(|note| {
+            if let Some((_, value)) = manual.iter().find(|(id, _)| *id == note.id.0) {
+                note.center.manual = Some(Cents(*value));
+            }
+        })
     }
 
     /// 歌ってみたボーカル (トラック 1。 解析結果は `pm_analysis(manual)`) とカラオケ (トラック 2) のドキュメント。
@@ -2342,19 +2350,9 @@ mod tests {
     }
 
     /// トラック 1 の音符 `id` の `center.manual`。
+    #[track_caller]
     fn manual_of(doc: &Document, id: u64) -> Option<Cents> {
-        let track = doc.tracks().iter().find(|track| track.id == T1);
-        assert!(track.is_some());
-        let analysis = track.unwrap().analysis.as_ref();
-        assert!(analysis.is_some());
-        let note = analysis
-            .unwrap()
-            .phrases
-            .iter()
-            .flat_map(|phrase| phrase.notes())
-            .find(|note| note.id == NoteId(id));
-        assert!(note.is_some());
-        note.unwrap().center.manual
+        note_of(doc, id).center.manual
     }
 
     /// トラック 1 のフレーズの `Arc` の列。
@@ -2736,6 +2734,7 @@ mod tests {
         pm_analysis(&[])
     }
 
+    #[track_caller]
     fn sm_analysis_of(doc: &Document) -> VocalAnalysis {
         let track = doc.tracks().iter().find(|track| track.id == T1);
         assert!(track.is_some());
@@ -2753,7 +2752,9 @@ mod tests {
             .collect()
     }
 
-    fn sm_note_of(doc: &Document, id: u64) -> Note {
+    /// トラック 1 の音符 `id`。
+    #[track_caller]
+    fn note_of(doc: &Document, id: u64) -> Note {
         let found = sm_analysis_of(doc)
             .phrases
             .iter()
@@ -2884,8 +2885,8 @@ mod tests {
 
         assert_eq!(sm_layout(&new), vec![vec![1, 4, 2], vec![3]]);
         assert_eq!(sm_analysis_of(&new).next_note_id, NoteId(5));
-        let front = sm_note_of(&new, 1);
-        let back = sm_note_of(&new, 4);
+        let front = note_of(&new, 1);
+        let back = note_of(&new, 4);
         assert_eq!(front.src, range(0, 2400));
         assert_eq!(front.timing.base, span_of(0, 2400));
         assert_eq!(back.src, range(2400, 4800));
@@ -2924,11 +2925,11 @@ mod tests {
         assert_eq!(split(4800).apply_to(&doc, &reg.registry), None);
         assert_eq!(split(5000).apply_to(&doc, &reg.registry), None);
         let near_start = applied(&split(1), &doc, &reg);
-        assert_eq!(sm_note_of(&near_start, 1).src, range(0, 1));
-        assert_eq!(sm_note_of(&near_start, 4).src, range(1, 4800));
+        assert_eq!(note_of(&near_start, 1).src, range(0, 1));
+        assert_eq!(note_of(&near_start, 4).src, range(1, 4800));
         let near_end = applied(&split(4799), &doc, &reg);
-        assert_eq!(sm_note_of(&near_end, 1).src, range(0, 4799));
-        assert_eq!(sm_note_of(&near_end, 4).src, range(4799, 4800));
+        assert_eq!(note_of(&near_end, 1).src, range(0, 4799));
+        assert_eq!(note_of(&near_end, 4).src, range(4799, 4800));
     }
 
     #[test]
@@ -2962,11 +2963,11 @@ mod tests {
         let new = applied(&split(2000), &doc, &reg);
 
         assert_curve_points(
-            &curve_points(&sm_note_of(&new, 1)),
+            &curve_points(&note_of(&new, 1)),
             &[&[(500, 0.0), (600, 5.0)], &[(1000, 10.0), (1999, 19.99)]],
         );
         assert_curve_points(
-            &curve_points(&sm_note_of(&new, 4)),
+            &curve_points(&note_of(&new, 4)),
             &[&[(2000, 20.0), (3000, 30.0)], &[(3500, 1.0), (3600, 2.0)]],
         );
     }
@@ -2980,9 +2981,9 @@ mod tests {
         analysis.phrases[0] = Arc::new(Phrase::new(vec![first, second]).unwrap());
         let (reg, doc) = sm_setup("sm1oneside", analysis);
         let new = applied(&split(2000), &doc, &reg);
-        assert_eq!(sm_note_of(&new, 1).curve_override, None);
+        assert_eq!(note_of(&new, 1).curve_override, None);
         assert_curve_points(
-            &curve_points(&sm_note_of(&new, 4)),
+            &curve_points(&note_of(&new, 4)),
             &[&[(3000, 1.0), (3500, 2.0)]],
         );
     }
@@ -2997,9 +2998,9 @@ mod tests {
         let (reg, doc) = sm_setup("sm1onepoint", analysis);
         let new = applied(&split(1001), &doc, &reg);
         // 前: 加える位置 1000 に元の点があるので加えず、点が 1 つの区間は捨てる
-        assert_eq!(sm_note_of(&new, 1).curve_override, None);
+        assert_eq!(note_of(&new, 1).curve_override, None);
         assert_curve_points(
-            &curve_points(&sm_note_of(&new, 4)),
+            &curve_points(&note_of(&new, 4)),
             &[&[(1001, 0.01), (2000, 10.0)]],
         );
     }
@@ -3031,7 +3032,7 @@ mod tests {
 
         assert_eq!(sm_layout(&new), vec![vec![1], vec![3]]);
         assert_eq!(sm_analysis_of(&new).next_note_id, NoteId(6));
-        let merged = sm_note_of(&new, 1);
+        let merged = note_of(&new, 1);
         assert_eq!(merged.src, range(0, 12000));
         assert_eq!(merged.timing.base, span_of(0, 12000));
         assert_eq!(merged.center.base, Cents(6000.0));
@@ -3076,13 +3077,13 @@ mod tests {
         let (reg, doc) = sm_setup("sm5phrases", analysis);
         let new = applied(&merge(&[2, 3]), &doc, &reg);
         assert_eq!(sm_layout(&new), vec![vec![1, 2, 4], vec![5]]);
-        assert_eq!(sm_note_of(&new, 2).src, range(4800, 14400));
-        assert_eq!(sm_note_of(&new, 2).timing.base, span_of(4800, 9600));
+        assert_eq!(note_of(&new, 2).src, range(4800, 14400));
+        assert_eq!(note_of(&new, 2).timing.base, span_of(4800, 9600));
         assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&new)[1]));
         // 3 つの音符を選べば、3 つが 1 つになり、フレーズの残りの音符はそのまま残る
         let all_three = applied(&merge(&[1, 2, 3]), &doc, &reg);
         assert_eq!(sm_layout(&all_three), vec![vec![1, 4], vec![5]]);
-        assert_eq!(sm_note_of(&all_three, 1).src, range(0, 14400));
+        assert_eq!(note_of(&all_three, 1).src, range(0, 14400));
     }
 
     #[test]
@@ -3106,7 +3107,7 @@ mod tests {
         let (reg, doc) = sm_setup("sm6touch", touching);
         let new = applied(&merge(&[2, 3]), &doc, &reg);
         assert_eq!(sm_layout(&new), vec![vec![2]]);
-        assert_eq!(sm_note_of(&new, 2).src, range(4800, 12000));
+        assert_eq!(note_of(&new, 2).src, range(4800, 12000));
     }
 
     #[test]
@@ -3155,8 +3156,8 @@ mod tests {
         let (reg, doc) = sm_setup("sm6edge", build(Some(3)));
         let new = applied(&merge(&[1, 2, 3]), &doc, &reg);
         assert_eq!(sm_layout(&new), vec![vec![1, 3]]);
-        assert_eq!(sm_note_of(&new, 1).src, range(0, 9600));
-        assert_eq!(sm_note_of(&new, 3).timing.manual, Some(span_of(9601, 4800)));
+        assert_eq!(note_of(&new, 1).src, range(0, 9600));
+        assert_eq!(note_of(&new, 3).timing.manual, Some(span_of(9601, 4800)));
     }
 
     #[test]
@@ -3164,27 +3165,24 @@ mod tests {
         let (reg, doc) = sm_setup("sm1offset", sm_standard());
         // 補正 0 のときの結果
         let split_at_zero = applied(&split(2400), &doc, &reg);
-        assert_eq!(sm_note_of(&split_at_zero, 1).timing.base, span_of(0, 2400));
-        assert_eq!(
-            sm_note_of(&split_at_zero, 4).timing.base,
-            span_of(2400, 2400)
-        );
+        assert_eq!(note_of(&split_at_zero, 1).timing.base, span_of(0, 2400));
+        assert_eq!(note_of(&split_at_zero, 4).timing.base, span_of(2400, 2400));
         let merged_at_zero = applied(&merge(&[1, 2]), &doc, &reg);
-        assert_eq!(sm_note_of(&merged_at_zero, 1).timing.base, span_of(0, 9600));
+        assert_eq!(note_of(&merged_at_zero, 1).timing.base, span_of(0, 9600));
         // 補正が正でも、できた音符の値は補正 0 のときと同じ
         let doc = applied(&set_offset(1000), &doc, &reg);
         let split_doc = applied(&split(2400), &doc, &reg);
-        assert_eq!(sm_note_of(&split_doc, 1).timing.base, span_of(0, 2400));
-        assert_eq!(sm_note_of(&split_doc, 4).timing.base, span_of(2400, 2400));
+        assert_eq!(note_of(&split_doc, 1).timing.base, span_of(0, 2400));
+        assert_eq!(note_of(&split_doc, 4).timing.base, span_of(2400, 2400));
         let merged = applied(&merge(&[1, 2]), &doc, &reg);
-        assert_eq!(sm_note_of(&merged, 1).timing.base, span_of(0, 9600));
+        assert_eq!(note_of(&merged, 1).timing.base, span_of(0, 9600));
         // 補正が負でも同じ
         let doc = applied(&set_offset(-500), &doc, &reg);
         let split_doc = applied(&split(2400), &doc, &reg);
-        assert_eq!(sm_note_of(&split_doc, 1).timing.base, span_of(0, 2400));
-        assert_eq!(sm_note_of(&split_doc, 4).timing.base, span_of(2400, 2400));
+        assert_eq!(note_of(&split_doc, 1).timing.base, span_of(0, 2400));
+        assert_eq!(note_of(&split_doc, 4).timing.base, span_of(2400, 2400));
         let merged = applied(&merge(&[1, 2]), &doc, &reg);
-        assert_eq!(sm_note_of(&merged, 1).timing.base, span_of(0, 9600));
+        assert_eq!(note_of(&merged, 1).timing.base, span_of(0, 9600));
     }
 
     #[test]
@@ -3214,9 +3212,9 @@ mod tests {
     fn sm7_set_notes_muted_mutes_the_given_notes() {
         let (reg, doc) = sm_setup("sm7mute", sm_standard());
         let new = applied(&mute(&[1, 3], true), &doc, &reg);
-        assert!(sm_note_of(&new, 1).muted);
-        assert!(!sm_note_of(&new, 2).muted);
-        assert!(sm_note_of(&new, 3).muted);
+        assert!(note_of(&new, 1).muted);
+        assert!(!note_of(&new, 2).muted);
+        assert!(note_of(&new, 3).muted);
         assert_eq!(sm_layout(&new), vec![vec![1, 2], vec![3]]);
         // 変わらないフレーズの Arc は同じ
         let only_third = applied(&mute(&[3], true), &doc, &reg);
@@ -3230,11 +3228,11 @@ mod tests {
         ));
         // すでに無音の音符が混ざっていても、ほかの音符は変わる
         let mixed = applied(&mute(&[1, 2], true), &new, &reg);
-        assert!(sm_note_of(&mixed, 2).muted);
+        assert!(note_of(&mixed, 2).muted);
         // 解除する
         let unmuted = applied(&mute(&[1, 3], false), &new, &reg);
-        assert!(!sm_note_of(&unmuted, 1).muted);
-        assert!(!sm_note_of(&unmuted, 3).muted);
+        assert!(!note_of(&unmuted, 1).muted);
+        assert!(!note_of(&unmuted, 3).muted);
         assert_eq!(unmuted, doc);
     }
 
@@ -3254,9 +3252,9 @@ mod tests {
     fn sm7_duplicated_ids_and_one_changed_note() {
         let (reg, doc) = sm_setup("sm7dup", sm_standard());
         let new = applied(&mute(&[2, 2], true), &doc, &reg);
-        assert!(!sm_note_of(&new, 1).muted);
-        assert!(sm_note_of(&new, 2).muted);
-        assert!(!sm_note_of(&new, 3).muted);
+        assert!(!note_of(&new, 1).muted);
+        assert!(note_of(&new, 2).muted);
+        assert!(!note_of(&new, 3).muted);
         // 変わる音符が 0 個
         assert_eq!(mute(&[2], true).apply_to(&new, &reg.registry), None);
         // ない識別子
@@ -3361,8 +3359,8 @@ mod tests {
         let (reg, doc) = sm_setup("sm5runs", analysis);
         let new = applied(&merge(&[1, 2, 4, 5]), &doc, &reg);
         assert_eq!(sm_layout(&new), vec![vec![1], vec![3], vec![4]]);
-        assert_eq!(sm_note_of(&new, 1).src, range(0, 9600));
-        assert_eq!(sm_note_of(&new, 4).src, range(30000, 39600));
+        assert_eq!(note_of(&new, 1).src, range(0, 9600));
+        assert_eq!(note_of(&new, 4).src, range(30000, 39600));
         assert!(Arc::ptr_eq(&phrase_arcs(&doc)[1], &phrase_arcs(&new)[1]));
         // 片方の列だけを選べば、もう片方は変わらない
         let one = applied(&merge(&[4, 5]), &doc, &reg);
@@ -3576,7 +3574,7 @@ mod tests {
             let value = span_of(10, 14000);
             let new = applied(&merge_with(&[1, 2, 3], &[(1, value)]), &doc, &reg);
             assert_eq!(sm_layout(&new), vec![vec![1]], "{label}");
-            let merged = sm_note_of(&new, 1);
+            let merged = note_of(&new, 1);
             assert_eq!(merged.src, range(0, 14400), "{label}");
             assert_eq!(merged.timing.base, span_of(0, 14400), "{label}");
             assert_eq!(merged.timing.manual, Some(value), "{label}");
@@ -3623,16 +3621,13 @@ mod tests {
             sm_layout(&new),
             vec![vec![1], vec![4], vec![6, 7, 8], vec![10]]
         );
-        assert_eq!(sm_note_of(&new, 1).src, range(0, 14400));
-        assert_eq!(sm_note_of(&new, 1).timing.manual, Some(value));
-        assert_eq!(sm_note_of(&new, 4).src, range(20000, 28000));
-        assert_eq!(sm_note_of(&new, 4).timing.manual, None);
-        assert_eq!(
-            sm_note_of(&new, 7).timing.manual,
-            Some(span_of(31001, 1000))
-        );
-        assert_eq!(sm_note_of(&new, 8).src, range(32000, 34000));
-        assert_eq!(sm_note_of(&new, 8).timing.manual, None);
+        assert_eq!(note_of(&new, 1).src, range(0, 14400));
+        assert_eq!(note_of(&new, 1).timing.manual, Some(value));
+        assert_eq!(note_of(&new, 4).src, range(20000, 28000));
+        assert_eq!(note_of(&new, 4).timing.manual, None);
+        assert_eq!(note_of(&new, 7).timing.manual, Some(span_of(31001, 1000)));
+        assert_eq!(note_of(&new, 8).src, range(32000, 34000));
+        assert_eq!(note_of(&new, 8).timing.manual, None);
         assert!(Arc::ptr_eq(&phrase_arcs(&doc)[4], &phrase_arcs(&new)[3]));
     }
 
@@ -3670,31 +3665,18 @@ mod tests {
 
     // ---- SetNoteScale (f054 VA1・VA2・VA6) ----
 
-    /// `pm_analysis` と同じ形 (フレーズ 1 は音符 1・2、フレーズ 2 は音符 3) で、揺れとふらつきの倍率の手動値を
-    /// 音符ごとに指定した解析結果。 指定のない音符は `None`。
+    /// `three_note_analysis` の音符に、揺れとふらつきの倍率の手動値を音符ごとに指定した解析結果。 指定のない音符は
+    /// `None`。
+    #[track_caller]
     fn sc_analysis(modulation: &[(u64, f64)], drift: &[(u64, f64)]) -> VocalAnalysis {
-        let mut notes = [
-            pm_note(1, 0, 4800, 6000.0),
-            pm_note(2, 4800, 9600, 6200.0),
-            pm_note(3, 14400, 19200, 6400.0),
-        ];
-        for note in &mut notes {
+        three_note_analysis(|note| {
             if let Some((_, value)) = modulation.iter().find(|(id, _)| *id == note.id.0) {
                 note.modulation_scale.manual = Some(*value);
             }
             if let Some((_, value)) = drift.iter().find(|(id, _)| *id == note.id.0) {
                 note.drift_scale.manual = Some(*value);
             }
-        }
-        let [first, second, third] = notes;
-        let phrase1 = Phrase::new(vec![first, second]);
-        let phrase2 = Phrase::new(vec![third]);
-        assert!(phrase1.is_some() && phrase2.is_some());
-        VocalAnalysis {
-            frames: AnalysisHash([0xab; 32]),
-            phrases: vec![Arc::new(phrase1.unwrap()), Arc::new(phrase2.unwrap())],
-            next_note_id: NoteId(4),
-        }
+        })
     }
 
     /// 歌ってみたボーカル (トラック 1。 解析結果は `sc_analysis(modulation, drift)`) とカラオケ (トラック 2) のドキュメント。
@@ -3719,26 +3701,12 @@ mod tests {
         }
     }
 
-    /// トラック 1 の音符 `id`。
-    fn note_of(doc: &Document, id: u64) -> Note {
-        let track = doc.tracks().iter().find(|track| track.id == T1);
-        assert!(track.is_some());
-        let analysis = track.unwrap().analysis.as_ref();
-        assert!(analysis.is_some());
-        let note = analysis
-            .unwrap()
-            .phrases
-            .iter()
-            .flat_map(|phrase| phrase.notes())
-            .find(|note| note.id == NoteId(id));
-        assert!(note.is_some());
-        note.unwrap().clone()
-    }
-
+    #[track_caller]
     fn modulation_manual(doc: &Document, id: u64) -> Option<f64> {
         note_of(doc, id).modulation_scale.manual
     }
 
+    #[track_caller]
     fn drift_manual(doc: &Document, id: u64) -> Option<f64> {
         note_of(doc, id).drift_scale.manual
     }
@@ -4113,8 +4081,9 @@ mod tests {
     }
 
     /// 音符 `id` の描いたカーブの、区間ごとの点。
+    #[track_caller]
     fn curve_of_note(doc: &Document, id: u64) -> Vec<Vec<(u64, f64)>> {
-        curve_points(&sm_note_of(doc, id))
+        curve_points(&note_of(doc, id))
     }
 
     /// すべての音符の描いたカーブが、`CurveOverride::new` で作り直せる (不変条件を満たす)。
@@ -4394,7 +4363,7 @@ mod tests {
                 &[(12000, 0.0), (13000, 3.0)],
             ],
         );
-        assert!(sm_note_of(&new, 3).muted);
+        assert!(note_of(&new, 3).muted);
         assert_eq!(
             sm_layout(&new),
             vec![vec![1, 2], vec![3]],
@@ -4449,13 +4418,13 @@ mod tests {
             &[&[(8100, 30.0), (8600, 35.0)]],
         );
         let new = applied(&draw_second(), &doc, &reg);
-        assert_eq!(sm_note_of(&new, 1).curve_override, None);
-        assert_eq!(sm_note_of(&new, 3).curve_override, None);
-        assert!(sm_note_of(&new, 2).curve_override.is_some());
+        assert_eq!(note_of(&new, 1).curve_override, None);
+        assert_eq!(note_of(&new, 3).curve_override, None);
+        assert!(note_of(&new, 2).curve_override.is_some());
         // 描いたカーブ以外は変わらない
-        let mut expected = sm_note_of(&doc, 3);
+        let mut expected = note_of(&doc, 3);
         expected.curve_override = None;
-        assert_eq!(sm_note_of(&new, 3), expected);
+        assert_eq!(note_of(&new, 3), expected);
     }
 
     #[test]
@@ -4620,15 +4589,15 @@ mod tests {
 
         // 選んだ音符だけ消える
         let new = applied(&clear_curves(&[1]), &doc, &reg);
-        assert_eq!(sm_note_of(&new, 1).curve_override, None);
-        assert!(sm_note_of(&new, 2).curve_override.is_some());
-        let mut expected = sm_note_of(&doc, 1);
+        assert_eq!(note_of(&new, 1).curve_override, None);
+        assert!(note_of(&new, 2).curve_override.is_some());
+        let mut expected = note_of(&doc, 1);
         expected.curve_override = None;
-        assert_eq!(sm_note_of(&new, 1), expected);
+        assert_eq!(note_of(&new, 1), expected);
         // 描いたカーブのない音符 3 を含んでも、ほかの音符は消える
         let new = applied(&clear_curves(&[1, 2, 3]), &doc, &reg);
         for id in [1, 2, 3] {
-            assert_eq!(sm_note_of(&new, id).curve_override, None, "音符 {id}");
+            assert_eq!(note_of(&new, id).curve_override, None, "音符 {id}");
         }
         // 触れないフレーズは Arc を共有する
         let old_phrases = phrase_arcs(&doc);
@@ -4765,17 +4734,6 @@ mod tests {
         }
     }
 
-    /// `pm_analysis` の音符 (1・2 がフレーズ 1、3 がフレーズ 2) のそれぞれに `edit` を当てた解析結果。
-    fn timing_analysis(edit: impl Fn(&mut Note)) -> VocalAnalysis {
-        let mut analysis = pm_analysis(&[]);
-        for phrase in &mut analysis.phrases {
-            let mut notes = phrase.notes().to_vec();
-            notes.iter_mut().for_each(&edit);
-            *phrase = Arc::new(Phrase::new(notes).unwrap());
-        }
-        analysis
-    }
-
     /// トラック 1 を使うコマンドが拒まれる文書の組 (カラオケのトラックに解析結果がある版、解析結果のない版) と、
     /// ないトラック・カラオケ・解析結果なしで、`on_track` のコマンドがドキュメントを変えないことを確かめる。
     #[track_caller]
@@ -4804,11 +4762,11 @@ mod tests {
         let new = applied(&set_timings(&[(1, 100, 5000), (2, 200, 4900)]), &doc, &reg);
 
         for (id, start, len) in [(1, 100, 5000), (2, 200, 4900)] {
-            let mut expected = sm_note_of(&doc, id);
+            let mut expected = note_of(&doc, id);
             expected.timing.manual = Some(timing_span(start, len));
-            assert_eq!(sm_note_of(&new, id), expected, "音符 {id}");
+            assert_eq!(note_of(&new, id), expected, "音符 {id}");
         }
-        assert_eq!(sm_note_of(&new, 3), sm_note_of(&doc, 3));
+        assert_eq!(note_of(&new, 3), note_of(&doc, 3));
         let (old_phrases, new_phrases) = (phrase_arcs(&doc), phrase_arcs(&new));
         assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
         assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
@@ -4824,17 +4782,17 @@ mod tests {
             &reg,
         );
         assert_eq!(
-            sm_note_of(&new, 1).timing.manual,
+            note_of(&new, 1).timing.manual,
             Some(timing_span(-1_000_000, 1))
         );
         assert_eq!(
-            sm_note_of(&new, 3).timing.manual,
+            note_of(&new, 3).timing.manual,
             Some(timing_span(10_000_000, 9_000_000))
         );
         // 同じ音符が 2 回あれば、後ろの値
         let twice = applied(&set_timings(&[(1, 100, 4800), (1, 200, 4900)]), &doc, &reg);
         assert_eq!(
-            sm_note_of(&twice, 1).timing.manual,
+            note_of(&twice, 1).timing.manual,
             Some(timing_span(200, 4900))
         );
     }
@@ -4869,7 +4827,7 @@ mod tests {
         let doc = doc.with_track_analysis(T1, Some(sm_standard())).unwrap();
         session.reset_for_test(doc);
         let manual =
-            |session: &crate::Session, id: u64| sm_note_of(session.document(), id).timing.manual;
+            |session: &crate::Session, id: u64| note_of(session.document(), id).timing.manual;
         assert_eq!(set_timings(&[(1, 100, 4800)]).setting_target(), Some(T1));
 
         assert!(session.begin_transaction());
@@ -4893,7 +4851,7 @@ mod tests {
 
     #[test]
     fn p10_reset_note_timings_clears_only_the_selected_manual_values() {
-        let analysis = timing_analysis(|note| {
+        let analysis = three_note_analysis(|note| {
             if note.id != NoteId(2) {
                 note.timing.manual = Some(timing_span(note.src.start.0 as i64 + 10, 4000));
             }
@@ -4906,12 +4864,12 @@ mod tests {
         // 値を持たない音符 2 が混ざる選択
         let new = applied(&reset_timings(&[1, 2]), &doc, &reg);
 
-        let mut expected = sm_note_of(&doc, 1);
+        let mut expected = note_of(&doc, 1);
         expected.timing.manual = None;
-        assert_eq!(sm_note_of(&new, 1), expected);
-        assert_eq!(sm_note_of(&new, 2), sm_note_of(&doc, 2));
+        assert_eq!(note_of(&new, 1), expected);
+        assert_eq!(note_of(&new, 2), note_of(&doc, 2));
         assert_eq!(
-            sm_note_of(&new, 3).timing.manual,
+            note_of(&new, 3).timing.manual,
             Some(timing_span(14_410, 4000))
         );
         let (old_phrases, new_phrases) = (phrase_arcs(&doc), phrase_arcs(&new));
@@ -4921,7 +4879,7 @@ mod tests {
 
     #[test]
     fn p10_reset_note_timings_that_is_refused_changes_nothing() {
-        let analysis = timing_analysis(|note| {
+        let analysis = three_note_analysis(|note| {
             if note.id == NoteId(1) {
                 note.timing.manual = Some(timing_span(100, 4800));
             }
@@ -4973,20 +4931,20 @@ mod tests {
     #[test]
     fn p11_reset_to_analysis_clears_a_single_value_of_each_kind() {
         for (name, edit) in analysis_reset_edits() {
-            let analysis = timing_analysis(|note| {
+            let analysis = three_note_analysis(|note| {
                 if note.id == NoteId(1) {
                     edit(note);
                 }
             });
             let (reg, doc) = sm_setup("p11one", analysis);
             let new = applied(&reset_to_analysis(&[1]), &doc, &reg);
-            assert_eq!(sm_note_of(&new, 1), pm_note(1, 0, 4800, 6000.0), "{name}");
+            assert_eq!(note_of(&new, 1), pm_note(1, 0, 4800, 6000.0), "{name}");
         }
     }
 
     #[test]
     fn p11_reset_to_analysis_clears_every_value_and_keeps_the_rest() {
-        let analysis = timing_analysis(|note| match note.id.0 {
+        let analysis = three_note_analysis(|note| match note.id.0 {
             // すべての値を持つ音符
             1 => {
                 for (_, edit) in analysis_reset_edits() {
@@ -5025,9 +4983,9 @@ mod tests {
         let mut first = pm_note(1, 0, 4800, 6000.0);
         first.gain_db.manual = Some(-3.0);
         first.boundaries_edited = true;
-        assert_eq!(sm_note_of(&new, 1), first);
-        assert_eq!(sm_note_of(&new, 2), pm_note(2, 4800, 9600, 6200.0));
-        assert_eq!(sm_note_of(&new, 3), sm_note_of(&doc, 3));
+        assert_eq!(note_of(&new, 1), first);
+        assert_eq!(note_of(&new, 2), pm_note(2, 4800, 9600, 6200.0));
+        assert_eq!(note_of(&new, 3), note_of(&doc, 3));
         assert!(Arc::ptr_eq(&phrase_arcs(&doc)[1], &phrase_arcs(&new)[1]));
         assert_eq!(new.auto_pitch(), Some(&record), "補正の記録は変えない");
         // 補正の値を持つ音符がなくなる (ガイドの ①-3 の済みの印は、記録があり、かつこの音符があるときに付く)
@@ -5036,7 +4994,7 @@ mod tests {
 
     #[test]
     fn p11_reset_to_analysis_that_is_refused_changes_nothing() {
-        let analysis = timing_analysis(|note| match note.id.0 {
+        let analysis = three_note_analysis(|note| match note.id.0 {
             1 => note.muted = true,
             // 戻す値でないものだけを持つ
             2 => {
@@ -5080,7 +5038,7 @@ mod tests {
 
     /// 音符 1〜3 がどれも自動の値を持つ解析結果。
     fn quantized_analysis() -> VocalAnalysis {
-        timing_analysis(|note| {
+        three_note_analysis(|note| {
             note.timing.quantize = Some(timing_span(note.src.start.0 as i64 + 10, 4000));
         })
     }
@@ -5096,15 +5054,15 @@ mod tests {
         let new = applied(&command, &doc, &reg);
 
         for (id, value) in [(1, None), (2, Some(timing_span(4900, 4100))), (3, None)] {
-            let mut expected = sm_note_of(&doc, id);
+            let mut expected = note_of(&doc, id);
             expected.timing.quantize = value;
-            assert_eq!(sm_note_of(&new, id), expected, "音符 {id}");
+            assert_eq!(note_of(&new, id), expected, "音符 {id}");
         }
 
         // 同じ音符が 2 回あれば、後ろの値
         let twice = reset_with_quantizes(&[1], &[(2, Some((1, 1))), (2, Some((4900, 4100)))]);
         assert_eq!(
-            sm_note_of(&applied(&twice, &doc, &reg), 2).timing.quantize,
+            note_of(&applied(&twice, &doc, &reg), 2).timing.quantize,
             Some(timing_span(4900, 4100))
         );
         // 値のないフレーズは、前の `Arc` のまま
@@ -5146,7 +5104,7 @@ mod tests {
         };
         for (quantized, reanalyzed) in [(false, false), (true, true)] {
             // 手の値で残るフレーズ。 補正の値はない
-            let analysis = timing_analysis(|note| {
+            let analysis = three_note_analysis(|note| {
                 note.timing.manual = Some(timing_span(100, 4000));
                 if quantized && note.id == NoteId(2) {
                     note.timing.quantize = Some(timing_span(200, 4000));
@@ -5157,7 +5115,7 @@ mod tests {
 
             let new = applied(&apply_analysis(T1, hash(1), Vec::new()), &doc, &reg);
 
-            let note = sm_note_of(&new, 2);
+            let note = note_of(&new, 2);
             assert_eq!(note.timing.quantize, None);
             assert_eq!(note.timing.manual, Some(timing_span(100, 4000)));
             assert_eq!(
@@ -5172,7 +5130,7 @@ mod tests {
     fn p10_p11_the_two_reset_commands_work_without_the_analysis_frames() {
         let tmp = crate::test_support::TempDir::new("p10frames");
         let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
-        let analysis = timing_analysis(|note| {
+        let analysis = three_note_analysis(|note| {
             note.timing.manual = Some(timing_span(100, 4800));
             note.muted = true;
         });
@@ -5183,7 +5141,7 @@ mod tests {
         assert!(session.analysis_frames(&frames).is_none());
 
         assert!(session.apply(reset_timings(&[1])));
-        assert_eq!(sm_note_of(session.document(), 1).timing.manual, None);
+        assert_eq!(note_of(session.document(), 1).timing.manual, None);
         // 音源の登録もフレームの値もなくても、コマンドは作れる。 書く自動の値はない
         let planned = session.plan_reset_to_analysis(T1, &[NoteId(2)]);
         assert_eq!(planned, Some(reset_to_analysis(&[2])));
@@ -5193,7 +5151,7 @@ mod tests {
         );
         assert!(session.apply(reset_to_analysis(&[2])));
         assert_eq!(
-            sm_note_of(session.document(), 2),
+            note_of(session.document(), 2),
             pm_note(2, 4800, 9600, 6200.0)
         );
     }
@@ -5296,8 +5254,9 @@ mod tests {
         )
     }
 
+    #[track_caller]
     fn quantize_of(doc: &Document, id: u64) -> Option<vox_model::OutputSpan> {
-        sm_note_of(doc, id).timing.quantize
+        note_of(doc, id).timing.quantize
     }
 
     #[test]
@@ -5316,8 +5275,8 @@ mod tests {
                     "分割 {values:?}"
                 );
                 assert_eq!(quantize_of(&new, 2), quantize_of(&doc, 2));
-                assert_eq!(sm_note_of(&new, 1).timing.manual, None);
-                assert_eq!(sm_note_of(&new, 6).timing.manual, None);
+                assert_eq!(note_of(&new, 1).timing.manual, None);
+                assert_eq!(note_of(&new, 6).timing.manual, None);
 
                 let command = onset_quantized(2, 2400, &[(1, values[0]), (2, values[1])]);
                 let new = applied(&command, &doc, &reg);
@@ -5327,8 +5286,8 @@ mod tests {
                     "発音位置 {values:?}"
                 );
                 assert_eq!(quantize_of(&new, 3), quantize_of(&doc, 3));
-                assert_eq!(sm_note_of(&new, 1).timing.manual, None);
-                assert_eq!(sm_note_of(&new, 2).timing.manual, None);
+                assert_eq!(note_of(&new, 1).timing.manual, None);
+                assert_eq!(note_of(&new, 2).timing.manual, None);
             }
 
             for given in [value, None] {
@@ -5337,8 +5296,8 @@ mod tests {
                 assert_eq!(sm_layout(&new), [vec![1], vec![4]]);
                 assert_eq!(quantize_of(&new, 1), quantize_span(given), "結合 {given:?}");
                 assert_eq!(quantize_of(&new, 4), quantize_span(other));
-                assert_eq!(sm_note_of(&new, 1).timing.manual, None);
-                assert_eq!(sm_note_of(&new, 4).timing.manual, None);
+                assert_eq!(note_of(&new, 1).timing.manual, None);
+                assert_eq!(note_of(&new, 4).timing.manual, None);
             }
 
             // 手の値は `timings` だけで決まる
@@ -5347,14 +5306,8 @@ mod tests {
                 &[(1, 100, 150), (6, 250, 250)],
             );
             let new = applied(&split, &doc, &reg);
-            assert_eq!(
-                sm_note_of(&new, 1).timing.manual,
-                Some(timing_span(100, 150))
-            );
-            assert_eq!(
-                sm_note_of(&new, 6).timing.manual,
-                Some(timing_span(250, 250))
-            );
+            assert_eq!(note_of(&new, 1).timing.manual, Some(timing_span(100, 150)));
+            assert_eq!(note_of(&new, 6).timing.manual, Some(timing_span(250, 250)));
             assert_eq!(quantize_of(&new, 1), quantize_span(value));
             assert_eq!(quantize_of(&new, 6), None);
 
@@ -5363,20 +5316,14 @@ mod tests {
                 &[(2, 500, 700)],
             );
             let new = applied(&onset, &doc, &reg);
-            assert_eq!(sm_note_of(&new, 1).timing.manual, None);
-            assert_eq!(
-                sm_note_of(&new, 2).timing.manual,
-                Some(timing_span(500, 700))
-            );
+            assert_eq!(note_of(&new, 1).timing.manual, None);
+            assert_eq!(note_of(&new, 2).timing.manual, Some(timing_span(500, 700)));
             assert_eq!(quantize_of(&new, 1), None);
             assert_eq!(quantize_of(&new, 2), quantize_span(other));
 
             let merge = with_timings(merge_quantized(&[1, 2, 3], &[(1, value)]), &[(1, 500, 700)]);
             let new = applied(&merge, &doc, &reg);
-            assert_eq!(
-                sm_note_of(&new, 1).timing.manual,
-                Some(timing_span(500, 700))
-            );
+            assert_eq!(note_of(&new, 1).timing.manual, Some(timing_span(500, 700)));
             assert_eq!(quantize_of(&new, 1), quantize_span(value));
         }
 
@@ -5591,9 +5538,9 @@ mod tests {
                 let expected = quantize_span(expected);
                 assert_eq!(quantize_of(&new, id), expected, "{label}、音符 {id}");
                 // 自動の値のほかは変えない
-                let mut note = sm_note_of(&new, id);
+                let mut note = note_of(&new, id);
                 note.timing.quantize = quantize_of(&doc, id);
-                assert_eq!(note, sm_note_of(&without, id), "{label}、音符 {id}");
+                assert_eq!(note, note_of(&without, id), "{label}、音符 {id}");
             }
         }
 
@@ -5691,10 +5638,10 @@ mod tests {
         let (reg, doc) = sm_setup("o5joined", onset_analysis(|_| {}));
         for at in [2400, 1700] {
             let new = applied(&move_onset(2, at), &doc, &reg);
-            assert_note_bounds(&sm_note_of(&new, 1), 1000, at, true);
-            assert_note_bounds(&sm_note_of(&new, 2), at, 3000, true);
-            assert_eq!(sm_note_of(&new, 1).timing.manual, None);
-            assert_eq!(sm_note_of(&new, 2).timing.manual, None);
+            assert_note_bounds(&note_of(&new, 1), 1000, at, true);
+            assert_note_bounds(&note_of(&new, 2), at, 3000, true);
+            assert_eq!(note_of(&new, 1).timing.manual, None);
+            assert_eq!(note_of(&new, 2).timing.manual, None);
             // 触らない音符のフレーズは共有する
             let (old_phrases, new_phrases) = (phrase_arcs(&doc), phrase_arcs(&new));
             assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
@@ -5715,7 +5662,7 @@ mod tests {
         let (reg, doc) = sm_setup("o6gap", analysis);
         for at in [2000, 2050, 2400] {
             let new = applied(&move_onset(2, at), &doc, &reg);
-            assert_note_bounds(&sm_note_of(&new, 2), at, 3000, true);
+            assert_note_bounds(&note_of(&new, 2), at, 3000, true);
             assert!(Arc::ptr_eq(&phrase_arcs(&doc)[0], &phrase_arcs(&new)[0]));
         }
         // 前の音符の終わりより前と、前の音符の始まりの位置は、何も変えない
@@ -5737,8 +5684,8 @@ mod tests {
         );
         let (reg, doc) = sm_setup("o6gapsame", analysis);
         let new = applied(&move_onset(2, 2000), &doc, &reg);
-        assert_eq!(sm_note_of(&new, 1), sm_note_of(&doc, 1));
-        assert_note_bounds(&sm_note_of(&new, 2), 2000, 3000, true);
+        assert_eq!(note_of(&new, 1), note_of(&doc, 1));
+        assert_note_bounds(&note_of(&new, 2), 2000, 3000, true);
         assert_eq!(move_onset(2, 1999).apply_to(&doc, &reg.registry), None);
     }
 
@@ -5756,8 +5703,8 @@ mod tests {
         // 後ろへも前へも、前のフレーズの音符の終わりが一緒に動く
         for at in [2400, 1700] {
             let new = applied(&move_onset(2, at), &doc, &reg);
-            assert_note_bounds(&sm_note_of(&new, 1), 1000, at, true);
-            assert_note_bounds(&sm_note_of(&new, 2), at, 3000, true);
+            assert_note_bounds(&note_of(&new, 1), 1000, at, true);
+            assert_note_bounds(&note_of(&new, 2), at, 3000, true);
             assert_eq!(sm_layout(&new), [vec![1], vec![2], vec![3]]);
             assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&new)[2]));
         }
@@ -5767,12 +5714,9 @@ mod tests {
             &doc,
             &reg,
         );
+        assert_eq!(note_of(&both, 1).timing.manual, Some(timing_span(500, 700)));
         assert_eq!(
-            sm_note_of(&both, 1).timing.manual,
-            Some(timing_span(500, 700))
-        );
-        assert_eq!(
-            sm_note_of(&both, 2).timing.manual,
+            note_of(&both, 2).timing.manual,
             Some(timing_span(1200, 800))
         );
     }
@@ -5796,7 +5740,7 @@ mod tests {
         let joined = applied(&move_onset(2, 2000), &doc, &reg);
         let merged = applied(&merge(&[1, 2]), &joined, &reg);
         assert_eq!(sm_layout(&merged), [vec![1], vec![3]]);
-        assert_note_bounds(&sm_note_of(&merged, 1), 1000, 3000, true);
+        assert_note_bounds(&note_of(&merged, 1), 1000, 3000, true);
         assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&merged)[1]));
     }
 
@@ -5816,11 +5760,11 @@ mod tests {
         let new = applied(&move_onset(2, 2400), &doc, &reg);
 
         for (id, start, end) in [(1, 1000, 2400), (2, 2400, 3000)] {
-            let mut expected = sm_note_of(&doc, id);
+            let mut expected = note_of(&doc, id);
             expected.src = range(start, end);
             expected.timing.base = span_of(start, end - start);
             expected.boundaries_edited = true;
-            assert_eq!(sm_note_of(&new, id), expected, "音符 {id}");
+            assert_eq!(note_of(&new, id), expected, "音符 {id}");
         }
         assert_eq!(sm_analysis_of(&new).frames, sm_analysis_of(&doc).frames);
     }
@@ -5833,20 +5777,14 @@ mod tests {
             &doc,
             &reg,
         );
+        assert_eq!(note_of(&both, 1).timing.manual, Some(timing_span(500, 700)));
         assert_eq!(
-            sm_note_of(&both, 1).timing.manual,
-            Some(timing_span(500, 700))
-        );
-        assert_eq!(
-            sm_note_of(&both, 2).timing.manual,
+            note_of(&both, 2).timing.manual,
             Some(timing_span(1200, 800))
         );
         let one = applied(&move_onset_with(2, 2400, &[(2, 1200, 800)]), &doc, &reg);
-        assert_eq!(sm_note_of(&one, 1).timing.manual, None);
-        assert_eq!(
-            sm_note_of(&one, 2).timing.manual,
-            Some(timing_span(1200, 800))
-        );
+        assert_eq!(note_of(&one, 1).timing.manual, None);
+        assert_eq!(note_of(&one, 2).timing.manual, Some(timing_span(1200, 800)));
     }
 
     #[test]
@@ -5858,18 +5796,18 @@ mod tests {
         assert_eq!(apply(move_onset(2, 2000)), None, "今の始まり");
         // その音符の終わりの手前まで
         let last = applied(&move_onset(2, 2999), &doc, &reg);
-        assert_note_bounds(&sm_note_of(&last, 2), 2999, 3000, true);
+        assert_note_bounds(&note_of(&last, 2), 2999, 3000, true);
         assert_eq!(apply(move_onset(2, 3000)), None);
         assert_eq!(apply(move_onset(2, 3001)), None);
         // つながった前の音符の始まりより後ろまで
         let first = applied(&move_onset(2, 1001), &doc, &reg);
-        assert_note_bounds(&sm_note_of(&first, 1), 1000, 1001, true);
+        assert_note_bounds(&note_of(&first, 1), 1000, 1001, true);
         assert_eq!(apply(move_onset(2, 1000)), None);
         assert_eq!(apply(move_onset(2, 999)), None);
         // 前の音符がなければ、0 まで動かせる
         let head = applied(&move_onset(1, 0), &doc, &reg);
-        assert_note_bounds(&sm_note_of(&head, 1), 0, 2000, true);
-        assert_eq!(sm_note_of(&head, 2), sm_note_of(&doc, 2));
+        assert_note_bounds(&note_of(&head, 1), 0, 2000, true);
+        assert_eq!(note_of(&head, 2), note_of(&doc, 2));
         assert!(apply(move_onset(1, 1999)).is_some());
         assert_eq!(apply(move_onset(1, 2000)), None);
 
@@ -5957,7 +5895,7 @@ mod tests {
         let analysis = sm_analysis(vec![vec![first, pm_note(2, 2100, 3000, 6200.0)]], 3);
         let (reg, doc) = sm_setup("o11manualgap", analysis);
         let new = applied(&move_onset(2, 2400), &doc, &reg);
-        assert_eq!(sm_note_of(&new, 1), sm_note_of(&doc, 1));
+        assert_eq!(note_of(&new, 1), note_of(&doc, 1));
     }
 
     /// 音符 1 (1000..2000) と 2 (2000..3000) が接し、それぞれ 1 区間の描いたカーブを持つ解析結果。
@@ -5992,8 +5930,8 @@ mod tests {
         for (second, expected) in cases {
             let (reg, doc) = sm_setup("o12back", onset_curves(first, second));
             let new = applied(&move_onset(2, 2400), &doc, &reg);
-            assert_curve_points(&curve_points(&sm_note_of(&new, 2)), &[expected]);
-            assert_curve_points(&curve_points(&sm_note_of(&new, 1)), &[first]);
+            assert_curve_points(&curve_points(&note_of(&new, 2)), &[expected]);
+            assert_curve_points(&curve_points(&note_of(&new, 1)), &[first]);
         }
 
         // 前へ動かす: 前の音符のカーブの 1700 以後を切る。 押した音符のカーブは、広がっても足さない
@@ -6014,8 +5952,8 @@ mod tests {
         for (first, expected) in cases {
             let (reg, doc) = sm_setup("o12forth", onset_curves(first, second));
             let new = applied(&move_onset(2, 1700), &doc, &reg);
-            assert_curve_points(&curve_points(&sm_note_of(&new, 1)), &[expected]);
-            assert_curve_points(&curve_points(&sm_note_of(&new, 2)), &[second]);
+            assert_curve_points(&curve_points(&note_of(&new, 1)), &[expected]);
+            assert_curve_points(&curve_points(&note_of(&new, 2)), &[second]);
         }
     }
 
@@ -6037,10 +5975,10 @@ mod tests {
         ));
         let (reg, doc) = sm_setup("o12held2", analysis);
         let new = applied(&move_onset(2, 2400), &doc, &reg);
-        assert_eq!(sm_note_of(&new, 2).curve_override, None);
-        assert!(!sm_note_of(&new, 2).pitch_correction_held);
+        assert_eq!(note_of(&new, 2).curve_override, None);
+        assert!(!note_of(&new, 2).pitch_correction_held);
         // カーブが残る前の音符の印は残る
-        assert!(sm_note_of(&new, 1).pitch_correction_held);
+        assert!(note_of(&new, 1).pitch_correction_held);
 
         // 前へ動かすと、前の音符のカーブがすべて消える
         let analysis = held(onset_curves(
@@ -6049,9 +5987,9 @@ mod tests {
         ));
         let (reg, doc) = sm_setup("o12held1", analysis);
         let new = applied(&move_onset(2, 1700), &doc, &reg);
-        assert_eq!(sm_note_of(&new, 1).curve_override, None);
-        assert!(!sm_note_of(&new, 1).pitch_correction_held);
-        assert!(sm_note_of(&new, 2).pitch_correction_held);
+        assert_eq!(note_of(&new, 1).curve_override, None);
+        assert!(!note_of(&new, 1).pitch_correction_held);
+        assert!(note_of(&new, 2).pitch_correction_held);
     }
 
     #[test]
@@ -6077,17 +6015,17 @@ mod tests {
 
         assert!(session.begin_transaction());
         session.update_transaction_from_base(move_onset(2, 2400));
-        assert_eq!(sm_note_of(session.document(), 2).curve_override, None);
-        assert!(!sm_note_of(session.document(), 2).pitch_correction_held);
+        assert_eq!(note_of(session.document(), 2).curve_override, None);
+        assert!(!note_of(session.document(), 2).pitch_correction_held);
         // 当て直すので、前の版で切ったカーブと外れた印が戻る
         session.update_transaction_from_base(move_onset(2, 1700));
         assert_curve_points(
-            &curve_points(&sm_note_of(session.document(), 2)),
+            &curve_points(&note_of(session.document(), 2)),
             &[&[(2000, 0.0), (2100, 10.0)]],
         );
-        assert!(sm_note_of(session.document(), 2).pitch_correction_held);
+        assert!(note_of(session.document(), 2).pitch_correction_held);
         assert_curve_points(
-            &curve_points(&sm_note_of(session.document(), 1)),
+            &curve_points(&note_of(session.document(), 1)),
             &[&[(1500, 0.0), (1699, 19.9)]],
         );
         session.revert_transaction_draft();
@@ -6100,7 +6038,7 @@ mod tests {
         session.update_transaction_from_base(move_onset(2, 1700));
         assert!(session.commit_transaction());
         assert_eq!(session.history_len(), 1);
-        assert_note_bounds(&sm_note_of(session.document(), 2), 1700, 3000, true);
+        assert_note_bounds(&note_of(session.document(), 2), 1700, 3000, true);
         assert!(session.undo());
         assert_eq!(**session.document(), base);
     }

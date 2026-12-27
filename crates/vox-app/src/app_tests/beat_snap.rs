@@ -99,22 +99,6 @@ impl Fixture {
             .and_then(|node| node.accesskit_node().toggled())
     }
 
-    /// 右ペインの「拍に合わせる」のチェックボックスを押す。
-    #[track_caller]
-    fn click_beat_checkbox(&mut self) {
-        let node = self
-            .harness
-            .query_by_role_and_label(Role::CheckBox, BEAT_LABEL);
-        assert!(
-            node.is_some(),
-            "「{BEAT_LABEL}」のチェックボックスが表示されている"
-        );
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
-    }
-
     fn snap_to_beat(&self) -> bool {
         self.app().vocal_editor().snap_to_beat
     }
@@ -438,13 +422,13 @@ fn i7_it_starts_on_and_the_two_checkboxes_share_the_setting() {
     assert!(fixture.snap_to_beat(), "起動直後は ON");
     assert_eq!(fixture.beat_checkbox(), Some(Toggled::True), "ガイド");
 
-    fixture.click_beat_checkbox();
+    fixture.click_checkbox(BEAT_LABEL);
     assert!(!fixture.snap_to_beat());
     assert_eq!(fixture.beat_checkbox(), Some(Toggled::False), "ガイド");
     fixture.show_detail();
     assert_eq!(fixture.beat_checkbox(), Some(Toggled::False), "「詳細」");
 
-    fixture.click_beat_checkbox();
+    fixture.click_checkbox(BEAT_LABEL);
     assert!(fixture.snap_to_beat());
     assert_eq!(fixture.beat_checkbox(), Some(Toggled::True), "「詳細」");
     fixture.show_guide();
@@ -458,7 +442,7 @@ fn i7_off_does_not_snap() {
         if detail {
             fixture.show_detail();
         }
-        fixture.click_beat_checkbox();
+        fixture.click_checkbox(BEAT_LABEL);
         fixture.press_x(115.0);
         fixture.move_to_x(132.0);
         assert_eq!(timing_of(&fixture, 1), Some((56_160, 14_400)), "{detail}");
@@ -469,10 +453,10 @@ fn i7_off_does_not_snap() {
 #[test]
 fn i7_it_can_be_toggled_without_a_tempo_or_a_selection() {
     let mut fixture = Fixture::new("bs-i7-empty");
-    fixture.click_beat_checkbox();
+    fixture.click_checkbox(BEAT_LABEL);
     assert!(!fixture.snap_to_beat(), "ガイド");
     fixture.show_detail();
-    fixture.click_beat_checkbox();
+    fixture.click_checkbox(BEAT_LABEL);
     assert!(fixture.snap_to_beat(), "「詳細」");
 }
 
@@ -480,7 +464,7 @@ fn i7_it_can_be_toggled_without_a_tempo_or_a_selection() {
 fn i7_new_and_open_keep_the_setting() {
     let mut fixture = Fixture::vocal_fixture("bs-i7-reopen");
     let saved = fixture.save_as("bs-i7-reopen");
-    fixture.click_beat_checkbox();
+    fixture.click_checkbox(BEAT_LABEL);
     assert!(!fixture.snap_to_beat());
 
     fixture.file_item("新規プロジェクト");
@@ -497,7 +481,7 @@ fn i7_new_and_open_keep_the_setting() {
 #[test]
 fn i7_the_setting_is_not_saved_and_a_restart_turns_it_on() {
     let mut fixture = Fixture::vocal_fixture("bs-i7-save");
-    fixture.click_beat_checkbox();
+    fixture.click_checkbox(BEAT_LABEL);
     assert!(!fixture.snap_to_beat());
     let saved = fixture.save_as("bs-i7-save");
 
@@ -567,7 +551,7 @@ fn i8_alt_turns_the_snap_off_without_moving_the_pointer() {
 #[test]
 fn i8_alt_turns_the_snap_on_while_the_setting_is_off() {
     let mut fixture = on_beat(lone("bs-i8-off"));
-    fixture.click_beat_checkbox();
+    fixture.click_checkbox(BEAT_LABEL);
     fixture.press_x(115.0);
     fixture.move_to_x(132.0);
     assert_eq!(timing_of(&fixture, 1), Some((56_160, 14_400)));

@@ -118,6 +118,7 @@ fn window_harness(text: &'static str) -> Harness<'static, LicenseWindow> {
 }
 
 impl Fixture {
+    #[track_caller]
     fn choose_license(&mut self) {
         self.click_menu("ヘルプ");
         self.press(TITLE);

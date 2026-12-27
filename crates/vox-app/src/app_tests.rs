@@ -9,13 +9,13 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Event, Modifiers, MouseWheelUnit, Pos2, Shape, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
+use vox_core::test_doubles::stop::{StopHandle, StopSignal};
 use vox_core::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FakeOutput, FileOps, Flow,
     JobId, LoadObserver, ObserverHook, ReadSeek, RealFileOps, Seconds, Session, SessionConfig,
@@ -97,8 +97,11 @@ mod timing_menu;
 mod timing_nudge;
 mod toolbar;
 mod track_key;
+mod ui_actions;
 mod vocal_alignment;
 mod vocal_editor;
+
+use ui_actions::text_in;
 
 /// 役割の色の literal (feature doc f020 の `### 役割の色`)。 波形の縦線とトラック一覧の帯の色。
 const COVER_VOCAL_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
@@ -118,35 +121,33 @@ const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 // ---- 一時フォルダと WAV ----
 
+/// 残したセッションのキャッシュと設定のフォルダ名を分ける連番 (`autosave.rs`)。
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// テストごとの一時フォルダ (`vox_testkit::TempDir`) に、キャッシュとファイルを扱う関数を足したもの。
 struct TempDir {
-    path: PathBuf,
+    dir: vox_testkit::TempDir,
 }
 
 impl TempDir {
+    #[track_caller]
     fn new(label: &str) -> TempDir {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "utattemix-vox-app-{}-{}-{}",
-            std::process::id(),
-            n,
-            label
-        ));
-        std::fs::create_dir_all(&path).expect("一時フォルダを作れる");
-        TempDir { path }
+        TempDir {
+            dir: vox_testkit::TempDir::new(label),
+        }
     }
 
     fn path(&self) -> &Path {
-        &self.path
+        self.dir.path()
     }
 
     fn cache_dir(&self) -> PathBuf {
-        self.path.join("cache")
+        self.path().join("cache")
     }
 
+    #[track_caller]
     fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.path.join(name);
+        let path = self.path().join(name);
         std::fs::write(&path, bytes).unwrap();
         path
     }
@@ -160,12 +161,6 @@ impl TempDir {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|name| name.ends_with(".pcm.tmp"))
             .collect()
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -265,66 +260,17 @@ impl FileDialog for FakeDialog {
 
 // ---- 止まる偽の処理 ----
 
-struct Gate {
-    open: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl Gate {
-    fn new() -> Arc<Gate> {
-        Arc::new(Gate {
-            open: Mutex::new(false),
-            changed: Condvar::new(),
-        })
-    }
-
-    fn wait_open(&self) {
-        let guard = self.open.lock().unwrap();
-        let (guard, timeout) = self
-            .changed
-            .wait_timeout_while(guard, WAIT_LIMIT, |open| !*open)
-            .unwrap();
-        assert!(!timeout.timed_out(), "止まった処理が再開されない");
-        drop(guard);
-    }
-
-    fn open(&self) {
-        *self.open.lock().unwrap() = true;
-        self.changed.notify_all();
-    }
-}
-
 /// デコードの処理済みの割合が 0.5 以上になった最初の通知で、再開されるまで止まる。
 struct Stopper {
-    arrived: SyncSender<()>,
-    gate: Arc<Gate>,
-    fired: AtomicBool,
+    signal: Arc<StopSignal>,
 }
 
 impl LoadObserver for Stopper {
     fn progress(&self, stage: Stage, fraction: f64) -> Flow {
-        if stage == Stage::Decode && fraction >= 0.5 && !self.fired.swap(true, Ordering::SeqCst) {
-            let _ = self.arrived.send(());
-            self.gate.wait_open();
+        if stage == Stage::Decode && fraction >= 0.5 {
+            self.signal.fire();
         }
         Flow::Continue
-    }
-}
-
-/// テストから、止まった処理を見る・再開させる手。
-struct StopHandle {
-    arrived: Mutex<Receiver<()>>,
-    gate: Arc<Gate>,
-}
-
-impl StopHandle {
-    fn wait_arrived(&self) {
-        let message = self.arrived.lock().unwrap().recv_timeout(WAIT_LIMIT);
-        assert!(message.is_ok(), "ジョブが止まる位置に届く: {message:?}");
-    }
-
-    fn release(&self) {
-        self.gate.open();
     }
 }
 
@@ -335,17 +281,9 @@ fn stopping_hook() -> (ObserverHook, StopHandles) {
     let handles: StopHandles = Arc::new(Mutex::new(Vec::new()));
     let pushed = Arc::clone(&handles);
     let hook: ObserverHook = Arc::new(move |_id: JobId| {
-        let (arrived_tx, arrived_rx) = sync_channel(1);
-        let gate = Gate::new();
-        pushed.lock().unwrap().push(Arc::new(StopHandle {
-            arrived: Mutex::new(arrived_rx),
-            gate: Arc::clone(&gate),
-        }));
-        Arc::new(Stopper {
-            arrived: arrived_tx,
-            gate,
-            fired: AtomicBool::new(false),
-        }) as Arc<dyn LoadObserver>
+        let (signal, handle) = StopSignal::new();
+        pushed.lock().unwrap().push(handle);
+        Arc::new(Stopper { signal }) as Arc<dyn LoadObserver>
     });
     (hook, handles)
 }
@@ -1833,12 +1771,12 @@ fn u16_closing_the_window_cancels_the_jobs_and_accepts_the_close() {
         .or_default()
         .events
         .push(egui::ViewportEvent::Close);
-    let gate = Arc::clone(&fixture.stop(0).gate);
+    let stop = fixture.stop(0);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             // ジョブは止まっていて、終わるまで待つ呼び出しは戻れない。 呼び出しが待っている間に再開させる
             std::thread::sleep(Duration::from_millis(100));
-            gate.open();
+            stop.release();
         });
         fixture.harness.step();
     });

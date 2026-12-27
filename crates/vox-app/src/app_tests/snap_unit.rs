@@ -9,11 +9,12 @@ use std::sync::Arc;
 use super::vocal_editor::near;
 use eframe::egui::{Modifiers, Rect, Shape, Vec2};
 use egui::accesskit::{Role, Toggled};
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 use vox_core::{Command, Seconds, SnapUnit};
 
 use super::autosave::recovery_scene;
 use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
-use super::project::{CONFIRM, Op, ScriptFs};
+use super::project::CONFIRM;
 use super::timing_drag::{lone, span, timing_of};
 use super::*;
 

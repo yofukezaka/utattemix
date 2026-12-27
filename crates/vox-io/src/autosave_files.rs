@@ -1080,6 +1080,37 @@ mod tests {
     }
 
     #[test]
+    fn the_default_write_sync_and_rename_act_on_the_real_files() {
+        /// 何も差し替えない実装。 どのメソッドもトレイトの既定を使う。
+        struct Defaults;
+        impl AutosaveFs for Defaults {}
+
+        let tmp = TempDir::new("autosave-defaults");
+        let from = tmp.path().join("history.bin.tmp");
+        let to = tmp.path().join("history.bin");
+        std::fs::write(&to, b"old").unwrap();
+
+        Defaults.write_file(&from, b"new").unwrap();
+        // 書けていないときも、読みの失敗ではなくこの確認で落ちるようにする
+        assert_eq!(
+            std::fs::read(&from).ok().as_deref(),
+            Some(b"new".as_slice())
+        );
+        assert!(Defaults.sync_file(&from).is_ok());
+
+        // 移し先があれば置き換える
+        Defaults.rename(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+
+        assert_eq!(
+            Defaults.sync_file(&from).err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+        assert!(!from.exists());
+    }
+
+    #[test]
     fn read_file_exists_and_is_dir_report_the_real_files() {
         let tmp = TempDir::new("autosave-read");
         let file = tmp.path().join("session.json");

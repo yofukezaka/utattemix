@@ -4,11 +4,12 @@
 //! 開くジョブや保存を止める偽の処理は、画面を捨てるときに再開する (`Fixture::guard`)。
 
 use eframe::egui::Key;
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 use vox_core::{RECENT_PROJECTS_FILE, RecentProjects, encode_recent_projects};
 
 use super::menu::PopupItem;
 use super::panes::set_switch_view;
-use super::project::{CONFIRM, Op, ScriptFs, cannot_open_message, make_project};
+use super::project::{CONFIRM, cannot_open_message, make_project};
 use super::*;
 use crate::recent_menu::{elide_location, recent_labels};
 
@@ -169,6 +170,7 @@ fn fixture_with_recent(
 
 impl Fixture {
     /// 「ファイル」>「最近使ったプロジェクト」を開く。
+    #[track_caller]
     fn open_recent_menu(&mut self) {
         self.open_menu(&["ファイル", SUBMENU]);
     }
@@ -234,14 +236,10 @@ impl Fixture {
     }
 
     /// サブメニューの項目 `label` を選ぶ。
+    #[track_caller]
     pub(super) fn choose_recent(&mut self, label: &str) {
         self.open_recent_menu();
-        let item = self.menu_item(label);
-        assert!(item.is_some(), "「{label}」の項目が表示されている");
-        if let Some(item) = item {
-            item.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item(label);
     }
 
     /// 見つからないときの確認の文が出るまで描画する。

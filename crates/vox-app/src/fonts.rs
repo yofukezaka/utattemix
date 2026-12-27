@@ -153,37 +153,16 @@ mod tests {
     use super::*;
     use eframe::egui::epaint::text::VariationCoords;
     use std::fs;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use vox_testkit::TempDir;
 
-    /// テストごとに一意な一時フォルダを作り、破棄時に消す。
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static COUNTER: AtomicU32 = AtomicU32::new(0);
-            let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "vox-app-fonts-test-{}-{}",
-                std::process::id(),
-                unique
-            ));
-            fs::create_dir_all(&path).unwrap();
-            TempDir(path)
-        }
-
-        fn write(&self, name: &str, bytes: &[u8]) {
-            fs::write(self.0.join(name), bytes).unwrap();
-        }
-
-        fn mkdir(&self, name: &str) {
-            fs::create_dir(self.0.join(name)).unwrap();
-        }
+    #[track_caller]
+    fn write(dir: &TempDir, name: &str, bytes: &[u8]) {
+        fs::write(dir.path().join(name), bytes).unwrap();
     }
 
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    #[track_caller]
+    fn mkdir(dir: &TempDir, name: &str) {
+        fs::create_dir(dir.path().join(name)).unwrap();
     }
 
     static CANDIDATES: &[JapaneseFont] = &JAPANESE_FONTS;
@@ -204,16 +183,17 @@ mod tests {
     }
 
     /// `name` の候補を、読める中身で置く。 `YuGothM.ttc` は 1 番の書体を持つ形にする。
+    #[track_caller]
     fn put_japanese(dir: &TempDir, name: &str) {
         if name == "YuGothM.ttc" {
-            dir.write(name, &fake_ttc(2, 20));
+            write(dir, name, &fake_ttc(2, 20));
         } else {
-            dir.write(name, b"");
+            write(dir, name, b"");
         }
     }
 
     fn japanese_name(dir: &TempDir) -> Option<&'static str> {
-        read_system_fonts(&dir.0)
+        read_system_fonts(dir.path())
             .japanese
             .map(|selection| selection.font.file_name)
     }
@@ -221,7 +201,7 @@ mod tests {
     #[test]
     fn s1_the_first_japanese_font_that_is_found_is_selected() {
         for first in 0..=JAPANESE_FILES.len() {
-            let dir = TempDir::new();
+            let dir = TempDir::new("fonts");
             for name in &JAPANESE_FILES[first..] {
                 put_japanese(&dir, name);
             }
@@ -237,8 +217,8 @@ mod tests {
     #[test]
     fn s1_a_directory_with_the_name_of_a_candidate_is_skipped() {
         for index in 0..JAPANESE_FILES.len() - 1 {
-            let dir = TempDir::new();
-            dir.mkdir(JAPANESE_FILES[index]);
+            let dir = TempDir::new("fonts");
+            mkdir(&dir, JAPANESE_FILES[index]);
             put_japanese(&dir, JAPANESE_FILES[index + 1]);
             assert_eq!(japanese_name(&dir), Some(JAPANESE_FILES[index + 1]));
         }
@@ -256,25 +236,25 @@ mod tests {
             ("書体の数が 2 で 20 バイト", fake_ttc(2, 20), "YuGothM.ttc"),
         ];
         for (label, bytes, expected) in cases {
-            let dir = TempDir::new();
-            dir.write("YuGothM.ttc", &bytes);
-            dir.write("meiryo.ttc", b"");
+            let dir = TempDir::new("fonts");
+            write(&dir, "YuGothM.ttc", &bytes);
+            write(&dir, "meiryo.ttc", b"");
             assert_eq!(japanese_name(&dir), Some(expected), "{label}");
         }
     }
 
     #[test]
     fn s1_the_bytes_of_the_three_files_are_read_or_none() {
-        let dir = TempDir::new();
-        let fonts = read_system_fonts(&dir.0);
+        let dir = TempDir::new("fonts");
+        let fonts = read_system_fonts(dir.path());
         assert_eq!(fonts.latin, None);
         assert!(fonts.japanese.is_none());
         assert_eq!(fonts.symbol, None);
 
-        dir.write("segoeui.ttf", &[1, 2]);
-        dir.write("meiryo.ttc", &[9, 8, 7]);
-        dir.write("seguisym.ttf", &[5, 6]);
-        let fonts = read_system_fonts(&dir.0);
+        write(&dir, "segoeui.ttf", &[1, 2]);
+        write(&dir, "meiryo.ttc", &[9, 8, 7]);
+        write(&dir, "seguisym.ttf", &[5, 6]);
+        let fonts = read_system_fonts(dir.path());
         assert_eq!(fonts.latin, Some(vec![1, 2]));
         assert_eq!(
             fonts.japanese.map(|selection| selection.bytes),
@@ -293,11 +273,11 @@ mod tests {
             (0, VariationCoords::default()),
         ];
         for (name, (index, coords)) in JAPANESE_FILES.into_iter().zip(expected) {
-            let dir = TempDir::new();
+            let dir = TempDir::new("fonts");
             put_japanese(&dir, name);
-            dir.write("segoeui.ttf", b"");
-            dir.write("seguisym.ttf", b"");
-            let definitions = font_definitions(read_system_fonts(&dir.0));
+            write(&dir, "segoeui.ttf", b"");
+            write(&dir, "seguisym.ttf", b"");
+            let definitions = font_definitions(read_system_fonts(dir.path()));
             let japanese = definitions
                 .font_data
                 .get("system-jp")

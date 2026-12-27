@@ -160,6 +160,7 @@ impl Fixture {
     }
 
     /// 「表示」>「声の大きさ」のチェックの状態。 見た後にメニューを閉じる。
+    #[track_caller]
     fn loudness_item_checked(&mut self) -> Option<Toggled> {
         self.open_menu(&["表示"]);
         let checked = self.menu_checked(LABEL);

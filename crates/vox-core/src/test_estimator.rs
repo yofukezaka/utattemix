@@ -2,7 +2,7 @@
 //! テストでだけ作る (本番のビルドには入らない)。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use vox_analysis::{
@@ -18,6 +18,40 @@ const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// キャンセルの旗を見直す間隔。
 const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(5);
+
+/// `step` が値を返すまで待つ。 上限を過ぎたら `what` の文で panic する。 `step` は、起こされるたびと、
+/// キャンセルを見る間隔 (5 ms) ごとに呼ぶ。
+#[track_caller]
+fn wait_until<G, R>(
+    changed: &Condvar,
+    gate: MutexGuard<'_, G>,
+    what: &str,
+    step: impl FnMut(&mut G) -> Option<R>,
+) -> R {
+    wait_until_within(WAIT_LIMIT, changed, gate, what, step)
+}
+
+/// 上限を `limit` にした `wait_until`。
+#[track_caller]
+fn wait_until_within<G, R>(
+    limit: Duration,
+    changed: &Condvar,
+    mut gate: MutexGuard<'_, G>,
+    what: &str,
+    mut step: impl FnMut(&mut G) -> Option<R>,
+) -> R {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(value) = step(&mut gate) {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        gate = changed
+            .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
 
 /// `estimate` に入った後、`release` されるまで止まる推定器。 止まっている間も、キャンセルの旗が立てば止まるのをやめて
 /// `None` を返す。 `release` されたら、中の推定器 (`Pyin`) で推定する。
@@ -205,7 +239,7 @@ impl GatedKaraokeAnalyzer {
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, KaraokeGate> {
+    fn lock(&self) -> MutexGuard<'_, KaraokeGate> {
         self.gate.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -241,25 +275,21 @@ impl GatedKaraokeAnalyzer {
     }
 
     /// 条件が成り立つまで待つ。 上限を過ぎたら panic する。
+    #[track_caller]
     fn wait_for(&self, what: &str, done: impl Fn(&KaraokeGate) -> bool) {
-        let deadline = Instant::now() + WAIT_LIMIT;
-        let mut gate = self.lock();
-        while !done(&gate) {
-            assert!(Instant::now() < deadline, "{what}");
-            gate = self
-                .changed
-                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
+        wait_until(&self.changed, self.lock(), what, |gate| {
+            done(gate).then_some(())
+        });
     }
 
     /// `analyze` に `count` 回入るまで待つ。
+    #[track_caller]
     pub fn wait_entered(&self, count: usize) {
         self.wait_for("判定に入らない", |gate| gate.entered >= count);
     }
 
     /// キャンセルで `count` 回止まるまで待つ。
+    #[track_caller]
     pub fn wait_cancelled(&self, count: usize) {
         self.wait_for("判定がキャンセルで止まらない", |gate| {
             gate.cancelled >= count
@@ -267,6 +297,7 @@ impl GatedKaraokeAnalyzer {
     }
 
     /// 止まっている呼び出しに、テンポとキーの段の割合を報告させ、報告し終えるまで待つ。
+    #[track_caller]
     pub fn report(&self, tempo: f64, key: f64) {
         self.lock().report = Some((tempo, key));
         self.changed.notify_all();
@@ -291,33 +322,27 @@ impl KaraokeAnalyzer for GatedKaraokeAnalyzer {
             (gate.result.clone(), gate.panic)
         };
         assert!(!panic, "判定の計算の panic (テスト)");
-        let deadline = Instant::now() + WAIT_LIMIT;
-        let mut gate = self.lock();
-        loop {
-            if tempo_progress.is_cancelled() {
-                gate.cancelled += 1;
-                self.changed.notify_all();
-                return None;
-            }
-            if let Some((tempo, key)) = gate.report {
-                tempo_progress.report(tempo);
-                key_progress.report(key);
-                gate.report = None;
-                self.changed.notify_all();
-            }
-            if gate.released {
-                return Some(result);
-            }
-            assert!(
-                Instant::now() < deadline,
-                "止めた判定が放されない (テストの上限)"
-            );
-            gate = self
-                .changed
-                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
+        // 放されたら `true`、キャンセルで止まるのをやめたら `false`
+        let released = wait_until(
+            &self.changed,
+            self.lock(),
+            "止めた判定が放されない (テストの上限)",
+            |gate| {
+                if tempo_progress.is_cancelled() {
+                    gate.cancelled += 1;
+                    self.changed.notify_all();
+                    return Some(false);
+                }
+                if let Some((tempo, key)) = gate.report {
+                    tempo_progress.report(tempo);
+                    key_progress.report(key);
+                    gate.report = None;
+                    self.changed.notify_all();
+                }
+                gate.released.then_some(true)
+            },
+        );
+        released.then_some(result)
     }
 }
 
@@ -369,7 +394,7 @@ impl GatedVocalAligner {
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, AlignerGate> {
+    fn lock(&self) -> MutexGuard<'_, AlignerGate> {
         self.gate.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -401,25 +426,21 @@ impl GatedVocalAligner {
     }
 
     /// 条件が成り立つまで待つ。 上限を過ぎたら panic する。
+    #[track_caller]
     fn wait_for(&self, what: &str, done: impl Fn(&AlignerGate) -> bool) {
-        let deadline = Instant::now() + WAIT_LIMIT;
-        let mut gate = self.lock();
-        while !done(&gate) {
-            assert!(Instant::now() < deadline, "{what}");
-            gate = self
-                .changed
-                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
+        wait_until(&self.changed, self.lock(), what, |gate| {
+            done(gate).then_some(())
+        });
     }
 
     /// `align` に `count` 回入るまで待つ。
+    #[track_caller]
     pub fn wait_entered(&self, count: usize) {
         self.wait_for("探索に入らない", |gate| gate.calls.len() >= count);
     }
 
     /// キャンセルで `count` 回止まるまで待つ。
+    #[track_caller]
     pub fn wait_cancelled(&self, count: usize) {
         self.wait_for("探索がキャンセルで止まらない", |gate| {
             gate.cancelled >= count
@@ -427,6 +448,7 @@ impl GatedVocalAligner {
     }
 
     /// 止まっている呼び出しに、割合を報告させ、報告し終えるまで待つ。
+    #[track_caller]
     pub fn report(&self, fraction: f64) {
         self.lock().report = Some(fraction);
         self.changed.notify_all();
@@ -459,31 +481,93 @@ impl VocalAligner for GatedVocalAligner {
             (gate.calls.len() - 1, gate.result.clone(), gate.panic)
         };
         assert!(!panic, "探索の計算の panic (テスト)");
-        let deadline = Instant::now() + WAIT_LIMIT;
-        let mut gate = self.lock();
-        loop {
-            if progress.is_cancelled() {
-                gate.cancelled += 1;
-                self.changed.notify_all();
-                return None;
-            }
-            if let Some(fraction) = gate.report {
-                progress.report(fraction);
-                gate.report = None;
-                self.changed.notify_all();
-            }
-            if gate.release_all || gate.released.contains(&index) {
-                return Some(result);
-            }
-            assert!(
-                Instant::now() < deadline,
-                "止めた探索が放されない (テストの上限)"
-            );
-            gate = self
-                .changed
-                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
+        // 放されたら `true`、キャンセルで止まるのをやめたら `false`
+        let released = wait_until(
+            &self.changed,
+            self.lock(),
+            "止めた探索が放されない (テストの上限)",
+            |gate| {
+                if progress.is_cancelled() {
+                    gate.cancelled += 1;
+                    self.changed.notify_all();
+                    return Some(false);
+                }
+                if let Some(fraction) = gate.report {
+                    progress.report(fraction);
+                    gate.report = None;
+                    self.changed.notify_all();
+                }
+                (gate.release_all || gate.released.contains(&index)).then_some(true)
+            },
+        );
+        released.then_some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_until_returns_the_value_that_step_gives_at_once() {
+        let gate = Mutex::new(7);
+        let changed = Condvar::new();
+        let mut calls = 0;
+
+        let value = wait_until(
+            &changed,
+            gate.lock().unwrap(),
+            "値が返らない",
+            |gate| {
+                calls += 1;
+                Some(*gate + 1)
+            },
+        );
+
+        assert_eq!(value, 8);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn wait_until_returns_after_the_notice_from_another_thread() {
+        let gate = Mutex::new(None);
+        let changed = Condvar::new();
+        std::thread::scope(|scope| {
+            // ロックを持ったまま始めるので、相手のスレッドが値を置けるのは `wait_until` が待ち始めた後になる
+            let guard = gate.lock().unwrap();
+            scope.spawn(|| {
+                *gate.lock().unwrap() = Some(42);
+                changed.notify_all();
+            });
+
+            let value = wait_until(&changed, guard, "知らせが届かない", |gate| *gate);
+
+            assert_eq!(value, 42);
+        });
+    }
+
+    #[test]
+    fn wait_until_panics_with_the_given_text_once_the_limit_has_passed() {
+        let gate = Mutex::new(());
+        let changed = Condvar::new();
+        let start = Instant::now();
+
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until_within(
+                Duration::from_millis(50),
+                &changed,
+                gate.lock().unwrap(),
+                "上限を過ぎた",
+                // 上限が効かなくなってもテストが固まらないように、5 秒たったら値を返す
+                |_| (start.elapsed() > Duration::from_secs(5)).then_some(()),
+            )
+        }));
+
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        let payload = caught.expect_err("上限を過ぎたら panic する");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("上限を過ぎた")
+        );
     }
 }

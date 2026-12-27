@@ -11,7 +11,8 @@ use crate::Session;
 use crate::pitch_mark_job::PitchMarkJobHook;
 use crate::project_tests::f030::saved_f_and_g;
 use crate::project_tests::{Rig, opened};
-use crate::test_support::{Gate, WAIT_LIMIT};
+use crate::test_doubles::stop::Gate;
+use crate::test_support::WAIT_LIMIT;
 
 const SOURCE: SourceHash = SourceHash([1; 32]);
 const ANALYSIS: AnalysisHash = AnalysisHash([2; 32]);
@@ -198,11 +199,12 @@ fn opening_a_project_replaces_the_pitch_mark_store() {
 
 mod saving {
     use super::*;
-    use crate::autosave_tests::{AutosaveRig, ScriptAutosaveFs, entries, s};
+    use crate::autosave_tests::{AutosaveRig, entries, s};
     use crate::project_tests::f030::{
         F, G, H, Spec, analysis_names, hash_of, load_f_and_g, name_of, rig_with_f_and_g, sorted,
     };
     use crate::project_tests::{RigOptions, read_bytes, read_json, saved};
+    use crate::test_doubles::autosave_fs::ScriptAutosaveFs;
     use serde_json::json;
 
     /// 解析 `spec` の組 (音源は `source`) のピッチマーク (48000 Hz、求め方の版 2) のファイルの全バイトを、feature doc の表の順に

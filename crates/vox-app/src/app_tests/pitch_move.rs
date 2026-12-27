@@ -25,21 +25,6 @@ impl Fixture {
             .and_then(|node| node.accesskit_node().toggled())
     }
 
-    /// 「半音に合わせる」のチェックボックスを押す。
-    fn click_snap_checkbox(&mut self) {
-        let node = self
-            .harness
-            .query_by_role_and_label(Role::CheckBox, SNAP_LABEL);
-        assert!(
-            node.is_some(),
-            "「{SNAP_LABEL}」のチェックボックスが表示されている"
-        );
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
-    }
-
     fn snap_to_semitone(&self) -> bool {
         self.app().vocal_editor().snap_to_semitone
     }
@@ -111,11 +96,11 @@ fn pm9_snap_is_on_at_start_and_the_checkbox_toggles_it() {
         "「詳細」にチェックありのチェックボックスが出ている"
     );
 
-    fixture.click_snap_checkbox();
+    fixture.click_checkbox(SNAP_LABEL);
     assert!(!fixture.snap_to_semitone());
     assert_eq!(fixture.snap_checkbox(), Some(Toggled::False));
 
-    fixture.click_snap_checkbox();
+    fixture.click_checkbox(SNAP_LABEL);
     assert!(fixture.snap_to_semitone());
     assert_eq!(fixture.snap_checkbox(), Some(Toggled::True));
 }
@@ -125,7 +110,7 @@ fn pm9_new_and_open_keep_the_setting() {
     let mut fixture = Fixture::vocal_fixture("pm9b");
     let saved = fixture.save_as("pm9b");
     fixture.show_detail();
-    fixture.click_snap_checkbox();
+    fixture.click_checkbox(SNAP_LABEL);
     assert!(!fixture.snap_to_semitone());
 
     fixture.file_item("新規プロジェクト");
@@ -148,7 +133,7 @@ fn pm9_new_and_open_keep_the_setting() {
 fn pm9_the_setting_is_not_saved_and_a_restart_turns_it_on() {
     let mut fixture = Fixture::vocal_fixture("pm9c");
     fixture.show_detail();
-    fixture.click_snap_checkbox();
+    fixture.click_checkbox(SNAP_LABEL);
     assert!(!fixture.snap_to_semitone());
     let saved = fixture.save_as("pm9c");
 
@@ -284,7 +269,7 @@ fn pm9_pressing_the_checkbox_in_a_low_window_does_not_move_a_hidden_slider() {
     let pan_before = fixture.track_at(0).pan;
     let history_before = fixture.history();
 
-    fixture.click_snap_checkbox();
+    fixture.click_checkbox(SNAP_LABEL);
 
     assert!(!fixture.snap_to_semitone(), "チェックボックスは効く");
     assert_eq!(fixture.track_at(0).volume_db, volume_before);

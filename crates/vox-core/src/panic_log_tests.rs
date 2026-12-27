@@ -12,10 +12,10 @@ use tracing::{Dispatch, Event, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 
-use crate::autosave_tests::FakeClock;
 use crate::logging::{LogFs, Logging, RealLogFs, inherit, start};
 use crate::logging_tests::{Gate, GatedFs};
 use crate::panic_log::{self, Hook, record_of};
+use crate::test_doubles::clock::FakeClock;
 use crate::test_support::{TempDir, keep_interest_dispatch};
 
 const FLUSH_LIMIT: Duration = Duration::from_secs(10);

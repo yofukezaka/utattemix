@@ -5,6 +5,7 @@
 //! 押したままにする。 期待値は literal で書く。
 
 use eframe::egui::{Key, Pos2};
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 use vox_core::{AnalysisFrames, Note, TrackId};
 
 use super::curve_draw::frames_voiced_in_a;
@@ -15,7 +16,7 @@ use super::inspector::volume_ratio;
 use super::note_selection::{at, ids};
 use super::onset_edit::src_of;
 use super::pitch_move::select_in_order;
-use super::project::{CONFIRM, Op, ScriptFs};
+use super::project::CONFIRM;
 use super::timing_drag::{BODY_Y, note_of, timed, timing_of, voiced};
 use super::vocal_editor::{SCROLL_NOTCHES, note_a, note_b};
 use super::*;

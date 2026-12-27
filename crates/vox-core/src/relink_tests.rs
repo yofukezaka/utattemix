@@ -1,6 +1,6 @@
 //! 参照切れの検出と再リンクのテスト (feature doc f006 の `## テスト` の S14〜S17、S26、S35、S38、S51、S52 のうち
 //! vox-core の部分)。 期待値は feature doc の表の literal。 止められる偽のファイル操作は
-//! `project_test_support::ScriptFs`。 同期は、チャンネルと条件変数 (`StopHandle`) と、状態の変化を待つ `poll` で取り、
+//! `test_doubles::project_fs::ScriptFs`。 同期は、チャンネルと条件変数 (`StopHandle`) と、状態の変化を待つ `poll` で取り、
 //! 時間では待たない。
 // 期待値はサンプルの値を正確に書いた小数 (仕様の値そのまま) で、f32 で正確に表せる。
 #![allow(clippy::excessive_precision)]
@@ -16,11 +16,11 @@ use vox_io::Stage;
 use vox_model::SourceHash;
 
 use crate::cache_job_tests::NoTouchFs;
-use crate::project_test_support::{Op, ScriptFs};
 use crate::project_tests::{
     FailingDecoder, Rig, RigOptions, device, missing_project, project_events, read_json,
     rewrite_json,
 };
+use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_support::{
     Capture, CountingDecoder, L14_BYTES, WAIT_LIMIT, blake3_hex, l1_wav, load_and_wait, long_wav,
     only_for_job, panicking_hook, place_pcm, stepping_hook, stopping_hook,

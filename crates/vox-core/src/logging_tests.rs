@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::autosave_tests::FakeClock;
 use crate::logging::{LogFs, Logging, RealLogFs, inherit, log_dir_under, panic_message, start};
+use crate::test_doubles::clock::FakeClock;
 use crate::test_support::{TempDir, keep_interest_created, keep_interest_dispatch};
 
 const FLUSH_LIMIT: Duration = Duration::from_secs(10);

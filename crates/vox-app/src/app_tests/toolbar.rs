@@ -291,25 +291,6 @@ fn sized_screens(label: &str) -> Vec<(String, Fixture)> {
     screens
 }
 
-/// 文が `text` で、中心が `area` の中にある、描いた文字。 1 つだけあること。
-#[track_caller]
-fn text_in(shapes: &[Shape], area: egui::Rect, text: &str) -> TextShape {
-    let found: Vec<&TextShape> = shapes
-        .iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(shape)
-                if shape.galley.text() == text
-                    && area.contains(shape.pos + shape.galley.size() / 2.0) =>
-            {
-                Some(shape)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(found.len(), 1, "{area:?} の中の「{text}」");
-    found[0].clone()
-}
-
 /// 高さ 32 の部品 `rect` の中の文 `text` が、左の余白 12 で、縦の中央にあること。 描いた文字を返す。
 #[track_caller]
 fn assert_part(shapes: &[Shape], rect: egui::Rect, text: &str, what: &str) -> TextShape {

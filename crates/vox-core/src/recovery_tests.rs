@@ -18,11 +18,8 @@ use vox_io::autosave_files::{AutosaveFs, RealAutosaveFs};
 use vox_io::project::read_project;
 
 use crate::autosave::{AutosaveSession, AutosaveStatus};
-use crate::autosave_tests::{
-    AutosaveRig, FakeClock, Op, PID, ScriptAutosaveFs, entries, lock_is_free, ms, s,
-};
+use crate::autosave_tests::{AutosaveRig, PID, entries, lock_is_free, ms, s};
 use crate::clock::Clock;
-use crate::project_test_support::{Op as FsOp, ScriptFs};
 use crate::project_tests::f030::{
     F, G, analysis_names, bytes_of, frames_of, hash_of, load_f_and_g, name_of, sorted,
 };
@@ -30,9 +27,12 @@ use crate::project_tests::f033::{corrupt_last_byte, path_of};
 use crate::project_tests::{
     Rig, RigOptions, history_header, newer_than_default_migrations, read_json, rewrite_json,
 };
+use crate::test_doubles::autosave_fs::{Op, ScriptAutosaveFs};
+use crate::test_doubles::clock::FakeClock;
+use crate::test_doubles::project_fs::{Op as FsOp, ScriptFs};
+use crate::test_doubles::stop::StopHandle;
 use crate::test_support::{
-    Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, load_and_wait,
-    panicking_hook, wait_idle,
+    Capture, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, load_and_wait, panicking_hook, wait_idle,
 };
 use crate::{
     Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,

@@ -3,7 +3,7 @@
 //! A42・A43・A46・A47)。
 //!
 //! 期待値は feature doc の表の literal。 時刻は `FakeClock` にテストから整数のナノ秒で与える (「N 秒」は単調な時刻で、
-//! 壁時計は別に書かない限り同じ値)。 止める・失敗させる偽のファイル操作は `AutoFs` (自動保存のフォルダ) と
+//! 壁時計は別に書かない限り同じ値)。 止める・失敗させる偽のファイル操作は `ScriptAutosaveFs` (自動保存のフォルダ) と
 //! `ScriptFs` (ソースの読み取り) で差し込み、同期は `StopHandle` (チャンネルと条件変数) と、状態の変化を待つ
 //! `poll` と描画で取る (待ちの上限は止まったテストを失敗させるためだけに使い、正しさのために sleep しない)。
 //! 「残ったセッション」は、別のセッションで自動保存して、`session.lock` を閉じたまま残したもの。
@@ -14,11 +14,14 @@ use std::os::windows::fs::OpenOptionsExt;
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, ViewportCommand};
+use vox_core::test_doubles::autosave_fs::{Op as AOp, ScriptAutosaveFs};
+use vox_core::test_doubles::clock::FakeClock;
+use vox_core::test_doubles::project_fs::{Op as SrcOp, ScriptFs};
 use vox_core::test_estimator::GatedVocalAligner;
 use vox_core::{
-    AlignmentPeak, AlignmentSearch, AnalysisFrames, AutosaveFs, AutosaveSession, BeatResolution,
-    Cents, Clock, Command, FrameClass, JobKind, LockHandle, Note, NoteId, Phrase, RealAutosaveFs,
-    TimeSignature, TrackId, VocalAnalysis,
+    AlignmentPeak, AlignmentSearch, AnalysisFrames, AutosaveSession, BeatResolution, Cents, Clock,
+    Command, FrameClass, JobKind, Note, NoteId, Phrase, RealAutosaveFs, TimeSignature, TrackId,
+    VocalAnalysis,
 };
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
@@ -27,8 +30,8 @@ use super::edit_during_save::{Entrance, saved_scene};
 use super::guide::two_note_wav;
 use super::panes::set_switch_view;
 use super::project::{
-    CONFIRM, LOST_HISTORY, Op as SrcOp, ScriptFs, StopSignal, UNSAVED, accepts_close, edit_project,
-    json_field, make_project, newer_version_message, poll_until, set_value,
+    CONFIRM, LOST_HISTORY, UNSAVED, accepts_close, edit_project, json_field, make_project,
+    newer_version_message, poll_until, set_value,
 };
 use super::*;
 use crate::auto_correction::TimingStrength;
@@ -57,42 +60,7 @@ fn ms(milliseconds: u64) -> u64 {
     milliseconds * 1_000_000
 }
 
-// ---- 偽の時刻と時差 ----
-
-/// テストから与える時刻。 単調な時刻と壁時計の時刻を別々に動かせる。
-struct FakeClock {
-    monotonic: AtomicU64,
-    wall: Mutex<i128>,
-}
-
-impl FakeClock {
-    fn new(wall_ns: i128) -> Arc<FakeClock> {
-        Arc::new(FakeClock {
-            monotonic: AtomicU64::new(0),
-            wall: Mutex::new(wall_ns),
-        })
-    }
-
-    /// 単調な時刻と壁時計の時刻を同じ値にする。
-    fn set(&self, ns: u64) {
-        self.set_both(ns, i128::from(ns));
-    }
-
-    fn set_both(&self, monotonic_ns: u64, wall_ns: i128) {
-        self.monotonic.store(monotonic_ns, Ordering::SeqCst);
-        *self.wall.lock().unwrap() = wall_ns;
-    }
-}
-
-impl Clock for FakeClock {
-    fn monotonic_ns(&self) -> u64 {
-        self.monotonic.load(Ordering::SeqCst)
-    }
-
-    fn wall_ns(&self) -> i128 {
-        *self.wall.lock().unwrap()
-    }
-}
+// ---- 偽の時差 ----
 
 /// テストから与える時差 (秒)。
 struct FixedOffset(i32);
@@ -103,134 +71,10 @@ impl LocalOffset for FixedOffset {
     }
 }
 
-// ---- 偽の自動保存のファイル操作 ----
-
-/// 差し替えられる自動保存のファイル操作の種類。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AOp {
-    CreateDirAll,
-    CreateDir,
-    CreateLock,
-    WriteFile,
-    /// 書き込んだ一時ファイルをディスクに書き出す。
-    SyncFile,
-    RemoveFile,
-}
-
-/// 操作を記録し、指定した操作を失敗させる・止める偽のファイル操作。 規則のない操作は実ファイルに委ねる。
-/// 規則のファイル名 `pattern` は、空なら任意のパスに合う。
-struct AutoFs {
-    calls: Mutex<Vec<(AOp, PathBuf)>>,
-    failing: Mutex<Vec<(AOp, &'static str)>>,
-    stops: Mutex<Vec<(AOp, &'static str, Arc<StopSignal>)>>,
-}
-
-impl AutoFs {
-    fn new() -> Arc<AutoFs> {
-        Arc::new(AutoFs {
-            calls: Mutex::new(Vec::new()),
-            failing: Mutex::new(Vec::new()),
-            stops: Mutex::new(Vec::new()),
-        })
-    }
-
-    /// `op` で `pattern` に合うパスの操作を、`allow` を呼ぶまで失敗させる。
-    fn fail(&self, op: AOp, pattern: &'static str) {
-        self.failing.lock().unwrap().push((op, pattern));
-    }
-
-    /// 失敗させる規則をすべて外す。
-    fn allow(&self) {
-        self.failing.lock().unwrap().clear();
-    }
-
-    /// `op` で `pattern` に合うパスの最初の操作を、テストが再開させるまで止める。
-    fn stop(&self, op: AOp, pattern: &'static str) -> Arc<StopHandle> {
-        let (signal, handle) = StopSignal::new();
-        self.stops.lock().unwrap().push((op, pattern, signal));
-        handle
-    }
-
-    /// `op` を呼んだ順に、パスのファイル名 (フォルダ名)。
-    fn names(&self, op: AOp) -> Vec<String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(called, _)| *called == op)
-            .map(|(_, path)| name_of(path))
-            .collect()
-    }
-
-    fn apply(&self, op: AOp, path: &Path) -> io::Result<()> {
-        self.calls.lock().unwrap().push((op, path.to_path_buf()));
-        let name = name_of(path);
-        let matches =
-            |rule_op: AOp, pattern: &str| rule_op == op && (pattern.is_empty() || pattern == name);
-        let stop = self
-            .stops
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(rule_op, pattern, _)| matches(*rule_op, pattern))
-            .map(|(_, _, signal)| Arc::clone(signal));
-        // 止まる間は、規則の表のロックを持たない
-        if let Some(signal) = stop {
-            signal.fire();
-        }
-        let failing = self
-            .failing
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(rule_op, pattern)| matches(*rule_op, pattern));
-        if failing {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "偽のファイル操作の失敗 (テスト)",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-}
-
 fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-impl AutosaveFs for AutoFs {
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.apply(AOp::CreateDirAll, path)?;
-        RealAutosaveFs.create_dir_all(path)
-    }
-
-    fn create_dir(&self, path: &Path) -> io::Result<()> {
-        self.apply(AOp::CreateDir, path)?;
-        RealAutosaveFs.create_dir(path)
-    }
-
-    fn create_lock(&self, path: &Path) -> io::Result<Box<dyn LockHandle>> {
-        self.apply(AOp::CreateLock, path)?;
-        RealAutosaveFs.create_lock(path)
-    }
-
-    fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.apply(AOp::WriteFile, path)?;
-        RealAutosaveFs.write_file(path, bytes)
-    }
-
-    fn sync_file(&self, path: &Path) -> io::Result<()> {
-        self.apply(AOp::SyncFile, path)?;
-        RealAutosaveFs.sync_file(path)
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.apply(AOp::RemoveFile, path)?;
-        RealAutosaveFs.remove_file(path)
-    }
 }
 
 // ---- 残ったセッションを作る ----
@@ -419,7 +263,7 @@ struct Opts {
     /// 自動保存のフォルダ (絶対パス)。 なければ一時フォルダの下の `sub`。
     root: Option<PathBuf>,
     sub: &'static str,
-    fs: Arc<AutoFs>,
+    fs: Arc<ScriptAutosaveFs>,
     source_fs: Option<Arc<ScriptFs>>,
     /// 起動の前に、一時フォルダと自動保存のフォルダを受け取って準備する。
     before: Option<Prepare>,
@@ -434,7 +278,7 @@ impl Opts {
             offset: 0,
             root: None,
             sub: "autosave",
-            fs: AutoFs::new(),
+            fs: ScriptAutosaveFs::new(),
             source_fs: None,
             before: None,
             output: None,
@@ -446,7 +290,7 @@ impl Opts {
         self
     }
 
-    fn fs(mut self, fs: &Arc<AutoFs>) -> Opts {
+    fn fs(mut self, fs: &Arc<ScriptAutosaveFs>) -> Opts {
         self.fs = Arc::clone(fs);
         self
     }
@@ -792,7 +636,7 @@ fn f083_an_exit_without_a_close_request_releases_the_instance_lock_in_on_exit() 
 
 #[test]
 fn a10_the_ui_keeps_working_while_an_autosave_write_is_stopped() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-a10", Opts::new().fs(&fs));
     fixture.load_a();
     let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
@@ -808,7 +652,7 @@ fn a10_the_ui_keeps_working_while_an_autosave_write_is_stopped() {
 
 #[test]
 fn a11_a_write_failure_is_shown_in_the_status_and_cleared_by_a_success() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::WriteFile, "");
     let mut fixture = AutoFixture::start("a-a11", Opts::new().fs(&fs));
     assert!(
@@ -839,7 +683,7 @@ fn a11_a_write_failure_is_shown_in_the_status_and_cleared_by_a_success() {
 
 #[test]
 fn p11_a_failed_autosave_sync_shows_the_same_status_as_a_failed_write() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::SyncFile, "");
     let mut fixture = AutoFixture::start("a-p11", Opts::new().fs(&fs));
     assert!(
@@ -861,7 +705,7 @@ fn p11_a_failed_autosave_sync_shows_the_same_status_as_a_failed_write() {
 
 #[test]
 fn a14_a_prepare_failure_is_shown_and_retried_at_the_interval() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::CreateDirAll, "");
     let mut fixture = AutoFixture::start("a-a14", Opts::new().fs(&fs));
     fixture.harness.run();
@@ -911,7 +755,7 @@ fn a30_a_missing_autosave_folder_is_created_without_a_warning() {
 
 #[test]
 fn a42_a_missing_lock_is_created_in_the_same_folder_at_the_next_attempt() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::CreateLock, "");
     let mut fixture = AutoFixture::start("a-a42", Opts::new().fs(&fs));
     fixture.harness.run();
@@ -935,7 +779,7 @@ fn a42_a_missing_lock_is_created_in_the_same_folder_at_the_next_attempt() {
 
 #[test]
 fn a18_nothing_is_shown_while_a_write_is_stopped_and_the_second_judgement_waits() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-a18", Opts::new().fs(&fs));
     fixture.load_a();
     let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
@@ -1037,7 +881,7 @@ fn a24_a_drag_in_progress_is_not_written_and_continues() {
 
 #[test]
 fn a19_closing_waits_for_a_stopped_write_and_then_removes_the_folder() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-a19", Opts::new().fs(&fs));
     fixture.load_a();
     let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
@@ -1069,7 +913,7 @@ fn a19_closing_waits_for_a_stopped_write_and_then_removes_the_folder() {
 
 #[test]
 fn a19_b_closing_without_unsaved_changes_waits_for_a_stopped_write_without_closing_the_window() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-a19b", Opts::new().fs(&fs));
     fixture.load_a();
     fixture.save_as("p0");
@@ -1114,7 +958,7 @@ fn a19_b_closing_without_unsaved_changes_waits_for_a_stopped_write_without_closi
 
 #[test]
 fn a19_c_closing_right_after_a_discard_waits_for_the_cleanup_worker() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let leftover: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let recorded = Arc::clone(&leftover);
     let mut fixture = AutoFixture::start(
@@ -1179,7 +1023,7 @@ fn a21_a_cancelled_save_or_confirmation_keeps_the_session_folder() {
 }
 
 /// A40: 10 秒に音量を変えて 60 秒に自動保存し、`fs` の削除の規則でウィンドウを閉じる。 削除を試みた順序を返す。
-fn a40_close_with(label: &str, fs: &Arc<AutoFs>) -> (AutoFixture, PathBuf, Vec<String>) {
+fn a40_close_with(label: &str, fs: &Arc<ScriptAutosaveFs>) -> (AutoFixture, PathBuf, Vec<String>) {
     let mut fixture = AutoFixture::start(label, Opts::new().fs(fs));
     fixture.load_a();
     fixture.at(s(10));
@@ -1204,7 +1048,7 @@ fn a40_close_with(label: &str, fs: &Arc<AutoFs>) -> (AutoFixture, PathBuf, Vec<S
 
 #[test]
 fn a40_a_failed_project_json_removal_keeps_the_folder_intact_and_it_is_proposed_again() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::RemoveFile, "project.json");
     let (first, folder, order) = a40_close_with("a-a40a", &fs);
     assert_eq!(order.first().map(String::as_str), Some("project.json"));
@@ -1220,7 +1064,7 @@ fn a40_a_failed_project_json_removal_keeps_the_folder_intact_and_it_is_proposed_
 
 #[test]
 fn a40_b_a_failed_later_removal_keeps_only_session_json_and_the_lock() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::RemoveFile, "session.json");
     let (first, folder, order) = a40_close_with("a-a40b", &fs);
     assert_eq!(order.first().map(String::as_str), Some("project.json"));
@@ -1237,7 +1081,7 @@ fn a40_b_a_failed_later_removal_keeps_only_session_json_and_the_lock() {
 
 #[test]
 fn a47_closing_without_a_lock_removes_the_folder_silently() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::CreateLock, "");
     let mut fixture = AutoFixture::start("a-a47", Opts::new().fs(&fs));
     assert_eq!(fixture.folders(), ["0-4242"], "フォルダだけ作ってある");
@@ -1903,7 +1747,7 @@ fn t1_wait_recovered_and_reopen_waits_for_the_stream_reopen_after_recovering() {
 #[test]
 fn t1_wait_recovered_and_reopen_returns_when_the_reopen_finished_before_recovering() {
     let fake = FakeOutput::new(vec![super::audio::speakers()]);
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let (mut fixture, _folder) = a8_start("a-f105-m2", Opts::new().output(&fake).fs(&fs));
     assert!(
         fixture.has_label(NO_COVER_VOCAL_NOTICE),
@@ -2176,7 +2020,7 @@ fn st4_an_autosave_writes_status_true() {
 
 #[test]
 fn a8b_a_failed_forced_autosave_keeps_the_original_folder() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     fs.fail(AOp::WriteFile, "");
     let (mut fixture, folder) = a8_start("a-a8b", Opts::new().fs(&fs));
     fixture.recover();
@@ -2528,7 +2372,7 @@ fn a46_closing_during_a_recovery_keeps_the_original_folder() {
 
 #[test]
 fn a38_closing_while_a_forced_autosave_waits_does_not_start_it() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let source_fs = ScriptFs::new();
     let (mut fixture, folder) = a8_start("a-a38", Opts::new().fs(&fs).source_fs(&source_fs));
     let before = snapshot(&folder);
@@ -2685,7 +2529,7 @@ fn a28_a_history_from_a_later_autosave_opens_without_history_and_says_so() {
 /// 通常の自動保存を始めて書き込みを止め、開くジョブを再開して完了させる。 (画面, 元のセッションのフォルダ,
 /// 自分のセッションのフォルダ, 通常の書き込みの停止) を返す。
 fn a31_start(label: &str) -> (AutoFixture, PathBuf, PathBuf, Arc<StopHandle>) {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let source_fs = ScriptFs::new();
     let (mut fixture, folder) = a8_start(label, Opts::new().fs(&fs).source_fs(&source_fs));
     let own = fixture.folder();
@@ -2750,7 +2594,7 @@ fn a44_the_forced_autosave_moves_the_base_time_to_when_it_started() {
 
 #[test]
 fn a41_a_second_app_does_not_touch_a_session_that_is_being_removed() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-a41", Opts::new().fs(&fs));
     fixture.load_a();
     fixture.at(s(10));
@@ -2800,7 +2644,7 @@ fn a41_a_second_app_does_not_touch_a_session_that_is_being_removed() {
 /// 保存済みのプロジェクトで音量を変え、自動保存の書き込みを止めた場面。 この後の閉じる要求は、返した停止を放すまで
 /// 終了の待ちになる。
 pub(super) fn stopped_write_scene(label: &str) -> (AutoFixture, Arc<StopHandle>) {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start(label, Opts::new().fs(&fs));
     fixture.load_a();
     fixture.click_row(0);
@@ -2814,7 +2658,7 @@ pub(super) fn stopped_write_scene(label: &str) -> (AutoFixture, Arc<StopHandle>)
 
 #[test]
 fn input_is_ignored_while_the_shutdown_waits_for_a_stopped_write() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-wait-input", Opts::new().fs(&fs));
     fixture.show_detail();
     fixture.load_a();
@@ -2867,7 +2711,7 @@ fn input_is_ignored_while_the_shutdown_waits_for_a_stopped_write() {
 /// セッションの API で元に戻し、やり直せて、保存されていない変更がある状態にする (終了の待ちの間は、画面の操作で
 /// 編集も保存もできない)。 履歴は「読み込み」が元に戻せ、「音量 2.0」がやり直せる。
 fn g7_shutdown_wait_with_redo_and_unsaved_change(label: &str) -> (AutoFixture, Arc<StopHandle>) {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start(label, Opts::new().fs(&fs));
     fixture.load_a();
     fixture.click_row(0);
@@ -2968,7 +2812,7 @@ fn m9_menu_is_disabled_while_shutting_down() {
 /// `ui.disable()` が効かない)。
 #[test]
 fn the_tempo_window_is_disabled_while_shutting_down() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-tempo-wait", Opts::new().fs(&fs));
     fixture.load_a();
     fixture.set_bpm(0.0, 120.0);
@@ -3023,7 +2867,7 @@ fn the_tempo_window_is_disabled_while_shutting_down() {
 /// 層で、ウィンドウを無効にしても押せる)。
 #[test]
 fn the_open_time_signature_list_changes_nothing_while_shutting_down() {
-    let fs = AutoFs::new();
+    let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start("a-tempo-list", Opts::new().fs(&fs));
     fixture.load_a();
     fixture.set_bpm(0.0, 120.0);

@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Rect};
+use vox_core::test_doubles::project_fs::{Op, ScriptFs};
+use vox_core::test_doubles::stop::StopSignal;
 use vox_core::test_estimator::{GatedKaraokeAnalyzer, GatedVocalAligner};
 use vox_core::{
     AlignmentReport, AlignmentSearch, Command, ExportFailure, FrameOffset, JobId, JobKind,
@@ -20,7 +22,7 @@ use vox_testkit::wav_f32;
 use super::autosave::stopped_write_scene;
 use super::guide::two_note_wav;
 use super::loop_range::one_second_fixture;
-use super::project::{CONFIRM, Op, ScriptFs, StopSignal, file_names, make_project};
+use super::project::{CONFIRM, file_names, make_project};
 use super::timing_nudge::rows_below_name;
 use super::*;
 use crate::export_window::{BitDepth, ExportView, ExportWindow};

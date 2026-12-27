@@ -1,14 +1,15 @@
-//! テストの補助。 一時フォルダ、WAV の作成、止まる偽の処理、差し替えられるファイル操作、デコード回数を数えるデコーダー。
+//! テストの補助。 一時フォルダ、WAV の作成、読み込みの待ち、止まる偽の処理、差し替えられるファイル操作、デコード回数を数える
+//! デコーダー。
 //! vox-io の内部のテスト補助は使わず、vox-io の公開 API だけで作る。
 
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender};
 use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, Flow, LoadObserver,
     PcmMap, ReadSeek, RealFileOps, Stage,
@@ -23,45 +24,39 @@ use vox_testkit::wav_pcm16;
 
 use tracing::dispatcher::DefaultGuard;
 
-use crate::autosave_tests::FakeClock;
 use crate::logging::{Logging, RealLogFs, start};
 use crate::peaks::WaveformPeaks;
 use crate::registry::SourceRegistry;
+use crate::test_doubles::clock::FakeClock;
+use crate::test_doubles::stop::{StopHandle, StopPoint, StopSignal};
 use crate::{
     JobId, KeyMode, MusicalKey, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent,
-    SettingsFs, TrackRole,
+    SettingsFs, TrackId, TrackRole,
 };
 
 /// 待ちの上限。 同期はチャンネルと条件変数で取り、この時間は止まったテストを失敗させるためだけに使う。
 pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// テストごとの一時フォルダ。 `Drop` で中身ごと消す。
+/// テストごとの一時フォルダ (`vox_testkit::TempDir`) に、キャッシュとファイルを扱う関数を足したもの。
 pub(crate) struct TempDir {
-    path: PathBuf,
+    dir: vox_testkit::TempDir,
 }
 
 impl TempDir {
+    #[track_caller]
     pub(crate) fn new(label: &str) -> TempDir {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "utattemix-vox-core-{}-{}-{}",
-            std::process::id(),
-            n,
-            label
-        ));
-        std::fs::create_dir_all(&path).expect("一時フォルダを作れる");
-        TempDir { path }
+        TempDir {
+            dir: vox_testkit::TempDir::new(label),
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        self.dir.path()
     }
 
     /// キャッシュフォルダ (この下の `pcm` に `.pcm` ができる)。
     pub(crate) fn cache_dir(&self) -> PathBuf {
-        self.path.join("cache")
+        self.path().join("cache")
     }
 
     /// `pcm` フォルダ。
@@ -70,8 +65,9 @@ impl TempDir {
     }
 
     /// 一時フォルダの下にファイルを書いてパスを返す (親のフォルダは作る)。
+    #[track_caller]
     pub(crate) fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.path.join(relative);
+        let path = self.path().join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
         path
@@ -95,12 +91,6 @@ impl TempDir {
             .into_iter()
             .filter(|name| name.ends_with(".pcm.tmp"))
             .collect()
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -438,77 +428,45 @@ pub(crate) fn load_and_wait(
     (id, wait_idle(session))
 }
 
+/// `bytes` を `tmp` の下の `name` に書いて `role` で読み込み、`TrackAdded` を返すまで `poll` して、そのトラックの識別子を
+/// 返す。 ほかのジョブ (解析、判定、探索) の終わりは待たない。
+#[track_caller]
+pub(crate) fn load_track(
+    session: &mut Session,
+    tmp: &TempDir,
+    role: TrackRole,
+    name: &str,
+    bytes: &[u8],
+) -> TrackId {
+    let path = tmp.write(name, bytes);
+    session.start_load(role, path);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        for event in session.poll() {
+            if let SessionEvent::TrackAdded(id) = event {
+                return id;
+            }
+        }
+        assert!(Instant::now() < deadline, "読み込みが終わらない");
+        std::thread::yield_now();
+    }
+}
+
 // ---- 止まる偽の処理 ----
-
-/// 開くまで止める門。 一度開いたら開いたままにする。
-pub(crate) struct Gate {
-    open: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl Gate {
-    pub(crate) fn new() -> Arc<Gate> {
-        Arc::new(Gate {
-            open: Mutex::new(false),
-            changed: Condvar::new(),
-        })
-    }
-
-    pub(crate) fn wait_open(&self) {
-        let guard = self.open.lock().unwrap();
-        let (guard, timeout) = self
-            .changed
-            .wait_timeout_while(guard, WAIT_LIMIT, |open| !*open)
-            .unwrap();
-        assert!(!timeout.timed_out(), "止まった処理が再開されない");
-        drop(guard);
-    }
-
-    pub(crate) fn open(&self) {
-        *self.open.lock().unwrap() = true;
-        self.changed.notify_all();
-    }
-}
 
 /// 指定した段階で処理済みの割合が指定の値以上になった最初の通知で、テストが再開させるまで止まる。
 struct Stopper {
     stage: Stage,
     at: f64,
-    arrived: Sender<()>,
-    gate: Arc<Gate>,
-    fired: AtomicBool,
+    signal: Arc<StopSignal>,
 }
 
 impl LoadObserver for Stopper {
     fn progress(&self, stage: Stage, fraction: f64) -> Flow {
-        if stage == self.stage && fraction >= self.at && !self.fired.swap(true, Ordering::SeqCst) {
-            let _ = self.arrived.send(());
-            self.gate.wait_open();
+        if stage == self.stage && fraction >= self.at {
+            self.signal.fire();
         }
         Flow::Continue
-    }
-}
-
-/// テストから、止まる偽の処理を見る・再開させる手。
-pub(crate) struct StopHandle {
-    arrived: Receiver<()>,
-    gate: Arc<Gate>,
-}
-
-impl StopHandle {
-    pub(crate) fn new(arrived: Receiver<()>, gate: Arc<Gate>) -> StopHandle {
-        StopHandle { arrived, gate }
-    }
-
-    /// ジョブが止まる位置に届くまで待つ。
-    pub(crate) fn wait_arrived(&self) {
-        let message = self.arrived.recv_timeout(WAIT_LIMIT);
-        assert!(message.is_ok(), "ジョブが止まる位置に届く: {message:?}");
-    }
-
-    /// 再開させる。
-    pub(crate) fn release(&self) {
-        self.gate.open();
     }
 }
 
@@ -521,19 +479,9 @@ pub(crate) fn stopping_hook(
     let handles: Arc<Mutex<Vec<Arc<StopHandle>>>> = Arc::new(Mutex::new(Vec::new()));
     let pushed = Arc::clone(&handles);
     let hook: ObserverHook = Arc::new(move |_id: JobId| {
-        let (arrived_tx, arrived_rx) = bounded(1);
-        let gate = Gate::new();
-        pushed.lock().unwrap().push(Arc::new(StopHandle {
-            arrived: arrived_rx,
-            gate: Arc::clone(&gate),
-        }));
-        Arc::new(Stopper {
-            stage,
-            at,
-            arrived: arrived_tx,
-            gate,
-            fired: AtomicBool::new(false),
-        }) as Arc<dyn LoadObserver>
+        let (signal, handle) = StopSignal::new();
+        pushed.lock().unwrap().push(handle);
+        Arc::new(Stopper { stage, at, signal }) as Arc<dyn LoadObserver>
     });
     (hook, handles)
 }
@@ -755,7 +703,7 @@ pub(crate) struct FakeSettingsFs {
     /// `create_new` が受けたパス (受けた順)。
     pub(crate) created: Mutex<Vec<PathBuf>>,
     /// `Some` なら、`create_new` に入った時点で到着を知らせ、門が開くまで止まる。
-    block: Mutex<Option<(Sender<()>, Arc<Gate>)>>,
+    block: Mutex<Option<StopPoint>>,
 }
 
 impl FakeSettingsFs {
@@ -765,13 +713,9 @@ impl FakeSettingsFs {
 
     /// 以後の `create_new` を、テストが `release` するまで止める。 止まったことは `wait_arrived` で待てる。
     pub(crate) fn block_create_new(&self) -> StopHandle {
-        let (arrived_tx, arrived_rx) = bounded(16);
-        let gate = Gate::new();
-        *self.block.lock().unwrap() = Some((arrived_tx, Arc::clone(&gate)));
-        StopHandle {
-            arrived: arrived_rx,
-            gate,
-        }
+        let (point, handle) = StopPoint::new();
+        *self.block.lock().unwrap() = Some(point);
+        handle
     }
 
     fn set(flag: &AtomicBool, value: bool) {
@@ -823,9 +767,8 @@ impl SettingsFs for FakeSettingsFs {
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         self.created.lock().unwrap().push(path.to_path_buf());
         let block = self.block.lock().unwrap().clone();
-        if let Some((arrived, gate)) = block {
-            let _ = arrived.send(());
-            gate.wait_open();
+        if let Some(point) = block {
+            point.stop();
         }
         Self::failing(&self.fail_create_new, "ファイルの作成")?;
         let file = RealSettingsFs.create_new(path)?;
@@ -845,5 +788,25 @@ impl SettingsFs for FakeSettingsFs {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         Self::failing(&self.fail_remove_file, "ファイルの削除")?;
         RealSettingsFs.remove_file(path)
+    }
+}
+
+/// フォルダを作る操作を呼んだスレッドの名前を控える `SettingsFs`。 ほかの操作は実際のファイル操作。
+#[derive(Default)]
+pub(crate) struct ThreadNameFs {
+    name: Mutex<Option<String>>,
+}
+
+impl ThreadNameFs {
+    /// 最後にフォルダを作る操作を呼んだスレッドの名前。 呼ばれていないか、名前のないスレッドなら `None`。
+    pub(crate) fn name(&self) -> Option<String> {
+        self.name.lock().unwrap().clone()
+    }
+}
+
+impl SettingsFs for ThreadNameFs {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        *self.name.lock().unwrap() = std::thread::current().name().map(str::to_string);
+        RealSettingsFs.create_dir_all(path)
     }
 }

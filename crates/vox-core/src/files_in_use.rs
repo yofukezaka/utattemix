@@ -185,9 +185,9 @@ mod tests {
     use vox_io::Stage;
 
     use super::*;
-    use crate::project_test_support::{Op, ScriptFs};
     use crate::project_tests::f030::{F, name_of, saved_f_and_g};
     use crate::project_tests::{Rig, RigOptions, missing_project, rewrite_json};
+    use crate::test_doubles::project_fs::{Op, ScriptFs};
     use crate::test_support::{
         TempDir, WAIT_LIMIT, l1_wav, panicking_hook, stopping_hook, wait_idle,
     };

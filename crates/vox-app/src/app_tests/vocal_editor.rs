@@ -1693,6 +1693,7 @@ impl Fixture {
     }
 
     /// 「表示」>「ピッチカーブ」の項目を押す。
+    #[track_caller]
     fn click_curve_item(&mut self) {
         self.open_menu(&["表示"]);
         let node = self.menu_check("ピッチカーブ");
@@ -1704,6 +1705,7 @@ impl Fixture {
     }
 
     /// 「表示」>「ピッチカーブ」のチェックの状態。 見た後にメニューを閉じる。
+    #[track_caller]
     fn curve_item_checked(&mut self) -> Option<Toggled> {
         self.open_menu(&["表示"]);
         let checked = self.menu_checked("ピッチカーブ");

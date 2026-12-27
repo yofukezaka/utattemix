@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use vox_io::Stage;
 
 use crate::autosave::AutosaveSession;
-use crate::autosave_tests::{AutosaveRig, FakeClock, Op as AutosaveOp, ScriptAutosaveFs, s};
+use crate::autosave_tests::{AutosaveRig, s};
 use crate::clock::Clock;
-use crate::project_test_support::{Op as FileOp, ScriptFs};
 use crate::project_tests::{Rig, RigOptions, device, missing_project};
+use crate::test_doubles::autosave_fs::{Op as AutosaveOp, ScriptAutosaveFs};
+use crate::test_doubles::clock::FakeClock;
+use crate::test_doubles::project_fs::{Op as FileOp, ScriptFs};
 use crate::test_support::{
     Capture, CountingDecoder, FakeFs, FakeSettingsFs, TempDir, WAIT_LIMIT, config, l1_wav,
     load_and_wait, panicking_hook, settings_dir_beside, stopping_hook, wait_idle,

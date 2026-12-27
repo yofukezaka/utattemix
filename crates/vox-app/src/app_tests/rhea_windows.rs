@@ -159,25 +159,6 @@ const LONG_ERROR: Opener = ("エラー", |fixture| {
 
 const WINDOWS: [Opener; 6] = [TEMPO, EXPORT, AUDIO, CACHE, LICENSE, ERROR];
 
-/// 題の文字が `title` で、`frame` の中にあるもの。
-#[track_caller]
-fn title_text(shapes: &[Shape], frame: Rect, title: &str) -> TextShape {
-    let found: Vec<&TextShape> = shapes
-        .iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(text)
-                if text.galley.text() == title
-                    && frame.contains(text.pos + text.galley.size() / 2.0) =>
-            {
-                Some(text)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(found.len(), 1, "枠の中の題「{title}」");
-    found[0].clone()
-}
-
 fn text_rect(text: &TextShape) -> Rect {
     Rect::from_min_size(text.pos, text.galley.size())
 }
@@ -200,7 +181,7 @@ fn window_frame<State>(harness: &Harness<'_, State>, title: &str) -> Rect {
 fn assert_no_title_band<State>(harness: &Harness<'_, State>, title: &str) {
     let frame = window_frame(harness, title);
     let shapes = painted_shapes(harness);
-    let bottom = text_rect(&title_text(&shapes, frame, title)).bottom() + 16.0;
+    let bottom = text_rect(&text_in(&shapes, frame, title)).bottom() + 16.0;
     let band = Rect::from_min_max(frame.min, Pos2::new(frame.right(), bottom));
     let painted: Vec<&RectShape> = shapes
         .iter()
@@ -234,7 +215,7 @@ fn r8_the_titles_are_16_px_in_the_middle_with_the_close_button_at_the_right() {
         let mut fixture = loaded_fixture("rw-title", 1.0);
         open(&mut fixture);
         let frame = window_frame(&fixture.harness, title);
-        let text = title_text(&painted_shapes(&fixture.harness), frame, title);
+        let text = text_in(&painted_shapes(&fixture.harness), frame, title);
         let size = text.galley.job.sections[0].format.font_id.size;
         assert_eq!(size, 16.0, "{title}: 題の大きさ");
         let text = text_rect(&text);
@@ -300,7 +281,7 @@ fn r8_the_contents_start_16_px_below_the_title_inside_24_px_margins() {
         open(&mut fixture);
         let frame = window_frame(&fixture.harness, title);
         let shapes = painted_shapes(&fixture.harness);
-        let title_bottom = text_rect(&title_text(&shapes, frame, title)).bottom();
+        let title_bottom = text_rect(&text_in(&shapes, frame, title)).bottom();
         let content = union(&window_parts(&fixture.harness, title));
         assert_px(content.left() - frame.left(), 25.0, &format!("{title}: 左"));
         assert!(
@@ -344,7 +325,7 @@ fn r8_the_contents_of_the_cache_window_start_below_the_title_inside_the_margins(
     (CACHE.1)(&mut fixture);
     let frame = window_frame(&fixture.harness, CACHE.0);
     let shapes = painted_shapes(&fixture.harness);
-    let title_bottom = text_rect(&title_text(&shapes, frame, CACHE.0)).bottom();
+    let title_bottom = text_rect(&text_in(&shapes, frame, CACHE.0)).bottom();
     let parts = window_parts(&fixture.harness, CACHE.0);
     let content = union(&parts);
     assert_px(content.left() - frame.left(), 25.0, "左");
@@ -365,7 +346,7 @@ fn r3_the_text_only_rows_of_the_windows_keep_their_heights() {
         (TEMPO.1)(&mut fixture);
         let frame = window_frame(&fixture.harness, TEMPO.0);
         let shapes = painted_shapes(&fixture.harness);
-        let title_bottom = text_rect(&title_text(&shapes, frame, TEMPO.0)).bottom();
+        let title_bottom = text_rect(&text_in(&shapes, frame, TEMPO.0)).bottom();
         let content = union(&window_parts(&fixture.harness, TEMPO.0));
         assert!(
             (content.top() - title_bottom - 40.0).abs() <= 0.5,
@@ -376,7 +357,7 @@ fn r3_the_text_only_rows_of_the_windows_keep_their_heights() {
         (CACHE.1)(&mut fixture);
         let frame = window_frame(&fixture.harness, CACHE.0);
         let shapes = painted_shapes(&fixture.harness);
-        let title_bottom = text_rect(&title_text(&shapes, frame, CACHE.0)).bottom();
+        let title_bottom = text_rect(&text_in(&shapes, frame, CACHE.0)).bottom();
         let parts = window_parts(&fixture.harness, CACHE.0);
         let first = parts.iter().find(|part| part.name == "使用量");
         let center = first.map_or(f32::NAN, |part| part.rect.center().y);
