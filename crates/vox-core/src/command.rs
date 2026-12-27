@@ -4081,6 +4081,7 @@ mod tests {
     }
 
     /// 音符 `id` の描いたカーブの、区間ごとの点。
+    #[track_caller]
     fn curve_of_note(doc: &Document, id: u64) -> Vec<Vec<(u64, f64)>> {
         curve_points(&note_of(doc, id))
     }
@@ -5253,6 +5254,7 @@ mod tests {
         )
     }
 
+    #[track_caller]
     fn quantize_of(doc: &Document, id: u64) -> Option<vox_model::OutputSpan> {
         note_of(doc, id).timing.quantize
     }
