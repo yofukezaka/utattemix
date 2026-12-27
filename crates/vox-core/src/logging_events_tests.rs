@@ -518,6 +518,20 @@ fn e3_a_panicking_settings_write_logs_panic_caught() {
 }
 
 #[test]
+fn e3_a_panicking_recent_projects_write_logs_panic_caught() {
+    let capture = Capture::start();
+    let tmp = TempDir::new("log-recent-panic");
+    let mut cfg = config(tmp.cache_dir());
+    cfg.settings_fs = Arc::new(PanickingSettingsFs);
+    let mut session = Session::new(cfg);
+
+    session.clear_recent_projects();
+    session.wait_recent_writes_for_test();
+
+    assert_one_panic_line(&capture, "recent_projects_write");
+}
+
+#[test]
 fn e3_a_non_string_panic_payload_logs_no_message_field() {
     let capture = Capture::start();
     let (hook, armed) = panicking_hook(true);
