@@ -209,10 +209,11 @@ mod tests {
 
     use vox_model::{
         Cents, CurveOverride, CurveSpan, ExpressionTag, FrameCount, Layered, OutputSpan, Phrase,
-        SourceFrame, SourceRange, TimingLayers, TrackFrame,
+        SourceFrame, SourceRange, TrackFrame,
     };
 
     use super::*;
+    use crate::test_support::base_note;
 
     const RATE: u32 = 48000;
 
@@ -233,44 +234,11 @@ mod tests {
         }
     }
 
-    fn layered(base: f64) -> Layered<f64> {
-        Layered {
-            base,
-            auto: None,
-            manual: None,
-        }
-    }
-
     /// 手で直していない音符。 `src` は `start..end`、`timing.base` は同じ値 (開始位置補正 0)。
     fn plain_note(id: u64, start: u64, end: u64) -> Note {
         Note {
-            id: NoteId(id),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(end),
-            },
-            center: Layered {
-                base: Cents(6000.0),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
             confidence: 0.75,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..base_note(id, start, end)
         }
     }
 

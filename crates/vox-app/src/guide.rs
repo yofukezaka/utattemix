@@ -1224,16 +1224,15 @@ fn paint_done_mark(ui: &egui::Ui, center: Pos2) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use vox_core::{
-        AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, FrameCount, Layered, Note,
-        NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
-        TrackCorrection, TrackFrame, VocalAnalysis,
+        AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Layered, Note, NoteId,
+        Phrase, SourceFrame, SourceHash, SourceRange, TrackCorrection, VocalAnalysis,
     };
 
     use super::*;
+    use crate::test_notes::base_note;
 
     /// 役割が `roles` のトラック (識別子は 1 から。 ソースは登録しない) を持つドキュメント。
     fn document(roles: &[TrackRole]) -> Document {
@@ -1250,46 +1249,15 @@ mod tests {
 
     /// `base` と `auto` を持つ音符 (識別子 1、手で直した値なし)。
     fn note(base: f64, auto: Option<f64>) -> Note {
+        let basic = base_note(1, 4800, 4800);
         Note {
-            id: NoteId(1),
-            src: SourceRange {
-                start: SourceFrame(4800),
-                end: SourceFrame(9600),
-            },
             center: Layered {
                 base: Cents(base),
                 auto: auto.map(Cents),
-                manual: None,
-            },
-            modulation_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            drift_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            gain_db: Layered {
-                base: 0.0,
-                auto: None,
-                manual: None,
+                ..basic.center
             },
             confidence: 0.75,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(4800),
-                    len: FrameCount(4800),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 

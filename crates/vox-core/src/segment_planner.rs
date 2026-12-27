@@ -960,6 +960,7 @@ fn reuse_or_new(
 mod tests {
     use super::*;
     use crate::plan_elements::KeyInputs;
+    use crate::test_support::base_note;
     use crate::track_plan::reusable_key;
     use vox_model::{
         AnalysisHash, Cents, FrameClass, Layered, Note, NoteId, Phrase, PitchMarksHash,
@@ -1433,37 +1434,21 @@ mod tests {
 
     /// `[start, end)` の音符 1 つ (識別子 `id`) のフレーズ。 `shift` だけ後ろへ動かす値を `timing.manual` に持つ。
     fn timed_phrase(id: u64, start: u64, end: u64, shift: i64) -> Arc<Phrase> {
-        let layered = |base| Layered {
-            base,
-            auto: None,
-            manual: None,
-        };
-        let base = span_of(span(start, end));
+        let basic = base_note(id, start, end);
+        let base = basic.timing.base;
         let note = Note {
-            id: NoteId(id),
-            src: span(start, end),
             center: Layered {
                 base: Cents(5700.0),
-                auto: None,
-                manual: None,
+                ..basic.center
             },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: BTreeSet::new(),
             timing: TimingLayers {
-                base,
-                quantize: None,
                 manual: Some(OutputSpan {
                     start: TrackFrame(base.start.0 + shift),
                     len: base.len,
                 }),
+                ..basic.timing
             },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         };
         Arc::new(Phrase::new(vec![note]).expect("1 音符"))
     }

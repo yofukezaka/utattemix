@@ -215,8 +215,9 @@ fn choose_direction(notes: &[&Note], offset: f64, key: Option<MusicalKey>) -> f6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures::note1;
     use crate::{
-        CurveOverride, CurveSpan, FrameCount, KeyMode, Layered, NoteId, OutputSpan, SourceFrame,
+        CurveOverride, CurveSpan, FrameCount, KeyMode, Layered, OutputSpan, SourceFrame,
         SourceRange, TimingLayers, TrackFrame, correction_target,
     };
     use proptest::prelude::*;
@@ -233,25 +234,16 @@ mod tests {
     }
 
     fn note(base: f64, start: u64, len: u64) -> Note {
-        let layer = |value: f64| Layered {
-            base: value,
-            auto: None,
-            manual: None,
-        };
+        let basic = note1();
         Note {
-            id: NoteId(1),
             src: SourceRange {
                 start: SourceFrame(start),
                 end: SourceFrame(start + len),
             },
             center: Layered {
                 base: Cents(base),
-                auto: None,
-                manual: None,
+                ..basic.center
             },
-            modulation_scale: layer(1.0),
-            drift_scale: layer(1.0),
-            gain_db: layer(0.0),
             confidence: 1.0,
             tags: BTreeSet::new(),
             timing: TimingLayers {
@@ -259,13 +251,9 @@ mod tests {
                     start: TrackFrame(start as i64),
                     len: FrameCount(len),
                 },
-                quantize: None,
-                manual: None,
+                ..basic.timing
             },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 

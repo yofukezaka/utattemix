@@ -2,55 +2,25 @@
 //!
 //! 基本は 48 kHz、120 BPM、起点 0。 16 分の線は 0.125 秒 (6000 フレーム) ごとに並ぶ。 期待値は literal で書く。
 
-use std::collections::BTreeSet;
-
+use crate::test_support::base_note;
 use crate::{
-    BeatResolution, BeatTarget, BeatTargets, Cents, EstimateSettings, FrameCount, FrameOffset,
-    Grid, Layered, Note, NoteCluster, NoteId, OutputSpan, Seconds, SourceFrame, SourceRange,
-    TargetStatus, TempoSection, TempoSections, TimeSignature, TimingLayers, TrackFrame,
-    TrackTimebase, beat_targets, note_clusters,
+    BeatResolution, BeatTarget, BeatTargets, Cents, EstimateSettings, FrameOffset, Grid, Layered,
+    Note, NoteCluster, OutputSpan, Seconds, TargetStatus, TempoSection, TempoSections,
+    TimeSignature, TrackFrame, TrackTimebase, beat_targets, note_clusters,
 };
 
 // ---- 治具 ----
 
-fn layer(value: f64) -> Layered<f64> {
-    Layered {
-        base: value,
-        auto: None,
-        manual: None,
-    }
-}
-
 /// 元音源の `[start, end)` の音符。
 pub(crate) fn note(start: u64, end: u64) -> Note {
+    let basic = base_note(start + 1, start, end);
     Note {
-        id: NoteId(start + 1),
-        src: SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(end),
-        },
         center: Layered {
             base: Cents(6900.0),
-            auto: None,
-            manual: None,
+            ..basic.center
         },
-        modulation_scale: layer(1.0),
-        drift_scale: layer(1.0),
-        gain_db: layer(0.0),
         confidence: 0.75,
-        tags: BTreeSet::new(),
-        timing: TimingLayers {
-            base: OutputSpan {
-                start: TrackFrame(start as i64),
-                len: FrameCount(end - start),
-            },
-            quantize: None,
-            manual: None,
-        },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
+        ..basic
     }
 }
 

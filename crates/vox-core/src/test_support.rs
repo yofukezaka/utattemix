@@ -246,29 +246,29 @@ fn layered(base: f64) -> Layered<f64> {
     }
 }
 
-/// 音符 1 (feature doc f029 の「テストで使う値」)。 id 1、`src` 4800..9600、`timing.base` start 4800・len 4800、
-/// 手動値なし。
-fn example_note1() -> Note {
+/// 基本の音符。 テストの音符は、これとの差分で書く。 中心 6000 セント、信頼度 1.0、タグなし。
+/// `src` と `timing.base` は `start..end`。 手で直した値、自動の値、描いたカーブはなく、無音でもない。
+pub(crate) fn base_note(id: u64, start: u64, end: u64) -> Note {
     Note {
-        id: NoteId(1),
+        id: NoteId(id),
         src: SourceRange {
-            start: SourceFrame(4800),
-            end: SourceFrame(9600),
+            start: SourceFrame(start),
+            end: SourceFrame(end),
         },
         center: Layered {
-            base: Cents(6900.0),
+            base: Cents(6000.0),
             auto: None,
             manual: None,
         },
         modulation_scale: layered(1.0),
         drift_scale: layered(1.0),
         gain_db: layered(0.0),
-        confidence: 0.75,
-        tags: BTreeSet::from([ExpressionTag::Vibrato]),
+        confidence: 1.0,
+        tags: BTreeSet::new(),
         timing: TimingLayers {
             base: OutputSpan {
-                start: TrackFrame(4800),
-                len: FrameCount(4800),
+                start: TrackFrame(start as i64),
+                len: FrameCount(end - start),
             },
             quantize: None,
             manual: None,
@@ -277,6 +277,21 @@ fn example_note1() -> Note {
         curve_override: None,
         boundaries_edited: false,
         pitch_correction_held: false,
+    }
+}
+
+/// 音符 1 (feature doc f029 の「テストで使う値」)。 id 1、`src` 4800..9600、`timing.base` start 4800・len 4800、
+/// 手動値なし。
+fn example_note1() -> Note {
+    let basic = base_note(1, 4800, 9600);
+    Note {
+        center: Layered {
+            base: Cents(6900.0),
+            ..basic.center
+        },
+        confidence: 0.75,
+        tags: BTreeSet::from([ExpressionTag::Vibrato]),
+        ..basic
     }
 }
 

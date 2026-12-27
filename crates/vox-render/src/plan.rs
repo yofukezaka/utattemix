@@ -197,11 +197,8 @@ fn span(start: u64, end: u64) -> SourceRange {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use vox_model::{
-        Cents, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase, SourceFrame, SourceRange,
-        TimingLayers, TrackFrame,
+        Cents, FrameCount, Layered, Note, OutputSpan, Phrase, SourceFrame, SourceRange, TrackFrame,
     };
 
     use super::*;
@@ -209,40 +206,14 @@ mod tests {
     const RATE: u32 = 48_000;
     const TOTAL: u64 = 480_000;
 
-    fn layered(base: f64) -> Layered<f64> {
-        Layered {
-            base,
-            auto: None,
-            manual: None,
-        }
-    }
-
     fn note(start: u64, end: u64) -> Note {
+        let basic = crate::test_fixture::note(start, end);
         Note {
-            id: NoteId(1),
-            src: range(start, end),
             center: Layered {
                 base: Cents(6900.0),
-                auto: None,
-                manual: None,
+                ..basic.center
             },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 

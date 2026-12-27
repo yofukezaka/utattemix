@@ -2,59 +2,26 @@
 //! 置き換えの有無でドキュメントを作り直すか)。 期待値は literal で、中身が同じか 1 つだけ違うかの両側を確かめる。
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, FrameOffset, Layered, Note, NoteId, OutputSpan,
-    Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId,
-    TrackKey, TrackRole, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, Layered, Note, NoteId, Phrase,
+    SourceHash, Track, TrackId, TrackKey, TrackRole, VocalAnalysis,
 };
 
 use super::History;
-
-fn layered(base: f64) -> Layered<f64> {
-    Layered {
-        base,
-        auto: None,
-        manual: None,
-    }
-}
+use crate::test_support::base_note;
 
 /// 元音源の `start` から 100 フレームの音符。 中心音高は `center`。
 fn note(id: u64, start: u64, center: f64) -> Note {
+    let basic = base_note(id, start, start + 100);
     Note {
-        id: NoteId(id),
-        src: SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(start + 100),
+        center: Layered {
+            base: Cents(center),
+            ..basic.center
         },
-        center: layered_cents(center),
-        modulation_scale: layered(1.0),
-        drift_scale: layered(1.0),
-        gain_db: layered(0.0),
         confidence: 0.5,
-        tags: BTreeSet::new(),
-        timing: TimingLayers {
-            base: OutputSpan {
-                start: TrackFrame(start as i64),
-                len: FrameCount(100),
-            },
-            quantize: None,
-            manual: None,
-        },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
-    }
-}
-
-fn layered_cents(value: f64) -> Layered<Cents> {
-    Layered {
-        base: Cents(value),
-        auto: None,
-        manual: None,
+        ..basic
     }
 }
 

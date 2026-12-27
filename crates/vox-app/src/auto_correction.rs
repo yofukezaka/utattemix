@@ -279,10 +279,10 @@ pub fn can_clear(counts: PitchCorrectionCounts, doc: &Document) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_notes::base_note;
     use vox_core::{
-        AnalysisHash, AutoPitchRecord, Cents, FrameCount, KeyChoice, KeyMode, Layered, MusicalKey,
-        Note, NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
-        TimingStatus, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole, VocalAnalysis,
+        AnalysisHash, AutoPitchRecord, KeyChoice, KeyMode, MusicalKey, Note, NoteId, Phrase,
+        SourceHash, TimingStatus, TrackCorrection, TrackId, TrackKey, TrackRole, VocalAnalysis,
     };
 
     fn key(tonic: u8, mode: KeyMode) -> Option<MusicalKey> {
@@ -461,39 +461,7 @@ mod tests {
     }
 
     fn short_note(index: u64) -> Note {
-        let start = index * 48000;
-        fn layered<T>(base: T) -> Layered<T> {
-            Layered {
-                base,
-                auto: None,
-                manual: None,
-            }
-        }
-        Note {
-            id: NoteId(index + 1),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(start + 24000),
-            },
-            center: layered(Cents(6000.0)),
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: Default::default(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(24000),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
-        }
+        base_note(index + 1, index * 48000, 24000)
     }
 
     /// (トラックの識別子, 状態, K, T)。

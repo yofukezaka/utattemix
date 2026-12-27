@@ -278,14 +278,13 @@ fn check_rendered(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use vox_model::{
         AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered, Note,
-        NoteId, OutputSpan, Phrase, PitchMarksHash, SourceFrame, SourceHash, TimeMap, TimeMapInput,
-        TimeMapParams, TimingLayers, TrackFrame, resolve_time_map,
+        OutputSpan, Phrase, PitchMarksHash, SourceFrame, SourceHash, TimeMap, TimeMapInput,
+        TimeMapParams, TrackFrame, resolve_time_map,
     };
     use vox_render::{
         GapKey, GapRenderInput, PhraseRenderInput, PsolaRenderer, PsolaTimeRenderer, RenderKey,
@@ -295,6 +294,7 @@ mod tests {
     use vox_testkit::formant_voice;
 
     use super::*;
+    use crate::test_support::base_note;
 
     const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -306,36 +306,13 @@ mod tests {
     }
 
     fn note(start: u64, end: u64) -> Note {
-        let layered = |base| Layered {
-            base,
-            auto: None,
-            manual: None,
-        };
+        let basic = base_note(1, start, end);
         Note {
-            id: NoteId(1),
-            src: span(start, end),
             center: Layered {
                 base: Cents(5700.0),
-                auto: None,
-                manual: None,
+                ..basic.center
             },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 

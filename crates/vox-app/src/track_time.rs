@@ -101,52 +101,26 @@ impl TrackTime {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use vox_core::{
-        AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, FrameOffset, Layered, NoteId,
-        Phrase, SourceRange, TimeMapInput, TimeMapParams, TimingLayers, TrackFrame,
-        resolve_time_map,
+        AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, FrameOffset, NoteId, Phrase,
+        TimeMapInput, TimeMapParams, TimingLayers, TrackFrame, resolve_time_map,
     };
 
     use super::*;
+    use crate::test_notes::base_note;
 
     /// 元音源の `start..end` の音符。 `manual` は手で決めた (開始位置, 長さ)。
     fn note(id: u64, start: u64, end: u64, manual: Option<(i64, u64)>) -> Note {
-        let layered = |base: f64| Layered {
-            base,
-            auto: None,
-            manual: None,
-        };
-        let span = |start: i64, len: u64| OutputSpan {
-            start: TrackFrame(start),
-            len: FrameCount(len),
-        };
+        let basic = base_note(id, start, end - start);
         Note {
-            id: NoteId(id),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(end),
-            },
-            center: Layered {
-                base: Cents(6000.0),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: BTreeSet::new(),
             timing: TimingLayers {
-                base: span(start as i64, end - start),
-                quantize: None,
-                manual: manual.map(|(start, len)| span(start, len)),
+                manual: manual.map(|(start, len)| OutputSpan {
+                    start: TrackFrame(start),
+                    len: FrameCount(len),
+                }),
+                ..basic.timing
             },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 

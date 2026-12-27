@@ -13,21 +13,19 @@
 //! 音符は 2 つ: A は 1.0〜2.0 秒 (x 100〜200)、中心 6000 セント、信頼度 0.5。
 //! B は 3.0〜3.5 秒 (x 300〜350)、中心 6100 セント、信頼度 0.49。
 
-use std::collections::BTreeSet;
-
 use egui::accesskit::Toggled;
 use egui::epaint::{ColorMode, PathShape, RectShape};
 use egui::{Rect, Stroke, StrokeKind};
 use vox_core::{
-    AnalysisFrames, AnalysisHash, Cents, Command, FrameClass, FrameCount, FrameOffset, Layered,
-    Note, NoteId, OutputSpan, Phrase, SourceFrame, SourceRange, TimingLayers, TrackFrame, TrackId,
-    VocalAnalysis,
+    AnalysisFrames, AnalysisHash, Cents, Command, FrameClass, FrameOffset, Layered, Note, NoteId,
+    OutputSpan, Phrase, TimingLayers, TrackFrame, TrackId, VocalAnalysis,
 };
 
 use super::audio::{read_left, speakers};
 use super::note_selection::at;
 use super::*;
 use crate::lower_pane::LowerTab;
+use crate::test_notes::base_note;
 
 pub(super) const RATE: u32 = 48000;
 const HOP: u32 = 240;
@@ -73,47 +71,21 @@ pub(super) fn rect_near(actual: Rect, expected: Rect) -> bool {
 
 /// 音符。 `start` と `len` は出力のフレーム (48000 Hz)。 `src` は開始位置補正 0 のときの元音源の範囲。
 pub(super) fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) -> Note {
-    let src_start = start.max(0) as u64;
+    let basic = base_note(id, start.max(0) as u64, len);
     Note {
-        id: NoteId(id),
-        src: SourceRange {
-            start: SourceFrame(src_start),
-            end: SourceFrame(src_start + len),
-        },
         center: Layered {
             base: Cents(center),
-            auto: None,
-            manual: None,
-        },
-        modulation_scale: Layered {
-            base: 1.0,
-            auto: None,
-            manual: None,
-        },
-        drift_scale: Layered {
-            base: 1.0,
-            auto: None,
-            manual: None,
-        },
-        gain_db: Layered {
-            base: 0.0,
-            auto: None,
-            manual: None,
+            ..basic.center
         },
         confidence,
-        tags: BTreeSet::new(),
         timing: TimingLayers {
             base: OutputSpan {
                 start: TrackFrame(start),
-                len: FrameCount(len),
+                ..basic.timing.base
             },
-            quantize: None,
-            manual: None,
+            ..basic.timing
         },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
+        ..basic
     }
 }
 

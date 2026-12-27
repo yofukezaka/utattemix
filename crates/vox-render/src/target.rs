@@ -255,57 +255,15 @@ mod tests {
     use std::collections::BTreeSet;
     use std::ops::Range;
 
-    use vox_model::{
-        CurveOverride, CurveSpan, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
-        SourceFrame, SourceRange, TimingLayers, TrackFrame,
-    };
+    use vox_model::{CurveOverride, CurveSpan, FrameClass, Note, NoteId, SourceFrame, SourceRange};
 
     use super::*;
     use crate::reference_curve::reference_pitch_shift_curve_in;
+    use crate::test_fixture::note;
 
     const RATE: u32 = 48_000;
     const HOP: u32 = 240;
     const TOLERANCE: f64 = 1e-9;
-
-    fn layered(base: f64) -> Layered<f64> {
-        Layered {
-            base,
-            auto: None,
-            manual: None,
-        }
-    }
-
-    fn note(start: u64, end: u64) -> Note {
-        Note {
-            id: NoteId(1),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(end),
-            },
-            center: Layered {
-                base: Cents(6000.0),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
-        }
-    }
 
     fn with_center(mut note: Note, manual: f64) -> Note {
         note.center.manual = Some(Cents(manual));

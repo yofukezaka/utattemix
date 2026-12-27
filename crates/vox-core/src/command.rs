@@ -1106,7 +1106,7 @@ fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TestRegistry, example_analysis, key_of, registry_with};
+    use crate::test_support::{TestRegistry, base_note, example_analysis, key_of, registry_with};
     use crate::{
         AutoPitchRecord, BeatResolution, KeyMode, Seconds, TempoOrigin, TempoSection,
         TempoSections, TimingRecord, TrackCorrection,
@@ -2249,46 +2249,14 @@ mod tests {
     // ---- SetNoteCenters・ResetNoteCenters (f052 PM1・PM2) ----
 
     fn pm_note(id: u64, start: u64, end: u64, base: f64) -> Note {
+        let basic = base_note(id, start, end);
         Note {
-            id: NoteId(id),
-            src: vox_model::SourceRange {
-                start: vox_model::SourceFrame(start),
-                end: vox_model::SourceFrame(end),
-            },
             center: vox_model::Layered {
                 base: Cents(base),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: vox_model::Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            drift_scale: vox_model::Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            gain_db: vox_model::Layered {
-                base: 0.0,
-                auto: None,
-                manual: None,
+                ..basic.center
             },
             confidence: 0.75,
-            tags: std::collections::BTreeSet::new(),
-            timing: vox_model::TimingLayers {
-                base: vox_model::OutputSpan {
-                    start: vox_model::TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 
