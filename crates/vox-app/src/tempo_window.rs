@@ -366,13 +366,13 @@ fn bpm_command(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     use eframe::egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use vox_core::{FakeOutput, SessionConfig, fake_device};
+    use vox_testkit::TempDir;
 
     use super::*;
 
@@ -478,24 +478,13 @@ mod tests {
         _dir: TempDir,
     }
 
-    struct TempDir(PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// 偽のデバイスと一時フォルダの設定のセッションで、部品だけを描く。 テンポは 0 秒からの 120 BPM。
     fn harness(label: &str) -> Harness<'static, State> {
-        let dir = std::env::temp_dir().join(format!(
-            "utattemix-tempo-window-{label}-{}",
-            std::process::id()
-        ));
+        let dir = TempDir::new(&format!("tempo-window-{label}"));
         let config = SessionConfig {
-            cache_dir: dir.join("cache"),
+            cache_dir: dir.path().join("cache"),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
-            settings_dir: dir.join("settings"),
+            settings_dir: dir.path().join("settings"),
             auto_analyze: false,
             ..SessionConfig::default()
         };
@@ -510,7 +499,7 @@ mod tests {
             session,
             returned: Vec::new(),
             enabled: true,
-            _dir: TempDir(dir),
+            _dir: dir,
         };
         Harness::builder()
             .with_size(egui::vec2(600.0, 600.0))

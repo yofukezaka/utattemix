@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -35,33 +35,26 @@ use crate::{
 /// 待ちの上限。 同期はチャンネルと条件変数で取り、この時間は止まったテストを失敗させるためだけに使う。
 pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// テストごとの一時フォルダ。 `Drop` で中身ごと消す。
+/// テストごとの一時フォルダ (`vox_testkit::TempDir`) に、キャッシュとファイルを扱う関数を足したもの。
 pub(crate) struct TempDir {
-    path: PathBuf,
+    dir: vox_testkit::TempDir,
 }
 
 impl TempDir {
+    #[track_caller]
     pub(crate) fn new(label: &str) -> TempDir {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "utattemix-vox-core-{}-{}-{}",
-            std::process::id(),
-            n,
-            label
-        ));
-        std::fs::create_dir_all(&path).expect("一時フォルダを作れる");
-        TempDir { path }
+        TempDir {
+            dir: vox_testkit::TempDir::new(label),
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        self.dir.path()
     }
 
     /// キャッシュフォルダ (この下の `pcm` に `.pcm` ができる)。
     pub(crate) fn cache_dir(&self) -> PathBuf {
-        self.path.join("cache")
+        self.path().join("cache")
     }
 
     /// `pcm` フォルダ。
@@ -70,8 +63,9 @@ impl TempDir {
     }
 
     /// 一時フォルダの下にファイルを書いてパスを返す (親のフォルダは作る)。
+    #[track_caller]
     pub(crate) fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.path.join(relative);
+        let path = self.path().join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
         path
@@ -95,12 +89,6 @@ impl TempDir {
             .into_iter()
             .filter(|name| name.ends_with(".pcm.tmp"))
             .collect()
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

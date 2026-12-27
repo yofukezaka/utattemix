@@ -832,46 +832,19 @@ impl EditTool for NoteSelectTool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use vox_core::{FakeOutput, SessionConfig, fake_device};
+    use vox_testkit::TempDir;
 
     use super::*;
     use crate::edit_tool::{ToolEvent, ToolMachine};
 
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    /// 一時フォルダ。 捨てるときに消す。
-    struct TempDir {
-        path: PathBuf,
-    }
-
-    impl TempDir {
-        fn new() -> TempDir {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "utattemix-note-select-{}-{}",
-                std::process::id(),
-                n
-            ));
-            std::fs::create_dir_all(&path).expect("一時フォルダを作れる");
-            TempDir { path }
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
     fn empty_session(tmp: &TempDir) -> Session {
         Session::new(SessionConfig {
-            cache_dir: tmp.path.join("cache"),
+            cache_dir: tmp.path().join("cache"),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
-            settings_dir: tmp.path.join("settings"),
+            settings_dir: tmp.path().join("settings"),
             auto_analyze: false,
             ..SessionConfig::default()
         })
@@ -889,7 +862,7 @@ mod tests {
         kind: CancelKind,
         after_press: impl FnOnce(&mut NoteSelection),
     ) -> NoteSelection {
-        let tmp = TempDir::new();
+        let tmp = TempDir::new("note-select");
         let mut session = empty_session(&tmp);
         let document = Arc::clone(session.document());
         let notes = [
@@ -1023,7 +996,7 @@ mod tests {
         modifiers: Modifiers,
         events: &[ToolEvent],
     ) -> (NoteSelection, Option<TrackId>) {
-        let tmp = TempDir::new();
+        let tmp = TempDir::new("note-select");
         let mut session = empty_session(&tmp);
         let document = Arc::clone(session.document());
         let notes = [
@@ -1221,7 +1194,7 @@ mod tests {
     #[test]
     fn the_clicked_track_is_taken_once_and_a_later_empty_press_does_not_return_it() {
         let overlays = [(OVERLAY_B, body(500.0, 0.0, 600.0, 16.0))];
-        let tmp = TempDir::new();
+        let tmp = TempDir::new("note-select");
         let mut session = empty_session(&tmp);
         let document = Arc::clone(session.document());
         let mut selection = NoteSelection::default();
@@ -1278,7 +1251,7 @@ mod tests {
     fn an_edge_body_press_keeps_the_target_rule_even_over_an_overlay() {
         // 「カーブを描く」が ON で、本体 (x 100〜200) の右端ちょうど (x 200) は時刻が範囲の外 (`edge_body`)。
         // そこに半透明の音符があっても、表示対象の音符 1 のクリックとして扱い、トラックは返さない
-        let tmp = TempDir::new();
+        let tmp = TempDir::new("note-select");
         let mut session = empty_session(&tmp);
         let document = Arc::clone(session.document());
         let notes = [(NoteId(1), body(100.0, 0.0, 200.0, 16.0))];

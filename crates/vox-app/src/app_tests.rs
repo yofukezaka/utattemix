@@ -118,35 +118,33 @@ const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 // ---- 一時フォルダと WAV ----
 
+/// 残したセッションのキャッシュと設定のフォルダ名を分ける連番 (`autosave.rs`)。
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// テストごとの一時フォルダ (`vox_testkit::TempDir`) に、キャッシュとファイルを扱う関数を足したもの。
 struct TempDir {
-    path: PathBuf,
+    dir: vox_testkit::TempDir,
 }
 
 impl TempDir {
+    #[track_caller]
     fn new(label: &str) -> TempDir {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "utattemix-vox-app-{}-{}-{}",
-            std::process::id(),
-            n,
-            label
-        ));
-        std::fs::create_dir_all(&path).expect("一時フォルダを作れる");
-        TempDir { path }
+        TempDir {
+            dir: vox_testkit::TempDir::new(label),
+        }
     }
 
     fn path(&self) -> &Path {
-        &self.path
+        self.dir.path()
     }
 
     fn cache_dir(&self) -> PathBuf {
-        self.path.join("cache")
+        self.path().join("cache")
     }
 
+    #[track_caller]
     fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.path.join(name);
+        let path = self.path().join(name);
         std::fs::write(&path, bytes).unwrap();
         path
     }
@@ -160,12 +158,6 @@ impl TempDir {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|name| name.ends_with(".pcm.tmp"))
             .collect()
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

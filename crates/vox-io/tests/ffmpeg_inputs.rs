@@ -9,7 +9,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Cursor};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -23,30 +23,7 @@ use vox_io::{
     LoadObserver, LoadOutcome, LoadRequest, PcmPins, RealFileOps, SinkError, Stage, check_format,
     load_source,
 };
-use vox_testkit::{sine_pcm16, wav_pcm16};
-
-/// テストごとの一時フォルダ。 `Drop` で中身ごと消す。
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("vox-io-ffmpeg-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("一時フォルダを作れる");
-        TempDir(path)
-    }
-
-    fn path(&self, file_name: &str) -> PathBuf {
-        self.0.join(file_name)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use vox_testkit::{TempDir, sine_pcm16, wav_pcm16};
 
 /// ffmpeg で `input` を `output` に変換する。 `codec_args` は `-c:a` 以降の引数。
 fn ffmpeg_convert(input: &Path, output: &Path, codec_args: &[&str]) {
@@ -191,7 +168,7 @@ fn assert_x2_expectations(decoded: &Decoded) {
 #[ignore = "ffmpeg が必要"]
 fn x1_flac_from_ffmpeg() {
     let dir = TempDir::new("x1");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(
         &wav,
         wav_pcm16(
@@ -201,7 +178,7 @@ fn x1_flac_from_ffmpeg() {
         ),
     )
     .expect("書ける");
-    let flac = dir.path("out.flac");
+    let flac = dir.path().join("out.flac");
     ffmpeg_convert(&wav, &flac, &["-c:a", "flac"]);
 
     let decoded = decode_ok(&flac);
@@ -240,9 +217,9 @@ fn x2_input_wav() -> Vec<u8> {
 #[ignore = "ffmpeg が必要"]
 fn x2_mp3_from_ffmpeg_removes_delay_and_padding() {
     let dir = TempDir::new("x2");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
-    let mp3 = dir.path("out.mp3");
+    let mp3 = dir.path().join("out.mp3");
     ffmpeg_convert(&wav, &mp3, &["-c:a", "libmp3lame", "-b:a", "192k"]);
 
     let decoded = decode_ok(&mp3);
@@ -254,9 +231,9 @@ fn x2_mp3_from_ffmpeg_removes_delay_and_padding() {
 #[ignore = "ffmpeg が必要"]
 fn x3_ogg_vorbis_from_ffmpeg() {
     let dir = TempDir::new("x3");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
-    let ogg = dir.path("out.ogg");
+    let ogg = dir.path().join("out.ogg");
     ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis", "-q:a", "6"]);
 
     let decoded = decode_ok(&ogg);
@@ -281,11 +258,11 @@ fn x3_ogg_vorbis_from_ffmpeg() {
 #[ignore = "ffmpeg が必要"]
 fn x4_mp3_with_wav_extension_is_read_as_mp3() {
     let dir = TempDir::new("x4");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
-    let mp3 = dir.path("out.mp3");
+    let mp3 = dir.path().join("out.mp3");
     ffmpeg_convert(&wav, &mp3, &["-c:a", "libmp3lame", "-b:a", "192k"]);
-    let renamed = dir.path("mp3inside.wav");
+    let renamed = dir.path().join("mp3inside.wav");
     fs::rename(&mp3, &renamed).expect("名前を変えられる");
 
     let decoded = decode_ok(&renamed);
@@ -298,9 +275,9 @@ fn x4_mp3_with_wav_extension_is_read_as_mp3() {
 #[ignore = "ffmpeg が必要"]
 fn x5_ogg_flac_is_unsupported_before_format() {
     let dir = TempDir::new("x5");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
-    let ogg_flac = dir.path("flac-in-ogg.ogg");
+    let ogg_flac = dir.path().join("flac-in-ogg.ogg");
     ffmpeg_convert(&wav, &ogg_flac, &["-c:a", "flac", "-f", "ogg"]);
     let mut file = File::open(&ogg_flac).expect("ファイルを開ける");
     let len = file.metadata().expect("長さを読める").len();
@@ -375,9 +352,9 @@ fn three_channel_wav() -> Vec<u8> {
 #[ignore = "ffmpeg が必要"]
 fn n5_three_channel_vorbis_with_a_corrupt_page() {
     let dir = TempDir::new("n5");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, three_channel_wav()).expect("書ける");
-    let ogg = dir.path("three.ogg");
+    let ogg = dir.path().join("three.ogg");
     ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis"]);
 
     // そのままのもの
@@ -419,7 +396,7 @@ fn n5_three_channel_vorbis_with_a_corrupt_page() {
         .expect("本体のあるページがある");
     assert!(body_start + body_len <= bytes.len());
     bytes[body_start] ^= 0x01;
-    let broken = dir.path("three-broken.ogg");
+    let broken = dir.path().join("three-broken.ogg");
     fs::write(&broken, &bytes).expect("書ける");
 
     let result = decode_with_check(&broken);
@@ -503,9 +480,9 @@ fn decode_counting_checks(path: &Path) -> (AudioFormat, CheckCountingSink) {
 #[ignore = "ffmpeg が必要"]
 fn c9_mp3_from_ffmpeg_does_not_call_check_cancel() {
     let dir = TempDir::new("c9-mp3");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
-    let mp3 = dir.path("out.mp3");
+    let mp3 = dir.path().join("out.mp3");
     ffmpeg_convert(&wav, &mp3, &["-c:a", "libmp3lame", "-b:a", "192k"]);
 
     let (format, sink) = decode_counting_checks(&mp3);
@@ -534,9 +511,9 @@ fn c9_mp3_from_ffmpeg_does_not_call_check_cancel() {
 #[ignore = "ffmpeg が必要"]
 fn c7_ogg_vorbis_gives_the_same_result_with_and_without_check_cancel() {
     let dir = TempDir::new("c7-ogg");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
-    let ogg = dir.path("out.ogg");
+    let ogg = dir.path().join("out.ogg");
     ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis", "-q:a", "6"]);
 
     let without_check_cancel = decode_ok(&ogg);
@@ -582,13 +559,13 @@ impl LoadObserver for DecodeFractions {
 #[ignore = "ffmpeg が必要"]
 fn c6_ogg_vorbis_load_reports_zero_during_the_scan_and_never_decreases() {
     let dir = TempDir::new("c6-ogg");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
-    let ogg = dir.path("out.ogg");
+    let ogg = dir.path().join("out.ogg");
     ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis", "-q:a", "6"]);
     let request = LoadRequest {
         path: ogg,
-        cache_dir: dir.path("cache"),
+        cache_dir: dir.path().join("cache"),
         job_id: 1,
         pcm_created: Arc::new(AtomicBool::new(false)),
     };
@@ -711,13 +688,13 @@ const MP3_VARIANTS: [Mp3Variant; 6] = [
 
 /// 2 秒の正弦波の WAV から `variant` の MP3 を作り、バイト列を返す。 ID3v1 が末尾にないことを確かめる。
 fn x6_mp3_bytes(dir: &TempDir, variant: &Mp3Variant) -> Vec<u8> {
-    let wav = dir.path("in2s.wav");
+    let wav = dir.path().join("in2s.wav");
     fs::write(
         &wav,
         wav_pcm16(1, 44100, &sine_pcm16(44100, 1000.0, 0.5, 88200)),
     )
     .expect("書ける");
-    let mp3 = dir.path(&format!("{}.mp3", variant.label));
+    let mp3 = dir.path().join(format!("{}.mp3", variant.label));
     ffmpeg_convert(&wav, &mp3, variant.args);
     let bytes = fs::read(&mp3).expect("読める");
     assert!(bytes.len() > 128, "{}: 短すぎる", variant.label);
@@ -732,11 +709,11 @@ fn x6_mp3_bytes(dir: &TempDir, variant: &Mp3Variant) -> Vec<u8> {
 
 /// 読み込みの入口で `bytes` を読む。
 fn load_mp3_bytes(dir: &TempDir, file_name: &str, bytes: &[u8]) -> Result<LoadOutcome, LoadError> {
-    let path = dir.path(file_name);
+    let path = dir.path().join(file_name);
     fs::write(&path, bytes).expect("書ける");
     let request = LoadRequest {
         path,
-        cache_dir: dir.path("cache"),
+        cache_dir: dir.path().join("cache"),
         job_id: 1,
         pcm_created: Arc::new(AtomicBool::new(false)),
     };
@@ -755,7 +732,7 @@ fn x6_mp3_from_ffmpeg_is_not_corrupt() {
     let dir = TempDir::new("x6");
     for variant in &MP3_VARIANTS {
         let bytes = x6_mp3_bytes(&dir, variant);
-        let path = dir.path(&format!("x6-{}.mp3", variant.label));
+        let path = dir.path().join(format!("x6-{}.mp3", variant.label));
         fs::write(&path, &bytes).expect("書ける");
 
         let decoded = decode_ok(&path);
@@ -871,9 +848,9 @@ fn x2_long_input_wav() -> Vec<u8> {
 #[ignore = "ffmpeg が必要"]
 fn x1_untagged_loud_then_quiet_mp3_reads_to_the_end() {
     let dir = TempDir::new("f093-x1");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x1_input_wav()).expect("書ける");
-    let tagged = dir.path("tagged.mp3");
+    let tagged = dir.path().join("tagged.mp3");
     ffmpeg_convert(&wav, &tagged, &["-c:a", "libmp3lame", "-q:a", "0"]);
     let tagged_decoded = decode_ok(&tagged);
     let (_, delay) = symphonia_track(&tagged);
@@ -881,7 +858,7 @@ fn x1_untagged_loud_then_quiet_mp3_reads_to_the_end() {
     let tagged_len = frame_count(&tagged_decoded);
 
     for (label, id3v2_version) in [("no-tag-id3v2", "3"), ("no-tag-no-id3v2", "0")] {
-        let untagged = dir.path(&format!("{label}.mp3"));
+        let untagged = dir.path().join(format!("{label}.mp3"));
         ffmpeg_convert(
             &wav,
             &untagged,
@@ -920,15 +897,15 @@ fn x1_untagged_loud_then_quiet_mp3_reads_to_the_end() {
 #[ignore = "ffmpeg が必要"]
 fn x2_untagged_mp3_at_several_bitrates_reads_to_the_end() {
     let dir = TempDir::new("f093-x2");
-    let wav = dir.path("in.wav");
+    let wav = dir.path().join("in.wav");
     fs::write(&wav, x2_long_input_wav()).expect("書ける");
 
     for bitrate in ["96k", "160k", "192k"] {
-        let tagged = dir.path(&format!("tagged-{bitrate}.mp3"));
+        let tagged = dir.path().join(format!("tagged-{bitrate}.mp3"));
         ffmpeg_convert(&wav, &tagged, &["-c:a", "libmp3lame", "-b:a", bitrate]);
         let (_, delay) = symphonia_track(&tagged);
         let delay = delay.expect("タグありの LAME 拡張に遅延がある") as usize;
-        let untagged = dir.path(&format!("untagged-{bitrate}.mp3"));
+        let untagged = dir.path().join(format!("untagged-{bitrate}.mp3"));
         ffmpeg_convert(
             &wav,
             &untagged,
@@ -951,13 +928,13 @@ fn x2_untagged_mp3_at_several_bitrates_reads_to_the_end() {
 #[ignore = "ffmpeg が必要"]
 fn x3_tagged_mp3_keeps_the_original_length() {
     let dir = TempDir::new("f093-x3");
-    let vbr_wav = dir.path("in-vbr.wav");
+    let vbr_wav = dir.path().join("in-vbr.wav");
     fs::write(&vbr_wav, x1_input_wav()).expect("書ける");
-    let vbr = dir.path("vbr.mp3");
+    let vbr = dir.path().join("vbr.mp3");
     ffmpeg_convert(&vbr_wav, &vbr, &["-c:a", "libmp3lame", "-q:a", "0"]);
-    let cbr_wav = dir.path("in-cbr.wav");
+    let cbr_wav = dir.path().join("in-cbr.wav");
     fs::write(&cbr_wav, x2_long_input_wav()).expect("書ける");
-    let cbr = dir.path("cbr.mp3");
+    let cbr = dir.path().join("cbr.mp3");
     ffmpeg_convert(&cbr_wav, &cbr, &["-c:a", "libmp3lame", "-b:a", "128k"]);
 
     assert_eq!(frame_count(&decode_ok(&vbr)), 1_440_000, "VBR 30 秒");
