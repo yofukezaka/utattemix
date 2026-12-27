@@ -127,7 +127,7 @@ vox-app の `app_tests` の中だけで共有する。
 
 | ID | 確かめること | 境界の位置 | 対応する合意要件 |
 | --- | --- | --- | --- |
-| T1 | 変更が、テストのコード、`test-hooks` のときだけ作るコード、vox-testkit、`Cargo.toml` のコメント、`docs/tech-spec.md` に収まる | なし | 1 |
+| T1 | 変更が、テストのコード、`test-hooks` のときだけ作るコード、vox-testkit、`Cargo.toml` のコメント、`docs/tech-spec.md` に収まる。 実装計画 (`docs/superpowers/plans/`) と判断の記録 (`docs/thoughts/`) は除く | なし | 1 |
 | T2 | `test-hooks` を有効にしない本番のビルドに、共有の偽物が入らない | `test-hooks` が有効と無効 | 1 |
 | T3 | vox-core が、`test-hooks` だけを有効にしたビルド (テストではない) と、vox-core だけのテストの両方で、コンパイルできる。 ワークスペース全体のテストだけで確かめない | `test-hooks` が有効と無効 | 2、5 |
 | T4 | 共通の `TempDir` は、作るたびに別のフォルダになり、捨てると消える。 写しを置き換えたテストの後に、一時フォルダが残らない | 捨てる前と後。 同じ名前で 2 つ作る場合 | 2、5 |
