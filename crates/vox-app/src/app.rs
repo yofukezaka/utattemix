@@ -158,6 +158,8 @@ pub struct Layout {
     pub lane_tops: Vec<f32>,
     /// 描いたレーンのトラック (表示の順。 表示の外のレーンも含む)。
     pub lane_tracks: Vec<TrackId>,
+    /// レーンに重ねた `再生位置へ戻る` のボタン。 描いていなければ `None`。
+    pub return_button: Option<Rect>,
 }
 
 impl Layout {
@@ -1084,6 +1086,9 @@ impl VoxApp {
                     export_percent,
                 );
 
+                // レーンの描画の上に置く。 押して表示が動くのを、このフレームの描画がすべて済んだ後にする
+                self.show_return_button(ui, &rects, project_len);
+
                 // 境界の押しを受け止める部品は、ほかの部品の後に置く
                 border_press::show(
                     ui,
@@ -1110,6 +1115,53 @@ impl VoxApp {
         self.timeline
             .paging
             .update(&mut self.timeline.viewport, input);
+    }
+
+    /// ページ送りが休んでいる間、`再生位置へ戻る` のボタンをレーンに重ねて置く。 押すと、再生位置が左端に来るように
+    /// 表示を動かして、ページ送りを再開する。
+    fn show_return_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        rects: &TimelineRects,
+        project_len: Seconds,
+    ) {
+        const LABEL: &str = "再生位置へ戻る";
+        self.layout.return_button = None;
+        if !self.timeline.paging.is_resting() {
+            return;
+        }
+        let text = egui::WidgetText::from(LABEL).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        );
+        let spacing = ui.spacing();
+        let padded = text.size() + 2.0 * spacing.button_padding;
+        let size = egui::vec2(padded.x, padded.y.max(spacing.interact_size.y));
+        let Some(rect) = rects.return_button_rect(size) else {
+            return;
+        };
+        self.layout.return_button = Some(rect);
+        // egui は、直接当たる部品のない位置を、`interact_radius` までの近くの部品の上とみなす。 ボタンのすぐ外は
+        // レーンの操作なので、ボタンより先に受け止める部品を置いて、ボタンが重ねた見た目になったり押されたりしないようにする
+        ui.interact(
+            rect.expand(ui.style().interaction.interact_radius),
+            ui.scope_id().with("return_button_margin"),
+            egui::Sense::CLICK,
+        );
+        // 子の `Ui` に置いて、親の配置のカーソルを動かさない
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        ));
+        let button = egui::Button::new(LABEL).wrap_mode(egui::TextWrapMode::Extend);
+        if child.add(button).clicked() {
+            self.timeline.paging.return_to_playhead(
+                &mut self.timeline.viewport,
+                self.timeline.playhead,
+                project_len,
+            );
+        }
     }
 
     /// 右ペイン (`side_pane_rect`。 隠していれば `None`) に、切り替えの行と、その下の領域を描く。 「詳細」のときだけ

@@ -22,7 +22,7 @@ const STOP: &str = "停止";
 const TO_START: &str = "先頭へ";
 
 /// 曲の長さ `seconds` 秒の場面。
-fn paging_scene(label: &str, seconds: usize) -> (Fixture, FakeOutput) {
+pub(super) fn paging_scene(label: &str, seconds: usize) -> (Fixture, FakeOutput) {
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio(label, &fake, None);
     let path = fixture.tmp.write(
@@ -64,7 +64,7 @@ fn wheel_event(unit: MouseWheelUnit, delta: egui::Vec2, modifiers: Modifiers) ->
 }
 
 /// 手前へ `toward_user` 行のホイール。
-fn wheel_lines(toward_user: f32, modifiers: Modifiers) -> Event {
+pub(super) fn wheel_lines(toward_user: f32, modifiers: Modifiers) -> Event {
     wheel_event(MouseWheelUnit::Line, vec2(0.0, -toward_user), modifiers)
 }
 
@@ -78,7 +78,7 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn assert_start(&self, expected: f64, what: &str) {
+    pub(super) fn assert_start(&self, expected: f64, what: &str) {
         let actual = self.shown_start();
         assert!(
             (actual - expected).abs() < 1e-9,
@@ -88,7 +88,7 @@ impl Fixture {
 
     /// 再生位置 `seconds` から再生を始める。
     #[track_caller]
-    fn play_at(&mut self, seconds: f64) {
+    pub(super) fn play_at(&mut self, seconds: f64) {
         self.session_mut().seek(Seconds(seconds));
         self.harness.step();
         self.press(PLAY);
@@ -96,43 +96,43 @@ impl Fixture {
     }
 
     /// 再生位置を `seconds` に置いて、1 回だけ描画する。
-    fn advance_to(&mut self, seconds: f64) {
+    pub(super) fn advance_to(&mut self, seconds: f64) {
         self.session_mut().seek(Seconds(seconds));
         self.harness.step();
     }
 
-    fn pointer_to(&mut self, pos: Pos2) {
+    pub(super) fn pointer_to(&mut self, pos: Pos2) {
         self.frame_with(vec![Event::PointerMoved(pos)]);
     }
 
-    fn button_down(&mut self, pos: Pos2, button: PointerButton) {
+    pub(super) fn button_down(&mut self, pos: Pos2, button: PointerButton) {
         self.frame_with(vec![button_event(pos, button, true)]);
     }
 
-    fn button_up(&mut self, pos: Pos2, button: PointerButton) {
+    pub(super) fn button_up(&mut self, pos: Pos2, button: PointerButton) {
         self.frame_with(vec![button_event(pos, button, false)]);
     }
 
-    fn click_stepping(&mut self, pos: Pos2, button: PointerButton) {
+    pub(super) fn click_stepping(&mut self, pos: Pos2, button: PointerButton) {
         self.pointer_to(pos);
         self.button_down(pos, button);
         self.button_up(pos, button);
     }
 
     /// ポインターを `pos` に置いて、ホイールのイベントを 1 回の描画で渡す。
-    fn wheel_at(&mut self, pos: Pos2, event: Event) {
+    pub(super) fn wheel_at(&mut self, pos: Pos2, event: Event) {
         self.pointer_to(pos);
         self.frame_with(vec![event]);
     }
 
     /// スクロールバーの x の位置をクリックする (つまみより右なら、1 画面先へ)。
-    fn click_scrollbar(&mut self, x: f32) {
+    pub(super) fn click_scrollbar(&mut self, x: f32) {
         let pos = self.scrollbar_pos(x);
         self.click_stepping(pos, PointerButton::Primary);
     }
 
     /// 手で (溝のクリックで) 1 画面先へ動かす。
-    fn page_forward_by_hand(&mut self) {
+    pub(super) fn page_forward_by_hand(&mut self) {
         self.click_scrollbar(600.0);
     }
 

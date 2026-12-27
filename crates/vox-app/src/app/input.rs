@@ -944,7 +944,10 @@ impl VoxApp {
 
     /// 前のフレームで置いたタイムラインの領域。
     fn timeline_rects(&self) -> Option<TimelineRects> {
-        self.layout.timeline.map(TimelineRects::new)
+        self.layout.timeline.map(|timeline| TimelineRects {
+            return_button: self.layout.return_button,
+            ..TimelineRects::new(timeline)
+        })
     }
 }
 
