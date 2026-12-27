@@ -15,6 +15,7 @@ use serde_json::Value;
 use vox_io::Stage;
 use vox_model::SourceHash;
 
+use crate::cache_job_tests::NoTouchFs;
 use crate::project_test_support::{Op, ScriptFs};
 use crate::project_tests::{
     FailingDecoder, Rig, RigOptions, device, missing_project, project_events, read_json,
@@ -914,4 +915,64 @@ fn j4_a_spawn_failure_of_relink_reports_unreadable() {
     assert!(rig.session.jobs().is_empty());
     assert_eq!(capture.lines("panic caught").len(), 0);
     assert_eq!(capture.lines("job failed").len(), 1);
+}
+
+// ---- 途中のキャンセルと、更新時刻の警告 (f195 の R6) ----
+
+#[test]
+fn cancelling_a_relink_during_peaks_changes_nothing() {
+    let fx = fixture_with_a_wav(&long_wav());
+    let (hook, handles) = stopping_hook(Stage::Peaks, 0.5);
+    // 開くジョブが 1 番目、再リンクのジョブが 2 番目
+    let mut rig = fx.open(RigOptions {
+        hook: Some(only_for_job(1, hook)),
+        ..RigOptions::default()
+    });
+    let copy = write_copy(&rig, "long-copy.wav", &long_wav());
+
+    let id = start_relink(&mut rig, fx.hash, copy);
+    let stop = handles.lock().unwrap()[0].clone();
+    stop.wait_arrived();
+    rig.session.cancel_job(id);
+    stop.release();
+    let events = wait_relink(&mut rig);
+
+    assert_eq!(relink_events(&events), vec![]);
+    assert_eq!(
+        rig.session.missing_source(&fx.hash),
+        Some(MissingKind::NotFound {
+            path: fx.a_path.clone()
+        })
+    );
+    assert_eq!(source_path_of(&rig, &fx.hash), fx.a_path);
+    assert!(!rig.session.is_dirty());
+    assert!(rig.session.jobs().is_empty());
+}
+
+#[test]
+fn a_failed_time_update_is_logged_and_the_relink_still_completes() {
+    let capture = Capture::start();
+    let fx = Fixture::new();
+    let decoder = CountingDecoder::new();
+    let mut rig = fx.open(RigOptions {
+        fs: Some(Arc::new(NoTouchFs)),
+        decoder: Some(decoder.clone()),
+        ..RigOptions::default()
+    });
+    let copy = write_copy(&rig, "a-copy.wav", &l1_wav());
+    // 使い回しのキャッシュから再リンクする
+    place_pcm(&rig.tmp, &blake3_hex(&l1_wav()), &L14_BYTES);
+    let decoded_before = decoder.count();
+    // 開くジョブが、参照切れでないソースを読んだときの 1 行
+    assert_eq!(capture.lines("cache file time not updated").len(), 1);
+
+    start_relink(&mut rig, fx.hash, copy.clone());
+    let events = wait_relink(&mut rig);
+
+    assert_eq!(
+        relink_events(&events),
+        vec![relink_completed(fx.hash, &copy)]
+    );
+    assert_eq!(decoder.count(), decoded_before, "使い回した");
+    assert_eq!(capture.lines("cache file time not updated").len(), 2);
 }

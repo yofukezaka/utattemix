@@ -15,15 +15,17 @@ use proptest::prelude::*;
 use serde_json::Value;
 use vox_engine::{DeviceInfo, FakeOutput, fake_device};
 use vox_io::{
-    AudioFormat, DecodeError, DecodeSink, Decoder, FileOps, ReadSeek, RealFileOps, Stage,
+    AudioFormat, DecodeError, DecodeSink, Decoder, FileOps, Flow, LoadObserver, ReadSeek,
+    RealFileOps, Stage,
 };
 
+use crate::cache_job_tests::NoTouchFs;
 use crate::job::StageProgress;
 use crate::project_session::open_percent;
-use crate::project_test_support::{Op, ScriptFs, stop_job_hook};
+use crate::project_test_support::{Op, ScriptFs, StopSignal, stop_job_hook};
 use crate::test_support::{
-    Capture, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, panicking_hook,
-    stopping_hook,
+    Capture, L1_SAMPLES, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, long_wav,
+    panicking_hook, stopping_hook,
 };
 use crate::{
     Command, FrameCount, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
@@ -1425,6 +1427,109 @@ fn s52_a_relative_source_path_is_missing_without_looking_for_the_file() {
             path: PathBuf::from("a.wav")
         })
     );
+}
+
+// ---- 開く途中のキャンセルと警告、参照切れの後の音源 (f195 の R5、R6) ----
+
+/// 波形ピークの作成の途中 (割合が 0 より大きく 1 より小さい通知) で 1 回だけ止まる偽の処理。 短い音源の波形ピークは
+/// 割合 0 と 1 だけを通知するので、長い音源でだけ止まる。
+struct StopMidPeaks {
+    signal: Arc<StopSignal>,
+}
+
+impl LoadObserver for StopMidPeaks {
+    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
+        if stage == Stage::Peaks && fraction > 0.0 && fraction < 1.0 {
+            self.signal.fire();
+        }
+        Flow::Continue
+    }
+}
+
+fn stop_mid_peaks_hook() -> (ObserverHook, Arc<StopHandle>) {
+    let (signal, handle) = StopSignal::new();
+    let hook: ObserverHook = Arc::new(move |_id: JobId| {
+        Arc::new(StopMidPeaks {
+            signal: Arc::clone(&signal),
+        }) as Arc<dyn LoadObserver>
+    });
+    (hook, handle)
+}
+
+#[test]
+fn cancelling_an_open_during_the_peaks_of_the_second_source_changes_nothing() {
+    let mut writer = Rig::new();
+    writer.add_file("a.wav", &l1_wav());
+    writer.add_file("long.wav", &long_wav());
+    writer.save(&writer.dir("two"));
+    let (hook, stop) = stop_mid_peaks_hook();
+    let mut rig = Rig::with(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    let p0 = rig.p0();
+    rig.set_volume(5.0);
+    let version = rig.session.current_version_id();
+
+    let id = rig.start_open(&writer.dir("two.voxproj"));
+    stop.wait_arrived();
+    // 読み取りと 1 つ目の音源が終わり、2 つ目の音源は波形ピークの半分まで: (1 + 1 + 2.5 / 3) / 3 = 0.944
+    assert_eq!(rig.session.jobs()[0].percent, 94);
+    rig.session.cancel_job(id);
+    stop.release();
+    let events = rig.wait_open();
+
+    assert_eq!(project_events(&events), vec![]);
+    assert_eq!(rig.session.current_version_id(), version);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert_eq!(rig.volume(), 5.0);
+    assert!(rig.session.jobs().is_empty());
+}
+
+#[test]
+fn a_failed_time_update_is_logged_and_the_project_still_opens() {
+    let capture = Capture::start();
+    let mut writer = Rig::new();
+    let (_, a_hash) = missing_project(&mut writer);
+    let t1_hash = writer.session.document().tracks()[1].source;
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(Arc::new(NoTouchFs)),
+        ..RigOptions::default()
+    });
+
+    let events = rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("m.voxproj"))]
+    );
+    assert_eq!(rig.session.missing_source(&a_hash), None);
+    assert_eq!(rig.session.missing_source(&t1_hash), None);
+    // 音源 1 つに 1 行
+    assert_eq!(capture.lines("cache file time not updated").len(), 2);
+}
+
+#[test]
+fn a_missing_last_source_leaves_the_first_one_registered() {
+    let mut writer = Rig::new();
+    let (_, a_hash) = missing_project(&mut writer);
+    let t1_hash = writer.session.document().tracks()[1].source;
+    let t1_path = writer.tmp.path().join("t1.wav");
+    std::fs::remove_file(&t1_path).unwrap();
+    let mut rig = Rig::new();
+
+    let events = rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("m.voxproj"))]
+    );
+    assert_eq!(
+        rig.session.missing_source(&t1_hash),
+        Some(MissingKind::NotFound { path: t1_path })
+    );
+    assert_eq!(rig.session.missing_source(&a_hash), None);
+    assert_eq!(rig.session.source_samples(&a_hash), Some(&L1_SAMPLES[..]));
 }
 
 // ---- 開く最中の割り込み: S27、S29、S31、S40、S41、S46 ----

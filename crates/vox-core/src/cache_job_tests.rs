@@ -428,7 +428,7 @@ fn c4_open_project_and_relink_update_the_modified_time() {
 }
 
 /// `set_modified` だけが必ず失敗するファイル操作。
-struct NoTouchFs;
+pub(crate) struct NoTouchFs;
 
 impl FileOps for NoTouchFs {
     fn set_modified(&self, _path: &Path, _time: SystemTime) -> io::Result<()> {
