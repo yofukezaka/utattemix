@@ -1,39 +1,32 @@
 //! メニューの項目の部品。 メニューごとの組み立て (`app/menu.rs`) が、項目の種類 (押せる項目、無効の項目、
 //! 開けるサブメニュー、チェック付きの項目、ラジオの項目) ごとに 1 つずつ呼ぶ。 項目の読み上げの名前は、
-//! ショートカットの表記を含めない項目の名前とする。
+//! ショートカットの表記を含めない項目の名前とする。 押せるかどうかは `Availability` で受け、押せないときは理由があれば
+//! ホバーで出す。
 
 use eframe::egui::{self, Atom, IdSalt, Painter, Rect, Response, RichText, Stroke, Ui, Vec2};
 
+use crate::availability::Availability;
 use crate::widgets::{self, MarkLook};
 use crate::{menu_style, theme};
 
-/// 押せる項目。 押されたら、メニューを閉じて `true` を返す。 `enabled` が偽なら押せない。
-/// `shortcut` があれば、右端にその表記を出す (読み上げの名前には含めない)。
-pub fn item(ui: &mut egui::Ui, label: &str, enabled: bool, shortcut: Option<String>) -> bool {
-    item_with_hint(ui, label, enabled, shortcut, None)
-}
-
-/// `item` と同じ項目に、選べない理由のホバーの文を足したもの。 `disabled_hint` は、項目が無効で、ポインターを
-/// 重ねたときだけ出る。
-pub fn item_with_hint(
+/// 押せる項目。 押されたら、メニューを閉じて `true` を返す。 `availability` が押せなければ無効で、理由があれば
+/// ホバーで出す。 `shortcut` があれば、右端にその表記を出す (読み上げの名前には含めない)。
+pub fn item(
     ui: &mut egui::Ui,
     label: &str,
-    enabled: bool,
+    availability: Availability,
     shortcut: Option<String>,
-    disabled_hint: Option<&str>,
 ) -> bool {
+    let enabled = availability.enabled();
     let mut button = egui::Button::new(label);
     if let Some(shortcut) = shortcut {
         button = button.shortcut_text(RichText::new(shortcut).size(theme::SMALL_TEXT_SIZE));
     }
-    let mut response = ui.add_enabled(enabled, button);
+    let response = ui.add_enabled(enabled, button);
     // ショートカットの文字を含めず、項目の名前だけを読み上げの名前にする
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
-    if let Some(hint) = disabled_hint {
-        response = theme::disabled_hover_text(response, hint);
-    }
-    if response.clicked() {
+    if theme::hints(response, None, availability.reason()).clicked() {
         ui.close();
         true
     } else {
@@ -48,8 +41,8 @@ pub fn disabled_item(ui: &mut egui::Ui, label: &str) {
 
 /// サブメニューの中の 1 つの行。
 pub enum SubmenuEntry<'a> {
-    /// 押せる項目。 (名前, 有効か)。
-    Item(&'a str, bool),
+    /// 押せる項目。 (名前, 押せるかどうか)。
+    Item(&'a str, Availability),
     /// 区切り線。
     Separator,
 }
@@ -65,8 +58,8 @@ pub fn submenu_entries(
     menu_style::submenu_button(ui, label, |ui| {
         for (index, entry) in entries.iter().enumerate() {
             match entry {
-                SubmenuEntry::Item(child, enabled) => {
-                    if item(ui, child, *enabled, None) {
+                SubmenuEntry::Item(child, availability) => {
+                    if item(ui, child, *availability, None) {
                         chosen = Some(index);
                     }
                 }
@@ -79,29 +72,61 @@ pub fn submenu_entries(
 
 /// チェック付きの項目。 `checked` が真ならチェックを付けて描く。 押されたら `true` を返す (値の切り替えは呼び出し側が行う。
 /// 選んでいる方にチェックを付ける項目では、選んでいる項目を押しても、呼び出し側がそのまま選び続ける)。
-/// `enabled` が偽なら押せない。
-pub fn check_item(ui: &mut egui::Ui, label: &str, enabled: bool, checked: bool) -> bool {
-    let response = mark_item(ui, label, enabled, |painter, rect, look| {
+/// `availability` が押せなければ無効。
+pub fn check_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    availability: Availability,
+    checked: bool,
+) -> bool {
+    check_response(ui, label, availability, checked, None).clicked()
+}
+
+/// `check_item` と同じで、押せるときのホバーで `description` を出す。
+pub fn described_check_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    availability: Availability,
+    checked: bool,
+    description: &str,
+) -> bool {
+    check_response(ui, label, availability, checked, Some(description)).clicked()
+}
+
+/// チェック付きの項目を描いて、応答を返す。
+fn check_response(
+    ui: &mut egui::Ui,
+    label: &str,
+    availability: Availability,
+    checked: bool,
+    description: Option<&str>,
+) -> Response {
+    let response = mark_item(ui, label, availability.enabled(), |painter, rect, look| {
         widgets::paint_check_mark(painter, rect, checked, look);
     });
     response.widget_info(|| {
         let role = egui::accesskit::Role::CheckBox;
         egui::WidgetInfo::selected(role, response.enabled(), checked, label)
     });
-    response.clicked()
+    theme::hints(response, description, availability.reason())
 }
 
 /// ラジオの項目。 `selected` が真なら選んでいる印を付けて描く。 押されたら、メニューを閉じて `true` を返す
-/// (選んでいる項目を押しても `true` で、呼び出し側がそのまま選び続ける)。 `enabled` が偽なら押せない。
-pub fn radio_item(ui: &mut egui::Ui, label: &str, enabled: bool, selected: bool) -> bool {
-    let response = mark_item(ui, label, enabled, |painter, rect, look| {
+/// (選んでいる項目を押しても `true` で、呼び出し側がそのまま選び続ける)。 `availability` が押せなければ無効。
+pub fn radio_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    availability: Availability,
+    selected: bool,
+) -> bool {
+    let response = mark_item(ui, label, availability.enabled(), |painter, rect, look| {
         widgets::paint_radio_mark(painter, rect, selected, look);
     });
     response.widget_info(|| {
         let role = egui::accesskit::Role::RadioButton;
         egui::WidgetInfo::selected(role, response.enabled(), selected, label)
     });
-    if response.clicked() {
+    if theme::hints(response, None, availability.reason()).clicked() {
         ui.close();
         true
     } else {

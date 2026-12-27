@@ -214,7 +214,7 @@ fn w1_the_toolbar_buttons_have_a_tooltip_and_look_selected_while_open() {
             "{name}"
         );
     }
-    fixture.part(Role::Button, "— BPM").hover();
+    fixture.part(Role::Button, "4/4").hover();
     fixture.harness.run_steps(10);
     assert!(fixture.has_label(TITLE), "ツールチップ");
 

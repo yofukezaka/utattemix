@@ -9,6 +9,7 @@ use vox_core::{
     VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
+use crate::availability::Availability;
 use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine};
 use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::messages::NO_TRACK_SELECTED;
@@ -137,6 +138,8 @@ pub fn ratio_of_pan(pan: f64) -> f64 {
 const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
 /// パネルの内側の余白 (px)。
 const PADDING: f32 = 8.0;
+/// 「再リンク」の説明。
+const RELINK_HINT: &str = "元の音源ファイルを選び直すと、また使えるようになります。";
 /// 数値の入力欄の幅 (px)。
 const NUMBER_FIELD_WIDTH: f32 = 72.0;
 
@@ -452,10 +455,9 @@ impl Panel<'_> {
         let mut relink = None;
         if self.session.missing_source(&self.track.source).is_some() {
             let running = self.session.relink_running(&self.track.source);
-            if ui
-                .add_enabled(!running, egui::Button::new("再リンク"))
-                .clicked()
-            {
+            let availability = Availability::when(!running, || None);
+            let response = ui.add_enabled(availability.enabled(), egui::Button::new("再リンク"));
+            if theme::hints(response, Some(RELINK_HINT), availability.reason()).clicked() {
                 relink = Some(self.track.source);
             }
         }

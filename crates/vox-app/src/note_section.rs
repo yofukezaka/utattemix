@@ -5,6 +5,7 @@
 use eframe::egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use vox_core::{NoteScaleKind, SnapUnit};
 
+use crate::availability::Availability;
 use crate::scale_slider::show_scale_slider;
 use crate::slider::SliderLayout;
 use crate::theme;
@@ -17,6 +18,13 @@ pub const NOTE_SECTION_HEIGHT: f32 = 253.0;
 const PADDING: f32 = 8.0;
 /// 合わせる単位の行の名前と、選択の部品の読み上げの名前。
 const SNAP_UNIT_NAME: &str = "合わせる単位";
+/// 「拍に合わせる」の説明。 「詳細」とガイドの ①-4 で出す。
+pub(crate) const SNAP_TO_BEAT_HINT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします。";
+/// 合わせる単位の説明。
+const SNAP_UNIT_HINT: &str =
+    "音符を手で動かすときに吸い付く線の細かさです。 自動補正には使いません。";
+/// 「発音位置を直す」の説明。
+const EDIT_ONSETS_HINT: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します。";
 
 /// 合わせる単位の項目の文言。
 fn snap_unit_text(unit: SnapUnit) -> &'static str {
@@ -36,9 +44,12 @@ fn snap_unit_text(unit: SnapUnit) -> &'static str {
 pub(crate) fn show_snap_unit_row(ui: &mut Ui, unit: &mut SnapUnit, wrap: bool) {
     let items = SnapUnit::ALL.map(|unit| (unit, snap_unit_text(unit)));
     let row = |ui: &mut Ui| {
-        ui.add(Label::new(RichText::new(SNAP_UNIT_NAME).color(theme::TEXT)).selectable(false));
+        let name =
+            ui.add(Label::new(RichText::new(SNAP_UNIT_NAME).color(theme::TEXT)).selectable(false));
+        theme::hover_text(name, SNAP_UNIT_HINT);
         let (chosen, response) = list_select(ui, "snap_unit_select", *unit, &items);
-        response.accessible_name(SNAP_UNIT_NAME);
+        // 名前を先に付ける。 名前のない部品に吹き出しを付けると、egui が吹き出しの文を読み上げの名前にする
+        theme::hover_text(response.accessible_name(SNAP_UNIT_NAME), SNAP_UNIT_HINT);
         if let Some(chosen) = chosen {
             *unit = chosen;
         }
@@ -71,8 +82,8 @@ pub struct ScaleSliders {
 /// 「音符」の欄を `rect` に描く。 上端に区切りの線を引き、見出し「音符」と、チェックボックス「半音に合わせる」
 /// (`snap_to_semitone` を読み書きする)、チェックボックス「拍に合わせる」(`snap_to_beat` を読み書きする)、合わせる単位の行
 /// (`snap_unit` を読み書きする)、揺れとふらつきのスライダー (`scales` の値を出す)、チェックボックス「カーブを描く」
-/// (`draw_curve` を読み書きする。 `draw_curve_enabled` が偽なら無効)、チェックボックス「発音位置を直す」(`edit_onsets` を
-/// 読み書きする。 `edit_onsets_enabled` が偽なら無効) を並べる。 「カーブを描く」と「発音位置を直す」は、どちらかを押して ON にしたら、
+/// (`draw_curve` を読み書きする。 `draw_curve_availability` が押せなければ無効)、チェックボックス「発音位置を直す」
+/// (`edit_onsets` を読み書きする。 `edit_onsets_availability` が押せなければ無効) を並べる。 「カーブを描く」と「発音位置を直す」は、どちらかを押して ON にしたら、
 /// もう一方を OFF にする。
 /// 背景は `rect` の全体に塗る。 スライダーの当たり判定は、欄の外に切れた部分を除いて返す
 /// (低い窓で欄が切れたとき、見えないスライダーを押しても動かさず、下の部品に重ならないようにする)。
@@ -84,9 +95,9 @@ pub fn show(
     snap_to_beat: &mut bool,
     snap_unit: &mut SnapUnit,
     draw_curve: &mut bool,
-    draw_curve_enabled: bool,
+    draw_curve_availability: Availability,
     edit_onsets: &mut bool,
-    edit_onsets_enabled: bool,
+    edit_onsets_availability: Availability,
     scales: &ScaleView,
 ) -> ScaleSliders {
     let painter = ui.painter().with_clip_rect(rect);
@@ -105,7 +116,8 @@ pub fn show(
     child.spacing_mut().item_spacing = vec2(6.0, 6.0);
     child.label(RichText::new("音符").strong());
     theme::checkbox(&mut child, snap_to_semitone, "半音に合わせる", true);
-    theme::checkbox(&mut child, snap_to_beat, "拍に合わせる", true);
+    let beat_response = theme::checkbox(&mut child, snap_to_beat, "拍に合わせる", true);
+    theme::hover_text(beat_response, SNAP_TO_BEAT_HINT);
     show_snap_unit_row(&mut child, snap_unit, false);
     let width = child.available_width();
     let modulation = show_scale_slider(
@@ -124,7 +136,13 @@ pub fn show(
         scales.enabled,
         true,
     );
-    let draw_response = theme::checkbox(&mut child, draw_curve, "カーブを描く", draw_curve_enabled);
+    let draw_response = theme::checkbox(
+        &mut child,
+        draw_curve,
+        "カーブを描く",
+        draw_curve_availability.enabled(),
+    );
+    let draw_response = theme::hints(draw_response, None, draw_curve_availability.reason());
     if draw_response.changed() && *draw_curve {
         *edit_onsets = false;
     }
@@ -132,7 +150,12 @@ pub fn show(
         &mut child,
         edit_onsets,
         "発音位置を直す",
-        edit_onsets_enabled,
+        edit_onsets_availability.enabled(),
+    );
+    let onset_response = theme::hints(
+        onset_response,
+        Some(EDIT_ONSETS_HINT),
+        edit_onsets_availability.reason(),
     );
     if onset_response.changed() && *edit_onsets {
         *draw_curve = false;

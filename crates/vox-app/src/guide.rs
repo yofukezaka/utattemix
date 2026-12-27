@@ -21,8 +21,9 @@ use vox_core::{
 };
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
+use crate::auto_correction_section::TIMING_STRENGTH_HINT;
 use crate::messages::{alignment_moved_text, shift_text};
-use crate::note_section::{ScaleView, show_snap_unit_row, visible_part};
+use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row, visible_part};
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
@@ -1155,10 +1156,11 @@ fn show_correction_step(
         }
     });
     body.horizontal_wrapped(|ui| {
-        ui.add(
+        let label = ui.add(
             egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT))
                 .selectable(false),
         );
+        theme::hover_text(label, TIMING_STRENGTH_HINT);
         for choice in TimingStrength::ALL {
             let response = ui.selectable_value(timing_strength, choice, choice.label());
             // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
@@ -1168,6 +1170,7 @@ fn show_correction_step(
             response.widget_info(|| {
                 WidgetInfo::selected(Role::Button, enabled, *timing_strength == choice, &name)
             });
+            theme::hover_text(response, TIMING_STRENGTH_HINT);
         }
     });
     let mut request = None;
@@ -1237,7 +1240,8 @@ fn show_manual_step(
             .wrap(),
     );
     theme::checkbox(&mut body, snap_to_semitone, "半音に合わせる", true);
-    theme::checkbox(&mut body, snap_to_beat, "拍に合わせる", true);
+    let beat_response = theme::checkbox(&mut body, snap_to_beat, "拍に合わせる", true);
+    theme::hover_text(beat_response, SNAP_TO_BEAT_HINT);
     show_snap_unit_row(&mut body, snap_unit, true);
     let width = body.available_width();
     let slider = show_scale_slider(

@@ -10,6 +10,7 @@ use vox_core::{MusicalKey, SongKey};
 use super::fonts_layout::loaded_fixture;
 use super::vocal_editor::{note_a, note_b, note_fill};
 use super::*;
+use crate::availability::Availability;
 use crate::menu_items::SubmenuEntry;
 use crate::test_shapes::{near, painted_shapes};
 use crate::{menu_items, menu_style, theme, toolbar};
@@ -665,14 +666,16 @@ fn menu_screen() -> Harness<'static, ()> {
         |ui, _: &mut ()| {
             menu_style::show_bar(ui, |ui| {
                 menu_style::bar_button(ui, "Menu", |ui| {
-                    menu_items::item(ui, "Plain", true, None);
-                    menu_items::item(ui, "Off", false, None);
-                    menu_items::check_item(ui, "Checked", true, true);
-                    menu_items::check_item(ui, "Unchecked", true, false);
-                    menu_items::radio_item(ui, "Unpicked", true, false);
-                    menu_items::radio_item(ui, "Picked", true, true);
-                    menu_items::check_item(ui, "Locked", false, true);
-                    menu_items::submenu_entries(ui, "More", &[SubmenuEntry::Item("Child", true)]);
+                    let on = Availability::ENABLED;
+                    let off = Availability::when(false, || None);
+                    menu_items::item(ui, "Plain", on, None);
+                    menu_items::item(ui, "Off", off, None);
+                    menu_items::check_item(ui, "Checked", on, true);
+                    menu_items::check_item(ui, "Unchecked", on, false);
+                    menu_items::radio_item(ui, "Unpicked", on, false);
+                    menu_items::radio_item(ui, "Picked", on, true);
+                    menu_items::check_item(ui, "Locked", off, true);
+                    menu_items::submenu_entries(ui, "More", &[SubmenuEntry::Item("Child", on)]);
                 });
             });
         },
@@ -925,7 +928,7 @@ fn bar_screen() -> Harness<'static, ()> {
             menu_style::show_bar(ui, |ui| {
                 for label in ["Alpha", "Beta"] {
                     menu_style::bar_button(ui, label, |ui| {
-                        menu_items::item(ui, "Entry", true, None);
+                        menu_items::item(ui, "Entry", Availability::ENABLED, None);
                     });
                 }
             });

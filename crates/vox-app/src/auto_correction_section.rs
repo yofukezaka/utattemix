@@ -7,6 +7,7 @@
 use eframe::egui::{Align, Button, Layout, Rect, RichText, Stroke, TextStyle, Ui, UiBuilder, vec2};
 use vox_core::BeatResolution;
 
+use crate::availability::Availability;
 use crate::slider::{SLIDER_HEIGHT, percent_slider};
 use crate::theme;
 use crate::toolbar::list_select;
@@ -20,6 +21,10 @@ const PADDING: f32 = 8.0;
 const MIN_SLIDER_WIDTH: f32 = 32.0;
 /// 細かさの行の名前と、選択の部品の読み上げの名前。
 const RESOLUTION_NAME: &str = "細かさ";
+/// タイミングの強さの欄の名前。
+const TIMING_STRENGTH_NAME: &str = "タイミングの強さ";
+/// タイミングの強さの説明。 「詳細」とガイドの ①-3 で出す。
+pub(crate) const TIMING_STRENGTH_HINT: &str = "歌うタイミングを、どれだけ拍に近づけるかです。";
 /// 細かさの選択の説明の吹き出し。
 const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください。";
 
@@ -47,15 +52,15 @@ pub struct AutoCorrectionOutput {
 /// 「自動補正」の欄を `rect` に描く。 背景は `rect` の全体に塗り、上端に区切りの線を引く。 見出し「自動補正」の下に、補正率の行
 /// (文字、スライダー、値の `<整数>%`)、細かさの行 (文字と、一覧から 1 つを選ぶ部品)、タイミングの強さの行 (補正率の行と同じ
 /// 形) と、2 つのボタンを置く。 スライダーは `percent`・`timing_percent` を 0〜100 の整数で、選択は `resolution` を読み
-/// 書きする。 ボタンは `can_apply`・`can_clear` が偽なら無効で、押されたかを返す。
+/// 書きする。 ボタンは `apply_availability`・`clear_availability` が押せなければ無効で、押されたかを返す。
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
     percent: &mut u8,
     resolution: &mut BeatResolution,
     timing_percent: &mut u8,
-    can_apply: bool,
-    can_clear: bool,
+    apply_availability: Availability,
+    clear_availability: Availability,
 ) -> AutoCorrectionOutput {
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
@@ -72,7 +77,7 @@ pub fn show(
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing = vec2(6.0, 6.0);
     child.label(RichText::new("自動補正").strong());
-    show_percent_row(&mut child, "補正率", percent);
+    show_percent_row(&mut child, "補正率", percent, None);
     child.horizontal(|row| {
         row.label(RESOLUTION_NAME);
         let items = BeatResolution::ALL.map(|item| (item, resolution_text(item)));
@@ -83,22 +88,31 @@ pub fn show(
             *resolution = chosen;
         }
     });
-    show_percent_row(&mut child, "タイミングの強さ", timing_percent);
-    let apply = child
-        .add_enabled(can_apply, Button::new("選択中の音符を補正"))
-        .clicked();
-    let clear = child
-        .add_enabled(can_clear, Button::new("選択中の音符の補正を消す"))
-        .clicked();
+    show_percent_row(
+        &mut child,
+        TIMING_STRENGTH_NAME,
+        timing_percent,
+        Some(TIMING_STRENGTH_HINT),
+    );
+    let apply = show_button(&mut child, "選択中の音符を補正", apply_availability);
+    let clear = show_button(&mut child, "選択中の音符の補正を消す", clear_availability);
     AutoCorrectionOutput { apply, clear }
 }
 
-/// 文字 `name`、0〜100 % のスライダー (読み上げの名前も `name`)、値の `<整数>%` の 1 行。
-fn show_percent_row(ui: &mut Ui, name: &str, percent: &mut u8) {
+/// 欄のボタン 1 つを描き、押されたかを返す。
+fn show_button(ui: &mut Ui, label: &str, availability: Availability) -> bool {
+    let response = ui.add_enabled(availability.enabled(), Button::new(label));
+    theme::hints(response, None, availability.reason()).clicked()
+}
+
+/// 文字 `name`、0〜100 % のスライダー (読み上げの名前も `name`)、値の `<整数>%` の 1 行。 `description` があれば、
+/// 名前とスライダーのホバーで出す。
+fn show_percent_row(ui: &mut Ui, name: &str, percent: &mut u8, description: Option<&str>) {
     // 行の高さをスライダーにそろえて、名前と値も行の縦の中央に置く
     theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
         ui.horizontal(|row| {
-            row.label(name);
+            let label = row.label(name);
+            theme::hints(label, description, None);
             // 値の文字 (最大は `100%`) の分を残して、スライダーを行の残りいっぱいにする
             let font = TextStyle::Body.resolve(row.style());
             let value_width = row
@@ -107,7 +121,8 @@ fn show_percent_row(ui: &mut Ui, name: &str, percent: &mut u8) {
                 .size()
                 .x;
             let width = row.available_width() - value_width - row.spacing().item_spacing.x;
-            percent_slider(row, width.max(MIN_SLIDER_WIDTH), percent, name);
+            let slider = percent_slider(row, width.max(MIN_SLIDER_WIDTH), percent, name);
+            theme::hints(slider, description, None);
             row.label(format!("{percent}%"));
         });
     });

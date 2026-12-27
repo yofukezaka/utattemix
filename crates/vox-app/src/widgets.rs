@@ -185,6 +185,18 @@ pub fn disabled_hover_text(response: Response, text: &str) -> Response {
     response.on_disabled_hover_text(small_text(text))
 }
 
+/// 押せるときに `description`、押せないときに `reason` を出す。
+pub fn hints(response: Response, description: Option<&str>, reason: Option<&str>) -> Response {
+    let response = match description {
+        Some(text) => hover_text(response, text),
+        None => response,
+    };
+    match reason {
+        Some(text) => disabled_hover_text(response, text),
+        None => response,
+    }
+}
+
 /// ツールチップの大きさの文字。
 fn small_text(text: &str) -> RichText {
     RichText::new(text).size(theme::SMALL_TEXT_SIZE)

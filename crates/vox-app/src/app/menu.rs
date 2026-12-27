@@ -8,6 +8,7 @@ use vox_core::{Command, TrackId, TrackRole, overwritable_note_count};
 use super::VoxApp;
 use super::project_flow::Env;
 use crate::auto_correction::CorrectionRequest;
+use crate::availability::Availability;
 use crate::lower_pane::LowerTab;
 use crate::menu_items::{self, SubmenuEntry};
 use crate::menu_style;
@@ -278,10 +279,11 @@ impl VoxApp {
     fn file_menu(&self, ui: &mut egui::Ui, state: MenuState) -> Option<FileAction> {
         let replaceable = !state.saving && !state.opening;
         let mut action = None;
-        if menu_items::item(ui, "新規プロジェクト", replaceable, None) {
+        let replace = Availability::when(replaceable, || None);
+        if menu_items::item(ui, "新規プロジェクト", replace, None) {
             action = Some(FileAction::New);
         }
-        if menu_items::item(ui, "開く…", replaceable, None) {
+        if menu_items::item(ui, "開く…", replace, None) {
             action = Some(FileAction::Open);
         }
         if let Some(recent_action) = self.recent_submenu(ui, replaceable) {
@@ -289,18 +291,19 @@ impl VoxApp {
         }
         menu_style::separator(ui);
         let save_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::SaveProject));
-        if menu_items::item(ui, "保存", !state.saving, save_shortcut) {
+        let save = Availability::when(!state.saving, || None);
+        if menu_items::item(ui, "保存", save, save_shortcut) {
             action = Some(FileAction::Save);
         }
-        if menu_items::item(ui, "名前を付けて保存…", !state.saving, None) {
+        if menu_items::item(ui, "名前を付けて保存…", save, None) {
             action = Some(FileAction::SaveAs);
         }
         menu_style::separator(ui);
-        if menu_items::item(ui, "MIX 音源を書き出す…", true, None) {
+        if menu_items::item(ui, "MIX 音源を書き出す…", Availability::ENABLED, None) {
             action = Some(FileAction::Export);
         }
         menu_style::separator(ui);
-        if menu_items::item(ui, "終了", true, None) {
+        if menu_items::item(ui, "終了", Availability::ENABLED, None) {
             action = Some(FileAction::Quit);
         }
         action
@@ -316,17 +319,19 @@ impl VoxApp {
         if labels.is_empty() {
             entries.push(SubmenuEntry::Item(
                 "最近使ったプロジェクトはありません",
-                false,
+                Availability::when(false, || None),
             ));
         } else {
+            let replace = Availability::when(replaceable, || None);
             entries.extend(
                 labels
                     .iter()
-                    .map(|label| SubmenuEntry::Item(label, replaceable)),
+                    .map(|label| SubmenuEntry::Item(label, replace)),
             );
         }
         entries.push(SubmenuEntry::Separator);
-        entries.push(SubmenuEntry::Item("一覧をすべて消す", !labels.is_empty()));
+        let clear = Availability::when(!labels.is_empty(), || None);
+        entries.push(SubmenuEntry::Item("一覧をすべて消す", clear));
         let chosen = menu_items::submenu_entries(ui, "最近使ったプロジェクト", &entries)?;
         match recent.get(chosen) {
             Some(path) => Some(FileAction::OpenRecent(path.clone())),
@@ -343,51 +348,36 @@ impl VoxApp {
     fn edit_menu(&self, ui: &mut egui::Ui) -> Option<EditAction> {
         let mut action = None;
         let undo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Undo));
-        if menu_items::item(ui, "元に戻す", self.session.can_undo(), undo_shortcut) {
+        let undo = Availability::when(self.session.can_undo(), || None);
+        if menu_items::item(ui, "元に戻す", undo, undo_shortcut) {
             action = Some(EditAction::Undo);
         }
         let redo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Redo));
-        if menu_items::item(ui, "やり直す", self.session.can_redo(), redo_shortcut) {
+        let redo = Availability::when(self.session.can_redo(), || None);
+        if menu_items::item(ui, "やり直す", redo, redo_shortcut) {
             action = Some(EditAction::Redo);
         }
         menu_style::separator(ui);
         let select_all_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::SelectAllNotes));
-        if menu_items::item(
-            ui,
-            "すべての音符を選択",
-            self.target_has_notes(),
-            select_all_shortcut,
-        ) {
+        let select_all = Availability::when(self.target_has_notes(), || None);
+        if menu_items::item(ui, "すべての音符を選択", select_all, select_all_shortcut) {
             action = Some(EditAction::SelectAllNotes);
         }
         // 「音符を分割」は、ポインターの位置が要るため常に無効 (S と音符のメニューの「ここで分割」で分割する)
         menu_items::disabled_item(ui, "音符を分割");
         let merge_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::MergeSelectedNotes));
-        if menu_items::item_with_hint(
-            ui,
-            "音符を結合",
-            self.can_merge_selected_notes(),
-            merge_shortcut,
-            self.merge_refusal(),
-        ) {
+        let merge = Availability::when(self.can_merge_selected_notes(), || self.merge_refusal());
+        if menu_items::item(ui, "音符を結合", merge, merge_shortcut) {
             action = Some(EditAction::MergeNotes);
         }
         let mute_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::MuteSelectedNotes));
-        if menu_items::item(
-            ui,
-            "音符を無音化",
-            self.can_set_selected_notes_muted(true),
-            mute_shortcut,
-        ) {
+        let mute = Availability::when(self.can_set_selected_notes_muted(true), || None);
+        if menu_items::item(ui, "音符を無音化", mute, mute_shortcut) {
             action = Some(EditAction::MuteNotes);
         }
         menu_style::separator(ui);
-        if menu_items::item(
-            ui,
-            "音符を解析値に戻す",
-            self.can_reset_selected_notes_to_analysis(),
-            None,
-        ) {
+        let reset = Availability::when(self.can_reset_selected_notes_to_analysis(), || None);
+        if menu_items::item(ui, "音符を解析値に戻す", reset, None) {
             action = Some(EditAction::ResetNotesToAnalysis);
         }
         action
@@ -401,12 +391,13 @@ impl VoxApp {
                 menu_style::separator(ui);
             }
             let label = format!("{}を読み込む…", role_label(role));
-            if menu_items::item(ui, &label, true, None) {
+            if menu_items::item(ui, &label, Availability::ENABLED, None) {
                 action = Some(TrackAction::Load(role));
             }
         }
         menu_style::separator(ui);
-        if menu_items::item(ui, "トラックを削除", self.selection.track.is_some(), None) {
+        let delete = Availability::when(self.selection.track.is_some(), || None);
+        if menu_items::item(ui, "トラックを削除", delete, None) {
             action = Some(TrackAction::Delete);
         }
         action
@@ -419,7 +410,7 @@ impl VoxApp {
     ///   ときだけ有効
     /// - `音符を解析し直す` は、表示対象のトラックを解析できる (`Session::can_start_analysis`) ときだけ有効
     fn analysis_menu(&self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
-        if menu_items::item(ui, "テンポと拍子…", true, None) {
+        if menu_items::item(ui, "テンポと拍子…", Availability::ENABLED, None) {
             outcome.open_tempo_window = true;
         }
         menu_style::separator(ui);
@@ -427,18 +418,16 @@ impl VoxApp {
         let notes_target = shown.filter(|track| self.session.can_start_analysis(*track));
         let position_target = shown.filter(|track| self.session.can_start_vocal_alignment(*track));
         let can_judge = self.session.can_start_karaoke_analysis();
-        if menu_items::item(ui, "テンポとキーを解析し直す", can_judge, None) {
+        let judge = Availability::when(can_judge, || None);
+        if menu_items::item(ui, "テンポとキーを解析し直す", judge, None) {
             outcome.analysis_action = Some(AnalysisAction::ReanalyzeTempoAndKey);
         }
-        if menu_items::item(
-            ui,
-            "歌い出しの位置を解析し直す",
-            position_target.is_some(),
-            None,
-        ) {
+        let position = Availability::when(position_target.is_some(), || None);
+        if menu_items::item(ui, "歌い出しの位置を解析し直す", position, None) {
             outcome.analysis_action = position_target.map(AnalysisAction::ReanalyzeVocalPosition);
         }
-        if menu_items::item(ui, "音符を解析し直す", notes_target.is_some(), None) {
+        let notes = Availability::when(notes_target.is_some(), || None);
+        if menu_items::item(ui, "音符を解析し直す", notes, None) {
             outcome.analysis_action = notes_target.map(AnalysisAction::ReanalyzeNotes);
         }
     }
@@ -451,16 +440,19 @@ impl VoxApp {
     fn correction_menu(&self, ui: &mut egui::Ui) -> Option<CorrectionAction> {
         let (can_apply, can_clear) = self.correction_enabled();
         let mut action = None;
-        if menu_items::item(ui, "ボーカルを自動補正", can_apply, None) {
+        let apply = Availability::when(can_apply, || None);
+        if menu_items::item(ui, "ボーカルを自動補正", apply, None) {
             action = Some(CorrectionAction::ApplyAll);
         }
         let can_overwrite = !self.session.in_transaction()
             && overwritable_note_count(self.session.committed_document()) >= 1;
-        if menu_items::item(ui, "手で直した音符も補正する…", can_overwrite, None) {
+        let overwrite = Availability::when(can_overwrite, || None);
+        if menu_items::item(ui, "手で直した音符も補正する…", overwrite, None) {
             action = Some(CorrectionAction::OverwriteManual);
         }
         menu_style::separator(ui);
-        if menu_items::item(ui, "補正を取り消す", can_clear, None) {
+        let clear = Availability::when(can_clear, || None);
+        if menu_items::item(ui, "補正を取り消す", clear, None) {
             action = Some(CorrectionAction::ClearAll);
         }
         action
@@ -474,27 +466,29 @@ impl VoxApp {
     fn playback_menu(&self, ui: &mut egui::Ui) -> Option<ToolbarCommand> {
         let mut command = None;
         let play_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::PlayPause));
-        if menu_items::item(ui, "再生 / 一時停止", true, play_shortcut) {
+        let always = Availability::ENABLED;
+        if menu_items::item(ui, "再生 / 一時停止", always, play_shortcut) {
             command = Some(ToolbarCommand::PlayPause);
         }
-        if menu_items::item(ui, "停止", true, None) {
+        if menu_items::item(ui, "停止", always, None) {
             command = Some(ToolbarCommand::Stop);
         }
-        if menu_items::item(ui, "先頭へ", true, None) {
+        if menu_items::item(ui, "先頭へ", always, None) {
             command = Some(ToolbarCommand::ToStart);
         }
         menu_style::separator(ui);
         let looping = self.session.is_looping();
-        if menu_items::check_item(ui, "ループ再生", true, looping) {
+        if menu_items::check_item(ui, "ループ再生", always, looping) {
             command = Some(ToolbarCommand::SetLoop(!looping));
         }
         let can_loop_selection = self.selection.time.is_some() && self.session.can_loop_selection();
-        if menu_items::item(ui, "選択範囲をループ範囲にする", can_loop_selection, None)
-        {
+        let loop_selection = Availability::when(can_loop_selection, || None);
+        if menu_items::item(ui, "選択範囲をループ範囲にする", loop_selection, None) {
             command = Some(ToolbarCommand::LoopSelection);
         }
         let has_loop_range = self.session.loop_range().is_some();
-        if menu_items::item(ui, "ループ範囲を消す", has_loop_range, None) {
+        let clear_loop = Availability::when(has_loop_range, || None);
+        if menu_items::item(ui, "ループ範囲を消す", clear_loop, None) {
             command = Some(ToolbarCommand::ClearLoopRange);
         }
         menu_style::separator(ui);
@@ -503,14 +497,15 @@ impl VoxApp {
         menu_style::submenu_button(ui, "比較して聴く", |ui| {
             for target in toolbar::COMPARE_TARGETS {
                 let label = toolbar::compare_target_label(target);
-                let enabled = toolbar::compare_target_enabled(target);
+                let enabled = Availability::when(toolbar::compare_target_enabled(target), || None);
                 if menu_items::radio_item(ui, label, enabled, target == compare_target) {
                     command = Some(ToolbarCommand::SetCompareTarget(target));
                 }
             }
         });
         let split_compare = self.session.split_compare();
-        if menu_items::check_item(ui, "左右で比較", true, split_compare) {
+        let hint = toolbar::SPLIT_COMPARE_HINT;
+        if menu_items::described_check_item(ui, "左右で比較", always, split_compare, hint) {
             command = Some(ToolbarCommand::SetSplitCompare(!split_compare));
         }
         command
@@ -521,28 +516,34 @@ impl VoxApp {
     /// 表示を直接切り替える。
     fn view_menu(&mut self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         for tab in [LowerTab::VocalEditor, LowerTab::MixerTab] {
-            if menu_items::check_item(ui, tab.label(), true, self.lower_tab == tab) {
+            let shown = self.lower_tab == tab;
+            if menu_items::check_item(ui, tab.label(), Availability::ENABLED, shown) {
                 outcome.lower_tab = Some(tab);
             }
         }
         menu_style::separator(ui);
         for mode in [SidePaneMode::Guide, SidePaneMode::Detail] {
-            if menu_items::check_item(ui, mode.label(), true, self.side_pane_mode == mode) {
+            let shown = self.side_pane_mode == mode;
+            if menu_items::check_item(ui, mode.label(), Availability::ENABLED, shown) {
                 outcome.side_pane_mode = Some(mode);
             }
         }
         menu_style::separator(ui);
-        menu_items::check_item(ui, "お手本のピッチ", false, false);
+        let reference = Availability::when(false, || None);
+        menu_items::check_item(ui, "お手本のピッチ", reference, false);
         // 「ピッチカーブ」は、ボーカル編集のカーブの表示・非表示 (UI 状態で、保存しない)。 パネルの項目と同じく直接切り替える
-        if menu_items::check_item(ui, "ピッチカーブ", true, self.vocal_editor.show_curve) {
+        let show_curve = self.vocal_editor.show_curve;
+        if menu_items::check_item(ui, "ピッチカーブ", Availability::ENABLED, show_curve) {
             self.vocal_editor.show_curve = !self.vocal_editor.show_curve;
         }
         // 「声の大きさ」は、ボーカル編集の下端の声の大きさのグラフの欄の出し入れ (UI 状態で、保存しない)
-        if menu_items::check_item(ui, "声の大きさ", true, self.vocal_editor.show_loudness) {
+        let show_loudness = self.vocal_editor.show_loudness;
+        if menu_items::check_item(ui, "声の大きさ", Availability::ENABLED, show_loudness) {
             self.vocal_editor.show_loudness = !self.vocal_editor.show_loudness;
         }
         // 「小節と拍の線」は、タイムラインとボーカル編集の線と、ルーラーの小節番号の出し入れ (UI 状態で、保存しない)
-        if menu_items::check_item(ui, "小節と拍の線", true, self.show_grid_lines) {
+        let grid_lines = self.show_grid_lines;
+        if menu_items::check_item(ui, "小節と拍の線", Availability::ENABLED, grid_lines) {
             self.show_grid_lines = !self.show_grid_lines;
         }
         menu_style::separator(ui);
@@ -551,7 +552,7 @@ impl VoxApp {
             ("縮小", ZoomAction::ZoomOut),
             ("全体を表示", ZoomAction::FitAll),
         ] {
-            if menu_items::item(ui, label, true, None) {
+            if menu_items::item(ui, label, Availability::ENABLED, None) {
                 outcome.zoom = Some(action);
             }
         }
@@ -566,8 +567,9 @@ impl VoxApp {
 
     /// 「設定」メニューの項目を並べ、選ばれた項目 (「オーディオ設定…」「キャッシュ設定…」) を `outcome` に入れる。
     fn settings_menu(ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
-        outcome.open_audio_settings = menu_items::item(ui, "オーディオ設定…", true, None);
-        outcome.open_cache_settings = menu_items::item(ui, "キャッシュ設定…", true, None);
+        let always = Availability::ENABLED;
+        outcome.open_audio_settings = menu_items::item(ui, "オーディオ設定…", always, None);
+        outcome.open_cache_settings = menu_items::item(ui, "キャッシュ設定…", always, None);
     }
 
     /// 「ヘルプ」メニューの項目を並べ、選ばれた項目 (「ライセンス表記」) を `outcome` に入れる。 ほかの 3 つは、
@@ -577,7 +579,8 @@ impl VoxApp {
             menu_items::disabled_item(ui, label);
         }
         menu_style::separator(ui);
-        outcome.open_license_window = menu_items::item(ui, "ライセンス表記", true, None);
+        let always = Availability::ENABLED;
+        outcome.open_license_window = menu_items::item(ui, "ライセンス表記", always, None);
         menu_items::disabled_item(ui, "バージョン情報");
     }
 

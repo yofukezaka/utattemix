@@ -73,7 +73,8 @@ const POPUP_SHADOW: Shadow = Shadow {
 };
 
 pub use crate::widgets::{
-    checkbox, disabled_hover_text, hover_text, primary_button, radio, text_field, truncated_label,
+    checkbox, disabled_hover_text, hints, hover_text, primary_button, radio, text_field,
+    truncated_label,
 };
 pub(crate) use crate::window_style::dialog_frame;
 pub use crate::window_style::{DIALOG_BUTTON_GAP, show_modal, show_window};

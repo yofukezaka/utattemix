@@ -20,6 +20,7 @@ use super::guide::must_part;
 use super::vocal_editor::{note_a, note_b};
 use super::*;
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
+use crate::availability::Availability;
 use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::error_window::ErrorWindow;
 use crate::export_window::{ExportView, ExportWindow};
@@ -253,8 +254,8 @@ fn r13_the_toolbar_with_the_longest_texts_fits_the_screen() {
     for pixels_per_point in SCALES {
         let what = format!("表示倍率 {pixels_per_point}");
         let state = ToolbarState {
-            can_undo: true,
-            can_redo: true,
+            undo: Availability::ENABLED,
+            redo: Availability::ENABLED,
             playing: true,
             looping: true,
             position: "99:59.999".to_string(),

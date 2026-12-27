@@ -9,10 +9,14 @@
 //! 6. 区切り
 //! 7. 「無音にする」「無音を解除」 (f053)
 //!
+//! 「ここで分割」「結合」「無音にする」の右端には、選べないときもキーを出す (ほかの項目には出さない)。
+//!
 //! 項目のない区切りは描かない (`Groups`)。 開く・閉じる・位置は呼ぶ側 (`VoxApp::show_note_menu`) が持ち、ここは中身だけを描く。
 
 use eframe::egui::Ui;
 
+use crate::availability::Availability;
+use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::{menu_items, menu_style};
 
 /// メニューの項目を押した結果。
@@ -36,27 +40,25 @@ pub enum NoteMenuAction {
     Unmute,
 }
 
-/// メニューを描くために呼ぶ側が決める、項目の有効・無効。
+/// メニューを描くために呼ぶ側が決める、項目ごとの押せるかどうかと理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoteMenuState {
-    /// 選んだ音符の後ろに、選択に加える音符があるか (「後ろのつながった音符も選ぶ」の有効)。
-    pub can_select_connected: bool,
-    /// 選んだ音符のどれかが開始位置と長さの手の値 (`timing.manual`) を持つか (「タイミングを元に戻す」の有効)。
-    pub can_reset_timing: bool,
-    /// 選んだ音符のどれかが手動の中心音高 (`center.manual`) を持つか (「音高を元に戻す」の有効)。
-    pub can_reset_pitch: bool,
-    /// 選んだ音符のどれかが描いたカーブ (`curve_override`) を持つか (「描いたカーブを消す」の有効)。
-    pub can_clear_curves: bool,
-    /// メニューを開いた位置で音符を分割できるか (「ここで分割」の有効)。
-    pub can_split: bool,
-    /// 選んだ音符を結合できるか (「結合」の有効)。
-    pub can_merge: bool,
-    /// 「結合」が無効な理由の、ホバーの文。 理由を出さないときは `None`。
-    pub merge_refusal: Option<&'static str>,
-    /// 選んだ音符のどれかが無音でないか (「無音にする」の有効)。
-    pub can_mute: bool,
-    /// 選んだ音符のどれかが無音か (「無音を解除」の有効)。
-    pub can_unmute: bool,
+    /// 「後ろのつながった音符も選ぶ」。 選んだ音符の後ろに、選択に加える音符があれば押せる。
+    pub select_connected: Availability,
+    /// 「タイミングを元に戻す」。 選んだ音符のどれかが開始位置と長さの手の値 (`timing.manual`) を持てば押せる。
+    pub reset_timing: Availability,
+    /// 「音高を元に戻す」。 選んだ音符のどれかが手動の中心音高 (`center.manual`) を持てば押せる。
+    pub reset_pitch: Availability,
+    /// 「描いたカーブを消す」。 選んだ音符のどれかが描いたカーブ (`curve_override`) を持てば押せる。
+    pub clear_curves: Availability,
+    /// 「ここで分割」。 メニューを開いた位置で音符を分割できれば押せる。
+    pub split: Availability,
+    /// 「結合」。 選んだ音符を結合できれば押せる。
+    pub merge: Availability,
+    /// 「無音にする」。 選んだ音符のどれかが無音でなければ押せる。
+    pub mute: Availability,
+    /// 「無音を解除」。 選んだ音符のどれかが無音なら押せる。
+    pub unmute: Availability,
 }
 
 /// 組の間の区切りを描く。 項目を描いた組のあとに、次の項目を描く前にだけ区切りを引く (項目のない組の前後には引かない)。
@@ -88,6 +90,11 @@ impl Groups {
     }
 }
 
+/// 項目の右端に出す、`action` のキーの表記。
+fn key_text(action: ShortcutAction) -> Option<String> {
+    Some(ShortcutTable::menu_text(action))
+}
+
 /// メニューの中身を描く。 押された項目があれば返す (押された項目は、メニューを閉じる)。
 pub fn show(ui: &mut Ui, state: NoteMenuState) -> Option<NoteMenuAction> {
     let mut groups = Groups::new();
@@ -96,11 +103,13 @@ pub fn show(ui: &mut Ui, state: NoteMenuState) -> Option<NoteMenuAction> {
     // 1. 「ここで分割」「結合」
     groups.begin_group();
     groups.before_item(ui);
-    if menu_items::item(ui, "ここで分割", state.can_split, None) {
+    let split_key = key_text(ShortcutAction::SplitNoteAtPointer);
+    if menu_items::item(ui, "ここで分割", state.split, split_key) {
         action = Some(NoteMenuAction::SplitHere);
     }
     groups.before_item(ui);
-    if menu_items::item_with_hint(ui, "結合", state.can_merge, None, state.merge_refusal) {
+    let merge_key = key_text(ShortcutAction::MergeSelectedNotes);
+    if menu_items::item(ui, "結合", state.merge, merge_key) {
         action = Some(NoteMenuAction::Merge);
     }
 
@@ -110,7 +119,7 @@ pub fn show(ui: &mut Ui, state: NoteMenuState) -> Option<NoteMenuAction> {
     if menu_items::item(
         ui,
         "後ろのつながった音符も選ぶ",
-        state.can_select_connected,
+        state.select_connected,
         None,
     ) {
         action = Some(NoteMenuAction::SelectConnected);
@@ -119,26 +128,27 @@ pub fn show(ui: &mut Ui, state: NoteMenuState) -> Option<NoteMenuAction> {
     // 5. 「音高を元に戻す」「タイミングを元に戻す」「描いたカーブを消す」
     groups.begin_group();
     groups.before_item(ui);
-    if menu_items::item(ui, "音高を元に戻す", state.can_reset_pitch, None) {
+    if menu_items::item(ui, "音高を元に戻す", state.reset_pitch, None) {
         action = Some(NoteMenuAction::ResetPitch);
     }
     groups.before_item(ui);
-    if menu_items::item(ui, "タイミングを元に戻す", state.can_reset_timing, None) {
+    if menu_items::item(ui, "タイミングを元に戻す", state.reset_timing, None) {
         action = Some(NoteMenuAction::ResetTiming);
     }
     groups.before_item(ui);
-    if menu_items::item(ui, "描いたカーブを消す", state.can_clear_curves, None) {
+    if menu_items::item(ui, "描いたカーブを消す", state.clear_curves, None) {
         action = Some(NoteMenuAction::ClearCurves);
     }
 
     // 7. 「無音にする」「無音を解除」
     groups.begin_group();
     groups.before_item(ui);
-    if menu_items::item(ui, "無音にする", state.can_mute, None) {
+    let mute_key = key_text(ShortcutAction::MuteSelectedNotes);
+    if menu_items::item(ui, "無音にする", state.mute, mute_key) {
         action = Some(NoteMenuAction::Mute);
     }
     groups.before_item(ui);
-    if menu_items::item(ui, "無音を解除", state.can_unmute, None) {
+    if menu_items::item(ui, "無音を解除", state.unmute, None) {
         action = Some(NoteMenuAction::Unmute);
     }
 

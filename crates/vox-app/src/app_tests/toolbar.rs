@@ -18,6 +18,7 @@ use super::audio::{read_left, speakers};
 use super::fonts_layout::{SCALES, screen_fixture};
 use super::project::{edit_project, make_project, set_value};
 use super::*;
+use crate::availability::Availability;
 use crate::test_shapes::{corners_at, painted_shapes};
 use crate::theme;
 use crate::toolbar::{self, ToolbarState};
@@ -211,15 +212,17 @@ fn b1_the_button_name_is_shown_as_a_tooltip_on_hover() {
 
 #[test]
 fn a_disabled_button_also_shows_its_name_as_a_tooltip() {
-    // 履歴がないため無効の `元に戻す`。 無効の部品でも、ホバーで名前が出る (`named_button` の共通の経路)
+    // 履歴がないため無効の `元に戻す`。 無効の部品でも、ホバーで名前とキー、理由の 2 行が出る (`named_button` の
+    // 共通の経路)
+    const TOOLTIP: &str = "元に戻す (Ctrl+Z)\n元に戻せる操作がありません。";
     let mut fixture = Fixture::new("tb-b1c");
     fixture.harness.run_steps(3);
-    assert_eq!(fixture.painted_label_count("元に戻す"), 0);
+    assert_eq!(fixture.painted_label_count(TOOLTIP), 0);
     let button = fixture.part(Role::Button, "元に戻す");
     assert!(button.accesskit_node().is_disabled());
     button.hover();
     fixture.harness.run_steps(10);
-    assert_eq!(fixture.painted_label_count("元に戻す"), 1);
+    assert_eq!(fixture.painted_label_count(TOOLTIP), 1);
 }
 
 #[test]
@@ -483,8 +486,8 @@ fn r1_the_compare_select_has_the_same_width_for_every_target() {
 /// 何も読み込んでいないときのツールバーの状態で、比較対象が `compare_target` のもの。
 fn toolbar_state(compare_target: CompareTarget) -> ToolbarState {
     ToolbarState {
-        can_undo: false,
-        can_redo: false,
+        undo: Availability::when(false, || None),
+        redo: Availability::when(false, || None),
         playing: false,
         looping: false,
         position: "0:00.000".to_string(),

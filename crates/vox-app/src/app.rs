@@ -31,6 +31,7 @@ use crate::auto_correction::{
     self, CorrectionRequest, CorrectionResult, CorrectionStrength, TimingOffMemo, TimingStrength,
 };
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
+use crate::availability::Availability;
 use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::confirm_dialog::ManualOverwriteTarget;
@@ -700,9 +701,15 @@ impl VoxApp {
         let grid = self.session.grid();
         let playhead = self.session.playhead_seconds();
         let tempo = self.session.document().tempo();
+        // ドラッグの最中の理由は出さない (戻せる操作があるかは、ドラッグを終えるまで決まらない)
+        let quiet = self.session.in_transaction();
         ToolbarState {
-            can_undo: self.session.can_undo(),
-            can_redo: self.session.can_redo(),
+            undo: Availability::when(self.session.can_undo(), || {
+                (!quiet).then_some("元に戻せる操作がありません。")
+            }),
+            redo: Availability::when(self.session.can_redo(), || {
+                (!quiet).then_some("やり直せる操作がありません。")
+            }),
             playing: self.session.is_playing(),
             looping: self.session.is_looping(),
             position: toolbar::format_position(
@@ -1157,8 +1164,9 @@ impl VoxApp {
                     &mut self.inspector,
                 );
                 let scales = self.scale_view();
-                let draw_curve_enabled = self.target_has_notes();
-                let edit_onsets_enabled = self.onset_edit_available();
+                let draw_curve_availability = Availability::when(self.target_has_notes(), || None);
+                let edit_onsets_availability =
+                    Availability::when(self.onset_edit_available(), || None);
                 let scale_sliders = note_section::show(
                     ui,
                     section_rect,
@@ -1166,21 +1174,25 @@ impl VoxApp {
                     &mut self.vocal_editor.snap_to_beat,
                     &mut self.vocal_editor.snap_unit,
                     &mut self.vocal_editor.draw_curve,
-                    draw_curve_enabled,
+                    draw_curve_availability,
                     &mut self.vocal_editor.edit_onsets,
-                    edit_onsets_enabled,
+                    edit_onsets_availability,
                     &scales,
                 );
-                let can_apply = self.can_apply_correction_to_selected_notes() && !self.flow.closing;
-                let can_clear = self.can_clear_correction_of_selected_notes() && !self.flow.closing;
+                let apply_availability =
+                    Availability::when(self.can_apply_correction_to_selected_notes(), || None)
+                        .and_quiet(!self.flow.closing);
+                let clear_availability =
+                    Availability::when(self.can_clear_correction_of_selected_notes(), || None)
+                        .and_quiet(!self.flow.closing);
                 let correction = auto_correction_section::show(
                     ui,
                     auto_rect,
                     &mut self.correction_percent,
                     &mut self.correction_resolution,
                     &mut self.timing_percent,
-                    can_apply,
-                    can_clear,
+                    apply_availability,
+                    clear_availability,
                 );
                 // 選んだ音符への操作は、結果の行を変えない (結果の行は、全体の補正と取り消しだけが置く)
                 if correction.apply {
@@ -1691,20 +1703,22 @@ impl VoxApp {
             self.note_menu = None;
             return;
         }
+        let can_select_connected = !self.selection.notes.connected_after(&document).is_empty();
+        let can_reset_pitch = notes.iter().any(|note| note.has_manual);
+        // 「ここで分割」は、開いたときに決めた分割の計画が、今の版でコマンドを返すときだけ有効 (表示が動いても変わらない。
+        // Undo などで文書が変わると無効になる)
+        let can_split = open
+            .split
+            .is_some_and(|(track, note, at)| self.can_split_note(track, note, at));
         let state = NoteMenuState {
-            can_select_connected: !self.selection.notes.connected_after(&document).is_empty(),
-            can_reset_timing: self.can_reset_selected_timings(),
-            can_reset_pitch: notes.iter().any(|note| note.has_manual),
-            can_clear_curves: self.can_clear_selected_curves(),
-            // 「ここで分割」は、開いたときに決めた分割の計画が、今の版でコマンドを返すときだけ有効 (表示が動いても変わらない。
-            // Undo などで文書が変わると無効になる)
-            can_split: open
-                .split
-                .is_some_and(|(track, note, at)| self.can_split_note(track, note, at)),
-            can_merge: self.can_merge_selected_notes(),
-            merge_refusal: self.merge_refusal(),
-            can_mute: self.can_set_selected_notes_muted(true),
-            can_unmute: self.can_set_selected_notes_muted(false),
+            select_connected: Availability::when(can_select_connected, || None),
+            reset_timing: Availability::when(self.can_reset_selected_timings(), || None),
+            reset_pitch: Availability::when(can_reset_pitch, || None),
+            clear_curves: Availability::when(self.can_clear_selected_curves(), || None),
+            split: Availability::when(can_split, || None),
+            merge: Availability::when(self.can_merge_selected_notes(), || self.merge_refusal()),
+            mute: Availability::when(self.can_set_selected_notes_muted(true), || None),
+            unmute: Availability::when(self.can_set_selected_notes_muted(false), || None),
         };
         // 開き直すときは `Bool(true)` を渡す (egui が「開いたばかり」とみなし、右クリックを離したときに閉じない)
         let set_open = open.reopened.then_some(egui::SetOpenCommand::Bool(true));
@@ -1776,15 +1790,23 @@ impl VoxApp {
             if !slot.is_positive() {
                 continue;
             }
-            let response = named_button::show(ui, slot, name, true, |painter, rect, color, _| {
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    symbol,
-                    egui::FontId::proportional(ZOOM_BUTTON_FONT_SIZE),
-                    color,
-                );
-            });
+            let response = named_button::show(
+                ui,
+                slot,
+                name,
+                name,
+                true,
+                None,
+                |painter, rect, color, _| {
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        symbol,
+                        egui::FontId::proportional(ZOOM_BUTTON_FONT_SIZE),
+                        color,
+                    );
+                },
+            );
             if response.clicked() {
                 self.timeline.apply_zoom(action, project_len);
             }
