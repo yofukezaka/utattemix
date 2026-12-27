@@ -61,11 +61,10 @@ use crate::recent_projects::{
 use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
-use crate::segment_planner::RenderInputs;
+use crate::segment_planner::RenderStores;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
 use crate::tempo_edit::grid_of;
-use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
 use crate::timing_record::has_timing_off_the_lines;
 use crate::vocal_alignment::{
@@ -295,11 +294,8 @@ pub struct Session {
     /// 今のプロジェクトで、読み込みと再リンクに成功したファイルの場所。 登録簿は、同じ中身なら最初の場所だけを
     /// 残すので、使用中の音源を調べるために別に持つ。 `install` で空にする。
     loaded_paths: Vec<PathBuf>,
-    /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
-    analysis: AnalysisStore,
-    /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
-    /// 自動保存の契機は変わらない。 `install` だけが差し替える。
-    pitch_marks: PitchMarkStore,
+    /// 解析のフレームの値、ピッチマーク、時間マップの保持の場所 (再生の計画の入力)。
+    render_stores: RenderStores,
     /// 歌い出しを試した結果の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 持っても版・
     /// 「未保存の変更あり」・自動保存の契機は変わらない。 `install` が差し替え、歌ってみたボーカルの追加が
     /// 同じ識別子の結果を消す。
@@ -317,9 +313,6 @@ pub struct Session {
     /// カラオケの読み込みで始めた判定が、トランザクションの最中に終わったときの、そのカラオケの組。 commit で反映の
     /// 後に、手の印の行を出す。
     held_kept_manual: Option<(TrackId, SourceHash)>,
-    /// トラックごとの時間マップの置き場。 再生の計画と `time_map` が共有する。 入力と比べて使い回すので、差し替えでは
-    /// 空にしない (再生の列を作り直すときに、ないトラックの分を捨てる)。
-    time_maps: TimeMapStore,
     /// ピッチマークだけを求めるジョブが失敗した組。 `install` で空にし、`source_relinked` でその音源の組を除く。
     /// ここにある組は、自動では求め直さない。
     pitch_marks_failed: HashSet<(SourceHash, AnalysisHash)>,
@@ -465,14 +458,12 @@ impl Session {
             registry: SourceRegistry::new(),
             files_in_use: FilesInUse::default(),
             loaded_paths: Vec::new(),
-            analysis: AnalysisStore::default(),
-            pitch_marks: PitchMarkStore::default(),
+            render_stores: RenderStores::default(),
             vocal_alignments: VocalAlignmentStore::default(),
             alignment_reports: Vec::new(),
             held_alignments: Vec::new(),
             waiting_alignments: HashSet::new(),
             held_kept_manual: None,
-            time_maps: TimeMapStore::default(),
             pitch_marks_failed: HashSet::new(),
             karaoke_runs: HashMap::new(),
             host: JobHost::new(),
@@ -524,8 +515,8 @@ impl Session {
         ExportContent::capture(
             self.committed_document(),
             &self.registry,
-            &self.analysis,
-            &self.pitch_marks,
+            &self.render_stores.analysis,
+            &self.render_stores.pitch_marks,
             &self.playback,
             Arc::clone(&self.pool),
         )
@@ -584,8 +575,8 @@ impl Session {
     fn time_map_of(&self, track: &Track) -> Option<Arc<TimeMap>> {
         let analysis = track.analysis.as_ref()?;
         let source = self.registry.get(&track.source)?;
-        let frames = self.analysis.get(&analysis.frames);
-        Some(self.time_maps.get(
+        let frames = self.render_stores.analysis.get(&analysis.frames);
+        Some(self.render_stores.time_maps.get(
             track.id,
             track.source,
             analysis,
@@ -664,7 +655,7 @@ impl Session {
     pub fn plan_onset(&self, track: TrackId, note: NoteId) -> Option<OnsetPlan> {
         self.with_plan_materials(track, |analysis, materials| {
             let (input, m0) = materials?;
-            let frames = self.analysis.get(&analysis.frames)?;
+            let frames = self.render_stores.analysis.get(&analysis.frames)?;
             plan_onset(track, analysis, frames, input, m0, note)
         })
     }
@@ -685,7 +676,7 @@ impl Session {
             .find(|candidate| candidate.id == track)?
             .source;
         let source = self.registry.get(&source)?;
-        let Some(frames) = self.analysis.get(&analysis.frames) else {
+        let Some(frames) = self.render_stores.analysis.get(&analysis.frames) else {
             return plan(analysis, None);
         };
         let m0 = self.time_map(track)?;
@@ -709,7 +700,7 @@ impl Session {
         correction_plan::plan_correction(
             self.committed_document(),
             &self.registry,
-            &self.analysis,
+            &self.render_stores.analysis,
             amount,
             timing,
         )
@@ -729,7 +720,7 @@ impl Session {
         correction_plan::plan_correction_of_notes(
             self.committed_document(),
             &self.registry,
-            &self.analysis,
+            &self.render_stores.analysis,
             track,
             notes,
             amount,
@@ -746,7 +737,7 @@ impl Session {
         correction_plan::plan_overwrite(
             self.committed_document(),
             &self.registry,
-            &self.analysis,
+            &self.render_stores.analysis,
             amount,
             timing,
         )
@@ -766,7 +757,7 @@ impl Session {
         correction_plan::plan_overwrite_of_notes(
             self.committed_document(),
             &self.registry,
-            &self.analysis,
+            &self.render_stores.analysis,
             track,
             notes,
             amount,
@@ -786,7 +777,7 @@ impl Session {
         correction_plan::plan_clear_correction_of_notes(
             self.committed_document(),
             &self.registry,
-            &self.analysis,
+            &self.render_stores.analysis,
             track,
             notes,
         )
@@ -805,13 +796,13 @@ impl Session {
 
     /// `hash` の解析のフレームの値。 保持していなければ `None`。
     pub fn analysis_frames(&self, hash: &AnalysisHash) -> Option<Arc<AnalysisFrames>> {
-        self.analysis.get(hash)
+        self.render_stores.analysis.get(hash)
     }
 
     /// `frames` を保持の場所に加え、`encode_analysis_frames` のバイト列の `analysis_hash` を返す。
     /// 同じハッシュがすでにあれば加えずに同じハッシュを返す。
     pub fn insert_analysis_frames(&mut self, frames: AnalysisFrames) -> AnalysisHash {
-        self.analysis.insert(frames)
+        self.render_stores.analysis.insert(frames)
     }
 
     /// (`source`、`analysis`) のピッチマークと、そのファイルのハッシュ (`PitchMarksHash`)。 保持していなければ `None`。
@@ -820,7 +811,7 @@ impl Session {
         source: &SourceHash,
         analysis: &AnalysisHash,
     ) -> Option<(Arc<PitchMarks>, PitchMarksHash)> {
-        self.pitch_marks.get(source, analysis)
+        self.render_stores.pitch_marks.get(source, analysis)
     }
 
     /// `marks` を保持の場所に加え、そのファイルのハッシュ (`encode_pitch_marks` のバイト列の `pitch_marks_hash`) を返す。
@@ -830,7 +821,7 @@ impl Session {
     /// 再生には知らせない (待っているレンダリングは始まらない)。 再生に知らせるのは、ピッチマークだけを求めるジョブの
     /// 完了を反映する `complete_pitch_marks` で、そこが保持の場所に加えた後に再生の列を作り直す。
     pub fn insert_pitch_marks(&mut self, marks: PitchMarks) -> PitchMarksHash {
-        self.pitch_marks.insert(marks)
+        self.render_stores.pitch_marks.insert(marks)
     }
 
     /// 歌い出しを試した結果を持つ。 同じ組 (トラック、音源) の結果は置き換える。 ドキュメントの版ではないので、
@@ -889,11 +880,7 @@ impl Session {
         }
         // 再生に知らせる版は、積んだ版 (同じ中身のフレーズをまとめた後の版)
         let new = Arc::clone(self.history.current());
-        let inputs = RenderInputs {
-            analysis: &self.analysis,
-            pitch_marks: &self.pitch_marks,
-            time_maps: &self.time_maps,
-        };
+        let inputs = self.render_stores.inputs();
         self.playback
             .document_changed(&old, &new, &self.registry, &inputs);
         if let Command::AddTrack { role, source, .. } = cmd {
@@ -953,11 +940,7 @@ impl Session {
         }
         self.alignment_reports.clear();
         let new = Arc::clone(self.history.current());
-        let inputs = RenderInputs {
-            analysis: &self.analysis,
-            pitch_marks: &self.pitch_marks,
-            time_maps: &self.time_maps,
-        };
+        let inputs = self.render_stores.inputs();
         self.playback
             .document_changed(&old, &new, &self.registry, &inputs);
         self.settle_waiting();
@@ -1006,11 +989,7 @@ impl Session {
         let policy = resampler_policy(&cmd);
         if let Some(next) = cmd.apply_to(&transaction.draft, &self.registry) {
             let old = std::mem::replace(&mut transaction.draft, Arc::new(next));
-            let inputs = RenderInputs {
-                analysis: &self.analysis,
-                pitch_marks: &self.pitch_marks,
-                time_maps: &self.time_maps,
-            };
+            let inputs = self.render_stores.inputs();
             self.playback.document_changed_with(
                 &old,
                 &transaction.draft,
@@ -1069,11 +1048,7 @@ impl Session {
             return;
         }
         let old = std::mem::replace(&mut transaction.draft, next);
-        let inputs = RenderInputs {
-            analysis: &self.analysis,
-            pitch_marks: &self.pitch_marks,
-            time_maps: &self.time_maps,
-        };
+        let inputs = self.render_stores.inputs();
         self.playback.document_changed_with(
             &old,
             &transaction.draft,
@@ -1125,11 +1100,7 @@ impl Session {
             && !transaction.draft.same_content(self.history.current())
         {
             let current = Arc::clone(self.history.current());
-            let inputs = RenderInputs {
-                analysis: &self.analysis,
-                pitch_marks: &self.pitch_marks,
-                time_maps: &self.time_maps,
-            };
+            let inputs = self.render_stores.inputs();
             self.playback
                 .document_changed(&transaction.draft, &current, &self.registry, &inputs);
         }
@@ -1407,7 +1378,7 @@ impl Session {
         let sample_rate = self.registry.get(&vocal.source)?.sample_rate;
         let karaoke_source = self.registry.get(&karaoke.source)?.clone();
         let pcm = self.registry.pcm(&karaoke.source)?;
-        let frames = self.analysis.get(&analysis.frames);
+        let frames = self.render_stores.analysis.get(&analysis.frames);
         let input = alignment_input(
             &vocal,
             analysis,
@@ -1918,7 +1889,7 @@ impl Session {
         }
         for pair in pairs {
             let (source, analysis) = pair;
-            if self.pitch_marks.contains(&source, &analysis)
+            if self.render_stores.pitch_marks.contains(&source, &analysis)
                 || self.pitch_marks_failed.contains(&pair)
                 || self
                     .host
@@ -1929,7 +1900,7 @@ impl Session {
             let (Some(pcm), Some(info), Some(frames)) = (
                 self.registry.pcm(&source),
                 self.registry.get(&source).cloned(),
-                self.analysis.get(&analysis),
+                self.render_stores.analysis.get(&analysis),
             ) else {
                 continue;
             };
@@ -1975,13 +1946,7 @@ impl Session {
             Some(marks) => {
                 self.insert_pitch_marks(marks);
                 // ピッチマークが加わったので、待っていたレンダリングを始める (版は変わらない)
-                let document = Arc::clone(self.document());
-                let inputs = RenderInputs {
-                    analysis: &self.analysis,
-                    pitch_marks: &self.pitch_marks,
-                    time_maps: &self.time_maps,
-                };
-                self.playback.refresh(&document, &self.registry, &inputs);
+                self.rebuild_playback();
             }
             None => {
                 // 起きないはずの入力。 求め直しを繰り返さないよう、失敗した組に数える
@@ -2075,13 +2040,7 @@ impl Session {
         events.extend(self.playback.poll());
         // 終わったレンダリングの結果を受け、あれば、列を作り直す (画面に何も出さない)
         if self.playback.poll_renders() {
-            let document = Arc::clone(self.document());
-            let inputs = RenderInputs {
-                analysis: &self.analysis,
-                pitch_marks: &self.pitch_marks,
-                time_maps: &self.time_maps,
-            };
-            self.playback.refresh(&document, &self.registry, &inputs);
+            self.rebuild_playback();
         }
         events
     }
@@ -2296,14 +2255,11 @@ impl Session {
         self.rebuild_playback();
     }
 
-    /// 比較の設定を変えたときに、再生用スナップショットを今のドキュメントから作り直して差し替える。
+    /// 再生用スナップショットを今のドキュメントから作り直して差し替える (版は変えない)。 比較の設定を変えたとき、
+    /// ピッチマークやレンダリングの結果が加わったとき、再リンクしたときに呼ぶ。
     fn rebuild_playback(&mut self) {
         let document = Arc::clone(self.document());
-        let inputs = RenderInputs {
-            analysis: &self.analysis,
-            pitch_marks: &self.pitch_marks,
-            time_maps: &self.time_maps,
-        };
+        let inputs = self.render_stores.inputs();
         self.playback.refresh(&document, &self.registry, &inputs);
     }
 
@@ -2453,8 +2409,14 @@ impl Session {
             versions: self.history.versions().to_vec(),
             position: self.history.position(),
             registry_sources: self.registry.all_sources(),
-            analysis: self.analysis.referenced_by(self.history.versions()),
-            pitch_marks: self.pitch_marks.referenced_by(self.history.versions()),
+            analysis: self
+                .render_stores
+                .analysis
+                .referenced_by(self.history.versions()),
+            pitch_marks: self
+                .render_stores
+                .pitch_marks
+                .referenced_by(self.history.versions()),
             vocal_alignments: self.vocal_alignments.referenced_by(self.history.versions()),
             view,
             base_dir,
@@ -2842,8 +2804,8 @@ impl Session {
         self.registry = registry;
         self.loaded_paths.clear();
         self.publish_source_places();
-        self.analysis = analysis;
-        self.pitch_marks = pitch_marks;
+        self.render_stores.analysis = analysis;
+        self.render_stores.pitch_marks = pitch_marks;
         self.vocal_alignments = vocal_alignments;
         // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
         self.pitch_marks_failed.clear();
@@ -2854,11 +2816,7 @@ impl Session {
         // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする
         self.saved_relink_count = self.relink_count;
         let current = Arc::clone(self.history.current());
-        let inputs = RenderInputs {
-            analysis: &self.analysis,
-            pitch_marks: &self.pitch_marks,
-            time_maps: &self.time_maps,
-        };
+        let inputs = self.render_stores.inputs();
         self.playback
             .document_replaced(&current, &self.registry, &inputs);
     }
@@ -2885,8 +2843,7 @@ impl Session {
             autosave,
             history,
             registry,
-            analysis,
-            pitch_marks,
+            render_stores,
             vocal_alignments,
             project_path,
             autosave_view,
@@ -2902,8 +2859,8 @@ impl Session {
             autosave_snapshot(
                 history,
                 registry,
-                analysis,
-                pitch_marks,
+                &render_stores.analysis,
+                &render_stores.pitch_marks,
                 vocal_alignments,
                 *autosave_view,
                 project_path.as_deref(),
@@ -3153,8 +3110,7 @@ impl Session {
             recovery,
             history,
             registry,
-            analysis,
-            pitch_marks,
+            render_stores,
             vocal_alignments,
             project_path,
             autosave_view,
@@ -3171,8 +3127,8 @@ impl Session {
             autosave_snapshot(
                 history,
                 registry,
-                analysis,
-                pitch_marks,
+                &render_stores.analysis,
+                &render_stores.pitch_marks,
                 vocal_alignments,
                 *autosave_view,
                 project_path.as_deref(),
@@ -3241,13 +3197,7 @@ impl Session {
         self.relink_count += 1;
         // 版は変わらない (失敗したレンダリングのキーは忘れない)。 参照切れで再生用の入力を持たなかったトラックだけが、
         // 新しく入力を持つ
-        let document = Arc::clone(self.document());
-        let inputs = RenderInputs {
-            analysis: &self.analysis,
-            pitch_marks: &self.pitch_marks,
-            time_maps: &self.time_maps,
-        };
-        self.playback.refresh(&document, &self.registry, &inputs);
+        self.rebuild_playback();
         // そのソースを使う、解析結果のない歌ってみたボーカルを自動で解析する
         self.auto_analyze_tracks(|track| track.source == hash);
         // 再リンクしたソースの組は、以前に失敗していても、もう一度求める
@@ -3518,11 +3468,7 @@ impl Session {
     /// 再生に、ドキュメントが `old` から `new` に変わったと知らせる (テスト用。 履歴は変えない)。
     #[cfg(test)]
     pub(crate) fn notify_playback_for_test(&mut self, old: &Document, new: &Document) {
-        let inputs = RenderInputs {
-            analysis: &self.analysis,
-            pitch_marks: &self.pitch_marks,
-            time_maps: &self.time_maps,
-        };
+        let inputs = self.render_stores.inputs();
         self.playback
             .document_changed(old, new, &self.registry, &inputs);
     }

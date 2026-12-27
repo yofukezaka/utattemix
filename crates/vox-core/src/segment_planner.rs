@@ -51,11 +51,36 @@ use crate::worker_pool::WorkerPool;
 #[cfg(test)]
 pub(crate) use crate::track_plan::RENDER_KEY_BUILDS;
 
-/// 計画に使う、セッションの保持の場所 (ドキュメントの版の外にある)。 `Session` が自分のフィールドへの参照から作る。
+/// 計画に使う、セッションの保持の場所 (ドキュメントの版の外にある)。 `Session` は `RenderStores::inputs` で作る。
 pub(crate) struct RenderInputs<'a> {
     pub analysis: &'a AnalysisStore,
     pub pitch_marks: &'a PitchMarkStore,
     pub time_maps: &'a TimeMapStore,
+}
+
+/// 再生の計画に使う保持の場所 3 つ。 `Session` が 1 つのフィールドとして持つので、`transaction` や `playback` を
+/// 可変で借りたままでも `inputs` を呼べる。
+#[derive(Default)]
+pub(crate) struct RenderStores {
+    /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
+    pub analysis: AnalysisStore,
+    /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
+    /// 自動保存の契機は変わらない。 `install` だけが差し替える。
+    pub pitch_marks: PitchMarkStore,
+    /// トラックごとの時間マップの置き場。 再生の計画と `time_map` が共有する。 入力と比べて使い回すので、差し替えでは
+    /// 空にしない (再生の列を作り直すときに、ないトラックの分を捨てる)。
+    pub time_maps: TimeMapStore,
+}
+
+impl RenderStores {
+    /// 保持の場所を借りた、計画の入力。
+    pub(crate) fn inputs(&self) -> RenderInputs<'_> {
+        RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
+        }
+    }
 }
 
 /// ソースを 1 つ読むのに要るものをまとめたもの。
