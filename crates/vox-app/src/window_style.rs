@@ -24,7 +24,7 @@ const FRAME_SHADOW: Shadow = Shadow {
 };
 
 /// 確認のダイアログの枠。 背景と線の色は、全体の Style のものを使う。
-fn dialog_frame(style: &Style) -> Frame {
+pub(crate) fn dialog_frame(style: &Style) -> Frame {
     Frame::new()
         .inner_margin(Margin::same(FRAME_MARGIN))
         .corner_radius(CornerRadius::same(FRAME_CORNER_RADIUS))

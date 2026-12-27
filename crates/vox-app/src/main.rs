@@ -12,6 +12,7 @@ mod border_press;
 mod cache_settings_window;
 mod confirm_dialog;
 mod correction_result;
+mod drop_hint;
 mod drop_queue;
 mod edit_tool;
 mod error_window;

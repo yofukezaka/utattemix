@@ -1392,7 +1392,7 @@ fn f178_the_guide_does_not_show_the_analysis_of_an_undone_vocal() {
 
     assert_eq!(
         cover_vocal_step(fixture.session(), None),
-        CoverVocalStep::NotAnalyzed
+        CoverVocalStep::NotAnalyzed { can_start: true }
     );
     estimator.hold.store(false, Ordering::SeqCst);
     fixture.wait_jobs();

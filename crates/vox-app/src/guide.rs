@@ -3,7 +3,7 @@
 //! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」と、④ の手順 1 「MIX 音源を書き出す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (カラオケ音源がなければ、次の手順へ進めることの案内の文。 未判定なら `判定する` も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
-//! 進み具合) と、歌い出しの自動補正の行 (進み具合、結果と候補、`歌い出しを合わせる`・`もう一度試す`) を、手順 3 は題の下にキーの選択・補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
+//! 進み具合。 未解析で解析も動いていなければ `音符に分ける` も) と、歌い出しの自動補正の行 (進み具合、結果と候補、`歌い出しを合わせる`・`もう一度試す`) を、手順 3 は題の下にキーの選択・補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
 //! 題の下に操作の説明と「半音に合わせる」と「拍に合わせる」と合わせる単位の行と「揺れ」のスライダーを出す。
 //! ④ の手順 1 は題の下に説明の文と `MIX 音源を書き出す…` を、書き出しの途中は進み具合を、終わったら結果と `フォルダを開く` を
 //! 出し、番号はいつも番号のままにする。
@@ -214,8 +214,8 @@ pub enum CoverVocalStep {
     Analyzing { percent: u8 },
     /// 表示対象が解析結果を持つ。 `notes` は表示対象の音符の数。
     Analyzed { notes: usize },
-    /// 表示対象が解析結果を持たず、ジョブも動いていない。
-    NotAnalyzed,
+    /// 表示対象が解析結果を持たず、ジョブも動いていない。 `can_start` は、解析を始められるか。
+    NotAnalyzed { can_start: bool },
 }
 
 /// 手順 2 の状態を、最後に commit した版のドキュメントとジョブの一覧から決める。 上の行から順に判定し、最初に
@@ -241,7 +241,9 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
                 .map(|phrase| phrase.notes().len())
                 .sum(),
         },
-        None => CoverVocalStep::NotAnalyzed,
+        None => CoverVocalStep::NotAnalyzed {
+            can_start: session.can_start_analysis(target),
+        },
     }
 }
 
@@ -515,6 +517,8 @@ pub struct GuideOutput {
     pub karaoke_load_requested: bool,
     /// ① の手順 1 の `判定する` が押された。
     pub karaoke_analysis_requested: bool,
+    /// ① の手順 2 の `音符に分ける` が押された。
+    pub notes_analysis_requested: bool,
     /// ① の手順 2 の `歌い出しを合わせる` か `もう一度試す` が押された。
     pub alignment_requested: bool,
     /// ① の手順 2 の候補で押された、今の位置でない位置。
@@ -580,7 +584,9 @@ pub struct CorrectionView<'a> {
 /// スクロールの領域も部品も置かない。 ① の手順 1 は、題の下に `読み込む…` を置き、押されたら `karaoke_load_requested` が
 /// 真になる (`view.load_enabled` が `false` のときは押せない)。 その下に `view.karaoke` の状態の文を出し、`判定する` が
 /// 押されたら `karaoke_analysis_requested` が真になる。 ① の手順 2 は `view.cover` の状態で描く。 `読み込む…` か
-/// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 その下に `view.alignment` の行を描き、
+/// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 `view.cover` が未解析なら、その下に
+/// `音符に分ける` を置き (`can_start` が偽か、`view.load_enabled` が `false` なら無効)、押されたら `notes_analysis_requested` が
+/// 真になる。 その下に `view.alignment` の行を描き、
 /// その行のボタンが押されたら `alignment_requested` が真、今の位置でない候補が押されたら `position_choice` がその位置になる。
 /// `view.alignment` の `searching` が真の間は、手順 2 に済みの印を出さない。 ① の手順 1・3 は、
 /// `view.karaoke` がカラオケ音源があって判定が動いていない状態、`view.correction_done` が真なら、番号の代わりに済みの印を
@@ -617,6 +623,7 @@ pub fn show(
     let mut karaoke_pressed = false;
     let mut analyze_pressed = false;
     let mut load_pressed = false;
+    let mut notes_pressed = false;
     let mut align_pressed = false;
     let mut position_choice = None;
     let mut slider = None;
@@ -655,16 +662,17 @@ pub fn show(
                                 analyze_pressed |= analyze;
                             }
                             GuideStepKind::LoadCoverVocal => {
-                                let (load, align, choice) = show_cover_vocal_step(
+                                let pressed = show_cover_vocal_step(
                                     ui,
                                     step,
                                     cover,
                                     alignment.as_ref(),
                                     load_enabled,
                                 );
-                                load_pressed |= load;
-                                align_pressed |= align;
-                                position_choice = position_choice.or(choice);
+                                load_pressed |= pressed.load;
+                                notes_pressed |= pressed.notes;
+                                align_pressed |= pressed.align;
+                                position_choice = position_choice.or(pressed.choice);
                             }
                             GuideStepKind::Correct => match correction.take() {
                                 Some(view) => {
@@ -698,6 +706,7 @@ pub fn show(
         load_requested: load_pressed,
         karaoke_load_requested: karaoke_pressed,
         karaoke_analysis_requested: analyze_pressed,
+        notes_analysis_requested: notes_pressed,
         alignment_requested: align_pressed,
         position_choice,
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
@@ -801,15 +810,15 @@ fn title_left(center: Pos2) -> f32 {
 /// 歌い出しの探索が動いている (`alignment` の `searching`) 間は番号にする。
 /// 結果の行は、題と同じ左端から右の `SIDE_PADDING` 内側まで、文 → 間 8 px → ボタンを左から並べる。 文はボタンの左の
 /// 残りの幅で折り返し (省かない)、行の高さは文とボタンの高い方 (32 px 以上) にする。 `NoVocal` のときは文を置かず、
-/// ボタンは `読み込む…`、それ以外は `＋ 追加`。 `load_enabled` が `false` なら、このボタンは無効。 その下に `alignment` の行
-/// (`show_alignment_row`) を出す。 (読み込みのボタンが押されたか, 歌い出しの行のボタンが押されたか, 押された候補の位置) を返す。
+/// ボタンは `読み込む…`、それ以外は `＋ 追加`。 `load_enabled` が `false` なら、このボタンは無効。 未解析 (`NotAnalyzed`)
+/// のときは、その下に `音符に分ける` (`show_notes_button`) を出す。 その下に `alignment` の行 (`show_alignment_row`) を出す。
 fn show_cover_vocal_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
     cover: CoverVocalStep,
     alignment: Option<&AlignmentRow>,
     load_enabled: bool,
-) -> (bool, bool, Option<FrameOffset>) {
+) -> CoverVocalPressed {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
     let searching = alignment.is_some_and(|row| row.searching);
@@ -826,7 +835,9 @@ fn show_cover_vocal_step(
         CoverVocalStep::Analyzed { notes } => {
             (Some(format!("音符に分けました（{notes} 個）")), "＋ 追加")
         }
-        CoverVocalStep::NotAnalyzed => (Some("まだ音符に分けていません".to_string()), "＋ 追加"),
+        CoverVocalStep::NotAnalyzed { .. } => {
+            (Some("まだ音符に分けていません".to_string()), "＋ 追加")
+        }
     };
     // ボタンの幅を先に取り、文は残りの幅で折り返す。 行の高さは、折り返した文の高さで決める。 測った組版をそのまま
     // 描くので、行の高さと描く行数は食い違わない
@@ -853,10 +864,47 @@ fn show_cover_vocal_step(
     let load = result_ui
         .add_enabled(load_enabled, egui::Button::new(button))
         .clicked();
+    let notes = match cover {
+        // 解析を始めるのも、読み込みと同じく閉じる処理の最中は押せない
+        CoverVocalStep::NotAnalyzed { can_start } => {
+            show_notes_button(ui, row, center, can_start && load_enabled)
+        }
+        _ => false,
+    };
     let (align, choice) = alignment.map_or((false, None), |alignment| {
         show_alignment_row(ui, row, center, alignment)
     });
-    (load, align, choice)
+    CoverVocalPressed {
+        load,
+        notes,
+        align,
+        choice,
+    }
+}
+
+/// ① の手順 2 で押されたもの。
+struct CoverVocalPressed {
+    /// `読み込む…` か `＋ 追加`。
+    load: bool,
+    /// `音符に分ける`。
+    notes: bool,
+    /// 歌い出しの行のボタン。
+    align: bool,
+    /// 歌い出しの行の、今の位置でない候補の位置。
+    choice: Option<FrameOffset>,
+}
+
+/// ① の手順 2 の結果の行の下に、間 `MANUAL_ITEM_GAP` を空けて、`音符に分ける` を題の左端に置く。 下に
+/// `MANUAL_BOTTOM_PADDING` を空ける。 押されたら `true`。
+fn show_notes_button(ui: &mut egui::Ui, row: Rect, center: Pos2, enabled: bool) -> bool {
+    ui.add_space(MANUAL_ITEM_GAP);
+    let top = ui.cursor().top();
+    let mut body = status_body_ui(ui, row, center, "guide_notes_analysis");
+    let pressed = body
+        .add_enabled(enabled, egui::Button::new("音符に分ける"))
+        .clicked();
+    allocate_status_body(ui, row, top, &body);
+    pressed
 }
 
 /// ① の手順 1 の行と、その下のボタンの行と、判定の状態を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 カラオケ音源が

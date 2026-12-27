@@ -35,6 +35,7 @@ use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::confirm_dialog::ManualOverwriteTarget;
 use crate::correction_result::{checked_notes, correction_applied, hover_text};
+use crate::drop_hint;
 use crate::drop_queue::DropQueue;
 use crate::edit_tool::{self, CancelKind, ToolMachine};
 use crate::error_window::ErrorWindow;
@@ -507,6 +508,11 @@ impl VoxApp {
         });
     }
 
+    /// ドロップしたファイルを読み込むか。 閉じる処理の最中とモーダルのダイアログの間は、`run_drop_queue` が捨てる。
+    fn accepts_drops(&self) -> bool {
+        !self.flow.closing && !self.modal_open()
+    }
+
     /// 次の描画を要求する間隔を決める。 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を
     /// 更新し続ける。 ジョブ・保存・自動保存の書き込み・復旧・終了の待ちの間は短い間隔、それ以外は長い間隔で要求し、
     /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。
@@ -640,6 +646,11 @@ impl VoxApp {
             closing,
             tempo_window_pos,
         );
+
+        // 確認の画面などを開いた後の状態で決めるので、ダイアログの後に描く
+        if self.accepts_drops() {
+            drop_hint::show(&ctx);
+        }
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
@@ -1254,6 +1265,14 @@ impl VoxApp {
                 }
                 if output.open_export_folder {
                     self.open_export_folder();
+                }
+                // 「解析」>「音符を解析し直す」と同じ操作を、表示対象に行う。 閉じる処理の最中は始めない
+                if output.notes_analysis_requested
+                    && !self.flow.closing
+                    && let Some(track) =
+                        vocal_editor_target(self.selection.track, self.session.committed_document())
+                {
+                    self.session.start_analysis(track);
                 }
                 if let Some(choice) = output.key_choice {
                     self.run_toolbar_command(choice.into());
@@ -2329,7 +2348,7 @@ mod tests {
     struct NoDialog;
 
     impl FileDialog for NoDialog {
-        fn pick_audio(&mut self) -> Option<std::path::PathBuf> {
+        fn pick_audio(&mut self, _title: &str) -> Option<std::path::PathBuf> {
             None
         }
 
