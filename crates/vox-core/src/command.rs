@@ -2292,18 +2292,16 @@ mod tests {
         }
     }
 
-    /// フレーズ 1 (音符 1・2。 `base` は 6000・6200) とフレーズ 2 (音符 3。 `base` は 6400) の解析結果。
-    fn pm_analysis(manual: &[(u64, f64)]) -> VocalAnalysis {
+    /// フレーズ 1 (音符 1・2。 `base` は 6000・6200) とフレーズ 2 (音符 3。 `base` は 6400) の解析結果。 音符のそれぞれに
+    /// `edit` を当てる。
+    #[track_caller]
+    fn three_note_analysis(edit: impl Fn(&mut Note)) -> VocalAnalysis {
         let mut notes = [
             pm_note(1, 0, 4800, 6000.0),
             pm_note(2, 4800, 9600, 6200.0),
             pm_note(3, 14400, 19200, 6400.0),
         ];
-        for note in &mut notes {
-            if let Some((_, value)) = manual.iter().find(|(id, _)| *id == note.id.0) {
-                note.center.manual = Some(Cents(*value));
-            }
-        }
+        notes.iter_mut().for_each(edit);
         let [first, second, third] = notes;
         let phrase1 = Phrase::new(vec![first, second]);
         let phrase2 = Phrase::new(vec![third]);
@@ -2313,6 +2311,16 @@ mod tests {
             phrases: vec![Arc::new(phrase1.unwrap()), Arc::new(phrase2.unwrap())],
             next_note_id: NoteId(4),
         }
+    }
+
+    /// `three_note_analysis` の音符に、中心音高の手動値を音符ごとに指定した解析結果。 指定のない音符は `None`。
+    #[track_caller]
+    fn pm_analysis(manual: &[(u64, f64)]) -> VocalAnalysis {
+        three_note_analysis(|note| {
+            if let Some((_, value)) = manual.iter().find(|(id, _)| *id == note.id.0) {
+                note.center.manual = Some(Cents(*value));
+            }
+        })
     }
 
     /// 歌ってみたボーカル (トラック 1。 解析結果は `pm_analysis(manual)`) とカラオケ (トラック 2) のドキュメント。
@@ -2342,19 +2350,9 @@ mod tests {
     }
 
     /// トラック 1 の音符 `id` の `center.manual`。
+    #[track_caller]
     fn manual_of(doc: &Document, id: u64) -> Option<Cents> {
-        let track = doc.tracks().iter().find(|track| track.id == T1);
-        assert!(track.is_some());
-        let analysis = track.unwrap().analysis.as_ref();
-        assert!(analysis.is_some());
-        let note = analysis
-            .unwrap()
-            .phrases
-            .iter()
-            .flat_map(|phrase| phrase.notes())
-            .find(|note| note.id == NoteId(id));
-        assert!(note.is_some());
-        note.unwrap().center.manual
+        note_of(doc, id).center.manual
     }
 
     /// トラック 1 のフレーズの `Arc` の列。
@@ -3670,31 +3668,18 @@ mod tests {
 
     // ---- SetNoteScale (f054 VA1・VA2・VA6) ----
 
-    /// `pm_analysis` と同じ形 (フレーズ 1 は音符 1・2、フレーズ 2 は音符 3) で、揺れとふらつきの倍率の手動値を
-    /// 音符ごとに指定した解析結果。 指定のない音符は `None`。
+    /// `three_note_analysis` の音符に、揺れとふらつきの倍率の手動値を音符ごとに指定した解析結果。 指定のない音符は
+    /// `None`。
+    #[track_caller]
     fn sc_analysis(modulation: &[(u64, f64)], drift: &[(u64, f64)]) -> VocalAnalysis {
-        let mut notes = [
-            pm_note(1, 0, 4800, 6000.0),
-            pm_note(2, 4800, 9600, 6200.0),
-            pm_note(3, 14400, 19200, 6400.0),
-        ];
-        for note in &mut notes {
+        three_note_analysis(|note| {
             if let Some((_, value)) = modulation.iter().find(|(id, _)| *id == note.id.0) {
                 note.modulation_scale.manual = Some(*value);
             }
             if let Some((_, value)) = drift.iter().find(|(id, _)| *id == note.id.0) {
                 note.drift_scale.manual = Some(*value);
             }
-        }
-        let [first, second, third] = notes;
-        let phrase1 = Phrase::new(vec![first, second]);
-        let phrase2 = Phrase::new(vec![third]);
-        assert!(phrase1.is_some() && phrase2.is_some());
-        VocalAnalysis {
-            frames: AnalysisHash([0xab; 32]),
-            phrases: vec![Arc::new(phrase1.unwrap()), Arc::new(phrase2.unwrap())],
-            next_note_id: NoteId(4),
-        }
+        })
     }
 
     /// 歌ってみたボーカル (トラック 1。 解析結果は `sc_analysis(modulation, drift)`) とカラオケ (トラック 2) のドキュメント。
@@ -3720,6 +3705,7 @@ mod tests {
     }
 
     /// トラック 1 の音符 `id`。
+    #[track_caller]
     fn note_of(doc: &Document, id: u64) -> Note {
         let track = doc.tracks().iter().find(|track| track.id == T1);
         assert!(track.is_some());
@@ -3735,10 +3721,12 @@ mod tests {
         note.unwrap().clone()
     }
 
+    #[track_caller]
     fn modulation_manual(doc: &Document, id: u64) -> Option<f64> {
         note_of(doc, id).modulation_scale.manual
     }
 
+    #[track_caller]
     fn drift_manual(doc: &Document, id: u64) -> Option<f64> {
         note_of(doc, id).drift_scale.manual
     }

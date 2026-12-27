@@ -17,7 +17,7 @@ use vox_testkit::{
 };
 
 use crate::test_estimator::{AlignerCall, GatedVocalAligner};
-use crate::test_support::{TempDir, WAIT_LIMIT, config, key_of, wait_idle};
+use crate::test_support::{TempDir, WAIT_LIMIT, config, key_of, load_track, wait_idle};
 use crate::vocal_alignment::{AlignmentInput, AlignmentStart};
 use crate::vocal_alignment_job::{BuiltinVocalAligner, VocalAligner, VocalAlignmentJob};
 use crate::{
@@ -85,22 +85,13 @@ impl Fixture {
     }
 
     /// `bytes` を `name` で書いて読み込み、`TrackAdded` を返すまで `poll` する。 ほかのジョブ (止めた探索) は待たない。
+    #[track_caller]
     fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> TrackId {
-        let path = self.tmp.write(name, bytes);
-        self.session.start_load(role, path);
-        let deadline = Instant::now() + WAIT_LIMIT;
-        loop {
-            for event in self.session.poll() {
-                if let SessionEvent::TrackAdded(id) = event {
-                    return id;
-                }
-            }
-            assert!(Instant::now() < deadline, "読み込みが終わらない");
-            std::thread::yield_now();
-        }
+        load_track(&mut self.session, &self.tmp, role, name, bytes)
     }
 
     /// 48000 Hz のカラオケ `karaoke` (0.1 秒)。 `value` が違えば、音源が違う。
+    #[track_caller]
     fn karaoke(&mut self, value: i16) -> TrackId {
         let name = format!("karaoke{value}.wav");
         self.load(
@@ -111,6 +102,7 @@ impl Fixture {
     }
 
     /// 5 秒のボーカルを読み込むだけ (解析しない)。
+    #[track_caller]
     fn unanalyzed_vocal(&mut self, name: &str, value: i16, sample_rate: u32) -> TrackId {
         let samples = vec![value; sample_rate as usize * 5];
         let file = format!("{name}.wav");
@@ -122,6 +114,7 @@ impl Fixture {
     }
 
     /// 5 秒のボーカル `name` を読み込み、音符と有声の区間が `NOTES` の解析結果を入れる。
+    #[track_caller]
     fn vocal(&mut self, name: &str, value: i16) -> TrackId {
         let id = self.unanalyzed_vocal(name, value, 48000);
         self.analyze(id, &NOTES, &NOTES);

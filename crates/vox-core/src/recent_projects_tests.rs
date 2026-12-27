@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::recent_projects::*;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
-use crate::test_support::{FakeSettingsFs, TempDir};
+use crate::test_support::{FakeSettingsFs, TempDir, ThreadNameFs};
 
 fn path(name: &str) -> PathBuf {
     PathBuf::from(format!("C:\\proj\\{name}.voxproj"))
@@ -507,18 +507,6 @@ fn a_panicking_file_operation_is_applied_to_the_memory_list() {
 
 #[test]
 fn the_writer_runs_on_the_recent_projects_writer_thread() {
-    /// フォルダを作る操作を呼んだスレッドの名前を控える。
-    #[derive(Default)]
-    struct ThreadNameFs {
-        name: std::sync::Mutex<Option<String>>,
-    }
-    impl SettingsFs for ThreadNameFs {
-        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-            *self.name.lock().unwrap() = std::thread::current().name().map(str::to_string);
-            RealSettingsFs.create_dir_all(path)
-        }
-    }
-
     let tmp = TempDir::new("recent-thread-name");
     let fs = Arc::new(ThreadNameFs::default());
     let writer = RecentProjectsWriter::new(
@@ -530,10 +518,7 @@ fn the_writer_runs_on_the_recent_projects_writer_thread() {
     writer.submit(RecentOp::Add(path("a")));
     writer.wait_idle();
 
-    assert_eq!(
-        fs.name.lock().unwrap().as_deref(),
-        Some("recent-projects-writer")
-    );
+    assert_eq!(fs.name().as_deref(), Some("recent-projects-writer"));
 }
 
 #[test]

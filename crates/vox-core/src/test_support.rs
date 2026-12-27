@@ -1,4 +1,5 @@
-//! テストの補助。 一時フォルダ、WAV の作成、止まる偽の処理、差し替えられるファイル操作、デコード回数を数えるデコーダー。
+//! テストの補助。 一時フォルダ、WAV の作成、読み込みの待ち、止まる偽の処理、差し替えられるファイル操作、デコード回数を数える
+//! デコーダー。
 //! vox-io の内部のテスト補助は使わず、vox-io の公開 API だけで作る。
 
 use std::collections::BTreeSet;
@@ -30,7 +31,7 @@ use crate::test_doubles::clock::FakeClock;
 use crate::test_doubles::stop::{StopHandle, StopPoint, StopSignal};
 use crate::{
     JobId, KeyMode, MusicalKey, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent,
-    SettingsFs, TrackRole,
+    SettingsFs, TrackId, TrackRole,
 };
 
 /// 待ちの上限。 同期はチャンネルと条件変数で取り、この時間は止まったテストを失敗させるためだけに使う。
@@ -427,6 +428,30 @@ pub(crate) fn load_and_wait(
     (id, wait_idle(session))
 }
 
+/// `bytes` を `tmp` の下の `name` に書いて `role` で読み込み、`TrackAdded` を返すまで `poll` して、そのトラックの識別子を
+/// 返す。 ほかのジョブ (解析、判定、探索) の終わりは待たない。
+#[track_caller]
+pub(crate) fn load_track(
+    session: &mut Session,
+    tmp: &TempDir,
+    role: TrackRole,
+    name: &str,
+    bytes: &[u8],
+) -> TrackId {
+    let path = tmp.write(name, bytes);
+    session.start_load(role, path);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        for event in session.poll() {
+            if let SessionEvent::TrackAdded(id) = event {
+                return id;
+            }
+        }
+        assert!(Instant::now() < deadline, "読み込みが終わらない");
+        std::thread::yield_now();
+    }
+}
+
 // ---- 止まる偽の処理 ----
 
 /// 指定した段階で処理済みの割合が指定の値以上になった最初の通知で、テストが再開させるまで止まる。
@@ -763,5 +788,25 @@ impl SettingsFs for FakeSettingsFs {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         Self::failing(&self.fail_remove_file, "ファイルの削除")?;
         RealSettingsFs.remove_file(path)
+    }
+}
+
+/// フォルダを作る操作を呼んだスレッドの名前を控える `SettingsFs`。 ほかの操作は実際のファイル操作。
+#[derive(Default)]
+pub(crate) struct ThreadNameFs {
+    name: Mutex<Option<String>>,
+}
+
+impl ThreadNameFs {
+    /// 最後にフォルダを作る操作を呼んだスレッドの名前。 呼ばれていないか、名前のないスレッドなら `None`。
+    pub(crate) fn name(&self) -> Option<String> {
+        self.name.lock().unwrap().clone()
+    }
+}
+
+impl SettingsFs for ThreadNameFs {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        *self.name.lock().unwrap() = std::thread::current().name().map(str::to_string);
+        RealSettingsFs.create_dir_all(path)
     }
 }

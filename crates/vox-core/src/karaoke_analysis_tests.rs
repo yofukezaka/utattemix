@@ -18,7 +18,7 @@ use crate::project_tests::{Rig, RigOptions, device, opened, project_events, save
 use crate::recovery_tests::downgrade_to_v1;
 use crate::test_estimator::GatedKaraokeAnalyzer;
 use crate::test_support::{
-    TempDir, WAIT_LIMIT, config, example_analysis, key_of, load_and_wait, wait_idle,
+    TempDir, WAIT_LIMIT, config, example_analysis, key_of, load_and_wait, load_track, wait_idle,
 };
 use crate::{
     Command, JobKind, KaraokeAnalyzer, KeyAnalysis, KeyCandidate, KeyMode, MusicalKey, Seconds,
@@ -100,19 +100,9 @@ impl Fixture {
     }
 
     /// `bytes` を `name` で書いて読み込み、`TrackAdded` を返すまで `poll` する。 判定は待たない。
+    #[track_caller]
     fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> TrackId {
-        let path = self.tmp.write(name, bytes);
-        self.session.start_load(role, path);
-        let deadline = Instant::now() + WAIT_LIMIT;
-        loop {
-            for event in self.session.poll() {
-                if let SessionEvent::TrackAdded(id) = event {
-                    return id;
-                }
-            }
-            assert!(Instant::now() < deadline, "読み込みが終わらない");
-            std::thread::yield_now();
-        }
+        load_track(&mut self.session, &self.tmp, role, name, bytes)
     }
 
     /// `karaoke.wav` を読み込んで、そのカラオケの判定が止まっている状態にする。

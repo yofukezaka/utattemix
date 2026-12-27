@@ -19,7 +19,7 @@ use crate::project_tests::{
 };
 use crate::recovery_tests::downgrade_to_v1;
 use crate::test_estimator::GatedEstimator;
-use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
+use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_track, wait_idle};
 use crate::{
     Command, JobId, JobKind, Pyin, Session, SessionConfig, SessionEvent, TrackId, TrackRole,
 };
@@ -890,19 +890,9 @@ impl AutoFixture {
     }
 
     /// `bytes` を `name` で書いて読み込み、`TrackAdded` を返すまで `poll` する。 解析は待たない。
+    #[track_caller]
     fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> TrackId {
-        let path = self.tmp.write(name, bytes);
-        self.session.start_load(role, path);
-        let deadline = Instant::now() + WAIT_LIMIT;
-        loop {
-            for event in self.session.poll() {
-                if let SessionEvent::TrackAdded(id) = event {
-                    return id;
-                }
-            }
-            assert!(Instant::now() < deadline, "読み込みが終わらない");
-            std::thread::yield_now();
-        }
+        load_track(&mut self.session, &self.tmp, role, name, bytes)
     }
 
     fn release_and_wait(&mut self) -> Vec<SessionEvent> {
