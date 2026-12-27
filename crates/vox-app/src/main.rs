@@ -83,6 +83,9 @@ mod widgets;
 mod window_placement;
 mod window_style;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use eframe::egui;
 
 const APP_TITLE: &str = "Utattemix";
@@ -114,17 +117,16 @@ fn main() -> eframe::Result {
     // ログは、ウィンドウを出す前、`Session` を作る前に始める。 全体の購読者の設定はここで 1 回だけ行う
     // (設定できなかったら、ログを書かずに続ける)。 ログのフォルダを作れないなどの失敗も表示しない
     let pid = std::process::id();
-    let logging = startup::start_logging(
-        vox_core::logging::default_log_dir(),
-        &vox_core::SystemClock::new(),
-        pid,
-    );
+    let log_dir = vox_core::logging::default_log_dir();
+    let logging = startup::start_logging(log_dir.clone(), &vox_core::SystemClock::new(), pid);
     let _ = tracing::dispatcher::set_global_default(logging.dispatch());
     // panic のフックは、購読者を設定した後に入れる。 UI スレッド (ここ) の panic は、行を書き終えるのを待つ
     vox_core::panic_log::install(logging.flusher());
     startup::log_started(pid);
     // eframe が `log` で知らせる配置の記憶の失敗を、ログに残す。 eframe がファイルを読む前に設定する
     log_bridge::install();
+    // 画面が出る前の起動の失敗のメッセージで案内する、今回のログのファイル
+    let log_file = log_dir.join(logging.file_name());
     let log_guard = logging.into_guard();
 
     // フォントの読み込みはイベントループを始める前 (ウィンドウを出す前) に行う。
@@ -146,6 +148,10 @@ fn main() -> eframe::Result {
     // eframe は、ファイルを開けないことを知らせないので、読む前に確かめる
     layout_memory::warn_if_unreadable(&layout_path);
 
+    // アプリを作り終えたか。 `run_native` の失敗が、画面が出る前のものかを分ける
+    let app_created = Rc::new(Cell::new(false));
+    let created = Rc::clone(&app_created);
+
     let result = eframe::run_native(
         APP_TITLE,
         native_options(layout_path),
@@ -164,14 +170,21 @@ fn main() -> eframe::Result {
             if let Some(window) = cc.winit_window() {
                 window_memory.observe_window(window);
             }
-            Ok(Box::new(app::VoxApp::new(
-                cc,
-                session,
-                saved.panes,
-                window_memory,
-            )))
+            let app = app::VoxApp::new(cc, session, saved.panes, window_memory);
+            created.set(true);
+            Ok(Box::new(app))
         }),
     );
-    // 失敗なら理由を書き、終了を書き、渡した行を書き終えるのを待ってから (最大 2 秒) 結果を返す
-    startup::finish(result, pid, log_guard)
+    // 失敗なら理由を書き、終了を書き、渡した行を書き終えるのを待ってから (最大 2 秒) 結果を返す。 画面が出る前の
+    // 失敗では、返す前にメッセージの画面を出す
+    startup::finish(
+        startup::FinishedRun {
+            result,
+            app_created: app_created.get(),
+        },
+        pid,
+        log_guard,
+        &log_file,
+        startup::show_startup_message,
+    )
 }

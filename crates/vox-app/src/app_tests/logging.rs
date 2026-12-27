@@ -264,7 +264,17 @@ fn finish_with(
     if log_started {
         startup::log_started(pid);
     }
-    let returned = startup::finish(result, pid, logging.into_guard());
+    // 画面が出る前の失敗のメッセージは、`irreversible_hints.rs` で確かめる。 ここでは本物の画面を出さない
+    let returned = startup::finish(
+        startup::FinishedRun {
+            result,
+            app_created: false,
+        },
+        pid,
+        logging.into_guard(),
+        &dir.path().join(&file_name),
+        |_, _| {},
+    );
     drop(guard);
     let text = std::fs::read_to_string(dir.path().join(file_name)).unwrap_or_default();
     (text.lines().map(str::to_string).collect(), returned)
