@@ -218,11 +218,9 @@ fn note_ranges_in_source_order(document: &Document, track: TrackId) -> Vec<(Sour
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_notes::base_note;
 
-    use vox_core::{
-        AnalysisHash, Cents, FrameCount, Layered, Note, OutputSpan, Phrase, SourceFrame,
-        SourceHash, TimingLayers, TrackFrame, TrackRole, VocalAnalysis,
-    };
+    use vox_core::{AnalysisHash, Note, Phrase, SourceFrame, SourceHash, TrackRole, VocalAnalysis};
 
     const TRACK: TrackId = TrackId(1);
 
@@ -236,47 +234,7 @@ mod tests {
 
     /// 識別子 `id`、元音源の `start` から 10 フレームの音符。
     fn note(id: u64, start: u64) -> Note {
-        Note {
-            id: NoteId(id),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(start + 10),
-            },
-            center: Layered {
-                base: Cents(6000.0),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            drift_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            gain_db: Layered {
-                base: 0.0,
-                auto: None,
-                manual: None,
-            },
-            confidence: 1.0,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(10),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
-        }
+        base_note(id, start, 10)
     }
 
     /// 歌ってみたボーカルのトラック (識別子 1) に、音符ごとに 1 つのフレーズを持たせたドキュメント。

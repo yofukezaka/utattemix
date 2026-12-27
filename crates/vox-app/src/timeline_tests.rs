@@ -7,19 +7,20 @@
 //! 表示の幅が狭いときの読む量と見た目 (N1〜N4) は、f099 の前の実装の凍結した写し
 //! `previous_waveform_columns_counted` と、`reference_waveform_columns` を比べる相手にして確かめる。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::Color32;
 use vox_core::{
-    AnalysisFrames, Cents, FrameClass, FrameCount, FrameOffset, Layered, Note, NoteId, OutputSpan,
-    PeakSource, Phrase, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimeMap,
-    TimeMapInput, TimeMapParams, TimingLayers, TrackFrame, TrackTimebase, WaveformPeaks,
-    ZOOMED_LEVEL, resolve_time_map, select_level, select_zoomed_source, visible_range,
+    AnalysisFrames, Cents, FrameClass, FrameCount, FrameOffset, Note, OutputSpan, PeakSource,
+    Phrase, Seconds, Source, SourceFrame, SourceHash, TimeMap, TimeMapInput, TimeMapParams,
+    TimingLayers, TrackFrame, TrackTimebase, WaveformPeaks, ZOOMED_LEVEL, resolve_time_map,
+    select_level, select_zoomed_source, visible_range,
 };
 use vox_core::{Flow, LoadObserver, Stage};
 
+use crate::test_notes::base_note;
 use crate::time_axis::TimeAxis;
 use crate::timeline::{Column, LaneSource, waveform_columns, waveform_columns_counted};
 
@@ -906,47 +907,16 @@ const TIMED_ZOOMS: [f64; 8] = [0.75, 1.0, 31.9, 32.0, 255.9, 256.0, 4096.0, 9600
 
 /// 音符 (開始位置と長さの元の値は `src` と同じ)。 `manual` は手で決めた (開始, 長さ)。
 fn timed_note(id: u64, start: u64, len: u64, manual: Option<(i64, u64)>) -> Note {
-    let span = |start: i64, len: u64| OutputSpan {
-        start: TrackFrame(start),
-        len: FrameCount(len),
-    };
+    let basic = base_note(id, start, len);
     Note {
-        id: NoteId(id),
-        src: SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(start + len),
-        },
-        center: Layered {
-            base: Cents(6000.0),
-            auto: None,
-            manual: None,
-        },
-        modulation_scale: Layered {
-            base: 1.0,
-            auto: None,
-            manual: None,
-        },
-        drift_scale: Layered {
-            base: 1.0,
-            auto: None,
-            manual: None,
-        },
-        gain_db: Layered {
-            base: 0.0,
-            auto: None,
-            manual: None,
-        },
-        confidence: 1.0,
-        tags: BTreeSet::new(),
         timing: TimingLayers {
-            base: span(start as i64, len),
-            quantize: None,
-            manual: manual.map(|(start, len)| span(start, len)),
+            manual: manual.map(|(start, len)| OutputSpan {
+                start: TrackFrame(start),
+                len: FrameCount(len),
+            }),
+            ..basic.timing
         },
-        muted: false,
-        boundaries_edited: false,
-        curve_override: None,
-        pitch_correction_held: false,
+        ..basic
     }
 }
 

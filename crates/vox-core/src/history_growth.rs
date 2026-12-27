@@ -14,8 +14,8 @@ use vox_io::project::serialize_history;
 use vox_model::{
     AnalysisFrames, AnalysisHash, BeatResolution, Cents, ExpressionTag, FrameCount, FrameOffset,
     Layered, Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, Source, SourceFrame,
-    SourceHash, SourceRange, TempoSection, TempoSections, TimingLayers, TimingRecord, Track,
-    TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
+    SourceHash, TempoSection, TempoSections, TimingRecord, Track, TrackFrame, TrackId, TrackRole,
+    ViewSettings, VocalAnalysis,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -23,7 +23,7 @@ use crate::history::History;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::project_session::build_project_data;
 use crate::registry::SourceRegistry;
-use crate::test_support::{TestRegistry, key_of, registry_with};
+use crate::test_support::{TestRegistry, base_note, key_of, registry_with};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::{
     AlignmentOutcome, Command, Document, KeyMode, Migrations, NoteScaleKind, Seconds,
@@ -50,14 +50,6 @@ const PHRASE_GAP_FRAMES: u64 = 24_000;
 const SHIFT_MIN_FRAMES: u64 = 48;
 const SHIFT_MAX_FRAMES: u64 = 960;
 
-fn unit_layer() -> Layered<f64> {
-    Layered {
-        base: 1.0,
-        auto: None,
-        manual: None,
-    }
-}
-
 /// 音符 `id` の解析値の中心音高。 どの音も C 長調の音階の上に乗らない (補正の値が必ず解析値と違う)。
 pub(crate) fn growth_base_center(id: u64) -> f64 {
     5500.0 + ((id * 37) % 1100) as f64 + 0.5
@@ -65,23 +57,11 @@ pub(crate) fn growth_base_center(id: u64) -> f64 {
 
 /// 元音源の `start` から始まる音符。 手で直した値も補正の値もない。
 fn growth_note(id: u64, start: u64) -> Note {
+    let basic = base_note(id, start, start + NOTE_LEN_FRAMES);
     Note {
-        id: NoteId(id),
-        src: SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(start + NOTE_LEN_FRAMES),
-        },
         center: Layered {
             base: Cents(growth_base_center(id)),
-            auto: None,
-            manual: None,
-        },
-        modulation_scale: unit_layer(),
-        drift_scale: unit_layer(),
-        gain_db: Layered {
-            base: 0.0,
-            auto: None,
-            manual: None,
+            ..basic.center
         },
         confidence: 0.9,
         tags: if id.is_multiple_of(3) {
@@ -89,18 +69,7 @@ fn growth_note(id: u64, start: u64) -> Note {
         } else {
             BTreeSet::new()
         },
-        timing: TimingLayers {
-            base: OutputSpan {
-                start: TrackFrame(start as i64),
-                len: FrameCount(NOTE_LEN_FRAMES),
-            },
-            quantize: None,
-            manual: None,
-        },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
+        ..basic
     }
 }
 

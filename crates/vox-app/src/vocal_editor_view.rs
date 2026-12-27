@@ -1238,11 +1238,12 @@ mod tests {
 
     use vox_core::{
         AnalysisHash, CurveOverride, CurveSpan, FrameOffset, Layered, OutputSpan, Phrase,
-        SourceRange, TimeMapInput, TimeMapParams, TimingLayers, TrackFrame, TrackTimebase,
-        VocalAnalysis, phrase_render_ranges, resolve_time_map, target_pitch_curve_window,
+        SourceRange, TimeMapInput, TimeMapParams, TrackFrame, TrackTimebase, VocalAnalysis,
+        phrase_render_ranges, resolve_time_map, target_pitch_curve_window,
     };
 
     use super::*;
+    use crate::test_notes::base_note;
 
     /// 48000 Hz で開始位置補正 `offset` の、時間の編集がないトラックの対応。
     fn plain_time(offset: i64) -> TrackTime {
@@ -1268,46 +1269,13 @@ mod tests {
 
     /// 識別子 1、出力の `start` から `len` フレーム (48000 Hz。 元音源の範囲も同じ)、中心 `center` セントの音符。
     fn note_at(start: i64, len: u64, center: f64) -> Note {
+        let basic = base_note(1, start as u64, len);
         Note {
-            id: NoteId(1),
-            src: SourceRange {
-                start: SourceFrame(start as u64),
-                end: SourceFrame(start as u64 + len),
-            },
             center: Layered {
                 base: Cents(center),
-                auto: None,
-                manual: None,
+                ..basic.center
             },
-            modulation_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            drift_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            gain_db: Layered {
-                base: 0.0,
-                auto: None,
-                manual: None,
-            },
-            confidence: 1.0,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start),
-                    len: FrameCount(len),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 

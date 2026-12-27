@@ -756,50 +756,13 @@ pub(crate) fn set_notes_muted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
-    use vox_model::{AnalysisHash, FrameCount, Layered, TimingLayers, TrackFrame};
+    use crate::test_support::base_note;
+    use vox_model::{AnalysisHash, FrameCount, TrackFrame};
 
     fn note(id: u64, start: u64, end: u64) -> Note {
         Note {
-            id: NoteId(id),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(end),
-            },
-            center: Layered {
-                base: Cents(6000.0),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            drift_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            gain_db: Layered {
-                base: 0.0,
-                auto: None,
-                manual: None,
-            },
             confidence: 0.5,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..base_note(id, start, end)
         }
     }
 

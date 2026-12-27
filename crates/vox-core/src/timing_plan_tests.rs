@@ -4,7 +4,6 @@
 //! `### 操作の共通の決まり: 動かせる範囲` だけから書く。 `timing_plan.rs` の関数は使わず、δ ごとに
 //! `resolve_time_map` を呼ぶ。
 
-use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -16,13 +15,13 @@ use vox_model::{
 };
 
 use crate::render_playback_tests::{Rig, phrases_with};
-use crate::test_support::TempDir;
+use crate::test_support::{TempDir, base_note};
 use crate::timing_plan::{
     NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop, jumps, plan_timing,
 };
 use crate::{
     AnalysisHash, Cents, Command, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase,
-    SourceFrame, SourceRange, TimingLayers, TrackFrame, TrackId, TrackRole,
+    TimingLayers, TrackFrame, TrackId, TrackRole,
 };
 
 const T1: TrackId = TrackId(1);
@@ -37,42 +36,20 @@ type Spans = Vec<(i64, u64)>;
 type Stops = ((i64, i64), Option<TimingStop>, Option<TimingStop>);
 
 fn note(id: u64, start: u64, end: u64, manual: Option<(i64, u64)>) -> Note {
-    let unit = Layered {
-        base: 1.0,
-        auto: None,
-        manual: None,
-    };
+    let basic = base_note(id, start, end);
     Note {
-        id: NoteId(id),
-        src: SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(end),
+        gain_db: Layered {
+            base: 1.0,
+            ..basic.gain_db
         },
-        center: Layered {
-            base: Cents(6000.0),
-            auto: None,
-            manual: None,
-        },
-        modulation_scale: unit.clone(),
-        drift_scale: unit.clone(),
-        gain_db: unit,
-        confidence: 1.0,
-        tags: BTreeSet::new(),
         timing: TimingLayers {
-            base: OutputSpan {
-                start: TrackFrame(start as i64),
-                len: FrameCount(end - start),
-            },
-            quantize: None,
             manual: manual.map(|(start, len)| OutputSpan {
                 start: TrackFrame(start),
                 len: FrameCount(len),
             }),
+            ..basic.timing
         },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
+        ..basic
     }
 }
 

@@ -134,61 +134,30 @@ pub fn correction_applied(document: &Document, track: TrackId) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use vox_core::{
-        AnalysisHash, AutoPitchRecord, CurveOverride, CurveSpan, ExpressionTag, FrameCount,
-        KeyMode, Layered, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
-        TrackCorrection, TrackFrame, TrackRole,
+        AnalysisHash, AutoPitchRecord, CurveOverride, CurveSpan, FrameCount, KeyMode, Layered,
+        OutputSpan, Phrase, SourceFrame, SourceHash, TimingLayers, TrackCorrection, TrackFrame,
+        TrackRole,
     };
 
     use super::*;
+    use crate::test_notes::base_note;
 
     const RATE: u32 = 48000;
 
     /// 解析値 `base`、補正値 `auto` を持つ音符 (手で直した値なし)。
     fn note(base: f64, auto: Option<f64>) -> Note {
+        let basic = base_note(1, 4800, 4800);
         Note {
-            id: NoteId(1),
-            src: SourceRange {
-                start: SourceFrame(4800),
-                end: SourceFrame(9600),
-            },
             center: Layered {
                 base: Cents(base),
                 auto: auto.map(Cents),
-                manual: None,
-            },
-            modulation_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            drift_scale: Layered {
-                base: 1.0,
-                auto: None,
-                manual: None,
-            },
-            gain_db: Layered {
-                base: 0.0,
-                auto: None,
-                manual: None,
+                ..basic.center
             },
             confidence: 0.75,
-            tags: BTreeSet::<ExpressionTag>::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(4800),
-                    len: FrameCount(4800),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
+            ..basic
         }
     }
 

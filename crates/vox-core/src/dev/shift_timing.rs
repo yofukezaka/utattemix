@@ -658,12 +658,13 @@ fn assemble_plan(
 #[cfg(test)]
 mod tests {
     use vox_model::{
-        AnalysisHash, FrameClass, FrameCount, Layered, NoteId, OutputSpan, SourceFrame, SourceHash,
-        SourceRange, TimingLayers, TrackFrame,
+        AnalysisHash, FrameClass, FrameCount, Layered, OutputSpan, SourceFrame, SourceHash,
+        SourceRange, TrackFrame,
     };
     use vox_render::TimePlannedKind;
 
     use super::*;
+    use crate::test_support::base_note;
 
     /// 解析の値が空の `Analyzed`。 音源をそのまま参照する要素しか使わないテストにだけ使う。
     fn empty_analyzed() -> Analyzed {
@@ -697,38 +698,7 @@ mod tests {
 
     /// 音源の `[start, end)` の、手で組んだ音符。
     fn hand_note(id: u64, start: u64, end: u64) -> Note {
-        fn layered<T: Copy>(base: T) -> Layered<T> {
-            Layered {
-                base,
-                auto: None,
-                manual: None,
-            }
-        }
-        Note {
-            id: NoteId(id),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(end),
-            },
-            center: layered(Cents(6000.0)),
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: Default::default(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(i64::try_from(start).expect("収まる")),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
-        }
+        base_note(id, start, end)
     }
 
     /// 48000 Hz で 1.2 秒の、手で組んだ解析の結果。 400 ms の音符が 2 つで、間は `gap` フレーム。 音符の中は

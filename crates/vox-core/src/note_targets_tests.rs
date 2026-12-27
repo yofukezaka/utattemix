@@ -12,11 +12,12 @@ use crate::command::{
     NOTE_ID_VISITS, NOTE_SEQUENCE_CLONES, NoteTargets, cover_vocal_analysis, replace_notes,
 };
 use crate::pitch_correction::{clear_correction, selected_analysis, write_correction};
+use crate::pitch_correction_tests::note;
 use crate::test_support::{TestRegistry, key_of, registry_with};
 use crate::{
-    AnalysisHash, Cents, Command, Document, FrameCount, KeyMode, Layered, MusicalKey, Note, NoteId,
+    AnalysisHash, Cents, Command, Document, FrameCount, KeyMode, MusicalKey, Note, NoteId,
     NoteScaleKind, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingCorrection,
-    TimingLayers, TimingRecordChange, TrackFrame, TrackId, TrackRole, VocalAnalysis,
+    TimingRecordChange, TrackFrame, TrackId, TrackRole, VocalAnalysis,
 };
 
 const T1: TrackId = TrackId(1);
@@ -25,53 +26,6 @@ const T1: TrackId = TrackId(1);
 fn some<T>(value: Option<T>, what: &str) -> T {
     assert!(value.is_some(), "{what}");
     value.unwrap()
-}
-
-fn unit_layer() -> Layered<f64> {
-    Layered {
-        base: 1.0,
-        auto: None,
-        manual: None,
-    }
-}
-
-/// 元音源 `id * 10_000` から 4800 フレームの音符。 解析値の中心音高は `base`。
-fn note(id: u64, base: f64) -> Note {
-    let start = id * 10_000;
-    let end = start + 4800;
-    Note {
-        id: NoteId(id),
-        src: SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(end),
-        },
-        center: Layered {
-            base: Cents(base),
-            auto: None,
-            manual: None,
-        },
-        modulation_scale: unit_layer(),
-        drift_scale: unit_layer(),
-        gain_db: Layered {
-            base: 0.0,
-            auto: None,
-            manual: None,
-        },
-        confidence: 0.75,
-        tags: BTreeSet::new(),
-        timing: TimingLayers {
-            base: OutputSpan {
-                start: TrackFrame(start as i64),
-                len: FrameCount(end - start),
-            },
-            quantize: None,
-            manual: None,
-        },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
-    }
 }
 
 fn curved(mut note: Note) -> Note {

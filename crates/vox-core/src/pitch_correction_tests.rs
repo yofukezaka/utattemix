@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use vox_model::{CurveOverride, CurveSpan};
 
-use crate::test_support::{TempDir, config, key_of, load_and_wait, registry_with};
+use crate::test_support::{TempDir, base_note, config, key_of, load_and_wait, registry_with};
 use crate::{
-    AnalysisHash, AutoPitchRecord, BeatResolution, Cents, Command, Document, FrameCount, KeyChoice,
-    KeyMode, Layered, MusicalKey, Note, NoteId, NoteScaleKind, OutputSpan, Phrase,
-    PitchCorrectionCounts, Seconds, Session, SongKey, SourceFrame, SourceHash, SourceRange,
-    TempoSection, TempoSections, TimingLayers, TimingRecord, TrackCorrection, TrackFrame, TrackId,
-    TrackKey, TrackRole, VocalAnalysis, pitch_correction_counts,
+    AnalysisHash, AutoPitchRecord, BeatResolution, Cents, Command, Document, KeyChoice, KeyMode,
+    Layered, MusicalKey, Note, NoteId, NoteScaleKind, Phrase, PitchCorrectionCounts, Seconds,
+    Session, SongKey, SourceFrame, SourceHash, SourceRange, TempoSection, TempoSections,
+    TimingRecord, TrackCorrection, TrackId, TrackKey, TrackRole, VocalAnalysis,
+    pitch_correction_counts,
 };
 use vox_testkit::wav_pcm16;
 
@@ -46,48 +46,16 @@ pub(crate) fn some<T>(value: Option<T>, what: &str) -> T {
 
 // ---- 音符とドキュメントの組み立て ----
 
-fn unit_layer() -> Layered<f64> {
-    Layered {
-        base: 1.0,
-        auto: None,
-        manual: None,
-    }
-}
-
 /// 元音源 `start..end` の音符。 解析値の中心音高は `base`。 手の値・補正の値はなし。
 pub(crate) fn note_at(id: u64, start: u64, end: u64, base: f64) -> Note {
+    let basic = base_note(id, start, end);
     Note {
-        id: NoteId(id),
-        src: SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(end),
-        },
         center: Layered {
             base: Cents(base),
-            auto: None,
-            manual: None,
-        },
-        modulation_scale: unit_layer(),
-        drift_scale: unit_layer(),
-        gain_db: Layered {
-            base: 0.0,
-            auto: None,
-            manual: None,
+            ..basic.center
         },
         confidence: 0.75,
-        tags: BTreeSet::new(),
-        timing: TimingLayers {
-            base: OutputSpan {
-                start: TrackFrame(start as i64),
-                len: FrameCount(end - start),
-            },
-            quantize: None,
-            manual: None,
-        },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
+        ..basic
     }
 }
 

@@ -6,7 +6,7 @@
 //! コールバックで集め、元のサンプルと、`PsolaRenderer` を直接呼んだ結果とビット単位で比べる。
 //! 期待値の範囲 (のりしろを含むレンダリングの範囲) は、`plan_segments` の規則から求めた literal。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,8 +17,8 @@ use vox_analysis::{AnalysisProgress, F0Estimator, PITCH_MARK_METHOD_VERSION, Pyi
 use vox_engine::{CompareRoute, PlaybackSegment, SegmentContent};
 use vox_model::{
     AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount,
-    FrameOffset, Layered, Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash,
-    SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, VocalAnalysis,
+    FrameOffset, Layered, Note, NoteId, Phrase, PitchMarks, PitchMarksHash, SourceFrame,
+    SourceHash, SourceRange, VocalAnalysis,
 };
 use vox_render::{
     PhraseRenderInput, PsolaRenderer, RenderKey, RenderedSegment, SourceSamples, VoiceRenderer,
@@ -28,7 +28,7 @@ use vox_testkit::{formant_voice, noise, wav_f32};
 
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
 use crate::segment_planner::range_of;
-use crate::test_support::{TempDir, WAIT_LIMIT, load_and_wait};
+use crate::test_support::{TempDir, WAIT_LIMIT, base_note, load_and_wait};
 use crate::{
     Command, CompareTarget, NoteScaleKind, Session, SessionEvent, TrackRole, ViewSettings,
 };
@@ -139,43 +139,13 @@ fn analysis_frames_with_f0_and_drift(
 }
 
 pub(crate) fn note(id: u64, start: u64, end: u64) -> Note {
+    let basic = base_note(id, start, end);
     Note {
-        id: NoteId(id),
-        src: span_of(start, end),
         center: Layered {
             base: Cents(PITCH),
-            auto: None,
-            manual: None,
+            ..basic.center
         },
-        modulation_scale: Layered {
-            base: 1.0,
-            auto: None,
-            manual: None,
-        },
-        drift_scale: Layered {
-            base: 1.0,
-            auto: None,
-            manual: None,
-        },
-        gain_db: Layered {
-            base: 0.0,
-            auto: None,
-            manual: None,
-        },
-        confidence: 1.0,
-        tags: BTreeSet::new(),
-        timing: TimingLayers {
-            base: OutputSpan {
-                start: TrackFrame(start as i64),
-                len: FrameCount(end - start),
-            },
-            quantize: None,
-            manual: None,
-        },
-        muted: false,
-        curve_override: None,
-        boundaries_edited: false,
-        pitch_correction_held: false,
+        ..basic
     }
 }
 

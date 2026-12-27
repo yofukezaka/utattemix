@@ -245,14 +245,12 @@ impl<K: Clone + Eq + Hash + SourceKeyed> Default for RenderCache<K> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use vox_model::{
-        Cents, CurveOverride, CurveSpan, FrameCount, Layered, Note, NoteId, OutputSpan,
-        SourceFrame, TimingLayers, TrackFrame,
+        Cents, CurveOverride, CurveSpan, FrameCount, Note, OutputSpan, SourceFrame, TrackFrame,
     };
 
     use super::*;
+    use crate::test_fixture::note;
     use crate::{GapKey, TimeRenderParams};
 
     fn span(start: u64, end: u64) -> SourceRange {
@@ -264,40 +262,6 @@ mod tests {
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
-    }
-
-    fn note(start: u64, end: u64) -> Note {
-        let layered = |base| Layered {
-            base,
-            auto: None,
-            manual: None,
-        };
-        Note {
-            id: NoteId(1),
-            src: span(start, end),
-            center: Layered {
-                base: Cents(6000.0),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                quantize: None,
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
-        }
     }
 
     fn phrase_of(note: Note) -> Phrase {
