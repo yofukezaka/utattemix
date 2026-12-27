@@ -3,7 +3,7 @@
 - 日付: 2026-12-22
 - design doc: [2026-12-22-phase3-export-help-design.md](2026-12-22-phase3-export-help-design.md)
 - 対象クレート: vox-app
-- 依存: f123、f132、f133、f142、f143、f148、f149、f150、[f181](2026-12-25-f181-loop-from-selection.md)、[f189](2026-12-26-f189-rhea-widgets.md)、[f191](2026-12-26-f191-analysis-correction-menus.md)
+- 依存: f123、f132、f133、f142、f143、f148、f149、f150、[f181](2026-12-25-f181-loop-from-selection.md)、[f189](2026-12-26-f189-rhea-widgets.md)、[f191](2026-12-26-f191-analysis-correction-menus.md)、[f198](2026-12-27-f198-loading-hints.md)、[f199](2026-12-27-f199-hover-hints.md)、[f200](2026-12-27-f200-irreversible-actions-and-startup-failure.md)、[f201](2026-12-27-f201-editing-hints.md)
 
 ## 目的
 
