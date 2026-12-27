@@ -9,6 +9,8 @@ use vox_model::{
     AnalysisHash, PitchMarks, PitchMarksHash, SAMPLE_RATE_RANGE, SourceFrame, SourceHash,
 };
 
+use crate::byte_reader::Reader;
+
 /// ファイルの先頭のマジック。
 const MAGIC: &[u8; 8] = b"VOXPMRK1";
 /// 形式の版。
@@ -41,7 +43,7 @@ pub fn encode_pitch_marks(marks: &PitchMarks) -> Vec<u8> {
 /// (92 + 8 × N バイト) と違う、サンプルレートが 8000 以上 384000 以下でない、マークが狭義に増えない
 /// ものである。
 pub fn decode_pitch_marks(bytes: &[u8]) -> Option<PitchMarks> {
-    let mut reader = Reader { bytes, position: 0 };
+    let mut reader = Reader::new(bytes);
     if reader.take(MAGIC.len())? != MAGIC {
         return None;
     }
@@ -50,8 +52,8 @@ pub fn decode_pitch_marks(bytes: &[u8]) -> Option<PitchMarks> {
     }
     let sample_rate = reader.read_u32()?;
     let method_version = reader.read_u32()?;
-    let source = SourceHash(reader.read_hash()?);
-    let analysis = AnalysisHash(reader.read_hash()?);
+    let source = SourceHash(read_hash(&mut reader)?);
+    let analysis = AnalysisHash(read_hash(&mut reader)?);
     let count = usize::try_from(reader.read_u64()?).ok()?;
     if !SAMPLE_RATE_RANGE.contains(&sample_rate) {
         return None;
@@ -80,31 +82,8 @@ pub fn pitch_marks_file_name(hash: &PitchMarksHash) -> String {
     format!("{hash}.bin")
 }
 
-/// バイト列を先頭から順に読む。 足りなければ `None`。
-struct Reader<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let end = self.position.checked_add(len)?;
-        let slice = self.bytes.get(self.position..end)?;
-        self.position = end;
-        Some(slice)
-    }
-
-    fn read_u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    fn read_u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-
-    fn read_hash(&mut self) -> Option<[u8; 32]> {
-        self.take(32)?.try_into().ok()
-    }
+fn read_hash(reader: &mut Reader<'_>) -> Option<[u8; 32]> {
+    reader.take(32)?.try_into().ok()
 }
 
 #[cfg(test)]

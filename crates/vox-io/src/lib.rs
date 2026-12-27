@@ -2,6 +2,7 @@
 
 mod analysis_file;
 pub mod autosave_files;
+mod byte_reader;
 mod cache;
 mod cache_cleanup;
 #[cfg(test)]
