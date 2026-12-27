@@ -149,6 +149,6 @@ Issue 3: `Note` の組み立て
 
 登録した Issue の番号をここに書く。
 
-- f195: 未登録
-- f196: 未登録
-- f197: 未登録
+- f195: [#429](https://github.com/yofukezaka/utattemix/issues/429)
+- f196: [#430](https://github.com/yofukezaka/utattemix/issues/430)
+- f197: [#431](https://github.com/yofukezaka/utattemix/issues/431)
