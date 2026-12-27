@@ -9,6 +9,7 @@ use egui::{Event, Rect};
 use vox_core::{Command, FrameOffset};
 
 use super::note_selection::at;
+use super::return_to_playhead::{five_lane_scene, rest};
 use super::timing_drag::{drag_texts, lone};
 use super::*;
 
@@ -236,6 +237,33 @@ fn e18_a_note_drag_keeps_its_text_and_shows_no_lane_amount() {
     fixture.move_to(to);
     assert_eq!(drag_texts(&fixture), ["+100 ms"]);
     assert_eq!(lane_texts(&fixture), Vec::<String>::new());
+}
+
+// ---- `再生位置へ戻る` の上を通るドラッグ ----
+
+/// ボタンの外で押したレーンのドラッグは、ボタンの上へ動いても続き、そこで離してもボタンは押されない。
+#[test]
+fn a_lane_drag_over_the_return_button_goes_on_and_does_not_press_it() {
+    let (mut fixture, _fake) = five_lane_scene("ld-return-button");
+    rest(&mut fixture);
+    let button = fixture.shown_button();
+    let from = button.center() - vec2(150.0, 0.0);
+    assert!(!button.contains(from), "前提: ボタンの外で押す");
+
+    fixture.press_with(from, NONE);
+    fixture.move_to(button.center());
+    assert!(
+        fixture.shown_button().contains(button.center()),
+        "前提: ボタンは出たまま"
+    );
+    assert_eq!(lane_texts(&fixture), ["+1.500 秒"]);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grabbing);
+
+    fixture.release_with(button.center(), NONE);
+    fixture.harness.step();
+    assert_eq!(fixture.offset_of(4), 72000, "レーンのドラッグは確定する");
+    fixture.assert_start(10.0, "ボタンは押されず、表示は動かない");
+    fixture.shown_button();
 }
 
 // ---- Review Focus: ドラッグの最中にトラックが消える、解析が終わる ----

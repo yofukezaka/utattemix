@@ -28,7 +28,7 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn shown_button(&self) -> Rect {
+    pub(super) fn shown_button(&self) -> Rect {
         let button = self.return_button();
         assert!(button.is_some(), "「{BUTTON}」が出ている");
         button.unwrap_or(Rect::NOTHING)
@@ -117,7 +117,7 @@ impl Fixture {
 
 /// 0.5 秒から再生し、手で 1 画面先 (10 秒) へ動かして、ページ送りを休ませる。
 #[track_caller]
-fn rest(fixture: &mut Fixture) {
+pub(super) fn rest(fixture: &mut Fixture) {
     fixture.play_at(0.5);
     fixture.page_forward_by_hand();
     fixture.assert_start(10.0, "手で動かした");

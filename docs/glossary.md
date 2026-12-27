@@ -105,6 +105,7 @@
 | 右端 | `right_edge_at`、`RIGHT_EDGE_WIDTH_PX` (`timing_drag.rs`) | 左右にドラッグすると長さが変わる、音符の本体の右の線から内側へ 6 px (本体の幅の 3 分の 1 が小さければその幅) の範囲。 重なるときは手前の音符で決め、間のない音符の境目の線の上は前の音符の右端。 ポインターは「↔」(`CursorIcon::ResizeHorizontal`) |
 | 左右と右端のドラッグ | `TimingDrag` (`timing_drag.rs`)、`TimingDragEnv`、`NoteSelectTool::timing_drag` | 音符の本体を左右にドラッグして開始位置を、右端を左右にドラッグして長さを変える操作と、その間に持つ値 (計画、押した時点の時間マップ、ポインターの位置、範囲に収めた量、止まった原因) |
 | 量の表示 | `amount_text`、`drag_text` (`timing_drag.rs`)、`vocal_editor_view::paint_wrapped_hover_text` | 左右と右端のドラッグの間、ポインターの近くに出す文。 範囲に収めた量 (`+35 ms`・`-35 ms`・`0 ms`)、理由の文、伸び縮みの警告の順 |
+| レーンの量の文 | `LaneDrag`、`TimelineTools::lane_drag`、`lane_offset_text` (`timeline.rs`) | レーンのドラッグで開始位置を動かしている間、ポインターの近くに出す、押した時点の開始位置との差の文 (f201)。 `+0.120 秒`・`-0.120 秒`・`0.000 秒` の形 |
 | 発音位置の修正 | `VocalEditorState::edit_onsets`、`VoxApp::onset_edit_active`、「詳細」の「音符」の欄のチェックボックス「発音位置を直す」 | 解析した音符の始まり (発音位置) に縦線を出し、左右のドラッグで直すモード (f123)。 `edit_onsets` の既定は false で、保存せず、右ペインを「ガイド」にしたら OFF にする。 「カーブを描く」と同時には ON にならない。 表示対象がない、音符が 0 個、解析のフレームの値がないときは選べず、OFF と同じに扱う |
 | 始まりの線 | `onset_line`、`onset_line_at`、`ONSET_LINE_OVERHANG_PX`・`ONSET_LINE_WIDTH_PX`・`ONSET_GRAB_PX`、`OnsetDrag` (`onset_line.rs`)、`NoteSelectTool::onset_drag` | 表示対象の音符の始まりに出す縦線と、その形、つかめる範囲 (左右 4 px)、ドラッグの間に持つ値 (トラック、計画、ポインターの位置、止まった原因) |
 | 発音位置の計画 | `OnsetPlan`、`Session::plan_onset`、`plan_onset` (`onset_plan.rs`) | 押した時点の版から 1 回作り、動かした量に対する音符の始まりの位置、書くコマンド、止まった原因 (`step`) を返す vox-core の値。 解析のフレームの境を今の位置から 1 つずつ調べ、端の聞こえる位置を保てなくなる手前で止める。 保てるかは、自動の値の段、手の値の段の順に調べる |

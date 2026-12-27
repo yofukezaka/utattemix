@@ -381,14 +381,19 @@ impl VoxApp {
         }
     }
 
-    /// `pos` が、つかめる音符の本体の上か。 音符の領域の上で、ほかの層に隠れておらず、「カーブを描く」と
-    /// 「発音位置を直す」が OFF で、表示対象の音符の本体に当たるときだけ真になる (半透明の音符は数えない)。
+    /// `pos` が、音符の本体と右端をつかめる領域の上か。 「カーブを描く」と「発音位置を直す」が OFF で、音符の領域の
+    /// 上で、ほかの層 (音符のメニューなど) に隠れていないときだけ真になる。
+    fn over_draggable_note_area(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        !self.vocal_editor.draw_curve
+            && !self.onset_edit_active()
+            && self.layout.over_note_area(pos)
+            && panels::is_base_layer_at(ctx, pos)
+    }
+
+    /// `pos` が、つかめる音符の本体の上か。 `over_draggable_note_area` で、表示対象の音符の本体に当たるときだけ
+    /// 真になる (半透明の音符は数えない)。
     fn over_note_body(&self, ctx: &egui::Context, pos: Pos2) -> bool {
-        if self.vocal_editor.draw_curve
-            || self.onset_edit_active()
-            || !self.layout.over_note_area(pos)
-            || !panels::is_base_layer_at(ctx, pos)
-        {
+        if !self.over_draggable_note_area(ctx, pos) {
             return false;
         }
         let (_, notes) = self.note_body_rects();
@@ -415,14 +420,10 @@ impl VoxApp {
             })
     }
 
-    /// `pos` が、右端のドラッグを始められる音符の右端の上か。 音符の領域の上で、ほかの層 (音符のメニューなど) に
-    /// 隠れておらず、「カーブを描く」と「発音位置を直す」が OFF で、表示対象に解析のフレームの値があるときだけ真になる。
+    /// `pos` が、右端のドラッグを始められる音符の右端の上か。 `over_draggable_note_area` で、表示対象に解析の
+    /// フレームの値があるときだけ真になる。
     fn over_right_edge(&self, ctx: &egui::Context, pos: Pos2) -> bool {
-        if self.vocal_editor.draw_curve
-            || self.onset_edit_active()
-            || !self.layout.over_note_area(pos)
-            || !panels::is_base_layer_at(ctx, pos)
-        {
+        if !self.over_draggable_note_area(ctx, pos) {
             return false;
         }
         let (target, notes) = self.note_body_rects();
