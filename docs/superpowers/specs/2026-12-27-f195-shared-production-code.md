@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-27
 - design doc: [2026-12-27-duplicate-code-cleanup-design.md](2026-12-27-duplicate-code-cleanup-design.md)
-- 対象: vox-model、vox-io、vox-analysis、vox-core、vox-app
+- 対象: vox-model、vox-io、vox-analysis、vox-core、vox-app、`docs/tech-spec.md`、`docs/glossary.md`
 - 依存: #288 ([f158](2026-12-22-f158-release-0-1-0.md)) の後に着手する。 f196 と f197 とは、マージの順を問わない (推奨は f195 が最初)
 
 ## 目的
@@ -45,7 +45,7 @@ vox-core `autosave.rs` の `default_autosave_dir` は、選んだ後の基準フ
 
 ### サンプルレートの範囲
 
-扱えるサンプルレートの下限と上限が、vox-analysis `lib.rs` (`MIN_SAMPLE_RATE`、`MAX_SAMPLE_RATE`)、vox-io の `decode.rs`・`analysis_file.rs`・`pitch_marks_file.rs`・`project_format.rs` (`SAMPLE_RATE_MIN`、`SAMPLE_RATE_MAX`)、vox-core `analyze_job.rs` (`SAMPLE_RATE_RANGE`) にある。
+扱えるサンプルレートの下限と上限が、vox-analysis `lib.rs` (`MIN_SAMPLE_RATE`、`MAX_SAMPLE_RATE`)、vox-io の `decode.rs`・`analysis_file.rs`・`pitch_marks_file.rs` (3 つとも `MIN_SAMPLE_RATE`、`MAX_SAMPLE_RATE`) と `project_format.rs` (`SAMPLE_RATE_MIN`、`SAMPLE_RATE_MAX`)、vox-core `analyze_job.rs` (`SAMPLE_RATE_RANGE`) にある。
 
 - まとめる場所: vox-model。 どの使用箇所のクレートも既に依存している
 - 共通にするもの: 下限と上限の値。 型の違い (`project_format.rs` は `u64`、`SAMPLE_RATE_RANGE` は範囲の型) は、共通の値から作る
@@ -81,7 +81,7 @@ vox-core の `LoadJob::run` (`load_job.rs`) と `RelinkJob::run` (`relink.rs`) �
 | --- | --- | --- |
 | 呼ぶ関数 | `load_source` | ハッシュを渡す `load_source_expecting` |
 | 読めない | `Failed` | `Unreadable` |
-| ハッシュが違う | `Cancelled` | `HashMismatch` |
+| ハッシュが違う | 期待するハッシュを渡さないので起きない。 起きたときの扱いとして `Cancelled` を残す | `HashMismatch` |
 
 ### 書き込みワーカー
 
@@ -100,7 +100,7 @@ vox-core の `SettingsWriter` (`settings_store.rs`) と `RecentProjectsWriter` (
 
 - どちらでも保つ動きは次のとおりである
   - 依頼した順に書く
-  - 結果を送ってから、待ちの数を減らす
+  - ワーカーが処理した依頼は、結果を送ってから、待ちの数を減らす
   - 捨てるときは、残りの依頼を書き終えてから終わる
   - panic の後も、次の依頼を処理する
   - スレッドを始められないときと、依頼を送れないときは、失敗の結果を返す
@@ -146,7 +146,7 @@ vox-io の `analysis_file.rs` と `pitch_marks_file.rs` が、バイト列を前
 | R2 | サンプルレートの範囲の判定が、使う箇所ごとに今と同じである。 範囲の外での動き (panic、失敗の種類) も同じである | 下限の 1 つ下と下限、上限と上限の 1 つ上 | 1、4 |
 | R3 | 編集、解析の完了、ピッチマークの完了、再リンクの後の再生の計画が、今と同じになる。 作り直す回数も増減しない | なし | 1、4 |
 | R4 | 3 つのハッシュ型で、文字列への変換と読み戻しが今と同じである。 受けない文字列は `None` になる | 63 桁、64 桁、65 桁。 小文字と大文字。 16 進の文字とその隣の文字 | 1、4 |
-| R5 | 読み込みと再リンクの結果の種類が、成功、読めない、ハッシュが違う、キャンセルのそれぞれで今と同じである | ハッシュが一致する場合と違う場合 | 1、4 |
+| R5 | 読み込みと再リンクの結果の種類が、成功、読めない、キャンセルのそれぞれで今と同じである。 ハッシュが違う場合は、再リンクだけで確かめる | 再リンクで、ハッシュが一致する場合と違う場合 | 1、4 |
 | R6 | 読み込みと再リンクの、進捗の知らせの順、キャンセルできる位置、更新時刻を書けなかったときの警告が、今と同じである | 波形ピークの段階の前と後でのキャンセル | 1、4 |
 | R7 | 2 つの書き込みワーカーで、`### 書き込みワーカー` の「どちらでも保つ動き」が今と同じである | 依頼が 0 件、1 件、2 件以上で捨てる。 panic の前と後の依頼 | 1、4 |
 | R8 | 2 つの書き込みワーカーの違い (`### 書き込みワーカー` の表) が残っている | 待つ関数の上限の前と後 | 1、4 |
@@ -156,15 +156,17 @@ vox-io の `analysis_file.rs` と `pitch_marks_file.rs` が、バイト列を前
 | R12 | 本番コードのテストされていない行の数が、どのクレートでも増えない | 分岐元の main と同じ数と、1 行多い数 | 2 |
 | R13 | `.github/workflows/` のファイルと、各クレートの `[dependencies]` が変わらない | なし | 3 |
 | R14 | `## 実装範囲` の 7 種類の写しが、対象の箇所に残っていない | なし | 4 |
+| R15 | `docs/tech-spec.md` と `docs/glossary.md` の記述が、変えた後の名前と置き場所に合っている | なし | なし (`### 文書`) |
 
 ## 受け入れ条件
 
-1. `## 検証項目` の R1〜R14 をすべて満たす
+1. `## 検証項目` の R1〜R15 をすべて満たす
 
 ## 実装計画で決めること
 
 - 共通の関数と型の名前、引数、置くファイル
 - 2 つの書き込みワーカーの違いの渡し方 (型の引数、トレイト、クロージャーなど)
+- 書き込みワーカーの、スレッドを始められない経路と、依頼を送れない経路を、テストで通すための差し込み方。 この 2 つの経路を確かめる既存のテストは見つかっていない
 - 読み込みと再リンクの違いの渡し方
 - `cargo llvm-cov` のコマンドと、テストのコードを数から除く方法。 確保の検出 (`assert_no_alloc`) を使うテストを、計測のもとで動かせるか
 - 7 種類を直す順と、コミットの分け方

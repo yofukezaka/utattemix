@@ -151,7 +151,9 @@ vox-app の `app_tests` の中だけで共有する。
 ## 実装計画で決めること
 
 - 共有のモジュールの名前と分け方、公開する関数の名前と引数
-- `Gate` と `StopHandle` の口の形。 vox-core は crossbeam-channel、vox-app は標準ライブラリのチャンネルを使っている。 `StopHandle` の項目を直接組み立てている vox-app の `stopping_hook` の直し方を含む
+- `Gate` と `StopHandle` の口の形。 vox-core は crossbeam-channel、vox-app は標準ライブラリのチャンネルを使っている。 `StopHandle` の項目を直接組み立てている vox-app の `stopping_hook` の直し方を含む。 vox-core にも `StopHandle` を作る箇所があり、共通の型の口は、これらも作れる形にする
+  - `test_support.rs` の `stopping_hook` と `block_create_new` は、項目を直接組み立てる。 `block_create_new` は、到着の知らせのチャンネルの容量が 16 で、`StopSignal` の 1 と違う
+  - `cache_cleaner_tests.rs` の `block` は、容量に上限のないチャンネルで `StopHandle` を作って返す
 - 各クレートの `TempDir` を、共通版を包む型にするか、関数だけを残すか
 - `ffmpeg_inputs.rs` の、作る前に同じ名前のフォルダを消す動きの扱い。 この動きは、前の実行の残りを避けるためのものである
 - `project_test_support.rs` のうち、公開しない部分の置き場所
