@@ -9,7 +9,8 @@ use eframe::egui::{self, Key, Modifiers};
 use crate::availability::Availability;
 use crate::export_messages::export_overwrite_question;
 use crate::messages::{
-    MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION, UNSAVED_CHANGES_QUESTION,
+    DISCARD_UNSAVED_HINT, MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION,
+    OVERWRITE_EXPORT_HINT, OVERWRITE_PROJECT_HINT, UNSAVED_CHANGES_QUESTION,
     manual_overwrite_all_label, manual_overwrite_selected_label, missing_recent_project_question,
     overwrite_question,
 };
@@ -83,7 +84,7 @@ pub fn unsaved_changes(ctx: &egui::Context) -> Option<UnsavedChoice> {
             if theme::primary_button(ui, "保存する", true).clicked() {
                 choice = Some(UnsavedChoice::Save);
             }
-            if ui.button("保存しない").clicked() {
+            if theme::hover_text(ui.button("保存しない"), DISCARD_UNSAVED_HINT).clicked() {
                 choice = Some(UnsavedChoice::Discard);
             }
             if ui.button("キャンセル").clicked() {
@@ -103,6 +104,7 @@ pub fn overwrite(ctx: &egui::Context, path: &Path) -> Option<OverwriteChoice> {
         ctx,
         egui::Id::unique("overwrite_dialog"),
         overwrite_question(path),
+        OVERWRITE_PROJECT_HINT,
     )
 }
 
@@ -112,17 +114,24 @@ pub fn overwrite_export(ctx: &egui::Context, dest: &Path) -> Option<OverwriteCho
         ctx,
         egui::Id::unique("overwrite_export_dialog"),
         export_overwrite_question(dest),
+        OVERWRITE_EXPORT_HINT,
     )
 }
 
-/// `question` と「上書きする」「キャンセル」のダイアログ。
-fn ask_overwrite(ctx: &egui::Context, id: egui::Id, question: String) -> Option<OverwriteChoice> {
+/// `question` と「上書きする」「キャンセル」のダイアログ。 `hint` は「上書きする」のホバーの文。 上書きは元に戻せないので、
+/// どちらのボタンも橙にしない。
+fn ask_overwrite(
+    ctx: &egui::Context,
+    id: egui::Id,
+    question: String,
+    hint: &str,
+) -> Option<OverwriteChoice> {
     let mut choice = None;
     theme::show_modal(ctx, id, |ui| {
         ui.label(question);
         ui.add_space(theme::DIALOG_BUTTON_GAP);
         ui.horizontal(|ui| {
-            if theme::primary_button(ui, "上書きする", true).clicked() {
+            if theme::hover_text(ui.button("上書きする"), hint).clicked() {
                 choice = Some(OverwriteChoice::Overwrite);
             }
             if ui.button("キャンセル").clicked() {

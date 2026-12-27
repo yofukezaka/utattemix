@@ -203,6 +203,31 @@ pub fn buffer_option_label(option: &BufferOption) -> String {
 /// 未保存の変更の確認のダイアログの文。
 pub const UNSAVED_CHANGES_QUESTION: &str = "変更を保存しますか?";
 
+/// 確認のダイアログの、元に戻せないボタンのホバーの文: 未保存の変更の確認の「保存しない」。
+pub const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません。";
+
+/// 同じく、復旧の提案の「破棄する」。
+pub const DISCARD_RECOVERY_HINT: &str = "自動保存した作業は消えて、元に戻せません。";
+
+/// 同じく、プロジェクトの保存先の「上書きする」。
+pub const OVERWRITE_PROJECT_HINT: &str = "前のプロジェクトは消えて、元に戻せません。";
+
+/// 同じく、書き出し先の「上書きする」。
+pub const OVERWRITE_EXPORT_HINT: &str = "前のファイルは消えて、元に戻せません。";
+
+/// 画面が出る前の起動の失敗のメッセージの文。 `log_file` は今回のログのファイルで、作れていないときは `None`
+/// (ログを案内する最後の段落を出さない)。
+pub fn startup_failure_message(log_file: Option<&Path>) -> String {
+    let mut text = "Utattemix を起動できませんでした。\n\nパソコンを再起動して、もう一度開いてください。 直らないときは、Windows Update で Windows を新しくしてください。".to_string();
+    if let Some(path) = log_file {
+        text.push_str(&format!(
+            "\n\nくわしい人に見てもらうときは、次の動作の記録 (ログ) が手がかりになります。\n{}",
+            path.display()
+        ));
+    }
+    text
+}
+
 /// 編集履歴を読み込めなかったため、編集履歴なしで開いたときの、ステータス表示の文。
 pub const HISTORY_LOST_NOTICE: &str = "編集履歴を読み込めなかったため、編集履歴なしで開きました。";
 

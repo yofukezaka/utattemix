@@ -5,7 +5,9 @@
 use eframe::egui;
 use vox_core::LeftoverSession;
 
-use crate::messages::{RECOVERY_QUESTION, recovery_project_line, recovery_saved_at_line};
+use crate::messages::{
+    DISCARD_RECOVERY_HINT, RECOVERY_QUESTION, recovery_project_line, recovery_saved_at_line,
+};
 use crate::theme;
 
 /// 提案で選んだもの。
@@ -32,7 +34,7 @@ pub fn show(
             if theme::primary_button(ui, "復旧する", true).clicked() {
                 choice = Some(RecoveryChoice::Recover);
             }
-            if ui.button("破棄する").clicked() {
+            if theme::hover_text(ui.button("破棄する"), DISCARD_RECOVERY_HINT).clicked() {
                 choice = Some(RecoveryChoice::Discard);
             }
         });

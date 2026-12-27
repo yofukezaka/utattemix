@@ -53,6 +53,7 @@ mod guide;
 mod guide_manual_step;
 mod hover_hints;
 mod inspector;
+mod irreversible_hints;
 mod job_row;
 mod karaoke_analysis;
 mod key_select;

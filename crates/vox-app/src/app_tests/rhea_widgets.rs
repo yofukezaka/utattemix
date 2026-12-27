@@ -35,7 +35,7 @@ const OFF: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
 // ---- 共通 ----
 
 /// アプリと同じ書体と配色で、`show` だけを描く画面。
-fn scene(mut show: impl FnMut(&mut egui::Ui) + 'static) -> Harness<'static, ()> {
+pub(super) fn scene(mut show: impl FnMut(&mut egui::Ui) + 'static) -> Harness<'static, ()> {
     let builder = with_app_fonts(Harness::builder().with_size(vec2(600.0, 1200.0)));
     let mut harness = builder.build_ui(move |ui| show(ui));
     theme::apply(&harness.ctx);
@@ -58,7 +58,11 @@ fn fills_in(shapes: &[Shape], rect: Rect) -> Vec<Color32> {
 
 /// 名前が `label` のボタンすべて (1 つ以上) の背景が `expected` だけであること。
 #[track_caller]
-fn assert_button_fill<State>(harness: &Harness<'_, State>, label: &str, expected: Color32) {
+pub(super) fn assert_button_fill<State>(
+    harness: &Harness<'_, State>,
+    label: &str,
+    expected: Color32,
+) {
     let rects: Vec<Rect> = harness
         .query_all_by_role_and_label(Role::Button, label)
         .map(|node| node.rect())
@@ -163,10 +167,10 @@ fn manual_overwrite_scene(selected: usize) -> Harness<'static, ()> {
 // ---- R4: 橙のボタン ----
 
 #[test]
-fn r4_only_the_nine_buttons_and_play_are_orange() {
+fn r4_only_the_seven_buttons_and_play_are_orange() {
     let path = std::path::Path::new("song.voxproj");
 
-    // 確認のダイアログの 6 つ
+    // 確認のダイアログの 4 つ。 元に戻せない「上書きする」は橙にしない (f200)
     let harness = scene(|ui| {
         confirm_dialog::unsaved_changes(ui.ctx());
     });
@@ -177,13 +181,13 @@ fn r4_only_the_nine_buttons_and_play_are_orange() {
     let harness = scene(move |ui| {
         confirm_dialog::overwrite(ui.ctx(), path);
     });
-    assert_button_fill(&harness, "上書きする", ORANGE);
+    assert_not_orange(&harness, "上書きする");
     assert_not_orange(&harness, "キャンセル");
 
     let harness = scene(|ui| {
         confirm_dialog::overwrite_export(ui.ctx(), std::path::Path::new("mix.wav"));
     });
-    assert_button_fill(&harness, "上書きする", ORANGE);
+    assert_not_orange(&harness, "上書きする");
     assert_not_orange(&harness, "キャンセル");
 
     let harness = scene(move |ui| {
