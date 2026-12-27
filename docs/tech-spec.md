@@ -1023,6 +1023,14 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 | GUIテスト | 読み込み→表示→ドラッグ→Undo→保存 | egui_kittest |
 | 性能 | 10分音源の読み込み・波形ピークの作成・プロジェクトの保存の時間（Phase 1 で測る対象）。解析（`analyze_vocal` と `Pyin::estimate`）の時間は、10分の合成ボーカルで測る（vox-analysis の `benches/analyze.rs`。1 スレッドと既定のスレッドの数。数値の目標は決めない）。レンダリングの時間は round 2 以降で対象に足す | criterion のベンチマークを手元で実行し、結果を `docs/thoughts/` に記録する（CI では実行しない。[ADR 0025](adr/0025-criterion-and-testkit.md)） |
 
+テストの部品は、使う型と使う所で、置く場所を分ける。
+
+- ワークスペースの型を使わない部品 (合成信号、WAV の組み立て、一時フォルダ) は vox-testkit に置く。
+- vox-core の型を使い、vox-core と vox-app の両方のテストが使う偽物 (ファイル操作、時刻、解析と判定) は、vox-core の機能 `test-hooks` のモジュール (`test_doubles`・`test_estimator`) に置く。 偽物が使う、処理を止める仕掛けも同じ所に置く。
+- 1 つのクレートだけが使う部品は、そのクレートのテストのコードに置く。
+
+`test-hooks` の役目は、別のクレート (vox-app) のテストに口を開くことである。 上の偽物を共有し、テスト用の口 (コマンドでは作れない版を履歴に積む `Session::push_version_for_test` など) を公開する。 vox-app が `[dev-dependencies]` でだけ有効にするので、本番のビルドには入らない。 `test_doubles` は vox-core の `[dev-dependencies]` (vox-testkit など) を使わない (`test-hooks` だけを有効にしたビルドでは使えないため)。
+
 CI (`.github/workflows/ci.yml`) は、フォーマットの検査、clippy、ライセンス表記の一覧の古さの検査 (`pwsh scripts/update-license-notices.ps1 -Check`。 [ADR 0051](adr/0051-license-notices.md))、テスト、ライセンス検査 (`cargo deny check licenses`) の 5 つを実行する。 `docs/**`、`**/*.md`、`.claude/**` だけの変更では動かない。 一覧の中身は `crates/vox-app/tests/license_notices.rs` が確かめる。 一覧を作るスクリプトの確認 (`scripts/test-license-notices.ps1`) は手元で流し、CI では流さない。
 
 ## 配布
