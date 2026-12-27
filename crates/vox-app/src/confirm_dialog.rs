@@ -6,6 +6,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Key, Modifiers};
 
+use crate::availability::Availability;
 use crate::export_messages::export_overwrite_question;
 use crate::messages::{
     MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION, UNSAVED_CHANGES_QUESTION,
@@ -63,6 +64,9 @@ pub enum ManualOverwriteChoice {
 
 /// 手で直した値の上書きの確認の、中身の幅の上限 (px)。 説明の文をこの幅で折り返す。
 const MANUAL_OVERWRITE_WIDTH: f32 = 440.0;
+
+/// 対象の音符が 0 個で押せないときの理由。
+const NO_TARGET_NOTES: &str = "対象の音符がありません。";
 
 /// Esc が押されていれば、そのイベントを取り出して `true` を返す。
 fn escape_pressed(ctx: &egui::Context) -> bool {
@@ -184,7 +188,9 @@ pub fn manual_overwrite(
                 manual_overwrite_selected_label(counts.selected),
             ),
         ] {
-            if theme::radio(ui, *target == value, &label, count > 0).clicked() {
+            let availability = Availability::when(count > 0, || Some(NO_TARGET_NOTES));
+            let response = theme::radio(ui, *target == value, &label, availability.enabled());
+            if theme::hints(response, None, availability.reason()).clicked() {
                 *target = value;
             }
         }
@@ -194,7 +200,9 @@ pub fn manual_overwrite(
             ManualOverwriteTarget::SelectedNotes => counts.selected,
         };
         ui.horizontal(|ui| {
-            if theme::primary_button(ui, "消して補正する", chosen_count > 0).clicked() {
+            let availability = Availability::when(chosen_count > 0, || Some(NO_TARGET_NOTES));
+            let response = theme::primary_button(ui, "消して補正する", availability.enabled());
+            if theme::hints(response, None, availability.reason()).clicked() {
                 choice = Some(ManualOverwriteChoice::Overwrite);
             }
             if ui.button("キャンセル").clicked() {

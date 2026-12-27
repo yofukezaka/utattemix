@@ -10,6 +10,7 @@ use super::fonts_layout::report_missing_app_fonts;
 use super::layout_and_hints::{DRIFT_HINT, MODULATION_HINT};
 use super::*;
 use crate::auto_correction::{CorrectionStrength, TimingStrength};
+use crate::availability::Availability;
 use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::error_window::ErrorWindow;
 use crate::export_window::{ExportView, ExportWindow};
@@ -83,7 +84,7 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
     let mut strength = CorrectionStrength::default();
     let mut timing_strength = TimingStrength::default();
     let scale = ScaleView {
-        enabled: false,
+        availability: crate::availability::Availability::when(false, || None),
         modulation_percent: 100,
         drift_percent: 100,
     };
@@ -96,7 +97,10 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
             guide::GuideView {
                 cover,
                 karaoke: KaraokeStep::NoKaraoke,
+                karaoke_analysis: crate::availability::Availability::ENABLED,
+                notes_analysis: crate::availability::Availability::ENABLED,
                 alignment: None,
+                alignment_availability: crate::availability::Availability::ENABLED,
                 correction_done: false,
                 load_enabled: true,
                 snap_to_semitone: &mut snap,
@@ -112,8 +116,8 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
                     key: SongKey::default(),
                     strength: &mut strength,
                     timing_strength: &mut timing_strength,
-                    can_apply: true,
-                    can_clear: true,
+                    apply: crate::availability::Availability::ENABLED,
+                    clear: crate::availability::Availability::ENABLED,
                     result: Vec::new(),
                     notices: Vec::new(),
                 },
@@ -457,15 +461,25 @@ fn assert_tooltip<State>(harness: &mut Harness<'_, State>, pos: Pos2, text: &str
 #[test]
 fn r10_the_tooltips_use_12_px() {
     report_missing_app_fonts("r10_the_tooltips_use_12_px");
-    // アイコンのボタンの名前 (無効と有効)
+    // アイコンのボタンの名前 (無効と有効)。 キーのある無効のボタンは、キーと理由を足した 2 行
     let mut fixture = Fixture::new("rhea-tips");
-    for name in ["元に戻す", "先頭へ"] {
+    for (name, tooltip) in [
+        (
+            "元に戻す",
+            "元に戻す (Ctrl+Z)\n元に戻せる操作がありません。",
+        ),
+        ("先頭へ", "先頭へ"),
+    ] {
         let pos = fixture.part(Role::Button, name).rect().center();
-        assert_tooltip(&mut fixture.harness, pos, name);
+        assert_tooltip(&mut fixture.harness, pos, tooltip);
     }
-    // テンポと拍子のボタン
+    // BPM のボタン
     let bpm = fixture.part(Role::Button, "— BPM").rect().center();
-    assert_tooltip(&mut fixture.harness, bpm, "テンポと拍子");
+    assert_tooltip(
+        &mut fixture.harness,
+        bpm,
+        "曲の速さです。 押すと「テンポと拍子」の画面が開きます。",
+    );
 
     // 項目の説明: 揺れとふらつきのラベル (スライダーが無効と有効)
     for selected in [false, true] {
@@ -494,7 +508,8 @@ fn r10_the_tooltips_use_12_px() {
 
     // メニューの無効の項目の理由
     let mut harness = scene(|ui| {
-        menu_items::item_with_hint(ui, "結合", false, None, Some("結合できない理由"));
+        let merge = Availability::when(false, || Some("結合できない理由"));
+        menu_items::item(ui, "結合", merge, None);
     });
     let item = harness
         .get_by_role_and_label(Role::Button, "結合")

@@ -54,7 +54,7 @@ fn found(best: f64, others: &[f64]) -> AlignmentSearch {
     }
 }
 
-fn not_found() -> AlignmentSearch {
+pub(super) fn not_found() -> AlignmentSearch {
     AlignmentSearch::NotFound(NoAlignment::TooFewNotes)
 }
 
@@ -78,9 +78,9 @@ fn detected() -> (TempoAnalysis, KeyAnalysis) {
 // ---- 治具 ----
 
 /// 止められる判定と探索。 判定は最初から放してあり、探索は止めている。
-struct Gates {
-    judge: Arc<GatedKaraokeAnalyzer>,
-    aligner: Arc<GatedVocalAligner>,
+pub(super) struct Gates {
+    pub(super) judge: Arc<GatedKaraokeAnalyzer>,
+    pub(super) aligner: Arc<GatedVocalAligner>,
 }
 
 /// 歌い出しの行の、ボタン 1 つ。 `selected` は、候補のボタンなら今の位置かどうか、ほかのボタンなら `None`。
@@ -94,12 +94,12 @@ struct RowButton {
 
 impl Fixture {
     /// 判定と探索を差し替えたセッションで起動する。 探索の結果は、最良が 120 ms 前、ほかが 90 ms 後ろ。
-    fn with_alignment(label: &str, auto_analyze: bool) -> (Fixture, Gates) {
+    pub(super) fn with_alignment(label: &str, auto_analyze: bool) -> (Fixture, Gates) {
         Self::with_alignment_estimator(label, auto_analyze, None)
     }
 
     /// `with_alignment` に加え、解析の推定器を差し替える。
-    fn with_alignment_estimator(
+    pub(super) fn with_alignment_estimator(
         label: &str,
         auto_analyze: bool,
         estimator: Option<Arc<GatedEstimator>>,
@@ -146,7 +146,7 @@ impl Fixture {
 
     /// 0.1 秒のカラオケ (`level` が違えば音源が違う) を読み込む。 判定は待たない。
     #[track_caller]
-    fn add_backing(&mut self, level: i16) -> TrackId {
+    pub(super) fn add_backing(&mut self, level: i16) -> TrackId {
         let path = self.tmp.write(
             &format!("karaoke{level}.wav"),
             &wav_pcm16(1, 48000, &[level; 4800]),
@@ -156,7 +156,7 @@ impl Fixture {
 
     /// `add_backing` の後、判定が終わるまで待つ。
     #[track_caller]
-    fn add_judged_backing(&mut self, level: i16) -> TrackId {
+    pub(super) fn add_judged_backing(&mut self, level: i16) -> TrackId {
         let id = self.add_backing(level);
         self.wait_judged();
         id
@@ -175,21 +175,21 @@ impl Fixture {
 
     /// 2 音の歌声を `name` で読み込む。 解析は待たない。
     #[track_caller]
-    fn add_voice_unwaited(&mut self, name: &str) -> TrackId {
+    pub(super) fn add_voice_unwaited(&mut self, name: &str) -> TrackId {
         let path = self.tmp.write(name, &two_note_wav());
         self.add_track_for_alignment("歌ってみたボーカル", &path)
     }
 
     /// 2 音の歌声を読み込み、解析が済むまで待つ (自動の解析が有効なとき)。
     #[track_caller]
-    fn add_voice(&mut self, name: &str) -> TrackId {
+    pub(super) fn add_voice(&mut self, name: &str) -> TrackId {
         let id = self.add_voice_unwaited(name);
         self.wait_analysis(id);
         id
     }
 
     #[track_caller]
-    fn wait_analysis(&mut self, id: TrackId) {
+    pub(super) fn wait_analysis(&mut self, id: TrackId) {
         let deadline = Instant::now() + WAIT_LIMIT;
         while self.session().analysis_running(id) {
             self.harness.step();
@@ -211,7 +211,7 @@ impl Fixture {
 
     /// 入った順で `index` 番目の探索を放して、終わりを反映する。
     #[track_caller]
-    fn finish_search(&mut self, gates: &Gates, index: usize) {
+    pub(super) fn finish_search(&mut self, gates: &Gates, index: usize) {
         gates.aligner.wait_entered(index + 1);
         gates.aligner.release_call(index);
         self.wait_jobs();

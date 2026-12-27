@@ -5,6 +5,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, Label, Pos2, Rect, RichText, Sense, UiBuilder, vec2};
 use vox_core::{Track, TrackId, TrackRole};
 
+use crate::availability::SOURCE_MISSING;
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::panels::HANDLE_WIDTH;
 use crate::theme;
@@ -148,10 +149,11 @@ pub fn show(
             theme::with_row_height(&mut row_ui, theme::TEXT_ROW_HEIGHT, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(Label::new(name).selectable(false));
-                    ui.add(
+                    let mark = ui.add(
                         Label::new(RichText::new("参照切れ").color(MISSING_COLOR))
                             .selectable(false),
                     );
+                    theme::hover_text(mark, SOURCE_MISSING);
                 });
             });
         } else {

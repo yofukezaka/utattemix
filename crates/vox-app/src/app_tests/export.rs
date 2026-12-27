@@ -174,7 +174,7 @@ impl Fixture {
 
     /// コンボボックス `combo` で、文言 `choice` の選択肢を選ぶ。
     #[track_caller]
-    fn choose_export(&mut self, combo: &str, choice: &str) {
+    pub(super) fn choose_export(&mut self, combo: &str, choice: &str) {
         let choices = self.combo_choices(combo);
         let target = self
             .popup_choices()
@@ -212,7 +212,7 @@ impl Fixture {
     }
 
     /// 画面の操作を通さずに、範囲選択を置いて描き直す。
-    fn select_range(&mut self, start: f64, end: f64) {
+    pub(super) fn select_range(&mut self, start: f64, end: f64) {
         self.harness
             .state_mut()
             .put_selection_for_test(Seconds(start), Seconds(end));
@@ -1812,7 +1812,7 @@ fn guide_alone(
     let mut strength = crate::auto_correction::CorrectionStrength::default();
     let mut timing_strength = crate::auto_correction::TimingStrength::default();
     let scale = crate::note_section::ScaleView {
-        enabled: false,
+        availability: crate::availability::Availability::when(false, || None),
         modulation_percent: 100,
         drift_percent: 100,
     };
@@ -1829,7 +1829,10 @@ fn guide_alone(
                     crate::guide::GuideView {
                         cover: CoverVocalStep::NoVocal,
                         karaoke: KaraokeStep::NoKaraoke,
+                        karaoke_analysis: crate::availability::Availability::ENABLED,
+                        notes_analysis: crate::availability::Availability::ENABLED,
                         alignment: None,
+                        alignment_availability: crate::availability::Availability::ENABLED,
                         correction_done: false,
                         load_enabled: true,
                         snap_to_semitone: &mut snap,
@@ -1845,8 +1848,8 @@ fn guide_alone(
                             key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,
-                            can_apply: false,
-                            can_clear: false,
+                            apply: crate::availability::Availability::when(false, || None),
+                            clear: crate::availability::Availability::when(false, || None),
                             result: Vec::new(),
                             notices: Vec::new(),
                         },

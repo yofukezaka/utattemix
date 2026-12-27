@@ -20,12 +20,13 @@ use super::guide::must_part;
 use super::vocal_editor::{note_a, note_b};
 use super::*;
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
+use crate::availability::Availability;
 use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::error_window::ErrorWindow;
 use crate::export_window::{ExportView, ExportWindow};
 use crate::guide::{
-    self, AlignmentAction, AlignmentButton, AlignmentRow, CorrectionView, CoverVocalStep,
-    ExportStep, GuideOutput, GuideStage, GuideView, KaraokeStep,
+    self, AlignmentAction, AlignmentRow, CorrectionView, CoverVocalStep, ExportStep, GuideOutput,
+    GuideStage, GuideView, KaraokeStep,
 };
 use crate::note_section::ScaleView;
 use crate::recovery_dialog;
@@ -253,8 +254,8 @@ fn r13_the_toolbar_with_the_longest_texts_fits_the_screen() {
     for pixels_per_point in SCALES {
         let what = format!("表示倍率 {pixels_per_point}");
         let state = ToolbarState {
-            can_undo: true,
-            can_redo: true,
+            undo: Availability::ENABLED,
+            redo: Availability::ENABLED,
             playing: true,
             looping: true,
             position: "99:59.999".to_string(),
@@ -675,7 +676,7 @@ fn guide_screen(
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(screen.width, 1400.0));
             let key = MusicalKey::new(1, KeyMode::Minor).unwrap();
             let scale = ScaleView {
-                enabled: true,
+                availability: crate::availability::Availability::ENABLED,
                 modulation_percent: 100,
                 drift_percent: 100,
             };
@@ -686,7 +687,10 @@ fn guide_screen(
                 GuideView {
                     cover: scene.cover,
                     karaoke: scene.karaoke.clone(),
+                    karaoke_analysis: crate::availability::Availability::ENABLED,
+                    notes_analysis: crate::availability::Availability::ENABLED,
                     alignment: scene.alignment.clone(),
+                    alignment_availability: crate::availability::Availability::ENABLED,
                     correction_done: false,
                     load_enabled: true,
                     snap_to_semitone: &mut snap,
@@ -705,8 +709,8 @@ fn guide_screen(
                         },
                         strength: &mut strength,
                         timing_strength: &mut timing_strength,
-                        can_apply: true,
-                        can_clear: true,
+                        apply: crate::availability::Availability::ENABLED,
+                        clear: crate::availability::Availability::ENABLED,
                         result: vec!["123456 個の音符を補正しました".to_string()],
                         notices: Vec::new(),
                     },
@@ -885,13 +889,10 @@ fn narrowest_scenes() -> [GuideScene; 3] {
     [
         GuideScene {
             cover: CoverVocalStep::Analyzed { notes: 12345 },
-            karaoke: KaraokeStep::NotAnalyzed { can_start: true },
+            karaoke: KaraokeStep::NotAnalyzed,
             alignment: Some(AlignmentRow {
                 text: "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください".to_string(),
-                button: Some(AlignmentButton {
-                    action: AlignmentAction::Align,
-                    enabled: true,
-                }),
+                button: Some(AlignmentAction::Align),
                 positions: vec![
                     position(VocalPositionKind::Original, 0.0, 0, true),
                     position(VocalPositionKind::Best, -12.34, -1, false),
@@ -904,7 +905,7 @@ fn narrowest_scenes() -> [GuideScene; 3] {
         },
         // 未解析のボーカル: ①-2 の `音符に分ける` がある
         GuideScene {
-            cover: CoverVocalStep::NotAnalyzed { can_start: true },
+            cover: CoverVocalStep::NotAnalyzed,
             ..GuideScene::default()
         },
         GuideScene {
@@ -976,7 +977,7 @@ fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
         for scene in narrowest_scenes() {
             let what = format!("表示倍率 {pixels_per_point} の {:?}", scene.stage);
             let buttons: &[&str] = match scene.stage {
-                GuideStage::Basic if matches!(scene.cover, CoverVocalStep::NotAnalyzed { .. }) => {
+                GuideStage::Basic if matches!(scene.cover, CoverVocalStep::NotAnalyzed) => {
                     &["音符に分ける"]
                 }
                 GuideStage::Basic => &[

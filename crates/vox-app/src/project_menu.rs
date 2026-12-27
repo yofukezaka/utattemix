@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::availability::{Availability, OPENING, SAVING};
+
 /// 「ファイル」メニューで選ばれる操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileAction {
@@ -25,4 +27,18 @@ pub enum FileAction {
 pub struct MenuState {
     pub saving: bool,
     pub opening: bool,
+}
+
+impl MenuState {
+    /// 「新規プロジェクト」「開く…」と、「最近使ったプロジェクト」の一覧の項目。
+    pub fn replace(self) -> Availability {
+        Availability::when(!self.saving && !self.opening, || {
+            Some(if self.saving { SAVING } else { OPENING })
+        })
+    }
+
+    /// 「保存」と「名前を付けて保存…」。
+    pub fn save(self) -> Availability {
+        Availability::when(!self.saving, || Some(SAVING))
+    }
 }

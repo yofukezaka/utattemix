@@ -1242,7 +1242,7 @@ fn m7_j_and_both_menus_merge_a_run_with_a_moved_note() {
 
 /// 48000 Hz で、曲の長さが `len` フレームの場面。 `notes` は 1 つのフレーズ。 解析のフレームはホップ 48 で、音符の
 /// 元音源の範囲が有声。
-fn short_scene(label: &str, len: usize, notes: Vec<Note>) -> Fixture {
+pub(super) fn short_scene(label: &str, len: usize, notes: Vec<Note>) -> Fixture {
     let class: Vec<FrameClass> = (0..len as u64 / 48)
         .map(|frame| {
             let at = frame * 48;
@@ -1287,7 +1287,7 @@ fn short_scene(label: &str, len: usize, notes: Vec<Note>) -> Fixture {
 /// 仕様の「結合できない配置」の例 (1000 Hz、曲の長さ 530) を、48000 Hz の 48 倍の値にした場面。 時間マップの数値は
 /// ミリ秒で決まるので、位置は 48 倍になる。 音符は (12480, 17280)、(17280, 19200、値 (`middle`, 1920))、
 /// (19200, 25440、値 (23040, 4800)) で、3 つ目は終わりの間が 0 の最後の音符。
-fn unmergeable_scene(label: &str, middle: i64) -> Fixture {
+pub(super) fn unmergeable_scene(label: &str, middle: i64) -> Fixture {
     let notes = vec![
         note(1, 12480, 4800, 6000.0, 1.0),
         moved(note(2, 17280, 1920, 6000.0, 1.0), middle, 1920),

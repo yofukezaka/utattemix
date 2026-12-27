@@ -11,6 +11,7 @@
 use eframe::egui::{Align, Layout, Pos2, Response, Ui, vec2};
 use vox_core::{Command, NoteId, NoteScaleKind, Session, TrackId};
 
+use crate::availability::Availability;
 use crate::edit_tool::EditTool;
 use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider};
@@ -106,19 +107,20 @@ fn hint_of(kind: NoteScaleKind) -> &'static str {
 }
 
 /// 名前・スライダー・値 (`100%` の形) を横に並べた行を描く。 `width` は行の幅で、スライダーの幅は
-/// そこから名前の列と値の列を引いた幅 (下限 40 px)。 `enabled` が偽なら無効 (薄く描き、読み上げでも無効)。
-/// `hint` が真なら、名前のラベルにホバーで説明を出す (有効でも無効でも。 スライダーと値の欄は変えない)。
+/// そこから名前の列と値の列を引いた幅 (下限 40 px)。 `availability` が使えないなら無効 (薄く描き、読み上げでも無効) で、
+/// スライダーの部分のホバーで理由を出す。
+/// `hint` が真なら、名前のラベルにホバーで説明を出す (有効でも無効でも。 値の欄は変えない)。
 /// 描いたスライダーの位置を返す。 押す・動かす・離すは `NoteScaleTool` が扱う。
 pub(crate) fn show_scale_slider(
     ui: &mut Ui,
     width: f32,
     kind: NoteScaleKind,
     percent: u32,
-    enabled: bool,
+    availability: Availability,
     hint: bool,
 ) -> ScaleSliderLayout {
     let (name, accessible_label) = labels(kind);
-    ui.add_enabled_ui(enabled, |ui| {
+    ui.add_enabled_ui(availability.enabled(), |ui| {
         // 欄もボタンもない行は、高さをスライダーの高さにする
         ui.spacing_mut().interact_size.y = SLIDER_HEIGHT;
         ui.horizontal(|ui| {
@@ -132,7 +134,7 @@ pub(crate) fn show_scale_slider(
                 let name_label = theme::hover_text(name_label, text);
                 theme::disabled_hover_text(name_label, text);
             }
-            let layout = draw_slider(
+            let (response, layout) = draw_slider(
                 ui,
                 slider_width,
                 ratio_of_percent(percent),
@@ -140,6 +142,7 @@ pub(crate) fn show_scale_slider(
                 accessible_label,
                 false,
             );
+            theme::hints(response, None, availability.reason());
             fixed_column(ui, VALUE_COLUMN_WIDTH, &format!("{percent}%"));
             layout
         })

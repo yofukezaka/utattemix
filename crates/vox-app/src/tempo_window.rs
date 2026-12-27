@@ -7,6 +7,7 @@
 use eframe::egui;
 use vox_core::{Command, Seconds, Session, TEMPO_BPM_MAX, TEMPO_BPM_MIN, TimeSignature};
 
+use crate::availability::Availability;
 use crate::number_input::parse_number;
 use crate::toolbar::format_bpm_value;
 use crate::{menu_style, theme};
@@ -20,6 +21,13 @@ const FIELD_WIDTH: f32 = 80.0;
 
 const BAR_START: &str = "再生位置を小節の頭にする";
 const ADD_SECTION: &str = "再生位置からテンポを変える";
+/// 選べないボタンの理由 (feature doc f199 の `### 理由の表`)。
+const NO_TEMPO: &str = "BPM を入力すると使えます。";
+const BPM_OUT_OF_RANGE: &str = "BPM が 20〜400 の外になるため、使えません。";
+const SECTION_STARTS_HERE: &str = "この位置では、もうテンポが切り替わっています。";
+const FIRST_SECTION: &str = "最初のテンポは削除できません。";
+const NO_DETECTED_TEMPO: &str = "自動で判定した値がありません。";
+const TEMPO_AS_DETECTED: &str = "自動で判定した値のままです。";
 
 /// ウィンドウの表示状態。 値 (テンポと拍子) はセッションのドキュメントが持つ。
 #[derive(Default)]
@@ -134,6 +142,8 @@ impl TempoWindow {
         let document = session.document();
         let changes = |command: &Command| command.apply_to(document, session.registry()).is_some();
         let has_tempo = document.tempo().layers.effective().is_some();
+        // テンポがあるのに選べないときの理由は、ボタンごとに違う
+        let blocked = |with_tempo| if has_tempo { with_tempo } else { NO_TEMPO };
         let mut chosen = None;
 
         ui.horizontal(|ui| {
@@ -146,7 +156,9 @@ impl TempoWindow {
                         keep_beats: true,
                     })
                 };
-                if let Some(command) = self.position_button(ui, label, width, now, command, changes)
+                let reason = blocked(BPM_OUT_OF_RANGE);
+                if let Some(command) =
+                    self.position_button(ui, label, width, now, command, changes, reason)
                 {
                     chosen = Some(command);
                 }
@@ -165,6 +177,7 @@ impl TempoWindow {
             now,
             |at| Some(Command::SetBarStart { at }),
             |_| has_tempo,
+            NO_TEMPO,
         ) {
             chosen = Some(command);
         }
@@ -175,6 +188,7 @@ impl TempoWindow {
             now,
             |at| Some(Command::AddTempoSection { at }),
             changes,
+            blocked(SECTION_STARTS_HERE),
         ) {
             chosen = Some(command);
         }
@@ -185,12 +199,19 @@ impl TempoWindow {
             now,
             |at| Some(Command::RemoveTempoSection { at }),
             changes,
+            blocked(FIRST_SECTION),
         ) {
             chosen = Some(command);
         }
         let reset = Command::ResetTempo;
-        if wide_button(ui, "自動判定の値に戻す", CONTENT_WIDTH, changes(&reset)).clicked()
-        {
+        let resettable = Availability::when(changes(&reset), || {
+            Some(if document.tempo().layers.detected.is_none() {
+                NO_DETECTED_TEMPO
+            } else {
+                TEMPO_AS_DETECTED
+            })
+        });
+        if wide_button(ui, "自動判定の値に戻す", CONTENT_WIDTH, resettable).clicked() {
             chosen = Some(reset);
         }
 
@@ -203,7 +224,8 @@ impl TempoWindow {
 
     /// 再生位置の区切りか再生位置そのものを使う、幅が `width` のボタン。 ポインターで押したときは、押したフレームの
     /// 再生位置のコマンドを返す (再生中は、離すまでに再生位置が進み、区切りが変わりうる)。 選べるかも、押している間は
-    /// 同じ位置で決める。 `command` が `None` なら選べない。
+    /// 同じ位置で決める。 `command` が `None` なら選べない。 選べないときは `reason` をホバーで出す。
+    #[allow(clippy::too_many_arguments)]
     fn position_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -212,13 +234,16 @@ impl TempoWindow {
         now: Seconds,
         command: impl Fn(Seconds) -> Option<Command>,
         enabled: impl Fn(&Command) -> bool,
+        reason: &'static str,
     ) -> Option<Command> {
         let pressed = self
             .pressed_at
             .filter(|(pressed, _)| *pressed == label)
             .map(|(_, at)| at);
         let command = command(pressed.unwrap_or(now));
-        let response = wide_button(ui, label, width, command.as_ref().is_some_and(enabled));
+        let availability =
+            Availability::when(command.as_ref().is_some_and(enabled), || Some(reason));
+        let response = wide_button(ui, label, width, availability);
         if response.enabled()
             && response.is_pointer_button_down_on()
             && ui.input(|input| input.pointer.primary_pressed())
@@ -325,11 +350,20 @@ fn time_signature_row(ui: &mut egui::Ui, current: TimeSignature) -> Option<TimeS
     chosen
 }
 
-/// 幅が `width` のボタン。
-fn wide_button(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool) -> egui::Response {
+/// 幅が `width` のボタン。 `availability` が押せなければ無効で、理由があればホバーで出す。
+fn wide_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+    availability: Availability,
+) -> egui::Response {
     let size = egui::vec2(width, ui.spacing().interact_size.y);
-    ui.add_enabled_ui(enabled, |ui| ui.add_sized(size, egui::Button::new(label)))
-        .inner
+    let response = ui
+        .add_enabled_ui(availability.enabled(), |ui| {
+            ui.add_sized(size, egui::Button::new(label))
+        })
+        .inner;
+    theme::hints(response, None, availability.reason())
 }
 
 /// 欄の確定のしかた。

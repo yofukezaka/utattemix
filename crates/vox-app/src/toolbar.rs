@@ -2,6 +2,7 @@
 //! 表示 (再生位置・小節・BPM・拍子)、キーの選択、右端に比較の部品を並べる。
 //!
 //! ボタンはアイコンだけで、名前の文字は描かない。 名前は読み上げの名前とツールチップで出す (`named_button`)。
+//! キーのある操作のツールチップは `<名前> (<キー>)` にし、押せない元に戻す・やり直すは 2 行目に理由を出す。
 //! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子は、再生位置のものを出す。 小節は読み取り専用の
 //! 欄で、BPM と拍子は「テンポと拍子」の画面を開閉するボタンである。
 //! キーの選択は有効で、一覧で選んだものを `SetKey` か `ResetKey` として返す。 比較の部品 (比較対象の選択と「左右で比較」) も有効で、
@@ -16,6 +17,8 @@ use eframe::egui::{
 
 use vox_core::{CompareTarget, GridPosition, KeyChoice, MusicalKey, SongKey, TrackKey};
 
+use crate::availability::{Availability, NOT_YET};
+use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::{menu_style, named_button, theme};
 
 /// アイコンのボタンの大きさ (px)。 高さは、表示の部品、BPM と拍子のボタン、選択も同じ。
@@ -36,8 +39,15 @@ const WIDEST_BAR_BEAT: GridPosition = GridPosition {
     bar: Some(999),
     beat: 6,
 };
-/// BPM と拍子のボタンのツールチップ。
-const TEMPO_BUTTON_HINT: &str = "テンポと拍子";
+/// BPM のボタンの説明。
+const BPM_BUTTON_HINT: &str = "曲の速さです。 押すと「テンポと拍子」の画面が開きます。";
+/// 拍子のボタンのツールチップ。
+const TIME_SIGNATURE_BUTTON_HINT: &str = "テンポと拍子";
+/// 「左右で比較」の説明。 ツールバーと「再生」メニューで出す。
+pub(crate) const SPLIT_COMPARE_HINT: &str =
+    "左から比較する音、右から補正後の音を流します。 「比較なし」のときは変わりません。";
+/// 「曲のキーと同じ」の説明。
+const SAME_AS_SONG_HINT: &str = "画面の上で選んだ曲のキーを、このトラックにも使います。";
 /// 小節と拍の、値がないときの表示。 BPM は `NO_BPM`。
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";
@@ -68,9 +78,10 @@ pub(crate) fn compare_target_label(target: CompareTarget) -> &'static str {
     }
 }
 
-/// 比較対象のうち、選べるもの。 「オリジナル」は Phase 4 まで選べない。
-pub(crate) fn compare_target_enabled(target: CompareTarget) -> bool {
-    target != CompareTarget::Original
+/// 比較対象を選べるかと、選べないときの理由。 「オリジナル」は Phase 4 まで選べない。 ツールバーの一覧と「再生」メニューで
+/// 使う。
+pub(crate) fn compare_target_availability(target: CompareTarget) -> Availability {
+    Availability::when(target != CompareTarget::Original, || Some(NOT_YET))
 }
 /// アイコンの線の太さ (px)。
 const ICON_STROKE_WIDTH: f32 = 1.6;
@@ -78,8 +89,10 @@ const ICON_STROKE_WIDTH: f32 = 1.6;
 /// ツールバーが描くために読む状態。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolbarState {
-    pub can_undo: bool,
-    pub can_redo: bool,
+    /// 元に戻せるかと、戻せないときの理由。
+    pub undo: Availability,
+    /// やり直せるかと、やり直せないときの理由。
+    pub redo: Availability,
     pub playing: bool,
     pub looping: bool,
     /// 再生位置の表示 (`m:ss.mmm`)。
@@ -174,19 +187,22 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = BUTTON_GAP;
         // 履歴
-        if icon_button(ui, "元に戻す", state.can_undo, Icon::Undo) {
+        let undo_key = Some(ShortcutAction::Undo);
+        if icon_button(ui, "元に戻す", undo_key, state.undo, Icon::Undo) {
             command = Some(ToolbarCommand::Undo);
         }
-        if icon_button(ui, "やり直す", state.can_redo, Icon::Redo) {
+        let redo_key = Some(ShortcutAction::Redo);
+        if icon_button(ui, "やり直す", redo_key, state.redo, Icon::Redo) {
             command = Some(ToolbarCommand::Redo);
         }
         ui.add_space(SECTION_GAP - BUTTON_GAP);
 
         // 再生コントローラー
-        if icon_button(ui, "先頭へ", true, Icon::ToStart) {
+        let always = Availability::ENABLED;
+        if icon_button(ui, "先頭へ", None, always, Icon::ToStart) {
             command = Some(ToolbarCommand::ToStart);
         }
-        if icon_button(ui, "停止", true, Icon::Stop) {
+        if icon_button(ui, "停止", None, always, Icon::Stop) {
             command = Some(ToolbarCommand::Stop);
         }
         let (name, icon) = if state.playing {
@@ -194,7 +210,8 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
         } else {
             ("再生", Icon::Play)
         };
-        if icon_button(ui, name, true, icon) {
+        let play_key = Some(ShortcutAction::PlayPause);
+        if icon_button(ui, name, play_key, always, icon) {
             command = Some(ToolbarCommand::PlayPause);
         }
         if loop_button(ui, state.looping) {
@@ -210,9 +227,11 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
             egui::TextStyle::Body,
         );
         readout(ui, &state.bar_beat, bar_beat_width);
-        let bpm = tempo_button(ui, &state.bpm, state.tempo_window_open);
+        let open = state.tempo_window_open;
+        let bpm = tempo_button(ui, &state.bpm, open, BPM_BUTTON_HINT);
         bpm_left = bpm.rect.left();
-        let time_signature = tempo_button(ui, state.time_signature, state.tempo_window_open);
+        let time_signature =
+            tempo_button(ui, state.time_signature, open, TIME_SIGNATURE_BUTTON_HINT);
         if bpm.clicked() || time_signature.clicked() {
             command = Some(ToolbarCommand::ToggleTempoWindow);
         }
@@ -223,7 +242,8 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
         // 右端: 比較の部品。 右から左へ置くため、チェック、選択、文字の順に加える
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let mut split_compare = state.split_compare;
-            if theme::checkbox(ui, &mut split_compare, "左右で比較", true).changed() {
+            let response = theme::checkbox(ui, &mut split_compare, "左右で比較", true);
+            if theme::hover_text(response, SPLIT_COMPARE_HINT).changed() {
                 command = Some(ToolbarCommand::SetSplitCompare(split_compare));
             }
             if let Some(target) = compare_select(ui, state.compare_target) {
@@ -236,9 +256,10 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
 }
 
 /// 文字が `text` の、「テンポと拍子」の画面を開閉するボタン。 画面が開いている間は選択の見た目にする。
-fn tempo_button(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
+/// ホバーで `hint` を出す。
+fn tempo_button(ui: &mut Ui, text: &str, open: bool, hint: &str) -> egui::Response {
     let button = egui::Button::new(text).selected(open);
-    theme::hover_text(ui.add(button), TEMPO_BUTTON_HINT)
+    theme::hover_text(ui.add(button), hint)
 }
 
 /// 比較対象の選択を描く。 一覧は「比較なし」「補正前」「オリジナル」で、選ばれたものを返す。
@@ -253,10 +274,11 @@ fn compare_select(ui: &mut Ui, current: CompareTarget) -> Option<CompareTarget> 
         .show_ui(ui, |ui| {
             for target in COMPARE_TARGETS {
                 let is_selected = target == current;
-                let enabled = compare_target_enabled(target);
+                let availability = compare_target_availability(target);
                 let label = compare_target_label(target);
-                let response = menu_style::list_item(ui, is_selected, enabled, label);
-                if response.clicked() && !is_selected {
+                let response =
+                    menu_style::list_item(ui, is_selected, availability.enabled(), label);
+                if theme::hints(response, None, availability.reason()).clicked() && !is_selected {
                     chosen = Some(target);
                 }
             }
@@ -342,8 +364,14 @@ pub(crate) fn track_key_select(
     let items: Vec<_> = std::iter::once((TrackKey::SameAsSong, SAME_AS_SONG))
         .chain(own)
         .collect();
-    let (chosen, response) = list_select(ui, "track_key_select", current, &items);
-    response.labelled_by(label);
+    let described = Some((TrackKey::SameAsSong, SAME_AS_SONG_HINT));
+    let (chosen, response) =
+        list_select_described(ui, "track_key_select", current, &items, described);
+    // 名前を先に付ける。 名前のない部品に吹き出しを付けると、egui が吹き出しの文を読み上げの名前にする
+    let response = response.labelled_by(label);
+    if current == TrackKey::SameAsSong {
+        theme::hover_text(response, SAME_AS_SONG_HINT);
+    }
     chosen
 }
 
@@ -355,6 +383,17 @@ pub(crate) fn list_select<T: Copy + PartialEq>(
     id_salt: &str,
     current: T,
     items: &[(T, &'static str)],
+) -> (Option<T>, egui::Response) {
+    list_select_described(ui, id_salt, current, items, None)
+}
+
+/// `list_select` と同じだが、`described` があれば、一覧のその値の項目のホバーで説明を出す。
+fn list_select_described<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id_salt: &str,
+    current: T,
+    items: &[(T, &'static str)],
+    described: Option<(T, &str)>,
 ) -> (Option<T>, egui::Response) {
     let width = select_width(ui, items.iter().map(|(_, text)| *text));
     let selected = items
@@ -369,7 +408,13 @@ pub(crate) fn list_select<T: Copy + PartialEq>(
         .show_ui(ui, |ui| {
             for &(value, text) in items {
                 let is_selected = value == current;
-                if menu_style::list_item(ui, is_selected, true, text).clicked() && !is_selected {
+                let mut response = menu_style::list_item(ui, is_selected, true, text);
+                if let Some((target, hint)) = described
+                    && target == value
+                {
+                    response = theme::hover_text(response, hint);
+                }
+                if response.clicked() && !is_selected {
                     chosen = Some(value);
                 }
             }
@@ -397,12 +442,30 @@ fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
 }
 
 /// 名前が `name` のアイコンのボタンを 32 × 32 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、
-/// 背景を強調の色 (ホバーで明るく、押している間は暗く)、アイコンを濃い色で描く。
-fn icon_button(ui: &mut Ui, name: &str, enabled: bool, icon: Icon) -> bool {
+/// 背景を強調の色 (ホバーで明るく、押している間は暗く)、アイコンを濃い色で描く。 `shortcut` があれば、
+/// ツールチップの名前の後ろにキーを添える。
+fn icon_button(
+    ui: &mut Ui,
+    name: &str,
+    shortcut: Option<ShortcutAction>,
+    availability: Availability,
+    icon: Icon,
+) -> bool {
     let rect = button_rect(ui);
-    named_button::show(ui, rect, name, enabled, |painter, rect, color, response| {
-        paint_button_icon(painter, rect, color, response, icon);
-    })
+    let hint = match shortcut {
+        Some(action) => format!("{name} ({})", ShortcutTable::menu_text(action)),
+        None => name.to_string(),
+    };
+    named_button::show(
+        ui,
+        rect,
+        name,
+        &hint,
+        availability,
+        |painter, rect, color, response| {
+            paint_button_icon(painter, rect, color, response, icon);
+        },
+    )
     .clicked()
 }
 
@@ -413,7 +476,8 @@ fn loop_button(ui: &mut Ui, looping: bool) -> bool {
         ui,
         rect,
         "ループ再生",
-        true,
+        "ループ再生",
+        Availability::ENABLED,
         looping,
         |painter, rect, color, _| {
             paint_icon(painter, rect, color, Icon::Loop);
