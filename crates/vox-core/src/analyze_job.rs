@@ -11,13 +11,10 @@ use vox_analysis::{
     AnalysisProgress, F0Estimator, Pyin, VocalAnalysisOutput, analyze_vocal, estimate_pitch_marks,
 };
 use vox_io::PcmMap;
-use vox_model::{SourceFrame, SourceHash, TrackId};
+use vox_model::{SAMPLE_RATE_RANGE, SourceFrame, SourceHash, TrackId};
 
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
 use crate::session::{Session, SessionEvent};
-
-/// `analyze_vocal` と、カラオケの `analyze_tempo`・`analyze_key` が受け付けるサンプルレートの範囲 (Hz)。
-pub(crate) const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
 
 /// 解析が失敗した原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use vox_core::logging::{self, LogGuard, Logging, RealLogFs};
-use vox_core::{AutosaveFs, AutosaveSession, Clock, Session, default_autosave_dir};
+use vox_core::{AutosaveFs, AutosaveSession, Clock, Session, app_data_base, default_autosave_dir};
 
 /// 自動保存のセッションを始めて、`session` に組み込む。 `dir` は自動保存のフォルダ。 自分のセッションのフォルダと
 /// `session.lock` を作れなくても続ける (状態に残り、ステータス表示に知らせる)。 残ったセッションは、この中で
@@ -24,11 +24,7 @@ pub fn start_autosave(
 
 /// 既定の自動保存のフォルダ `%LOCALAPPDATA%\Utattemix\autosave`。 `%LOCALAPPDATA%` がなければ一時フォルダの下にする。
 pub fn default_dir() -> PathBuf {
-    let base = match std::env::var_os("LOCALAPPDATA") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => std::env::temp_dir(),
-    };
-    default_autosave_dir(&base)
+    default_autosave_dir(&app_data_base())
 }
 
 /// ログを始める (f013)。 `dir` はログのフォルダ。 失敗しない。 フォルダを作れないなどの失敗は、ログの行を捨てるだけで、

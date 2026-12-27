@@ -4,10 +4,10 @@ mod candidates;
 mod low_pitch;
 mod viterbi;
 
-use crate::{AnalysisProgress, F0Estimator, F0Frame, F0Track, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
+use crate::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
 use rayon::prelude::*;
 use vox_dsp::YinDifference;
-use vox_model::{Cents, FrameCount};
+use vox_model::{Cents, FrameCount, SAMPLE_RATE_RANGE};
 
 pub(crate) use candidates::{Candidate, cumulative_mean_normalized, frame_candidates};
 
@@ -71,7 +71,7 @@ impl PyinFrameAnalyzer {
     /// `sample_rate` が 8000 Hz 未満、または 384000 Hz を超えるとき。
     pub(crate) fn new(sample_rate: u32) -> PyinFrameAnalyzer {
         assert!(
-            (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+            SAMPLE_RATE_RANGE.contains(&sample_rate),
             "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
         );
         let tau_max = sample_rate.div_ceil(MIN_FREQUENCY) as usize;
@@ -171,7 +171,7 @@ impl F0Estimator for Pyin {
         progress: &dyn AnalysisProgress,
     ) -> Option<F0Track> {
         assert!(
-            (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+            SAMPLE_RATE_RANGE.contains(&sample_rate),
             "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
         );
         let hop = hop_of(sample_rate);

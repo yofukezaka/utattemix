@@ -7,10 +7,7 @@ use vox_io::project::{
     HistoryData, Migrations, OpenError, ProjectData, SaveError, read_project,
     read_project_analysis, read_project_pitch_marks, write_project_with_analysis,
 };
-use vox_io::{
-    FileOps, Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, PcmPin, Stage,
-    load_source_expecting,
-};
+use vox_io::{FileOps, LoadEnv, LoadError, PcmPin};
 use vox_model::{
     AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
     VocalAlignment,
@@ -21,10 +18,10 @@ use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{
     JobContext, JobDefinition, JobId, JobKind, JobOutcome, StageProgress, file_name_of,
 };
-use crate::peaks::WaveformPeaks;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::session::{Session, SessionEvent};
+use crate::source_load::{PreparedSource, SourceToPrepare, prepare_source};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 
 /// プロジェクトを開けなかった理由の種類。 ユーザー向けの文は vox-app が組み立てる。
@@ -426,16 +423,15 @@ impl JobDefinition for OpenJob {
                 report_missing(ctx, base);
                 continue;
             }
-            let request = LoadRequest {
-                path: path.clone(),
-                cache_dir: self.cache_dir.clone(),
-                job_id: ctx.id().0,
-                pcm_created: ctx.cache_grew(),
+            let to_prepare = SourceToPrepare {
+                path: &source.path,
+                cache_dir: &self.cache_dir,
+                expected: Some(source.hash),
+                first_stage: base,
             };
-            let observer = ctx.observer(base);
-            match load_source_expecting(&request, &self.env, &observer, Some(source.hash)) {
-                Ok(LoadOutcome::Cancelled) => return OpenOutput::Cancelled,
-                Ok(LoadOutcome::HashMismatch { .. }) => {
+            match prepare_source(ctx, &self.env, &to_prepare) {
+                Ok(PreparedSource::Cancelled) => return OpenOutput::Cancelled,
+                Ok(PreparedSource::HashMismatch) => {
                     registry.register_missing(
                         source.clone(),
                         MissingKind::HashMismatch { path },
@@ -443,24 +439,9 @@ impl JobDefinition for OpenJob {
                     );
                     report_missing(ctx, base);
                 }
-                Ok(LoadOutcome::Loaded {
-                    info,
-                    pcm,
-                    touch_failed,
-                    ..
-                }) => {
-                    if touch_failed {
-                        tracing::warn!(path = %source.path.display(), "cache file time not updated");
-                    }
-                    // ピークの段階の開始を通知する (ここで止められる)
-                    if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
-                        return OpenOutput::Cancelled;
-                    }
-                    match WaveformPeaks::build(pcm.samples(), info.channels, &observer) {
-                        // サンプルレート・チャンネル数・フレーム数は、用意で得た値を使う
-                        Some(peaks) => registry.register(info, pcm, peaks),
-                        None => return OpenOutput::Cancelled,
-                    }
+                // サンプルレート・チャンネル数・フレーム数は、用意で得た値を使う
+                Ok(PreparedSource::Ready { info, pcm, peaks }) => {
+                    registry.register(info, pcm, peaks);
                 }
                 Err(LoadError::NotFound { .. }) => {
                     registry.register_missing(

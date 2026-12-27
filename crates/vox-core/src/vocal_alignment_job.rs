@@ -10,9 +10,9 @@ use vox_analysis::{
     AlignmentSearch, AnalysisProgress, ShiftRange, onset_envelope, search_alignment,
 };
 use vox_io::PcmMap;
-use vox_model::{Seconds, SourceHash, TrackId};
+use vox_model::{SAMPLE_RATE_RANGE, Seconds, SourceHash, TrackId};
 
-use crate::analyze_job::{AnalysisFailure, JobProgress, SAMPLE_RATE_RANGE, to_mono};
+use crate::analyze_job::{AnalysisFailure, JobProgress, to_mono};
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
 use crate::session::{Session, SessionEvent};
 use crate::vocal_alignment::{AlignmentInput, AlignmentStart};

@@ -10,11 +10,10 @@ use std::sync::Arc;
 use vox_analysis::{TempoAnalysis, analyze_tempo};
 use vox_model::{
     AnalysisFrames, FrameCount, FrameOffset, Grid, Note, NoteId, OutputSpan, Phrase,
-    QuantizeCluster, Seconds, SourceFrame, SourceRange, TempoSections, TimeMap, TimeMapInput,
-    TimeMapParams, TimeSignature, TrackTimebase, plan_quantizes, resolve_time_map,
+    QuantizeCluster, SAMPLE_RATE_RANGE, Seconds, SourceFrame, SourceRange, TempoSections, TimeMap,
+    TimeMapInput, TimeMapParams, TimeSignature, TrackTimebase, plan_quantizes, resolve_time_map,
 };
 
-use crate::analyze_job::SAMPLE_RATE_RANGE;
 use crate::correction_plan::quantize_aim;
 use crate::dev::shift_vocal::NoProgress;
 use crate::{

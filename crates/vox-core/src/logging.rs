@@ -19,6 +19,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
+use vox_io::app_data_base_from;
 
 use crate::clock::Clock;
 
@@ -40,11 +41,9 @@ const THREAD_NAME: &str = "vox-log";
 /// ログのフォルダを `local_app_data` (`%LOCALAPPDATA%` の値) と一時フォルダから決める。 値があり空でなければ
 /// `<値>\Utattemix\logs`、それ以外は `<一時フォルダ>\Utattemix\logs`。
 pub fn log_dir_under(local_app_data: Option<OsString>, temp_dir: &Path) -> PathBuf {
-    let base = match local_app_data {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => temp_dir.to_path_buf(),
-    };
-    base.join("Utattemix").join("logs")
+    app_data_base_from(local_app_data, temp_dir)
+        .join("Utattemix")
+        .join("logs")
 }
 
 /// 既定のログのフォルダ `%LOCALAPPDATA%\Utattemix\logs\`。 値がなければ一時フォルダの下にする。

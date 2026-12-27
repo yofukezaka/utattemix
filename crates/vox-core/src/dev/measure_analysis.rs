@@ -19,10 +19,10 @@ use vox_analysis::{
     onset_envelope, search_alignment,
 };
 use vox_io::AudioFormat;
-use vox_model::{Cents, Seconds};
+use vox_model::{Cents, SAMPLE_RATE_RANGE, Seconds};
 
 use super::safe_output::read_input;
-use crate::analyze_job::{SAMPLE_RATE_RANGE, to_mono};
+use crate::analyze_job::to_mono;
 use crate::vocal_alignment::voiced_run_starts;
 
 /// 使い方の文。
@@ -1363,6 +1363,19 @@ mod tests {
             .collect();
         files.sort();
         files
+    }
+
+    #[test]
+    fn a_sample_rate_is_loaded_up_to_384000() {
+        let dir = TempDir::new("measure-analysis-rate");
+        let limit = write_wav(&dir.path().join("limit.wav"), 1, 384_000, &[0.0; 16]);
+        let above = write_wav(&dir.path().join("above.wav"), 1, 384_001, &[0.0; 16]);
+
+        assert_eq!(load(1, &limit).map(|audio| audio.sample_rate), Ok(384_000));
+        assert_eq!(
+            load(2, &above).map(|audio| audio.sample_rate),
+            Err("2 番目の引数: サンプルレートが対応の範囲の外です: 384001 Hz".to_string())
+        );
     }
 
     #[test]

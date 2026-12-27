@@ -5,15 +5,15 @@
 
 use rayon::prelude::*;
 use vox_dsp::Stft;
-use vox_model::Seconds;
+use vox_model::{SAMPLE_RATE_RANGE, Seconds};
 
+use crate::AnalysisProgress;
 use crate::karaoke::{level_gain, resample_karaoke};
 use crate::karaoke_tuning::{
     ONSET_AVERAGE_HALF_FRAMES, ONSET_HOP_SAMPLES, ONSET_LOG_GAIN, ONSET_TIME_CORRECTION_SECONDS,
     ONSET_WINDOW_SAMPLES,
 };
 use crate::progress::{OverallProgress, StageProgress};
-use crate::{AnalysisProgress, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 /// `onset_envelope` の進捗の重み: 12 kHz への変換は 0.0 以上 `RESAMPLE_END` 以下。 テンポの解析の全体の重み
 /// (変換 0〜0.35、発音の強さ 0.35〜0.80) の比に合わせる。
@@ -71,7 +71,7 @@ pub fn onset_envelope(
     progress: &dyn AnalysisProgress,
 ) -> Option<OnsetEnvelope> {
     assert!(
-        (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+        SAMPLE_RATE_RANGE.contains(&sample_rate),
         "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
     );
     let overall = OverallProgress::new(progress);

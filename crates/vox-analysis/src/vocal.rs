@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use vox_model::{AnalysisFrames, Cents, ExpressionTag, SourceFrame, SourceRange};
+use vox_model::{
+    AnalysisFrames, Cents, ExpressionTag, SAMPLE_RATE_RANGE, SourceFrame, SourceRange,
+};
 
 use crate::expression::decompose;
 use crate::loudness::{classify, frame_loudness_db};
@@ -10,7 +12,7 @@ use crate::onset::onset_strength;
 use crate::progress::{OverallProgress, StageProgress};
 use crate::segment::{FrameRange, segment_notes};
 use crate::tuning::estimate_tuning_offset;
-use crate::{AnalysisProgress, F0Estimator, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
+use crate::{AnalysisProgress, F0Estimator};
 
 /// 解析の手法の版。 解析の結果が変わる変更をするたびに 1 増やす。
 pub const METHOD_VERSION: u32 = 1;
@@ -101,7 +103,7 @@ fn analyze_with_tuning(
     tuning: Tuning,
 ) -> Option<VocalAnalysisOutput> {
     assert!(
-        (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+        SAMPLE_RATE_RANGE.contains(&sample_rate),
         "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
     );
     let overall = OverallProgress::new(progress);

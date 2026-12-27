@@ -28,8 +28,3 @@ pub use pitch_marks::{PITCH_MARK_METHOD_VERSION, estimate_pitch_marks};
 pub use pyin::Pyin;
 pub use tempo::{TempoAnalysis, analyze_tempo};
 pub use vocal::{AnalyzedNote, METHOD_VERSION, VocalAnalysisOutput, analyze_vocal, modulation};
-
-/// 解析が受け付けるサンプルレートの下限 (Hz)。
-pub(crate) const MIN_SAMPLE_RATE: u32 = 8000;
-/// 解析が受け付けるサンプルレートの上限 (Hz)。
-pub(crate) const MAX_SAMPLE_RATE: u32 = 384_000;

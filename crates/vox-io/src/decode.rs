@@ -2,6 +2,8 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
+use vox_model::SAMPLE_RATE_RANGE;
+
 use crate::error::{DecodeError, LoadError, SinkError};
 use crate::{symphonia_decoder, wav};
 
@@ -84,10 +86,6 @@ fn is_wav(src: &mut dyn ReadSeek) -> Result<bool, DecodeError> {
     Ok(filled == head.len() && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE")
 }
 
-/// 受け付けるサンプルレートの下限と上限 (Hz)。
-pub(crate) const MIN_SAMPLE_RATE: u32 = 8000;
-pub(crate) const MAX_SAMPLE_RATE: u32 = 384000;
-
 /// 形式の検査。 チャンネル数 0 は `DecodeFailed`、3 以上は `UnsupportedChannels`、
 /// サンプルレートが 8000 Hz 以上 384000 Hz 以下の外なら `UnsupportedSampleRate`。 この順に確かめる。
 pub fn check_format(file_name: &str, f: &AudioFormat) -> Result<(), LoadError> {
@@ -102,7 +100,7 @@ pub fn check_format(file_name: &str, f: &AudioFormat) -> Result<(), LoadError> {
             channels: f.channels,
         });
     }
-    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&f.sample_rate) {
+    if !SAMPLE_RATE_RANGE.contains(&f.sample_rate) {
         return Err(LoadError::UnsupportedSampleRate {
             file_name: file_name.to_string(),
             sample_rate: f.sample_rate,

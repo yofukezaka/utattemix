@@ -6,18 +6,15 @@
 
 use std::fmt;
 use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
+use std::sync::Arc;
 
-use crossbeam_channel::{Receiver, Sender};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::logging;
 use crate::project_session::folder_key;
-use crate::settings_store::{Pending, SettingsFs, finish_one, lock, write_file_atomically};
+use crate::settings_store::{SettingsFs, write_file_atomically};
+use crate::write_worker::{WriteHandler, WriteWorker};
 
 /// 一覧に残すプロジェクトの数の上限。
 pub const MAX_RECENT_PROJECTS: usize = 10;
@@ -220,6 +217,20 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    /// 書けなかった操作を、メモリの一覧に当てて、次に書くときまで残す。
+    fn keep_unsaved(&mut self, op: &RecentOp) -> RecentWriteError {
+        op.apply(&mut self.memory);
+        self.unsaved.push(op.clone());
+        RecentWriteError
+    }
+}
+
+impl WriteHandler for WorkerState {
+    type Request = RecentOp;
+    type Output = RecentWriteResult;
+    const THREAD_NAME: &'static str = "recent-projects-writer";
+    const PANIC_LOG_NAME: &'static str = "recent_projects_write";
+
     fn handle(&mut self, op: &RecentOp) -> RecentWriteResult {
         let mut list = match load_recent_projects(&self.dir, self.fs.as_ref()) {
             Ok(list) => list,
@@ -253,11 +264,8 @@ impl WorkerState {
         }
     }
 
-    /// 書けなかった操作を、メモリの一覧に当てて、次に書くときまで残す。
-    fn keep_unsaved(&mut self, op: &RecentOp) -> RecentWriteError {
-        op.apply(&mut self.memory);
-        self.unsaved.push(op.clone());
-        RecentWriteError
+    fn after_panic(&mut self, op: &RecentOp) -> RecentWriteResult {
+        Err(self.keep_unsaved(op))
     }
 }
 
@@ -265,13 +273,9 @@ impl WorkerState {
 ///
 /// 操作ごとにファイルを読み直して操作を当てるので、同じ設定フォルダに書く書き手が複数いても、
 /// 別の書き手が加えた項目を消さない。 一時ファイル名にプロセスの中の連番が入るので、書き手が同じ
-/// プロセスに複数いても一時ファイルは衝突しない。
+/// プロセスに複数いても一時ファイルは衝突しない。 捨てるときは、待っている操作を終えてから戻る。
 pub struct RecentProjectsWriter {
-    requests: Option<Sender<RecentOp>>,
-    results_tx: Sender<RecentWriteResult>,
-    results: Receiver<RecentWriteResult>,
-    pending: Pending,
-    worker: Option<JoinHandle<()>>,
+    worker: WriteWorker<WorkerState>,
 }
 
 impl RecentProjectsWriter {
@@ -282,81 +286,34 @@ impl RecentProjectsWriter {
         fs: Arc<dyn SettingsFs>,
         initial: RecentProjects,
     ) -> RecentProjectsWriter {
-        let (requests_tx, requests_rx) = crossbeam_channel::unbounded::<RecentOp>();
-        let (results_tx, results) = crossbeam_channel::unbounded();
-        let pending: Pending = Arc::new((Mutex::new(0), Condvar::new()));
-
-        let worker_results = results_tx.clone();
-        let worker_pending = Arc::clone(&pending);
-        let mut state = WorkerState {
+        let state = WorkerState {
             dir,
             fs,
             memory: initial,
             unsaved: Vec::new(),
         };
-        let worker = std::thread::Builder::new()
-            .name("recent-projects-writer".to_string())
-            .spawn(logging::inherit(move || {
-                for op in requests_rx {
-                    // ワーカーのパニックは失敗として報告し、次の操作を続ける
-                    let result = catch_unwind(AssertUnwindSafe(|| state.handle(&op)))
-                        .unwrap_or_else(|payload| {
-                            logging::log_panic("recent_projects_write", payload.as_ref());
-                            Err(state.keep_unsaved(&op))
-                        });
-                    let _ = worker_results.send(result);
-                    finish_one(&worker_pending);
-                }
-            }))
-            .ok();
-
         RecentProjectsWriter {
-            requests: worker.as_ref().map(|_| requests_tx),
-            results_tx,
-            results,
-            pending,
-            worker,
+            worker: WriteWorker::start(state),
         }
     }
 
     /// 操作を渡す。 待たずに戻る。
     pub fn submit(&self, op: RecentOp) {
-        let Some(requests) = &self.requests else {
-            // ワーカーを始められなかった。 書けなかったことにする
-            let _ = self.results_tx.send(Err(RecentWriteError));
-            return;
-        };
-        *lock(&self.pending.0) += 1;
-        if requests.send(op).is_err() {
-            finish_one(&self.pending);
-            let _ = self.results_tx.send(Err(RecentWriteError));
-        }
+        self.worker.submit(op, |_| Err(RecentWriteError));
     }
 
     /// 書き込みの結果を 1 件取り出す (操作を渡した順)。 なければ `None`。
     pub fn try_recv_result(&self) -> Option<RecentWriteResult> {
-        self.results.try_recv().ok()
+        self.worker.try_recv_result()
     }
 
     /// 渡した操作がすべて終わるまで待つ (テスト用)。 30 秒で打ち切り、終わっていなければ panic する。
     #[cfg(test)]
     pub(crate) fn wait_idle(&self) {
-        let limit = crate::settings_store::WAIT_IDLE_LIMIT;
-        let (count, idle) = &*self.pending;
-        let guard = lock(count);
-        let (guard, _) = idle
-            .wait_timeout_while(guard, limit, |count| *count > 0)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(*guard, 0, "書き込みが {limit:?} で終わらない");
-    }
-}
-
-impl Drop for RecentProjectsWriter {
-    /// 待っている操作を終えてから戻る。
-    fn drop(&mut self) {
-        self.requests = None;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        let limit = crate::write_worker::WAIT_IDLE_LIMIT;
+        assert!(
+            self.worker.wait_idle_for(limit),
+            "書き込みが {limit:?} で終わらない"
+        );
     }
 }

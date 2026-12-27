@@ -128,6 +128,9 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+mod source_load;
+#[cfg(test)]
+mod source_load_tests;
 mod source_segments;
 mod split_merge_plan;
 #[cfg(test)]
@@ -165,6 +168,7 @@ mod vocal_alignment_store;
 #[cfg(test)]
 mod vocal_alignment_tests;
 mod worker_pool;
+mod write_worker;
 
 pub use analyze_job::AnalysisFailure;
 pub use audio_settings::{
@@ -237,6 +241,8 @@ pub use vox_engine::{
     fake_device,
 };
 pub use vox_io::LoadError;
+// アプリのデータを置くフォルダの基準。 vox-app は vox-io に依存しない。
+pub use vox_io::{app_data_base, app_data_base_from};
 pub use vox_render::{
     FrameWindow, phrase_render_range, phrase_render_ranges, target_pitch_curve,
     target_pitch_curve_in, target_pitch_curve_window,

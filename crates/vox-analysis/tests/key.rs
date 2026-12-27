@@ -401,3 +401,13 @@ fn a_sample_rate_below_the_limit_panics() {
 fn a_sample_rate_above_the_limit_panics() {
     let _ = analyze_key(&[0.0; 10], 384_001, &RecordingProgress::new());
 }
+
+#[test]
+fn a_sample_rate_at_the_upper_limit_is_accepted() {
+    let result =
+        std::panic::catch_unwind(|| analyze_key(&[0.0; 10], 384_000, &RecordingProgress::new()));
+    assert!(
+        matches!(result, Ok(Some(_))),
+        "384000 Hz は受け付ける: {result:?}"
+    );
+}

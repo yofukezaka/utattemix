@@ -506,6 +506,37 @@ fn a_panicking_file_operation_is_applied_to_the_memory_list() {
 }
 
 #[test]
+fn the_writer_runs_on_the_recent_projects_writer_thread() {
+    /// フォルダを作る操作を呼んだスレッドの名前を控える。
+    #[derive(Default)]
+    struct ThreadNameFs {
+        name: std::sync::Mutex<Option<String>>,
+    }
+    impl SettingsFs for ThreadNameFs {
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            *self.name.lock().unwrap() = std::thread::current().name().map(str::to_string);
+            RealSettingsFs.create_dir_all(path)
+        }
+    }
+
+    let tmp = TempDir::new("recent-thread-name");
+    let fs = Arc::new(ThreadNameFs::default());
+    let writer = RecentProjectsWriter::new(
+        tmp.path().to_path_buf(),
+        Arc::clone(&fs) as Arc<dyn SettingsFs>,
+        RecentProjects::default(),
+    );
+
+    writer.submit(RecentOp::Add(path("a")));
+    writer.wait_idle();
+
+    assert_eq!(
+        fs.name.lock().unwrap().as_deref(),
+        Some("recent-projects-writer")
+    );
+}
+
+#[test]
 fn operations_that_could_not_be_written_are_kept_for_the_next_write() {
     let tmp = TempDir::new("recent-unsaved");
     tmp.write(

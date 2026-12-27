@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::source::hex_digit;
+use crate::hex::{parse_hex, write_hex};
 use crate::{Cents, CurveOverride, FrameCount, SourceRange, TrackFrame};
 
 /// トラックの中で一意な音符の識別子。 1 以上で、`VocalAnalysis::next_note_id` より小さい。
@@ -471,25 +471,14 @@ pub struct AnalysisHash(pub [u8; 32]);
 
 impl fmt::Display for AnalysisHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        write_hex(&self.0, f)
     }
 }
 
 impl AnalysisHash {
     /// 64 桁の小文字 16 進数から作る。 桁数が違う、大文字を含む、16 進数でない文字を含む場合は `None`。
     pub fn from_hex(text: &str) -> Option<AnalysisHash> {
-        let bytes = text.as_bytes();
-        if bytes.len() != 64 {
-            return None;
-        }
-        let mut out = [0u8; 32];
-        for (index, byte) in out.iter_mut().enumerate() {
-            *byte = (hex_digit(bytes[2 * index])? << 4) | hex_digit(bytes[2 * index + 1])?;
-        }
-        Some(AnalysisHash(out))
+        parse_hex(text).map(AnalysisHash)
     }
 }
 

@@ -927,3 +927,30 @@ fn a_panicking_file_operation_is_reported_as_a_failure_and_the_worker_goes_on() 
     );
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(256));
 }
+
+#[test]
+fn the_writer_runs_on_the_settings_writer_thread() {
+    /// フォルダを作る操作を呼んだスレッドの名前を控える。
+    #[derive(Default)]
+    struct ThreadNameFs {
+        name: std::sync::Mutex<Option<String>>,
+    }
+    impl SettingsFs for ThreadNameFs {
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            *self.name.lock().unwrap() = std::thread::current().name().map(str::to_string);
+            RealSettingsFs.create_dir_all(path)
+        }
+    }
+
+    let tmp = TempDir::new("writer-thread-name");
+    let fs = Arc::new(ThreadNameFs::default());
+    let writer = SettingsWriter::new(
+        tmp.path().to_path_buf(),
+        Arc::clone(&fs) as Arc<dyn SettingsFs>,
+    );
+
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(512)));
+    assert!(writer.wait_idle());
+
+    assert_eq!(fs.name.lock().unwrap().as_deref(), Some("settings-writer"));
+}

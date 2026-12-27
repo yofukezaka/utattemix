@@ -5,7 +5,11 @@
 //! 音源のハッシュ (32 バイト)、解析のフレームの値のハッシュ (32 バイト)、マークの数 N (u64)、
 //! マーク (u64 ×N。 元音源時刻で狭義に増える)。
 
-use vox_model::{AnalysisHash, PitchMarks, PitchMarksHash, SourceFrame, SourceHash};
+use vox_model::{
+    AnalysisHash, PitchMarks, PitchMarksHash, SAMPLE_RATE_RANGE, SourceFrame, SourceHash,
+};
+
+use crate::byte_reader::Reader;
 
 /// ファイルの先頭のマジック。
 const MAGIC: &[u8; 8] = b"VOXPMRK1";
@@ -15,10 +19,6 @@ const FORMAT_VERSION: u32 = 1;
 const HEADER_LEN: usize = 92;
 /// 1 マークあたりのバイト数。
 const BYTES_PER_MARK: usize = 8;
-/// 受け付けるサンプルレートの下限。
-const MIN_SAMPLE_RATE: u32 = 8000;
-/// 受け付けるサンプルレートの上限。
-const MAX_SAMPLE_RATE: u32 = 384_000;
 
 /// `PitchMarks` をピッチマークのファイルのバイト列にする。 同じ値からはいつも同じバイト列になる。
 pub fn encode_pitch_marks(marks: &PitchMarks) -> Vec<u8> {
@@ -43,7 +43,7 @@ pub fn encode_pitch_marks(marks: &PitchMarks) -> Vec<u8> {
 /// (92 + 8 × N バイト) と違う、サンプルレートが 8000 以上 384000 以下でない、マークが狭義に増えない
 /// ものである。
 pub fn decode_pitch_marks(bytes: &[u8]) -> Option<PitchMarks> {
-    let mut reader = Reader { bytes, position: 0 };
+    let mut reader = Reader::new(bytes);
     if reader.take(MAGIC.len())? != MAGIC {
         return None;
     }
@@ -52,10 +52,10 @@ pub fn decode_pitch_marks(bytes: &[u8]) -> Option<PitchMarks> {
     }
     let sample_rate = reader.read_u32()?;
     let method_version = reader.read_u32()?;
-    let source = SourceHash(reader.read_hash()?);
-    let analysis = AnalysisHash(reader.read_hash()?);
+    let source = SourceHash(read_hash(&mut reader)?);
+    let analysis = AnalysisHash(read_hash(&mut reader)?);
     let count = usize::try_from(reader.read_u64()?).ok()?;
-    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
+    if !SAMPLE_RATE_RANGE.contains(&sample_rate) {
         return None;
     }
     let expected_len = count.checked_mul(BYTES_PER_MARK)?.checked_add(HEADER_LEN)?;
@@ -82,31 +82,8 @@ pub fn pitch_marks_file_name(hash: &PitchMarksHash) -> String {
     format!("{hash}.bin")
 }
 
-/// バイト列を先頭から順に読む。 足りなければ `None`。
-struct Reader<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let end = self.position.checked_add(len)?;
-        let slice = self.bytes.get(self.position..end)?;
-        self.position = end;
-        Some(slice)
-    }
-
-    fn read_u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    fn read_u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-
-    fn read_hash(&mut self) -> Option<[u8; 32]> {
-        self.take(32)?.try_into().ok()
-    }
+fn read_hash(reader: &mut Reader<'_>) -> Option<[u8; 32]> {
+    reader.take(32)?.try_into().ok()
 }
 
 #[cfg(test)]

@@ -4,15 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use vox_io::{
-    Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, PcmMap, Stage, load_source,
-};
+use vox_io::{LoadEnv, LoadError, PcmMap};
 use vox_model::{Source, TrackRole};
 
 use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome, file_name_of};
 use crate::peaks::WaveformPeaks;
 use crate::session::{Session, SessionEvent};
+use crate::source_load::{PreparedSource, SourceToPrepare, prepare_source};
 
 /// 読み込みのジョブの結果。
 pub(crate) enum LoadOutput {
@@ -90,42 +89,24 @@ impl JobDefinition for LoadJob {
         vec![1.0, 1.0, 1.0]
     }
 
-    /// ハッシュの計算とデコード (`load_source`) の後、波形ピークを作る。
+    /// ハッシュの計算とデコードの後、波形ピークを作る。
     fn run(&self, ctx: &JobContext) -> LoadOutput {
-        let request = LoadRequest {
-            path: self.path.clone(),
-            cache_dir: self.cache_dir.clone(),
-            job_id: ctx.id().0,
-            pcm_created: ctx.cache_grew(),
+        let source = SourceToPrepare {
+            path: &self.path,
+            cache_dir: &self.cache_dir,
+            expected: None,
+            first_stage: 0,
         };
-        let observer = ctx.observer(0);
-        match load_source(&request, &self.env, &observer) {
+        match prepare_source(ctx, &self.env, &source) {
             Err(error) => LoadOutput::Failed(error),
-            Ok(LoadOutcome::Cancelled) => LoadOutput::Cancelled,
+            Ok(PreparedSource::Cancelled) => LoadOutput::Cancelled,
             // 期待するハッシュを渡さない読み込みでは起きない
-            Ok(LoadOutcome::HashMismatch { .. }) => LoadOutput::Cancelled,
-            Ok(LoadOutcome::Loaded {
-                info,
+            Ok(PreparedSource::HashMismatch) => LoadOutput::Cancelled,
+            Ok(PreparedSource::Ready { info, pcm, peaks }) => LoadOutput::Loaded {
+                source: info,
                 pcm,
-                touch_failed,
-                ..
-            }) => {
-                if touch_failed {
-                    tracing::warn!(path = %self.path.display(), "cache file time not updated");
-                }
-                // ピークの段階の開始を通知する (ここで止められる)
-                if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
-                    return LoadOutput::Cancelled;
-                }
-                match WaveformPeaks::build(pcm.samples(), info.channels, &observer) {
-                    Some(peaks) => LoadOutput::Loaded {
-                        source: info,
-                        pcm,
-                        peaks,
-                    },
-                    None => LoadOutput::Cancelled,
-                }
-            }
+                peaks,
+            },
         }
     }
 

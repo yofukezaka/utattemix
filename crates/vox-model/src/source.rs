@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::hex::{parse_hex, write_hex};
 use crate::time::FrameCount;
 
 /// 音源の内容のハッシュ (blake3 の 32 バイト)。
@@ -11,34 +12,14 @@ pub struct SourceHash(pub [u8; 32]);
 
 impl fmt::Display for SourceHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        write_hex(&self.0, f)
     }
 }
 
 impl SourceHash {
     /// 64 桁の小文字 16 進数から作る。 桁数が違う、大文字を含む、16 進数でない文字を含む場合は `None`。
     pub fn from_hex(text: &str) -> Option<SourceHash> {
-        let bytes = text.as_bytes();
-        if bytes.len() != 64 {
-            return None;
-        }
-        let mut out = [0u8; 32];
-        for (index, byte) in out.iter_mut().enumerate() {
-            *byte = (hex_digit(bytes[2 * index])? << 4) | hex_digit(bytes[2 * index + 1])?;
-        }
-        Some(SourceHash(out))
-    }
-}
-
-/// 小文字の 16 進数 1 桁の値。
-pub(crate) fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
+        parse_hex(text).map(SourceHash)
     }
 }
 

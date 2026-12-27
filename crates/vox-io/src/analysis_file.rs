@@ -5,7 +5,9 @@
 //! (u32 ×3)、フレームの数 N (u64)、F0 (f64 ×N、値なしは NaN)、ドリフト (f64 ×N、値なしは NaN)、
 //! 有声確率 (f32 ×N)、音量 (f32 ×N)、区別 (u8 ×N。 0: `Silence`、1: `Unvoiced`、2: `Voiced`)。
 
-use vox_model::{AnalysisFrames, AnalysisHash, Cents, FrameClass};
+use vox_model::{AnalysisFrames, AnalysisHash, Cents, FrameClass, SAMPLE_RATE_RANGE};
+
+use crate::byte_reader::Reader;
 
 /// プロジェクトのフォルダの中の、解析結果のファイルを置くフォルダの名前。
 pub const ANALYSIS_DIR: &str = "analysis";
@@ -18,10 +20,6 @@ const FORMAT_VERSION: u32 = 1;
 const HEADER_LEN: usize = 32;
 /// 1 フレームあたりのバイト数 (F0 8 + ドリフト 8 + 有声確率 4 + 音量 4 + 区別 1)。
 const BYTES_PER_FRAME: usize = 25;
-/// 受け付けるサンプルレートの下限。
-const MIN_SAMPLE_RATE: u32 = 8000;
-/// 受け付けるサンプルレートの上限。
-const MAX_SAMPLE_RATE: u32 = 384_000;
 
 /// `AnalysisFrames` を解析結果のファイルのバイト列にする。 同じ値からはいつも同じバイト列になる。
 pub fn encode_analysis_frames(frames: &AnalysisFrames) -> Vec<u8> {
@@ -57,7 +55,7 @@ pub fn encode_analysis_frames(frames: &AnalysisFrames) -> Vec<u8> {
 /// 有声確率の範囲外と NaN、音量の NaN と ±∞) を持つもの。 F0 とドリフトの `f64::NAN` のビット列は値なしになる。
 /// `f64::NAN` と違うビット列の NaN は壊れたファイルとする (書き直すとバイト列とハッシュが変わるため)。
 pub fn decode_analysis_frames(bytes: &[u8]) -> Option<AnalysisFrames> {
-    let mut reader = Reader { bytes, position: 0 };
+    let mut reader = Reader::new(bytes);
     if reader.take(MAGIC.len())? != MAGIC {
         return None;
     }
@@ -68,7 +66,7 @@ pub fn decode_analysis_frames(bytes: &[u8]) -> Option<AnalysisFrames> {
     let hop = reader.read_u32()?;
     let method_version = reader.read_u32()?;
     let count = usize::try_from(reader.read_u64()?).ok()?;
-    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
+    if !SAMPLE_RATE_RANGE.contains(&sample_rate) {
         return None;
     }
     let expected_len = count
@@ -77,10 +75,10 @@ pub fn decode_analysis_frames(bytes: &[u8]) -> Option<AnalysisFrames> {
     if bytes.len() != expected_len {
         return None;
     }
-    let f0 = reader.read_cents_column(count)?;
-    let drift = reader.read_cents_column(count)?;
-    let voiced_probability = reader.read_f32_column(count)?;
-    let loudness_db = reader.read_f32_column(count)?;
+    let f0 = read_cents_column(&mut reader, count)?;
+    let drift = read_cents_column(&mut reader, count)?;
+    let voiced_probability = read_f32_column(&mut reader, count)?;
+    let loudness_db = read_f32_column(&mut reader, count)?;
     let class = reader
         .take(count)?
         .iter()
@@ -164,55 +162,32 @@ fn byte_to_class(byte: u8) -> Option<FrameClass> {
     }
 }
 
-/// バイト列を先頭から順に読む。 足りなければ `None`。
-struct Reader<'a> {
-    bytes: &'a [u8],
-    position: usize,
+/// セントの列を読む。 `f64::NAN` のビット列は値なしにする。 ほかのビット列の NaN は壊れたファイル (`None`)。
+fn read_cents_column(reader: &mut Reader<'_>, count: usize) -> Option<Vec<Option<Cents>>> {
+    let raw = reader.take(count.checked_mul(8)?)?;
+    let (chunks, _) = raw.as_chunks::<8>();
+    chunks
+        .iter()
+        .map(|chunk| {
+            let value = f64::from_le_bytes(*chunk);
+            if value.is_nan() {
+                (value.to_bits() == f64::NAN.to_bits()).then_some(None)
+            } else {
+                Some(Some(Cents(value)))
+            }
+        })
+        .collect()
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let end = self.position.checked_add(len)?;
-        let slice = self.bytes.get(self.position..end)?;
-        self.position = end;
-        Some(slice)
-    }
-
-    fn read_u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    fn read_u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-
-    /// セントの列を読む。 `f64::NAN` のビット列は値なしにする。 ほかのビット列の NaN は壊れたファイル (`None`)。
-    fn read_cents_column(&mut self, count: usize) -> Option<Vec<Option<Cents>>> {
-        let raw = self.take(count.checked_mul(8)?)?;
-        let (chunks, _) = raw.as_chunks::<8>();
+fn read_f32_column(reader: &mut Reader<'_>, count: usize) -> Option<Vec<f32>> {
+    let raw = reader.take(count.checked_mul(4)?)?;
+    let (chunks, _) = raw.as_chunks::<4>();
+    Some(
         chunks
             .iter()
-            .map(|chunk| {
-                let value = f64::from_le_bytes(*chunk);
-                if value.is_nan() {
-                    (value.to_bits() == f64::NAN.to_bits()).then_some(None)
-                } else {
-                    Some(Some(Cents(value)))
-                }
-            })
-            .collect()
-    }
-
-    fn read_f32_column(&mut self, count: usize) -> Option<Vec<f32>> {
-        let raw = self.take(count.checked_mul(4)?)?;
-        let (chunks, _) = raw.as_chunks::<4>();
-        Some(
-            chunks
-                .iter()
-                .map(|chunk| f32::from_le_bytes(*chunk))
-                .collect(),
-        )
-    }
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
