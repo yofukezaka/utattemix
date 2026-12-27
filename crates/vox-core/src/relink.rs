@@ -3,15 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use vox_io::{
-    Flow, LoadEnv, LoadObserver, LoadOutcome, LoadRequest, PcmMap, Stage, load_source_expecting,
-};
+use vox_io::{LoadEnv, PcmMap};
 use vox_model::{Source, SourceHash};
 
 use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome, file_name_of};
 use crate::peaks::WaveformPeaks;
 use crate::session::{Session, SessionEvent};
+use crate::source_load::{PreparedSource, SourceToPrepare, prepare_source};
 
 /// 再リンクのジョブの結果。
 // `PcmMap` が保護を持つようになって大きくなった。 結果は 1 つのジョブにつき 1 回だけ受け渡すので、箱にはしない
@@ -95,39 +94,21 @@ impl JobDefinition for RelinkJob {
     /// ハッシュの計算の後で一致しなければ、その時点でジョブを終える (デコードもキャッシュファイルの書き込みも
     /// しない)。 ファイルを読めない (I/O エラー)、サンプルを用意できない場合は `Unreadable`。
     fn run(&self, ctx: &JobContext) -> RelinkOutput {
-        let request = LoadRequest {
-            path: self.path.clone(),
-            cache_dir: self.cache_dir.clone(),
-            job_id: ctx.id().0,
-            pcm_created: ctx.cache_grew(),
+        let source = SourceToPrepare {
+            path: &self.path,
+            cache_dir: &self.cache_dir,
+            expected: Some(self.hash),
+            first_stage: 0,
         };
-        let observer = ctx.observer(0);
-        match load_source_expecting(&request, &self.env, &observer, Some(self.hash)) {
+        match prepare_source(ctx, &self.env, &source) {
             Err(_) => RelinkOutput::Unreadable,
-            Ok(LoadOutcome::Cancelled) => RelinkOutput::Cancelled,
-            Ok(LoadOutcome::HashMismatch { .. }) => RelinkOutput::HashMismatch,
-            Ok(LoadOutcome::Loaded {
-                info,
+            Ok(PreparedSource::Cancelled) => RelinkOutput::Cancelled,
+            Ok(PreparedSource::HashMismatch) => RelinkOutput::HashMismatch,
+            Ok(PreparedSource::Ready { info, pcm, peaks }) => RelinkOutput::Relinked {
+                source: info,
                 pcm,
-                touch_failed,
-                ..
-            }) => {
-                if touch_failed {
-                    tracing::warn!(path = %self.path.display(), "cache file time not updated");
-                }
-                // ピークの段階の開始を通知する (ここで止められる)
-                if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
-                    return RelinkOutput::Cancelled;
-                }
-                match WaveformPeaks::build(pcm.samples(), info.channels, &observer) {
-                    Some(peaks) => RelinkOutput::Relinked {
-                        source: info,
-                        pcm,
-                        peaks,
-                    },
-                    None => RelinkOutput::Cancelled,
-                }
-            }
+                peaks,
+            },
         }
     }
 

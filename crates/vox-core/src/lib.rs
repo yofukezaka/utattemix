@@ -128,6 +128,9 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+mod source_load;
+#[cfg(test)]
+mod source_load_tests;
 mod source_segments;
 mod split_merge_plan;
 #[cfg(test)]
