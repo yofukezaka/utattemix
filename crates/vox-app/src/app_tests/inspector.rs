@@ -160,6 +160,7 @@ impl Fixture {
 
     /// メニューバーのボタンを押す。 ツールバーやインスペクターに同じ名前の部品 (`再生`、`表示`) があっても、
     /// メニューバーのボタンだけを選ぶ。
+    #[track_caller]
     pub(super) fn click_menu(&mut self, label: &str) {
         let nodes: Vec<_> = self
             .harness
@@ -172,25 +173,15 @@ impl Fixture {
     }
 
     /// 「編集」メニューの項目を選ぶ。
+    #[track_caller]
     pub(super) fn edit_menu(&mut self, item: &str) {
-        self.click_menu("編集");
-        let menu_item = self.menu_item(item);
-        assert!(menu_item.is_some(), "「{item}」の項目が表示されている");
-        if let Some(menu_item) = menu_item {
-            menu_item.click();
-        }
-        self.harness.run();
+        self.choose_menu_item("編集", item);
     }
 
     /// 「トラック」メニューの項目を選ぶ。
+    #[track_caller]
     pub(super) fn track_menu(&mut self, item: &str) {
-        self.click_menu("トラック");
-        let menu_item = self.menu_item(item);
-        assert!(menu_item.is_some(), "「{item}」の項目が表示されている");
-        if let Some(menu_item) = menu_item {
-            menu_item.click();
-        }
-        self.harness.run();
+        self.choose_menu_item("トラック", item);
     }
 
     /// 開いているメニューの項目 (ボタン) のノード。 ツールバーに同じ名前のボタン (`元に戻す` など) があるため、
@@ -209,6 +200,7 @@ impl Fixture {
     }
 
     /// 「編集」メニューを開いて、項目が無効かを読み、閉じる。
+    #[track_caller]
     pub(super) fn edit_item_disabled(&mut self, item: &str) -> bool {
         self.click_menu("編集");
         let disabled = self.item_disabled(item);
@@ -217,6 +209,7 @@ impl Fixture {
     }
 
     /// 「トラック」メニューを開いて、項目が無効かを読み、閉じる。
+    #[track_caller]
     fn track_item_disabled(&mut self, item: &str) -> bool {
         self.click_menu("トラック");
         let disabled = self.item_disabled(item);

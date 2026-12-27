@@ -170,6 +170,7 @@ fn fixture_with_recent(
 
 impl Fixture {
     /// 「ファイル」>「最近使ったプロジェクト」を開く。
+    #[track_caller]
     fn open_recent_menu(&mut self) {
         self.open_menu(&["ファイル", SUBMENU]);
     }
@@ -235,14 +236,10 @@ impl Fixture {
     }
 
     /// サブメニューの項目 `label` を選ぶ。
+    #[track_caller]
     pub(super) fn choose_recent(&mut self, label: &str) {
         self.open_recent_menu();
-        let item = self.menu_item(label);
-        assert!(item.is_some(), "「{label}」の項目が表示されている");
-        if let Some(item) = item {
-            item.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item(label);
     }
 
     /// 見つからないときの確認の文が出るまで描画する。

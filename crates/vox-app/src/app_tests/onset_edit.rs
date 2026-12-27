@@ -57,23 +57,11 @@ impl Fixture {
             .map(|node| node.accesskit_node().is_disabled())
     }
 
-    /// `label` のチェックボックスを押す。
-    fn click_check(&mut self, label: &str) {
-        let node = self.harness.query_by_role_and_label(Role::CheckBox, label);
-        assert!(
-            node.is_some(),
-            "「{label}」のチェックボックスが表示されている"
-        );
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
-    }
-
     /// 右ペインを「詳細」にして、「発音位置を直す」を押して ON にする。
+    #[track_caller]
     pub(super) fn turn_onsets_on(&mut self) {
         self.show_detail();
-        self.click_check(ONSET_LABEL);
+        self.click_checkbox(ONSET_LABEL);
         assert!(self.edit_onsets(), "ON にできた");
     }
 
@@ -124,12 +112,12 @@ fn o1_starts_off_and_is_not_saved() {
     fixture.show_detail();
     assert_eq!(fixture.onset_checkbox(), Some(Toggled::False));
 
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     assert!(fixture.edit_onsets(), "チェックボックスで ON にできる");
     assert_eq!(fixture.onset_checkbox(), Some(Toggled::True));
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     assert!(!fixture.edit_onsets());
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     assert!(fixture.edit_onsets());
 
     // ON のまま保存しても、プロジェクトにもアプリの設定にも eframe の永続化にも書かれない
@@ -192,7 +180,7 @@ fn o1_switching_to_guide_turns_it_off() {
     );
 
     // 右ペインを隠している間は ON のまま。 「表示」メニューで「ガイド」にすると OFF
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     fixture.toggle_panel("右ペイン");
     assert!(
         fixture.app().layout().side_pane.is_none(),
@@ -249,14 +237,14 @@ fn o1_disabled_without_target_notes_or_frames() {
         Some(true),
         "解析のフレームの値がない"
     );
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     assert!(!fixture.edit_onsets(), "無効の間は押しても ON にならない");
 
     // 音符が 1 個
     let mut fixture = onset_scene("o1-one", vec![note_a()], &[(200, 400)]);
     fixture.show_detail();
     assert_eq!(fixture.onset_checkbox_disabled(), Some(false), "音符 1 個");
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     assert!(fixture.edit_onsets());
 }
 
@@ -265,18 +253,18 @@ fn o1_onsets_and_draw_curve_turn_each_other_off() {
     let mut fixture = Fixture::vocal_fixture("o1-exclusive");
     fixture.show_detail();
 
-    fixture.click_check(DRAW_LABEL);
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.app().vocal_editor().draw_curve);
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     assert!(fixture.edit_onsets());
     assert!(!fixture.app().vocal_editor().draw_curve, "描くほうは OFF");
 
-    fixture.click_check(DRAW_LABEL);
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.app().vocal_editor().draw_curve);
     assert!(!fixture.edit_onsets(), "発音位置のほうは OFF");
 
     // OFF にするときは、もう一方を ON にしない
-    fixture.click_check(DRAW_LABEL);
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(!fixture.app().vocal_editor().draw_curve);
     assert!(!fixture.edit_onsets());
 }
@@ -298,7 +286,7 @@ fn o2_lines_only_while_on_at_every_note_start() {
     fixture.turn_onsets_on();
     fixture.assert_onset_lines(&[LINE_A, LINE_B, (500.0, 25.5, 57.5)], "ON");
 
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     fixture.assert_onset_lines(&[], "OFF にした後");
 }
 
@@ -648,7 +636,7 @@ fn o4_the_right_edge_does_not_work_while_on() {
         );
         assert_eq!(fixture.history(), history, "x {x}");
     }
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     assert_eq!(fixture.pointer_cursor(125.5, BODY_Y), RESIZE, "OFF の右端");
     assert_eq!(fixture.pointer_cursor(158.0, BODY_Y), RESIZE, "OFF の右端");
 }
@@ -1032,7 +1020,7 @@ fn a_click_on_the_boundary_line_selects_the_later_note_while_on_and_the_earlier_
     fixture.click_note(130.0, NONE);
     assert_eq!(fixture.selected_note_ids(), ids(&[2]), "ON");
 
-    fixture.click_check(ONSET_LABEL);
+    fixture.click_checkbox(ONSET_LABEL);
     fixture.click_note(130.0, NONE);
     assert_eq!(fixture.selected_note_ids(), ids(&[1]), "OFF");
 }

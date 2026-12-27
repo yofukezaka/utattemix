@@ -417,12 +417,7 @@ impl Fixture {
     #[track_caller]
     fn choose_reanalyze_position(&mut self) {
         self.open_analysis_menu();
-        let node = self.menu_item(MENU_ITEM);
-        assert!(node.is_some(), "「{MENU_ITEM}」の項目が表示されている");
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item(MENU_ITEM);
     }
 }
 

@@ -59,18 +59,6 @@ impl Fixture {
             .and_then(|node| node.accesskit_node().toggled())
     }
 
-    fn click_snap(&mut self) {
-        let node = self.harness.query_by_role_and_label(Role::CheckBox, SNAP);
-        assert!(
-            node.is_some(),
-            "「{SNAP}」のチェックボックスが表示されている"
-        );
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
-    }
-
     fn guide_snap_on(&self) -> bool {
         self.app().vocal_editor().snap_to_semitone
     }
@@ -338,7 +326,7 @@ fn dg6_the_guide_checkbox_and_the_detail_checkbox_share_the_setting() {
     assert_eq!(fixture.guide_snap_checkbox(), Some(Toggled::True));
 
     // ガイドで切り替えると、設定が変わり、「詳細」のチェックボックスも同じ値
-    fixture.click_snap();
+    fixture.click_checkbox(SNAP);
     assert!(!fixture.guide_snap_on());
     assert_eq!(fixture.guide_snap_checkbox(), Some(Toggled::False));
     fixture.show_detail();
@@ -349,7 +337,7 @@ fn dg6_the_guide_checkbox_and_the_detail_checkbox_share_the_setting() {
     );
 
     // 「詳細」で変えて、ガイドに戻ると同じ値
-    fixture.click_snap();
+    fixture.click_checkbox(SNAP);
     assert!(fixture.guide_snap_on());
     assert_eq!(
         fixture.guide_snap_checkbox(),
@@ -365,7 +353,7 @@ fn dg6_the_guide_checkbox_and_the_detail_checkbox_share_the_setting() {
 fn dg6_the_guide_setting_decides_the_snap_of_a_pitch_drag() {
     let mut fixture = Fixture::guide_scale_fixture("dg6-drag");
     // ガイドで OFF にして、10 px (52.6 セント) 上へドラッグすると、半音に合わせずに 6052.6 セント
-    fixture.click_snap();
+    fixture.click_checkbox(SNAP);
     assert!(!fixture.guide_snap_on());
     fixture.drag_note_a_up(10.0);
     let manual = fixture.manual_pitch_of(1);
@@ -377,7 +365,7 @@ fn dg6_the_guide_setting_decides_the_snap_of_a_pitch_drag() {
     assert_eq!(fixture.manual_pitch_of(1), None);
 
     // ガイドで ON に戻すと、同じドラッグが最も近い半音 (6100 セント) になる
-    fixture.click_snap();
+    fixture.click_checkbox(SNAP);
     assert!(fixture.guide_snap_on());
     fixture.drag_note_a_up(10.0);
     assert_eq!(fixture.manual_pitch_of(1), Some(Cents(6100.0)));

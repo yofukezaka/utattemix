@@ -53,13 +53,7 @@ impl Fixture {
     /// 「補正」メニューの上書きの項目を押す。
     #[track_caller]
     fn choose_overwrite(&mut self) {
-        self.click_menu("補正");
-        let node = self.menu_item(ITEM);
-        assert!(node.is_some(), "「{ITEM}」の項目が表示されている");
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
+        self.choose_menu_item("補正", ITEM);
     }
 
     /// メニューから確認の画面を開く。

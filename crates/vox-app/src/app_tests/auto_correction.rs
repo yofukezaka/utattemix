@@ -1924,13 +1924,7 @@ impl Fixture {
     /// 「補正」メニューの項目 `item` を押す。
     #[track_caller]
     pub(super) fn choose_correction_item(&mut self, item: &str) {
-        self.click_menu("補正");
-        let node = self.menu_item(item);
-        assert!(node.is_some(), "「補正」に「{item}」の項目がある");
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
+        self.choose_menu_item("補正", item);
     }
 }
 

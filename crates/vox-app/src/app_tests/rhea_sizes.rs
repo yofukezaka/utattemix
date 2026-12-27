@@ -4,7 +4,7 @@
 //! `### 文字の大きさ` の literal。 画面は 1280x720 (論理ピクセル) で、表示倍率は 100%・125%・150%。
 
 use egui::accesskit::Role;
-use egui::epaint::{RectShape, TextShape};
+use egui::epaint::RectShape;
 use egui::{CornerRadius, Rect, Stroke};
 
 use super::fonts_layout::{SCALES, loaded_fixture, screen_fixture};
@@ -57,25 +57,6 @@ fn rects_in<State>(harness: &Harness<'_, State>, area: Rect, role: Role, name: &
     found.sort_by(|a, b| a.top().total_cmp(&b.top()));
     assert!(!found.is_empty(), "{area:?} の中の {role:?}「{name}」");
     found
-}
-
-/// 文が `text` で、中心が `area` の中にある、描いた文字。 1 つだけあること。
-#[track_caller]
-fn text_in(shapes: &[Shape], area: Rect, text: &str) -> TextShape {
-    let found: Vec<&TextShape> = shapes
-        .iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(shape)
-                if shape.galley.text() == text
-                    && area.contains(shape.pos + shape.galley.size() / 2.0) =>
-            {
-                Some(shape)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(found.len(), 1, "{area:?} の中の「{text}」");
-    found[0].clone()
 }
 
 /// 部品 `rect` が高さ 32 で角 18、中の文 `text` が左の余白 12 で縦の中央にあること。

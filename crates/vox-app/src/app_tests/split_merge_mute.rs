@@ -140,6 +140,7 @@ impl Fixture {
     }
 
     /// 「編集」メニューを開いて、項目が無効かを読み、閉じる。
+    #[track_caller]
     fn edit_item_is_disabled(&mut self, item: &str) -> bool {
         self.click_menu("編集");
         let disabled = self.item_disabled(item);
@@ -747,13 +748,9 @@ impl Fixture {
     }
 
     /// 開いている音符のメニューの項目 `label` を押して、落ち着くまで描く。
+    #[track_caller]
     pub(super) fn press_note_menu_item(&mut self, label: &str) {
-        let item = self.menu_item(label);
-        assert!(item.is_some(), "「{label}」の項目がある");
-        if let Some(item) = item {
-            item.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item(label);
     }
 }
 

@@ -97,8 +97,11 @@ mod timing_menu;
 mod timing_nudge;
 mod toolbar;
 mod track_key;
+mod ui_actions;
 mod vocal_alignment;
 mod vocal_editor;
+
+use ui_actions::text_in;
 
 /// 役割の色の literal (feature doc f020 の `### 役割の色`)。 波形の縦線とトラック一覧の帯の色。
 const COVER_VOCAL_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);

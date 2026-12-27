@@ -197,30 +197,11 @@ fn assert_popup<State>(
     assert_eq!(lines, lines_expected, "{what}: 区切り線");
 }
 
-/// 文が `text` で、中心が `area` の中にある、描いた文。
-#[track_caller]
-fn text_in<State>(harness: &Harness<'_, State>, area: Rect, text: &str) -> TextShape {
-    let found: Vec<TextShape> = painted_shapes(harness)
-        .into_iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(shape)
-                if shape.galley.text() == text
-                    && area.contains(shape.pos + shape.galley.size() / 2.0) =>
-            {
-                Some(shape)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(found.len(), 1, "{area:?} の中の「{text}」");
-    found[0].clone()
-}
-
 /// 項目 `label` の文の左端が、項目の左端から `left` の位置で、縦の中央にあること。
 #[track_caller]
 fn assert_text_at<State>(harness: &Harness<'_, State>, label: &str, left: f32) {
     let row = row_of(harness, label);
-    let text = text_in(harness, row, label);
+    let text = text_in(&painted_shapes(harness), row, label);
     assert_eq!(text.pos.x - row.left(), left, "「{label}」の左の余白");
     let center = text.pos.y + text.galley.size().y / 2.0;
     assert!(
@@ -333,7 +314,7 @@ fn r7_the_file_menu_has_the_popup_frame_and_items() {
         assert_text_at(&fixture.harness, label, 8.0);
     }
     let save = row_of(&fixture.harness, "保存");
-    let shortcut = text_in(&fixture.harness, save, "Ctrl+S");
+    let shortcut = text_in(&fixture.shapes(), save, "Ctrl+S");
     let format = &shortcut.galley.job.sections[0].format;
     assert_eq!(format.font_id.size, 12.0, "ショートカットの大きさ");
     assert_eq!(format.color, WEAK, "ショートカットの色");
@@ -519,7 +500,7 @@ fn assert_dropdown(fixture: &mut Fixture, combo: Rect, what: &str) {
         );
     }
     let first = &rows[0];
-    let text = text_in(&fixture.harness, first.rect, &first.label);
+    let text = text_in(&fixture.shapes(), first.rect, &first.label);
     assert_eq!(text.pos.x - first.rect.left(), 8.0, "{what}: 文の左の余白");
     assert_combo_mark(fixture, combo, what);
     fixture.harness.key_press(egui::Key::Escape);
@@ -641,7 +622,7 @@ fn r7_the_list_headings_are_small_and_weak_with_their_own_padding() {
     let frame = frame_of(&shapes, rows[0].rect);
     let headings: Vec<TextShape> = ["推定", "すべてのキー"]
         .into_iter()
-        .map(|heading| text_in(&harness, frame.rect, heading))
+        .map(|heading| text_in(&painted_shapes(&harness), frame.rect, heading))
         .collect();
     for heading in &headings {
         let format = &heading.galley.job.sections[0].format;
@@ -958,7 +939,7 @@ fn r7_the_menu_bar_headers_are_28_px_and_filled_only_while_open() {
     let mut harness = bar_screen();
     let header = harness.get_by_role_and_label(Role::Button, "Alpha").rect();
     assert_eq!(header.height(), 28.0, "高さ");
-    let text = text_in(&harness, header, "Alpha");
+    let text = text_in(&painted_shapes(&harness), header, "Alpha");
     assert_eq!(text.pos.x - header.left(), 6.0, "左の余白");
     assert_eq!(header.width() - text.galley.size().x, 12.0, "左右の余白");
     let center = text.pos.y + text.galley.size().y / 2.0;

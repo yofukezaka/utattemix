@@ -50,28 +50,20 @@ impl Fixture {
     }
 
     /// `path` の順にメニューとサブメニューを開く。 先頭はメニューバーのボタン、2 つ目からは開いたメニューの中の項目。
+    #[track_caller]
     pub(super) fn open_menu(&mut self, path: &[&str]) {
         assert!(!path.is_empty(), "開くメニューを 1 つ以上指す");
         self.click_menu(path[0]);
         for label in &path[1..] {
-            let item = self.menu_item(label);
-            assert!(item.is_some(), "「{label}」の項目が表示されている");
-            if let Some(item) = item {
-                item.click();
-            }
-            self.harness.run();
+            self.press_open_menu_item(label);
         }
     }
 
     /// メニュー `menu` を開いて、項目 `item` を選ぶ。
+    #[track_caller]
     pub(super) fn choose_menu_item(&mut self, menu: &str, item: &str) {
         self.click_menu(menu);
-        let node = self.menu_item(item);
-        assert!(node.is_some(), "「{item}」の項目が表示されている");
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item(item);
     }
 
     /// 開いているメニューの、チェック付きの項目のノード。
@@ -111,6 +103,7 @@ impl Fixture {
     }
 
     /// メニュー `menu` を開いて、チェック付きの項目 `item` を押す。
+    #[track_caller]
     pub(super) fn choose_menu_check(&mut self, menu: &str, item: &str) {
         self.click_menu(menu);
         let node = self.menu_check(item);
@@ -122,6 +115,7 @@ impl Fixture {
     }
 
     /// 「表示」>「パネル」の項目 `item` (`トラック一覧`・`右ペイン`) を押して、パネルを隠す・出す。
+    #[track_caller]
     pub(super) fn toggle_panel(&mut self, item: &str) {
         self.open_menu(&["表示", "パネル"]);
         let node = self.menu_check(item);

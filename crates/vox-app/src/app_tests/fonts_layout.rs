@@ -655,6 +655,7 @@ fn check_main_screen(pixels_per_point: f32) {
 }
 
 /// S10 の、別ウィンドウとダイアログの場面。
+#[track_caller]
 fn check_windows(pixels_per_point: f32) {
     let what = |scene: &str| format!("表示倍率 {pixels_per_point} の{scene}");
     let check = |fixture: &Fixture, scene: &str| {
@@ -718,6 +719,7 @@ fn check_windows(pixels_per_point: f32) {
 }
 
 /// S10 の、メニューを開いた場面。
+#[track_caller]
 fn check_menus(pixels_per_point: f32) {
     for menu in [
         "ファイル",

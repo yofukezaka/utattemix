@@ -138,6 +138,7 @@ impl Fixture {
     }
 
     /// 「表示」>「小節と拍の線」のチェックの状態。 見た後にメニューを閉じる。
+    #[track_caller]
     fn grid_item_checked(&mut self) -> Option<Toggled> {
         self.open_menu(&["表示"]);
         let checked = self.menu_checked(LABEL);

@@ -101,20 +101,6 @@ impl Fixture {
             .map(|node| node.accesskit_node().is_disabled())
     }
 
-    fn click_draw_checkbox(&mut self) {
-        let node = self
-            .harness
-            .query_by_role_and_label(Role::CheckBox, DRAW_LABEL);
-        assert!(
-            node.is_some(),
-            "「{DRAW_LABEL}」のチェックボックスが表示されている"
-        );
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
-    }
-
     /// 右ペインを「詳細」にして (「ガイド」のままでは OFF に戻される)、「カーブを描く」を、画面の操作を通さずに ON にする。
     pub(super) fn turn_draw_on(&mut self) {
         self.show_detail();
@@ -180,13 +166,9 @@ impl Fixture {
         self.harness.run();
     }
 
+    #[track_caller]
     fn press_clear_menu_item(&mut self) {
-        let item = self.menu_item(CLEAR_LABEL);
-        assert!(item.is_some(), "「{CLEAR_LABEL}」の項目がある");
-        if let Some(item) = item {
-            item.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item(CLEAR_LABEL);
     }
 
     /// 窓がフォーカスを失う。
@@ -209,12 +191,12 @@ fn cd3_draw_curve_starts_off_and_is_not_saved() {
     fixture.show_detail();
     assert_eq!(fixture.draw_checkbox(), Some(Toggled::False));
 
-    fixture.click_draw_checkbox();
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.draw_curve(), "チェックボックスで ON にできる");
     assert_eq!(fixture.draw_checkbox(), Some(Toggled::True));
-    fixture.click_draw_checkbox();
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(!fixture.draw_curve());
-    fixture.click_draw_checkbox();
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.draw_curve());
 
     // ON のまま保存しても、プロジェクトにもアプリの設定にも eframe の永続化にも書かれない
@@ -264,7 +246,7 @@ fn cd3_switching_to_guide_turns_it_off() {
     // 「ガイド」の見出しで切り替える
     let mut fixture = Fixture::vocal_fixture("cd3b");
     fixture.show_detail();
-    fixture.click_draw_checkbox();
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.draw_curve(), "切り替える前は ON");
     fixture.click_button("ガイド");
     assert!(!fixture.draw_curve(), "切り替えた後は OFF");
@@ -277,7 +259,7 @@ fn cd3_switching_to_guide_turns_it_off() {
     assert!(!fixture.draw_curve());
 
     // 「表示」メニューで切り替える
-    fixture.click_draw_checkbox();
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.draw_curve());
     fixture.choose_menu_check("表示", "ガイド");
     assert!(!fixture.draw_curve(), "メニューで切り替えても OFF");
@@ -288,7 +270,7 @@ fn cd3_no_route_switches_to_guide_while_the_side_pane_is_hidden() {
     // 右ペインを隠している間は、ON のまま「詳細」である。 「表示」メニューで「ガイド」にすると、右ペインが出て OFF になる
     let mut fixture = Fixture::vocal_fixture("cd3c");
     fixture.show_detail();
-    fixture.click_draw_checkbox();
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.draw_curve());
 
     fixture.toggle_panel("右ペイン");
@@ -329,7 +311,7 @@ fn cd3_disabled_without_notes() {
     fixture.install_analysis(vec![note_a()], Some(frames_voiced_in_a()));
     fixture.show_detail();
     assert_eq!(fixture.draw_checkbox_disabled(), Some(false), "音符 1 個");
-    fixture.click_draw_checkbox();
+    fixture.click_checkbox(DRAW_LABEL);
     assert!(fixture.draw_curve());
 }
 

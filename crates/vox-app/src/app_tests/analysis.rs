@@ -57,6 +57,7 @@ impl Fixture {
     }
 
     /// 開いているメニューをすべて閉じてから、「解析」を開く。
+    #[track_caller]
     pub(super) fn open_analysis_menu(&mut self) {
         if self.menu_count() > 1 {
             self.click_menu("解析");
@@ -85,14 +86,10 @@ impl Fixture {
     }
 
     /// 「解析」>「音符を解析し直す」を選ぶ。
+    #[track_caller]
     pub(super) fn choose_notes(&mut self) {
         self.open_analysis_menu();
-        let node = self.menu_item("音符を解析し直す");
-        assert!(node.is_some(), "「音符を解析し直す」の項目が表示されている");
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run();
+        self.press_open_menu_item("音符を解析し直す");
     }
 
     /// 推定器が止まる (解析が動き出す) まで描画する。
