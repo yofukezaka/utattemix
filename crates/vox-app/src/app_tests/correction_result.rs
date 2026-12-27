@@ -1211,7 +1211,7 @@ fn s1_the_first_correction_of_only_hand_edited_notes_shows_the_arrow_and_no_chec
     assert_eq!(fixture.check_count(), 0);
 
     // 初めて補正する: 補正の値と記録が書かれる。 無音の音符は印が付き (有効な中心音高は解析値の 5970 のまま、
-    // `→ C4`)、手で音高を直した音符は 6200 のまま (`→ D4`)。 どの音符にもチェックは付かない (手で直した音符のため)
+    // `→ C4 -0.3`)、手で音高を直した音符は 6200 のまま (`→ D4`)。 どの音符にもチェックは付かない (手で直した音符のため)
     assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
         amount: 1.0,
         timings: Vec::new()

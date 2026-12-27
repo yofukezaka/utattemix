@@ -33,10 +33,10 @@ pub fn pitch_name(semitone: i64) -> String {
     format!("{name}{octave}")
 }
 
-/// 元の半音からのずれ。 `(base − 元の半音) ÷ 100` を小数 1 桁に四捨五入した値 (ちょうど中間は 0 から遠い方)。
-/// 0.0 になるなら `None` (`+0.0`・`-0.0` は書かない)。
-fn deviation_text(base: Cents, semitone: i64) -> Option<String> {
-    let tenths = ((base.0 - 100.0 * semitone as f64) / 10.0).round() as i64;
+/// `cents` の、最も近い半音 `semitone` からのずれ。 `(cents − 100 × semitone) ÷ 100` を小数 1 桁に四捨五入した値
+/// (ちょうど中間は 0 から遠い方)。 0.0 になるなら `None` (`+0.0`・`-0.0` は書かない)。
+fn deviation_text(cents: Cents, semitone: i64) -> Option<String> {
+    let tenths = ((cents.0 - 100.0 * semitone as f64) / 10.0).round() as i64;
     if tenths == 0 {
         return None;
     }

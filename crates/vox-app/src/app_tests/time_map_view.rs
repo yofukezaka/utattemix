@@ -867,7 +867,7 @@ fn w7_a_drawn_curve_on_a_moved_note_uses_its_resolved_position() {
     }
 }
 
-// ---- W9: ホバーの文の 2 行目 ----
+// ---- W9: ホバーの文の伸び縮みの警告の行 ----
 
 /// 伸び縮みの警告の行が出るホバーの文 (手で直していない音符)。
 const WARNED_TEXT: &str = "元の高さ C4\n伸び縮みが大きいため、不自然に聞こえることがあります。";
@@ -889,7 +889,7 @@ fn lengthened_scene(label: &str, len: u64) -> Fixture {
 }
 
 #[test]
-fn w9_the_second_line_appears_only_outside_the_ratio_limits() {
+fn w9_the_stretch_warning_line_appears_only_outside_the_ratio_limits() {
     // (長さ, 出る文)。 伸縮比 = (長さ − 2400) ÷ 45600。 93600 は上限の 2.0 ちょうど、25200 は下限の 0.5 ちょうど
     for (len, expected) in [
         (93600, HAND_TEXT),
@@ -903,7 +903,7 @@ fn w9_the_second_line_appears_only_outside_the_ratio_limits() {
 }
 
 #[test]
-fn w9_a_note_that_cannot_stretch_has_no_second_line() {
+fn w9_a_note_that_cannot_stretch_has_no_stretch_warning_line() {
     // 全体が無音の音符は伸ばし部分がないので、手の長さ 93601 にならず、もとの長さのまま (開始だけ 52800 へ動く)
     let mut fixture = scene(
         "w9-unstretchable",
@@ -915,7 +915,7 @@ fn w9_a_note_that_cannot_stretch_has_no_second_line() {
 }
 
 #[test]
-fn w9_a_neighbor_shrunk_by_a_moved_note_gets_the_second_line() {
+fn w9_a_neighbor_shrunk_by_a_moved_note_gets_the_stretch_warning_line() {
     // 音符 1 の長さを手で決めると、くっついた音符 2 (手の値なし。 終わりは 144000 のまま) が、その後ろに縮む。
     // 70800 なら音符 2 の長さは 25200 (伸縮比 0.5 ちょうど)、70801 なら 25199 (範囲の外)。 音符 1 は 1.5 倍で範囲の中
     for (len, expected) in [(70800, "元の高さ C4"), (70801, WARNED_TEXT)] {
