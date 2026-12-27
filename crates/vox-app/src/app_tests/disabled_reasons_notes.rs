@@ -9,6 +9,7 @@ use vox_core::test_estimator::GatedEstimator;
 use vox_core::{
     Cents, Command, CurveOverride, CurveSpan, FrameOffset, Note, Pyin, SourceFrame, SourceRange,
 };
+use vox_testkit::wav_f32;
 
 use super::autosave::stopped_write_scene_with;
 use super::guide::two_note_wav;
@@ -19,7 +20,7 @@ use super::time_map_view::{moved, quantized, scene, voiced_at};
 use super::timing_drag::BODY_Y;
 use super::timing_nudge::rows_below_name;
 use super::vocal_alignment::{Gates, not_found};
-use super::vocal_editor::{note, note_a, note_b};
+use super::vocal_editor::{SCROLL_NOTCHES, note, note_a, note_b};
 use super::*;
 
 const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます。";
@@ -796,16 +797,44 @@ fn h6_when_every_unanalyzed_vocal_is_missing_the_whole_operations_say_so() {
 
 #[test]
 fn h6_a_missing_source_replaces_the_not_loaded_sentence() {
-    let (mut fixture, _a, _project) = s14("dr-missing-not-loaded", None);
-    fixture.install_analysis(vec![note_a(), note_b()], None);
+    // 音符を右クリックできるように、音源は 10 秒にする (`s14` の音源は 4 フレームで、音符の幅がなくなる)
+    let mut fixture = Fixture::new("dr-missing-not-loaded");
+    let wav = wav_f32(1, 48_000, &vec![0.0; 480_000]);
+    let source = fixture.tmp.write("long.wav", &wav);
+    let project = make_project(fixture.tmp.path(), "long", &[&source], &[]);
+    std::fs::remove_file(&source).unwrap();
+    fixture.open_dir(&project);
+    // 手の値を持つ音符があるトラックは、読み込めていないと結合できない
+    fixture.install_analysis(vec![moved(note_a(), 48_000, 48_000), note_b()], None);
+    // 共通の場面 (`scene`) と同じ下段の高さ、横の尺度、縦の表示位置にする
     fixture.open_detail_of_first();
+    fixture.set_lower_height_for_scene();
+    fixture.calibrate_default(Some(1000.0));
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture.choose_on_first(&[1, 2]);
 
     assert_eq!(
         fixture.part_shown(Role::CheckBox, "発音位置を直す"),
         blocked(MISSING)
     );
+    assert_eq!(merge_shown(&mut fixture, 150.0), blocked(MISSING));
+    assert_eq!(
+        fixture.note_menu_shown(150.0, "ここで分割"),
+        blocked(MISSING)
+    );
     // 読み込めていなくても使える操作は、そのまま使える
     assert_eq!(fixture.menu_shown("編集", "すべての音符を選択"), open());
+
+    // 再リンクすると、読み込めていないの文に戻る
+    let relinked = fixture.tmp.write("long.wav", &wav);
+    fixture.dialog.push(Some(relinked));
+    fixture.click_button("再リンク");
+    fixture.wait_jobs();
+    assert_eq!(merge_shown(&mut fixture, 150.0), blocked(NOT_LOADED));
+    assert_eq!(
+        fixture.note_menu_shown(150.0, "ここで分割"),
+        blocked(NOT_LOADED)
+    );
 }
 
 #[test]

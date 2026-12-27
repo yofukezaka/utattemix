@@ -78,14 +78,10 @@ pub(crate) fn compare_target_label(target: CompareTarget) -> &'static str {
     }
 }
 
-/// 比較対象のうち、選べるもの。 「オリジナル」は Phase 4 まで選べない。
-pub(crate) fn compare_target_enabled(target: CompareTarget) -> bool {
-    target != CompareTarget::Original
-}
-
-/// 比較対象を選べるかと、選べないときの理由。 ツールバーの一覧と「再生」メニューで使う。
+/// 比較対象を選べるかと、選べないときの理由。 「オリジナル」は Phase 4 まで選べない。 ツールバーの一覧と「再生」メニューで
+/// 使う。
 pub(crate) fn compare_target_availability(target: CompareTarget) -> Availability {
-    Availability::when(compare_target_enabled(target), || Some(NOT_YET))
+    Availability::when(target != CompareTarget::Original, || Some(NOT_YET))
 }
 /// アイコンの線の太さ (px)。
 const ICON_STROKE_WIDTH: f32 = 1.6;

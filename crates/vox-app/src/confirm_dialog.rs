@@ -6,6 +6,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Key, Modifiers};
 
+use crate::availability::Availability;
 use crate::export_messages::export_overwrite_question;
 use crate::messages::{
     MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION, UNSAVED_CHANGES_QUESTION,
@@ -187,9 +188,9 @@ pub fn manual_overwrite(
                 manual_overwrite_selected_label(counts.selected),
             ),
         ] {
-            let response = theme::radio(ui, *target == value, &label, count > 0);
-            let reason = (count == 0).then_some(NO_TARGET_NOTES);
-            if theme::hints(response, None, reason).clicked() {
+            let availability = Availability::when(count > 0, || Some(NO_TARGET_NOTES));
+            let response = theme::radio(ui, *target == value, &label, availability.enabled());
+            if theme::hints(response, None, availability.reason()).clicked() {
                 *target = value;
             }
         }
@@ -199,9 +200,9 @@ pub fn manual_overwrite(
             ManualOverwriteTarget::SelectedNotes => counts.selected,
         };
         ui.horizontal(|ui| {
-            let response = theme::primary_button(ui, "消して補正する", chosen_count > 0);
-            let reason = (chosen_count == 0).then_some(NO_TARGET_NOTES);
-            if theme::hints(response, None, reason).clicked() {
+            let availability = Availability::when(chosen_count > 0, || Some(NO_TARGET_NOTES));
+            let response = theme::primary_button(ui, "消して補正する", availability.enabled());
+            if theme::hints(response, None, availability.reason()).clicked() {
                 choice = Some(ManualOverwriteChoice::Overwrite);
             }
             if ui.button("キャンセル").clicked() {
