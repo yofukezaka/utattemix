@@ -55,8 +55,8 @@
 
 ### CI の検査
 
-- `.github/workflows/ci.yml` の `cargo clippy` の後、`cargo test` の前に、`pwsh scripts/update-license-notices.ps1 -Check` を流す。 作り直した結果と置いてある文書が違えば失敗する。 改行の種類の違いは無視する
-- テストより先に流すのは、依存の版を変えたり外したりすると一覧の中身のテストも落ち、そこで止まると作り直すコマンドが出ないためである
+- `.github/workflows/ci.yml` の `lint-and-bin` ジョブの `cargo clippy` の後に、`pwsh scripts/update-license-notices.ps1 -Check` を流す。 作り直した結果と置いてある文書が違えば失敗する。 改行の種類の違いは無視する
+- 依存の版を変えたり外したりすると一覧の中身のテストも落ちるが、失敗しても残りの検査を流し、一覧の中身のテストは別のジョブ (`test-integration`) なので、順番によらず、作り直すコマンドが出る。 clippy の後に流すのは、依存の取得が済んでいるようにするためである
 - CI は `docs/**` と `**/*.md` だけの変更では動かないので、一覧も `licenses/` の文も、`docs/` の外の `.md` でないファイルにする
 - `LICENSE.md` だけを変えたときは CI が動かないので、同じ変更で一覧を作り直す
 
