@@ -65,6 +65,7 @@ use crate::playback_paging::PagingInput;
 use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
+use crate::shortcut_window::ShortcutWindow;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::slider::SliderLayout;
 use crate::status;
@@ -76,6 +77,8 @@ use crate::timing_drag::drag_text;
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::track_time::TrackTime;
+use crate::usage_window::UsageWindow;
+use crate::version_window::VersionWindow;
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
     self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
@@ -292,6 +295,9 @@ pub struct VoxApp {
     cache_settings: CacheSettingsWindow,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
+    usage_window: UsageWindow,
+    shortcut_window: ShortcutWindow,
+    version_window: VersionWindow,
     /// 書き出しの設定画面と、書き出しの流れの UI 状態。 ドキュメントの差し替えでは、結果だけを消す。 保存しない。
     export: ExportFlow,
     layout: Layout,
@@ -313,7 +319,7 @@ pub struct VoxApp {
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
     local_offset: Arc<dyn LocalOffset>,
-    /// フォルダを開くなどの OS の機能。
+    /// フォルダとリンクを開くなどの OS の機能。
     os_features: Box<dyn OsFeatures>,
     /// ダーク基調の配色を egui に設定したか。 最初の `logic_pass` で 1 回だけ設定する。
     theme_applied: bool,
@@ -424,6 +430,9 @@ impl VoxApp {
             cache_settings: CacheSettingsWindow::default(),
             tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
+            usage_window: UsageWindow::default(),
+            shortcut_window: ShortcutWindow::default(),
+            version_window: VersionWindow::default(),
             export: ExportFlow::default(),
             layout: Layout::default(),
             repaint_after: None,
@@ -447,7 +456,7 @@ impl VoxApp {
         self
     }
 
-    /// OS の機能を差し替える (テストがフォルダを開く呼び出しを受ける)。
+    /// OS の機能を差し替える (テストが OS の呼び出しを偽の実装で受ける)。
     #[cfg(test)]
     pub fn with_os_features(mut self, os_features: Box<dyn OsFeatures>) -> Self {
         self.os_features = os_features;

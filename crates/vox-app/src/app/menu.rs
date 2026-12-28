@@ -88,7 +88,10 @@ const LOAD_ITEMS: [(TrackRole, bool); 4] = [
 pub(super) struct MenuOutcome {
     open_audio_settings: bool,
     open_cache_settings: bool,
+    open_usage_window: bool,
+    open_shortcut_window: bool,
     open_license_window: bool,
+    open_version_window: bool,
     /// 「解析」の「テンポと拍子…」が選ばれた。
     open_tempo_window: bool,
     edit_action: Option<EditAction>,
@@ -163,8 +166,9 @@ impl VoxApp {
         outcome
     }
 
-    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、ライセンス表記を開く、
-    /// テンポと拍子の画面を開く、編集、トラックの削除、ファイル、解析し直し、補正、再生、表示) を、この順で実行する。
+    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、使い方、ショートカット一覧、
+    /// ライセンス表記、バージョン情報を開く、テンポと拍子の画面を開く、編集、トラックの削除、ファイル、解析し直し、補正、
+    /// 再生、表示) を、この順で実行する。
     /// 閉じる途中 (`closing`) のフレームでは、ファイルの操作と解析し直しと補正の操作を実行しない。
     pub(super) fn run_menu_outcome(&mut self, outcome: &MenuOutcome, closing: bool, env: Env<'_>) {
         if outcome.open_audio_settings {
@@ -173,8 +177,17 @@ impl VoxApp {
         if outcome.open_cache_settings {
             self.cache_settings.open(&mut self.session);
         }
+        if outcome.open_usage_window {
+            self.usage_window.open(env.ctx);
+        }
+        if outcome.open_shortcut_window {
+            self.shortcut_window.open(env.ctx);
+        }
         if outcome.open_license_window {
             self.license_window.open();
+        }
+        if outcome.open_version_window {
+            self.version_window.open(env.ctx, self.os_features.as_ref());
         }
         if outcome.open_tempo_window {
             self.tempo_window.open(env.ctx);
@@ -568,16 +581,15 @@ impl VoxApp {
         outcome.open_cache_settings = menu_items::item(ui, "キャッシュ設定…", always, None);
     }
 
-    /// 「ヘルプ」メニューの項目を並べ、選ばれた項目 (「ライセンス表記」) を `outcome` に入れる。 ほかの 3 つは、
-    /// 機能がまだないため常に無効で、押しても何も起きない。
+    /// 「ヘルプ」メニューの項目を並べ、選ばれた項目 (「使い方」「ショートカット一覧」「ライセンス表記」「バージョン情報」) を
+    /// `outcome` に入れる。
     fn help_menu(ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
-        for label in ["使い方", "ショートカット一覧"] {
-            menu_items::disabled_item(ui, label);
-        }
-        menu_style::separator(ui);
         let always = Availability::ENABLED;
+        outcome.open_usage_window = menu_items::item(ui, "使い方", always, None);
+        outcome.open_shortcut_window = menu_items::item(ui, "ショートカット一覧", always, None);
+        menu_style::separator(ui);
         outcome.open_license_window = menu_items::item(ui, "ライセンス表記", always, None);
-        menu_items::disabled_item(ui, "バージョン情報");
+        outcome.open_version_window = menu_items::item(ui, "バージョン情報", always, None);
     }
 
     /// 再生中なら一時停止し、そうでなければ再生する。

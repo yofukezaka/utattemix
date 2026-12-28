@@ -31,7 +31,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | eframe の保存の失敗のログ | log | eframe が `log` で知らせる、配置の記憶のファイルの失敗を受けて tracing に渡す (`log_bridge.rs`)。 [ADR 0057](adr/0057-log.md) |
 | ウィンドウとペインの配置の保存 | eframe の `persistence` feature | ファイルの読み書きと、ウィンドウの復元を任せる。 [ADR 0001](adr/0001-gui-eframe-egui.md) |
 | ファイル選択ダイアログ、起動の失敗のメッセージ | rfd | 音声ファイル、プロジェクトの保存先、開くプロジェクトのフォルダを選ぶ、OS のネイティブのダイアログ。 画面が出る前の起動の失敗を知らせる、OS のメッセージの画面 |
-| Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得、ウィンドウの最大化の状態の確認 (`IsZoomed`)、フォルダを開く (`ShellExecuteW`) |
+| Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得、ウィンドウの最大化の状態の確認 (`IsZoomed`)、フォルダとリンクを開く (`ShellExecuteW`)、クリップボードへのコピー、Windows の版の取得 (`RtlGetVersion`)。 [ADR 0016](adr/0016-app-windows-sys.md) |
 | ウィンドウの位置と最大化 | egui-winit | 初回に、隠れているウィンドウを画面に出さずに最大化する。 配置の記憶は、ウィンドウの位置・大きさ・最大化の型 (`WindowSettings`) を使う。 eframe がすでに使っている。 版は eframe とそろえる。 [ADR 0056](adr/0056-egui-winit.md) |
 | 実行ファイルへのアイコン・版の埋め込み | winresource | ビルド用の依存 (`build.rs`)。 アイコン、製品名、版、著作権を Windows の資源として実行ファイルに入れる。 [ADR 0053](adr/0053-winresource.md) |
 | テスト | cargo test、proptest、criterion、egui_kittest、assert_no_alloc | |

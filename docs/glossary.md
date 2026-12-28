@@ -183,7 +183,7 @@
 | 選んだ音符 | `NoteSelection` | ボーカル編集の表示対象のトラックの識別子 (`target`)、選んだ音符の識別子 (`NoteId`) の集合 (`ids`)、起点の音符 (`anchor`) を持つ値。 表示対象が変わると空になり、ドキュメントの版が変わると表示対象のトラックにない識別子を外す |
 | 起点の音符 | `NoteSelection::anchor` | 最後にクリックまたは Ctrl+クリックした音符。 Shift+クリックで選ぶ範囲の始まりになる。 なければ `None`。 Shift+クリック、範囲のドラッグ、Ctrl+A では変えない |
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
-| 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の 2 段の欄で、上の段が分・秒の目盛り、下の段が小節番号。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
+| 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の 2 段の欄で、上の段が分・秒の目盛り、下の段が小節番号。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く。 「ショートカット一覧」のマウスの操作では `時間の目盛り` と書く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
 | ページ送り | `PlaybackPaging`（vox-app の `playback_paging.rs`）、`PagingInput`、`TimelineState::paging`、`TimelineState::move_view_by_hand` | 再生中に再生位置が表示の外へ出たら、表示の横の位置を動かすこと（右端から出たら 1 画面分、飛んだ先と再生の始まりは左端）。 停止中と一時停止中、ボタンを押している間は動かさない。 「先読み」の「ページ」（ソースキャッシュの単位）とは別のもの |
 | 休む（ページ送り） | `PlaybackPaging` の `resting`、`PlaybackPaging::is_resting` | 手で表示を動かして再生位置が見えなくなり、ページ送りを止めている状態。 再生位置が表示の中に入るか、再生を始め直すか、`再生位置へ戻る` を押すと解ける |
@@ -325,11 +325,15 @@
 | 表示対象 (ボーカル編集) | `vocal_editor_target` | ボーカル編集、ガイドの ①-2、「解析」>「音符を解析し直す」と「解析」>「歌い出しの位置を解析し直す」の対象になる 1 つの歌ってみたボーカルのトラックを決める規則。 選んでいるトラックが歌ってみたボーカルならそのトラック、そうでなければトラック一覧の表示順で最も上の歌ってみたボーカル。 なければ表示対象はない |
 | テンポと拍子 (の画面) | `TempoWindow` (vox-app の `tempo_window.rs`)、`TempoWindow::open`、`ToolbarCommand::ToggleTempoWindow`、`VoxApp` の `tempo_window` | ツールバーの BPM か拍子を押すか、「解析」の `テンポと拍子…` を選ぶと開くウィンドウ (メニューから選ぶと、開いているときは閉じずに前に出す。 f191)。 再生位置の区切りの BPM・半分と 2 倍・拍子・小節の頭・区切りの追加と削除・判定値への戻しを手で行う (f132)。 開いているかは保存しない |
 | キャッシュ設定 | `CacheSettingsWindow` | メニューの「設定」>「キャッシュ設定…」で開くウィンドウ。 キャッシュの使用量 (`計算中…`、`<小数 1 桁> GB`、`測れませんでした`) を表示し、上限 (1〜1000 GB) を入力して変える。 「オーディオ設定」のウィンドウとは別のもの |
+| 使い方 | `UsageWindow` (vox-app の `usage_window.rs`)、`USAGE`、`UsageBlock` (`usage_text.rs`) | メニューの「ヘルプ」>「使い方」で開くウィンドウと、その全文。 全文は見出し (`Heading`)・段落 (`Paragraph`)・箇条書きの項目 (`Item`) の列 |
+| ショートカット一覧 | `ShortcutWindow` (vox-app の `shortcut_window.rs`)、`MOUSE_ROWS` | メニューの「ヘルプ」>「ショートカット一覧」で開くウィンドウ。 キーの一覧はショートカットの表から作り、マウスの操作は固定の行 (`MOUSE_ROWS`) から出す |
 | ライセンス表記 | `LicenseWindow` | メニューの「ヘルプ」>「ライセンス表記」で開くウィンドウ。 一覧の文書 (`THIRD-PARTY-NOTICES.txt`) を、そのまま出す |
+| バージョン情報 | `VersionWindow` (vox-app の `version_window.rs`) | メニューの「ヘルプ」>「バージョン情報」で開くウィンドウ。 版、ライセンス、GitHub の場所と、人に見てもらうための 2 行 (アプリの版と Windows の版) を出す |
+| ヘルプのウィンドウの枠 | `HelpFrame` (vox-app の `help_frame.rs`) | 使い方、ショートカット一覧、バージョン情報が共有する、開閉、枠、スクロールの部品 |
 | 書き出しの設定画面 | `ExportWindow`、`ExportChoices`、`RangeChoice`、`BitDepth`、`ExportView` (vox-app の `export_window.rs`) | 「ファイル」>「MIX 音源を書き出す…」か ④-1 のボタンで開く、モーダルでないウィンドウ。 選んだ値 (`ExportChoices`) はアプリを閉じるまで覚え、保存しない |
 | ④-1 の状態 | `ExportStep` (vox-app の `guide.rs`) | ガイドの ④-1 に出す値。 書き出しの進捗、終わった書き出しの結果の文 (最後の句点なし)、ボタンを押せるか。 進捗と結果は同時に出さない。 `GuideView::export` で渡し、ボタンが押されたことは `GuideOutput` の `export_requested` (`MIX 音源を書き出す…`) と `open_export_folder` (`フォルダを開く`) で返る |
 | 書き出しの UI 状態 | `ExportFlow`、`PendingExport`、`ExportResult` (vox-app の `app/export_flow.rs`) | 設定画面、上書きの確認を待つ書き出し (内容と書き出し先)、終わった書き出しの結果 (書き出し先と下げた量)。 保存しない |
-| OS の機能 | `OsFeatures`、`SystemOsFeatures` (vox-app の `os_features.rs`) | 画面が使う OS の機能の口。 今はフォルダを開く (`open_folder`) だけ。 テストでは偽の実装に差し替える |
+| OS の機能 | `OsFeatures`、`SystemOsFeatures`、`WindowsVersion` (vox-app の `os_features.rs`) | 画面が使う OS の機能の口。 フォルダを開く (`open_folder`)、`https://` のリンクを開く (`open_link`)、文をコピーする (`copy_text`)、Windows の版を得る (`windows_version`)。 テストでは偽の実装に差し替える |
 
 ## 再生・書き出し
 
@@ -499,7 +503,7 @@
 | インスペクター | `Inspector` | 右ペインの「詳細」に出す、選んだトラック (Phase 2 以降は音符も) の設定を表示・編集する部品 |
 | 「詳細」の「音符」の欄 | `note_section` (`note_section.rs`) | 右ペインの「詳細」の、インスペクターの下に出す欄。 区切りの線、見出し「音符」、チェックボックス「半音に合わせる」、「拍に合わせる」(f142)、合わせる単位の行 (f179)、「揺れ」「ふらつき」のスライダー (f054)、チェックボックス「カーブを描く」 (f055)、チェックボックス「発音位置を直す」 (f123) を並べる。 高さ `NOTE_SECTION_HEIGHT` は 253 px。 「半音に合わせる」は選択に結びつかない設定なので、トラックや音符を選んでいないときも出す。 スライダーは、音符を選んでいないときは無効。 「カーブを描く」は、表示対象がない、または音符が 0 個のときは無効。 「発音位置を直す」は、それに加えて、解析のフレームの値がないときも無効 |
 | 音符のメニュー | `VoxApp::note_menu`、`NoteMenuOpen`、`note_menu.rs` | 音符の本体を右クリックして開くポップアップ。 選んでいない音符なら、その音符だけを選んでから開く。 開いた位置と「開き直した」の印を `VoxApp::note_menu` が持つ。 項目は「ここで分割」「結合」 (f053)、「後ろのつながった音符も選ぶ」 (f122。 上の行)、「音高を元に戻す」 (f052)、「タイミングを元に戻す」 (f122。 上の行)、「描いたカーブを消す」 (f055。 `NoteMenuAction::ClearCurves`。 選んだ音符のどれかが描いたカーブを持つときだけ有効で、`ClearNoteCurves` を 1 回適用する。 「音高を元に戻す」と同じ組)、「無音にする」「無音を解除」 (f053)。 「ここで分割」の分割の位置は、開くとき (開き直すとき) に 1 回だけ決めて `NoteMenuOpen` に持つ |
-| ショートカットの表 | `ShortcutTable` | キーの割り当てと、それが効く条件、メニューの表記を 1 か所に集めた表 |
+| ショートカットの表 | `ShortcutTable` | キーの割り当てと、それが効く条件、メニューの表記、ショートカット一覧に出す表記 (`Shortcut::key_text`) と説明 (`ShortcutAction::description`) を 1 か所に集めた表 |
 | 編集ツール | `EditTool` | 押す・動かす・離す・取り消しで行う 1 つの操作の定義。 クリックとドラッグを分ける距離の測り方と閾値、トランザクションを使うかを持ち、共通の状態機械 (`ToolMachine`) が動かす |
 | ドロップの待ち行列 | `DropQueue` (`drop_queue.rs`) | ウィンドウにドロップした音声ファイルのパスを、並びの順に 1 つずつ歌ってみたボーカルの読み込みのジョブに渡す待ち行列。 始めたジョブが終わってから次を始める。 待っているパスには、読み込み待ちの印 (`SourceFileHold`) を持たせる |
 | 重ねている間の文 | `drop_hint::show` (`drop_hint.rs`)、`VoxApp::accepts_drops` | ファイルをウィンドウに重ねている間だけ、画面の中央に出す文 `歌ってみたボーカルとして読み込みます` (f198)。 入力を受けず、ほかの部品を動かさない。 閉じる処理の最中とモーダルの間は出さない |

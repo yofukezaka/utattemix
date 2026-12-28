@@ -27,7 +27,6 @@ use super::timing_nudge::rows_below_name;
 use super::*;
 use crate::export_window::{BitDepth, ExportView, ExportWindow};
 use crate::guide::{CoverVocalStep, ExportStep, GuideStage, KaraokeStep};
-use crate::os_features::OsFeatures;
 use crate::test_shapes::text_styles;
 
 const TITLE: &str = "MIX 音源を書き出す";
@@ -1566,26 +1565,6 @@ fn written_summary(name: &str) -> String {
     format!("「{name}」に書き出しました")
 }
 
-/// フォルダを開く呼び出しを覚える偽の OS の機能。 `fail` が真なら開けないと答える。
-#[derive(Clone, Default)]
-struct FakeOs {
-    opened: Arc<Mutex<Vec<PathBuf>>>,
-    fail: Arc<AtomicBool>,
-}
-
-impl FakeOs {
-    fn opened(&self) -> Vec<PathBuf> {
-        self.opened.lock().unwrap().clone()
-    }
-}
-
-impl OsFeatures for FakeOs {
-    fn open_folder(&self, folder: &Path) -> bool {
-        self.opened.lock().unwrap().push(folder.to_path_buf());
-        !self.fail.load(Ordering::SeqCst)
-    }
-}
-
 /// 書き出しのファイル操作を差し替えた画面。 長さ 100 フレームの歌ってみたボーカルを読み込み、④ を開く。
 fn export_stage_fixture(label: &str) -> (Fixture, Arc<ExportFs>) {
     let fs = Arc::new(ExportFs::default());
@@ -2044,7 +2023,7 @@ fn v12_the_folder_button_opens_the_folder_of_the_file() {
     assert_eq!(os.opened(), std::slice::from_ref(&folder));
     assert_eq!(fixture.error_messages(), Vec::<String>::new());
 
-    os.fail.store(true, Ordering::SeqCst);
+    os.fail_folder.store(true, Ordering::SeqCst);
     fixture.press_guide_button(OPEN_FOLDER);
     assert_eq!(os.opened(), [folder.clone(), folder.clone()]);
     assert_eq!(
