@@ -1302,8 +1302,8 @@ impl VoxApp {
                     .get(committed, || self.session.timing_is_off_the_lines());
                 let notices = auto_correction::notices(committed, timing_off);
                 // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
-                let alignment = guide::alignment_row(&self.session, self.selection.track);
-                let alignment_target = alignment.as_ref().and_then(|row| row.target);
+                let alignment = guide::alignment_step(&self.session, self.selection.track);
+                let alignment_target = alignment.target;
                 let alignment_availability = self.vocal_alignment_availability(alignment_target);
                 let export = guide::ExportStep {
                     percent: export_percent,
@@ -1364,7 +1364,7 @@ impl VoxApp {
                 if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
                     self.run_correction(request);
                 }
-                // 終了の途中は `draw` が画面全体を無効にする (`ui.disable()`) ため、`判定する` は押せない
+                // 終了の途中は `draw` が画面全体を無効にする (`ui.disable()`) ため、`テンポとキーを判定する` は押せない
                 if output.karaoke_analysis_requested {
                     self.session.start_karaoke_analysis();
                 }

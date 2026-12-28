@@ -18,16 +18,15 @@ use super::*;
 use crate::auto_correction::{KEY_CHANGED_NOTICE, REANALYZED_NOTICE};
 use crate::guide::KaraokeStep;
 use crate::messages::karaoke_analysis_failed_message;
+use crate::test_shapes::text_styles;
 
 const TITLE: &str = "カラオケ音源を読み込む";
 const NEXT_TITLE: &str = "歌ってみたボーカルを読み込む";
-const ANALYZE: &str = "判定する";
+const ANALYZE: &str = "テンポとキーを判定する";
 const LOAD: &str = "読み込む…";
-const OPTIONAL: &str = "カラオケ音源がなくても、次の手順へ進めます";
-const NOT_ANALYZED: &str = "テンポとキーは、まだ判定していません";
 const NO_TEMPO: &str = "テンポを判定できませんでした。ツールバーの BPM を押して入力してください";
 const NO_KEY_DETECTED: &str = "キーを判定できませんでした。キーの一覧から選んでください";
-const RESULT: &str = "テンポ 114 BPM（推定）、キー E major（推定）";
+const RESULT: &str = "テンポ 114 BPM、キー E major";
 const MENU_ITEM: &str = "テンポとキーを解析し直す";
 
 // ---- 決めた結果 ----
@@ -127,25 +126,36 @@ impl Fixture {
             .collect()
     }
 
-    /// ①-1 の `判定する` の (位置, 無効か)。 なければ `None`。
+    /// ①-1 の `テンポとキーを判定する` の (位置, 無効か)。 なければ `None`。
     fn analyze_button(&self) -> Option<(egui::Rect, bool)> {
         self.guide_step_part(0, Role::Button, ANALYZE)
     }
 
-    /// ①-1 の文が `texts` で、`判定する` の有無が `button` (有効か) で、文が描かれた文字としても出ていることを確かめる。
+    /// ①-1 の文が `texts` で、`テンポとキーを判定する` の有無が `button` (有効か) で、文が描かれた文字としても出ていることを
+    /// 確かめる。 直し方の文は 14 px の `#E6E8EE`、そのほかの文は 12 px の `#9AA1B2` で描く。
     #[track_caller]
     fn assert_step(&self, texts: &[&str], button: Option<bool>, what: &str) {
         assert_eq!(self.karaoke_texts(), texts, "{what}: 文");
         assert_eq!(
             self.analyze_button().map(|(_, disabled)| !disabled),
             button,
-            "{what}: `判定する`"
+            "{what}: `テンポとキーを判定する`"
         );
         let painted = self.painted_texts_in(self.guide_area());
         for text in texts {
             assert!(
                 painted.iter().any(|found| found == text),
                 "{what}: 「{text}」が描かれている: {painted:?}"
+            );
+            let style = if [NO_TEMPO, NO_KEY_DETECTED].contains(text) {
+                (14.0, Color32::from_rgb(0xE6, 0xE8, 0xEE))
+            } else {
+                (12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2))
+            };
+            assert_eq!(
+                text_styles(&self.harness, text),
+                [style],
+                "{what}: 「{text}」の大きさと色"
             );
         }
     }
@@ -193,7 +203,7 @@ impl Fixture {
 #[test]
 fn j2_the_step_and_the_status_row_show_the_same_progress() {
     let (mut fixture, gate) = Fixture::with_karaoke_gate("ka-j2", true);
-    fixture.assert_step(&[OPTIONAL], None, "カラオケがない");
+    fixture.assert_step(&[], None, "カラオケがない");
 
     fixture.add_karaoke("karaoke.wav", 100);
     gate.wait_entered(1);
@@ -229,7 +239,7 @@ fn j2_cancelling_brings_back_the_done_mark() {
     fixture.click_button("キャンセル");
     fixture.wait_jobs();
 
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "キャンセル");
+    fixture.assert_step(&[], Some(true), "キャンセル");
     fixture.assert_marker(true, "キャンセル");
     assert_eq!(fixture.error_messages(), Vec::<String>::new());
 }
@@ -266,7 +276,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                         karaoke: KaraokeStep::Analyzing { percent },
                         karaoke_analysis: crate::availability::Availability::ENABLED,
                         notes_analysis: crate::availability::Availability::ENABLED,
-                        alignment: None,
+                        alignment: Default::default(),
                         alignment_availability: crate::availability::Availability::ENABLED,
                         correction_done: false,
                         load_enabled: true,
@@ -314,6 +324,12 @@ fn j5_the_result_shows_the_estimated_values_and_one_undo_returns_to_not_analyzed
             "ツールバーに「{text}」: {toolbar:?}"
         );
     }
+    // ①-3 のキーの選択の `推定` は残る
+    let guide = fixture.painted_texts_in(fixture.guide_area());
+    assert!(
+        guide.iter().any(|found| found == "E major 推定"),
+        "①-3 のキーの選択に `推定`: {guide:?}"
+    );
     let node = fixture.toolbar_key_node();
     assert!(node.is_some(), "キーの選択がある");
     if let Some(node) = node {
@@ -351,7 +367,7 @@ fn j5_the_result_shows_the_estimated_values_and_one_undo_returns_to_not_analyzed
 
     fixture.click_button("元に戻す");
 
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "反映を元に戻した");
+    fixture.assert_step(&[], Some(true), "反映を元に戻した");
     fixture.assert_marker(true, "反映を元に戻した");
 }
 
@@ -383,13 +399,13 @@ fn j4_the_remaining_karaoke_shows_the_analyze_button_after_the_analyzed_one_is_r
 
     fixture.remove_track(TrackId(1));
 
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "判定した方を消した");
+    fixture.assert_step(&[], Some(true), "判定した方を消した");
     assert_eq!(gate.entered(), 1);
     gate.set_result(bpm(90.0), e_major());
     fixture.click_button(ANALYZE);
     fixture.wait_jobs();
     fixture.assert_step(
-        &["テンポ 90 BPM（推定）、キー E major（推定）"],
+        &["テンポ 90 BPM、キー E major"],
         None,
         "残ったカラオケを判定した",
     );
@@ -401,7 +417,7 @@ fn j5_reloading_the_same_file_after_removing_the_karaoke_shows_the_result_again(
     let (mut fixture, gate) = Fixture::with_karaoke_gate("ka-j5-reload", true);
     fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
     fixture.remove_track(TrackId(1));
-    fixture.assert_step(&[OPTIONAL], None, "消した");
+    fixture.assert_step(&[], None, "消した");
 
     fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
 
@@ -410,7 +426,7 @@ fn j5_reloading_the_same_file_after_removing_the_karaoke_shows_the_result_again(
 }
 
 #[test]
-fn an_unanalyzed_karaoke_with_only_manual_values_still_shows_not_analyzed() {
+fn an_unanalyzed_karaoke_with_only_manual_values_still_shows_only_the_button() {
     let (mut fixture, gate) = Fixture::with_karaoke_gate("ka-manual-unanalyzed", false);
     fixture.add_karaoke("karaoke.wav", 100);
 
@@ -423,7 +439,7 @@ fn an_unanalyzed_karaoke_with_only_manual_values_still_shows_not_analyzed() {
         key: Some(key(4, KeyMode::Major)),
     });
 
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "手の値だけ");
+    fixture.assert_step(&[], Some(true), "手の値だけ");
     let toolbar = fixture.painted_in_toolbar();
     for text in ["120 BPM", "E major"] {
         assert!(
@@ -528,21 +544,13 @@ fn j8_an_undetectable_tempo_shows_two_lines_and_a_typed_bpm_fills_the_tempo_line
     gate.set_result(TempoAnalysis::Undetectable, e_major());
     fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
 
-    fixture.assert_step(
-        &[NO_TEMPO, "キー E major（推定）"],
-        None,
-        "テンポだけ判定できない",
-    );
+    fixture.assert_step(&[NO_TEMPO, "キー E major"], None, "テンポだけ判定できない");
     assert_eq!(fixture.error_messages(), Vec::<String>::new());
 
     fixture.open_tempo_window("— BPM");
     fixture.enter_tempo("120");
 
-    fixture.assert_step(
-        &["テンポ 120 BPM、キー E major（推定）"],
-        None,
-        "BPM を入れた",
-    );
+    fixture.assert_step(&["テンポ 120 BPM、キー E major"], None, "BPM を入れた");
 }
 
 #[test]
@@ -552,7 +560,7 @@ fn j8_an_undetectable_key_shows_two_lines() {
     fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
 
     fixture.assert_step(
-        &["テンポ 114 BPM（推定）", NO_KEY_DETECTED],
+        &["テンポ 114 BPM", NO_KEY_DETECTED],
         None,
         "キーだけ判定できない",
     );
@@ -576,7 +584,7 @@ fn j8_nothing_detected_shows_two_lines_until_the_project_is_reopened() {
     // 消す判定値がなかったので、開き直すと未判定に戻る
     let dir = fixture.save_as("none");
     fixture.open_dir(&dir);
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "開き直した");
+    fixture.assert_step(&[], Some(true), "開き直した");
 }
 
 #[test]
@@ -596,7 +604,7 @@ fn j8_erasing_the_previous_values_keeps_the_text_after_reopening_and_undo_return
     fixture.assert_step(&[NO_TEMPO, NO_KEY_DETECTED], None, "開き直した");
 
     fixture.click_button("元に戻す");
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "反映を元に戻した");
+    fixture.assert_step(&[], Some(true), "反映を元に戻した");
 }
 
 #[test]
@@ -610,7 +618,7 @@ fn j8_an_undone_erasing_reflection_shows_not_analyzed_in_the_same_run() {
     fixture.click_button("元に戻す");
 
     // この起動で両方とも判定できなかったが、前のカラオケの判定値が戻っている
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "反映を元に戻した");
+    fixture.assert_step(&[], Some(true), "反映を元に戻した");
     assert!(
         fixture
             .painted_in_toolbar()
@@ -633,11 +641,7 @@ fn j9_manual_values_have_no_estimated_mark_and_win_over_detected_ones() {
         bpm: 114.0,
         keep_beats: false,
     });
-    fixture.assert_step(
-        &["テンポ 114 BPM、キー E major（推定）"],
-        None,
-        "テンポだけ手の値",
-    );
+    fixture.assert_step(&["テンポ 114 BPM、キー E major"], None, "テンポだけ手の値");
     fixture.apply_and_draw(Command::SetKey {
         key: Some(key(4, KeyMode::Major)),
     });
@@ -654,7 +658,7 @@ fn j9_a_manual_no_key_counts_as_a_value_while_the_tempo_is_estimated() {
 
     fixture.apply_and_draw(Command::SetKey { key: None });
 
-    fixture.assert_step(&["テンポ 114 BPM（推定）、キー キーなし"], None, "キーなし");
+    fixture.assert_step(&["テンポ 114 BPM、キー キーなし"], None, "キーなし");
 }
 
 #[test]
@@ -664,7 +668,7 @@ fn j9_two_sections_show_the_smallest_and_the_largest_bpm() {
     fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
 
     fixture.assert_step(
-        &["テンポ 114〜126 BPM（推定）、キー E major（推定）"],
+        &["テンポ 114〜126 BPM、キー E major"],
         None,
         "判定値の区切りが 2 つ",
     );
@@ -676,7 +680,7 @@ fn j9_two_sections_show_the_smallest_and_the_largest_bpm() {
         keep_beats: false,
     });
     fixture.assert_step(
-        &["テンポ 114〜126 BPM、キー E major（推定）"],
+        &["テンポ 114〜126 BPM、キー E major"],
         None,
         "手の値の区切りが 2 つ",
     );
@@ -702,7 +706,7 @@ fn j10_the_menu_starts_the_analysis_of_the_used_karaoke() {
     assert!(fixture.reanalyze_disabled(), "カラオケがない");
 
     fixture.add_karaoke("karaoke.wav", 100);
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "自動では始めない");
+    fixture.assert_step(&[], Some(true), "自動では始めない");
     assert!(!fixture.reanalyze_disabled(), "未判定");
 
     fixture.choose_reanalyze_karaoke();
@@ -726,7 +730,7 @@ fn j11_an_opened_project_waits_for_the_button_and_a_missing_source_disables_it()
     let dir = fixture.save_as("unanalyzed");
 
     fixture.open_dir(&dir);
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "開いた");
+    fixture.assert_step(&[], Some(true), "開いた");
     assert_eq!(gate.entered(), 0);
 
     std::fs::remove_file(fixture.tmp.path().join("karaoke.wav")).unwrap();
@@ -736,7 +740,7 @@ fn j11_an_opened_project_waits_for_the_button_and_a_missing_source_disables_it()
         fixture.session().missing_source(&hash).is_some(),
         "参照切れ"
     );
-    fixture.assert_step(&[NOT_ANALYZED], Some(false), "参照切れ");
+    fixture.assert_step(&[], Some(false), "参照切れ");
     assert!(fixture.reanalyze_disabled(), "参照切れ");
     let button = must_part(fixture.analyze_button()).0;
     fixture.click_at(button.center());
@@ -844,7 +848,7 @@ fn j13_a_failed_analysis_shows_the_error_window_and_changes_nothing() {
         ]
     );
     assert_eq!(fixture.history(), 1);
-    fixture.assert_step(&[NOT_ANALYZED], Some(true), "失敗");
+    fixture.assert_step(&[], Some(true), "失敗");
     fixture.assert_marker(true, "失敗");
 }
 
@@ -870,7 +874,8 @@ fn a_bpm_being_typed_stays_when_the_analysis_finishes_and_becomes_the_manual_val
 
 // ---- 狭い右ペイン ----
 
-/// ①-1 の文が、省略されずに折り返して全文描かれ、ガイドの内側にあり、`判定する` と ①-2 の題に重ならないことを確かめる。
+/// ①-1 の文が、省略されずに折り返して全文描かれ、ガイドの内側にあり、`テンポとキーを判定する` と ①-2 の題に重ならないことを
+/// 確かめる。
 #[track_caller]
 fn assert_wrapped_inside(fixture: &Fixture, texts: &[&str]) {
     let area = fixture.guide_area().expand(1e-3);
@@ -909,7 +914,7 @@ fn assert_wrapped_inside(fixture: &Fixture, texts: &[&str]) {
         assert!(area.contains_rect(button), "{button:?} は {area:?} の内側");
         assert!(
             button.top() >= bottom - 1e-3,
-            "`判定する` {button:?} は文の下 ({bottom})"
+            "`テンポとキーを判定する` {button:?} は文の下 ({bottom})"
         );
         bottom = button.bottom();
     }
@@ -917,6 +922,49 @@ fn assert_wrapped_inside(fixture: &Fixture, texts: &[&str]) {
         next_title.top() >= bottom - 1e-3,
         "①-2 の題 {next_title:?} は ①-1 の下 ({bottom})"
     );
+}
+
+/// `テンポとキーを判定する` が、ボタンの中で折り返して全文を出し、ガイドの内側にあること。
+#[track_caller]
+fn assert_analyze_button_wraps(fixture: &Fixture) {
+    let area = fixture.guide_area().expand(1e-3);
+    let (button, _) = must_part(fixture.analyze_button());
+    assert!(area.contains_rect(button), "{button:?} は {area:?} の内側");
+    let painted: Vec<(egui::Rect, usize, String, bool)> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(painted) if painted.galley.text() == ANALYZE => Some((
+                painted.visual_bounding_rect(),
+                painted.galley.rows.len(),
+                painted.galley.rows.iter().map(|row| row.text()).collect(),
+                painted.galley.elided,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(painted.len(), 1, "ボタンの文字が 1 つ");
+    let (text, rows, joined, elided) = painted[0].clone();
+    assert!(rows >= 2, "折り返す: {rows} 行");
+    assert_eq!(joined, ANALYZE, "全文");
+    assert!(!elided, "省略しない");
+    assert!(
+        button.expand(0.5).contains_rect(text),
+        "文字 {text:?} はボタン {button:?} の内側"
+    );
+}
+
+#[test]
+fn a_tempo_range_wraps_inside_the_narrowest_side_pane() {
+    let (mut fixture, gate) = Fixture::with_karaoke_gate("ka-narrow-range", true);
+    gate.set_result(sections(&[(None, 126.0), (Some(8.0), 114.0)]), e_major());
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+
+    fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
+
+    assert_wrapped_inside(&fixture, &["テンポ 114〜126 BPM、キー E major"]);
 }
 
 #[test]
@@ -928,8 +976,8 @@ fn the_longest_texts_wrap_inside_the_narrowest_side_pane() {
     assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
 
     fixture.add_karaoke("karaoke.wav", 100);
-    assert_wrapped_inside(&fixture, &[NOT_ANALYZED]);
-    assert!(fixture.analyze_button().is_some());
+    assert_wrapped_inside(&fixture, &[]);
+    assert_analyze_button_wraps(&fixture);
 
     gate.release();
     fixture.click_button(ANALYZE);

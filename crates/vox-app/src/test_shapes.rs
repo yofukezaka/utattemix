@@ -1,5 +1,6 @@
 //! テストで共通に使う、描いた図形を集める補助。
 
+use eframe::egui::epaint::TextShape;
 use eframe::egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use egui_kittest::Harness;
 
@@ -16,6 +17,32 @@ pub(crate) fn painted_shapes<State>(harness: &Harness<'_, State>) -> Vec<Shape> 
         flatten(&clipped.shape, &mut out);
     }
     out
+}
+
+/// 描いた文字の (大きさ, 色)。 色は、書式の色が `PLACEHOLDER` なら `fallback_color` で、`override_text_color` が
+/// あればそれにする。
+pub(crate) fn text_style(shape: &TextShape) -> (f32, Color32) {
+    let format = &shape.galley.job.sections[0].format;
+    let color = if format.color == Color32::PLACEHOLDER {
+        shape.fallback_color
+    } else {
+        format.color
+    };
+    (
+        format.font_id.size,
+        shape.override_text_color.unwrap_or(color),
+    )
+}
+
+/// 直近の描画の、文が `text` のものの `text_style`。 描いた順に並べる。
+pub(crate) fn text_styles<State>(harness: &Harness<'_, State>, text: &str) -> Vec<(f32, Color32)> {
+    painted_shapes(harness)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(shape) if shape.galley.text() == text => Some(text_style(&shape)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// 直近の描画の、12 px の文 (吹き出しとメニューのショートカットの文字の大きさ)。 描いた順に並べる。

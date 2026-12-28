@@ -236,14 +236,11 @@ fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
     for pixels_per_point in SCALES {
         let fixture = screen_fixture("s9", pixels_per_point);
         let circles = fixture.guide_circle_centers();
-        // ①-1 と ①-2 の、ボタンの行の下の文
-        let sentences = [
-            "カラオケ音源がなくても、次の手順へ進めます",
-            "カラオケ音源を読み込むと、歌い出しを自動で合わせます",
-        ];
-        for (step, sentence) in sentences.into_iter().enumerate() {
+        // ①-1 と ①-2 の、ボタンの行の下の、次の手順の題
+        let next_titles = ["歌ってみたボーカルを読み込む", "ボーカルを自動補正"];
+        for (step, next_title) in next_titles.into_iter().enumerate() {
             let button = must_part(fixture.guide_step_part(step, Role::Button, "読み込む…")).0;
-            let next = must_part(fixture.guide_part(Role::Label, sentence)).0;
+            let next = must_part(fixture.guide_part(Role::Label, next_title)).0;
             // 行は、手順の題の行 (28 px。 丸の中心の 14 px 下まで) の下の 32 px
             let row_top = circles[step].y + 14.0;
             let row_bottom = row_top + 32.0;
@@ -256,7 +253,10 @@ fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
                 "上の行に重ならない。 {what}"
             );
             assert!(button.bottom() <= row_bottom + 0.02, "行に入る。 {what}");
-            assert!(button.bottom() <= next.top(), "次の文に重ならない。 {what}");
+            assert!(
+                button.bottom() <= next.top(),
+                "次の手順の題に重ならない。 {what}"
+            );
         }
     }
 }

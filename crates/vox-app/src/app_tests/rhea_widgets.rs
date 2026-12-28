@@ -103,7 +103,7 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
                 karaoke: KaraokeStep::NoKaraoke,
                 karaoke_analysis: crate::availability::Availability::ENABLED,
                 notes_analysis: crate::availability::Availability::ENABLED,
-                alignment: None,
+                alignment: Default::default(),
                 alignment_availability: crate::availability::Availability::ENABLED,
                 correction_done: false,
                 load_enabled: true,

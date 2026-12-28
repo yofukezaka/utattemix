@@ -923,13 +923,16 @@ fn h5_a_missing_karaoke_blocks_the_judgement_and_the_search() {
     fixture.add_backing(100);
     fixture.add_voice_unwaited("vocal.wav");
     fixture.open_guide();
-    assert_eq!(fixture.guide_shown(Role::Button, "判定する"), open());
+    assert_eq!(
+        fixture.guide_shown(Role::Button, "テンポとキーを判定する"),
+        open()
+    );
     let dir = fixture.save_as("karaoke");
     std::fs::remove_file(fixture.tmp.path().join("karaoke100.wav")).unwrap();
     fixture.open_dir(&dir);
 
     assert_eq!(
-        fixture.guide_shown(Role::Button, "判定する"),
+        fixture.guide_shown(Role::Button, "テンポとキーを判定する"),
         blocked(KARAOKE_MISSING)
     );
     assert_eq!(
@@ -1044,9 +1047,11 @@ fn h5_the_align_button_explains_a_missing_karaoke() {
         samples: FrameOffset(2400),
     }));
     fixture.open_guide();
+    // 位置を手で決めているので、押せるときはその説明が出る (f203)
+    let kept_by_hand = "ボーカルの位置を手で決めているため、自動では動かしていません";
     assert_eq!(
         fixture.guide_shown(Role::Button, "歌い出しを合わせる"),
-        open()
+        (true, vec![kept_by_hand.to_string()])
     );
 
     let dir = fixture.save_as("align");

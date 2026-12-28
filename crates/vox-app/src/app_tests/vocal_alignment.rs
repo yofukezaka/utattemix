@@ -16,21 +16,16 @@ use super::guide::{must_part, two_note_wav};
 use super::project::CONFIRM;
 use super::*;
 use crate::app::AnalysisAction;
+use crate::test_shapes::text_styles;
 
 const COVER_TITLE: &str = "歌ってみたボーカルを読み込む";
 const CORRECT_TITLE: &str = "ボーカルを自動補正";
 
-const NO_KARAOKE: &str = "カラオケ音源を読み込むと、歌い出しを自動で合わせます";
-const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと、歌い出しを自動で合わせます";
-const WAITING: &str = "歌い出しは、解析が終わってから合わせます";
+/// 候補と同じ行の左端に置く名前。
+const NAME: &str = "歌い出し";
 const NOT_FOUND: &str =
     "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください";
 const IN_PLACE: &str = "位置は合っています";
-const BACK_TO_ORIGINAL: &str = "歌い出しは、元の位置に戻してあります";
-const MOVED_EARLIER: &str = "歌い出しを 120 ms 前へ動かしました";
-const MOVED_LATER: &str = "歌い出しを 90 ms 後ろへ動かしました";
-const KEPT_BY_HAND: &str = "ボーカルの位置を手で決めているため、自動では動かしていません";
-const NOT_YET: &str = "歌い出しは、まだ合わせていません";
 const UNREADABLE: &str = "カラオケ音源を読み込めないため、歌い出しを合わせられません";
 
 const ALIGN: &str = "歌い出しを合わせる";
@@ -247,7 +242,8 @@ impl Fixture {
         self.session().history_len()
     }
 
-    /// ①-2 の、読み込みのボタンの行より下の範囲 (y)。 未解析のときは、`音符に分ける` より下。
+    /// ①-2 の歌い出しの行の範囲 (y)。 読み込みのボタンの行、`音符に分ける`、音符の行の文 (`音符数`・進み具合) のうち
+    /// 最も下のものより下。
     #[track_caller]
     fn alignment_band(&self) -> (f32, f32) {
         let nodes = self.guide_step_nodes(1);
@@ -257,8 +253,14 @@ impl Fixture {
         let add_bottom = add.expect("読み込みのボタンがある").3.bottom();
         let top = nodes
             .iter()
-            .find(|(role, text, _, _)| *role == Role::Button && text == "音符に分ける")
-            .map_or(add_bottom, |(_, _, _, rect)| rect.bottom());
+            .filter(|(role, text, _, _)| match role {
+                Role::Button => text == "音符に分ける",
+                Role::Label => {
+                    text.starts_with("音符数 ") || text.starts_with("音符に分けています")
+                }
+                _ => false,
+            })
+            .fold(add_bottom, |top, (_, _, _, rect)| top.max(rect.bottom()));
         let next = must_part(self.guide_part(Role::Label, CORRECT_TITLE)).0;
         (top, next.center().y - 14.0)
     }
@@ -312,8 +314,9 @@ impl Fixture {
         buttons
     }
 
-    /// 歌い出しの行が、文 `text`、ボタン `action` (名前と、押せるか)、候補 `positions` (名前と、今の位置か) である
-    /// ことを確かめる。 `text` が `None` なら、行がない。
+    /// 歌い出しの行が、文か名前 `text`、ボタン `action` (名前と、押せるか)、候補 `positions` (名前と、今の位置か) で
+    /// あることを確かめる。 並びは、文か名前、候補、ボタンの順。 名前 (`歌い出し`) は、最初の候補と同じ行の左に置く。
+    /// 直し方の文と名前は 14 px の `#E6E8EE`、そのほかの文は 12 px の `#9AA1B2` で描く。
     #[track_caller]
     fn assert_row(
         &self,
@@ -340,12 +343,57 @@ impl Fixture {
             .filter_map(|button| Some((button.label.as_str(), button.selected?)))
             .collect();
         assert_eq!(found_positions, positions, "{what}: 候補");
+        let candidates: Vec<&RowButton> = buttons
+            .iter()
+            .filter(|button| button.selected.is_some())
+            .collect();
+        let actions: Vec<&RowButton> = buttons
+            .iter()
+            .filter(|button| button.selected.is_none())
+            .collect();
+        for action in &actions {
+            for candidate in &candidates {
+                assert!(
+                    candidate.rect.bottom() <= action.rect.top() + 1e-3,
+                    "{what}: ボタン {action:?} は候補 {candidate:?} の下"
+                );
+            }
+        }
         if let Some(text) = text {
             let painted = self.painted_texts_in(self.guide_area());
             assert!(
                 painted.iter().any(|found| found == text),
                 "{what}: 「{text}」が描かれている: {painted:?}"
             );
+            let style = if [NAME, NOT_FOUND, UNREADABLE].contains(&text) {
+                (14.0, Color32::from_rgb(0xE6, 0xE8, 0xEE))
+            } else {
+                (12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2))
+            };
+            assert_eq!(
+                text_styles(&self.harness, text),
+                [style],
+                "{what}: 「{text}」の大きさと色"
+            );
+            let label = must_part(self.guide_part(Role::Label, text)).0;
+            if text == NAME {
+                let first = candidates.first().expect("名前の右に候補がある");
+                assert!(
+                    (label.center().y - first.rect.center().y).abs() < 1.0,
+                    "{what}: 名前 {label:?} は候補 {first:?} と同じ行"
+                );
+                assert!(
+                    label.right() <= first.rect.left(),
+                    "{what}: 名前 {label:?} は候補 {first:?} の左"
+                );
+            } else {
+                for button in &buttons {
+                    assert!(
+                        label.bottom() <= button.rect.top() + 1e-3,
+                        "{what}: 文 {label:?} は {button:?} の上"
+                    );
+                }
+            }
         }
     }
 
@@ -449,23 +497,23 @@ fn candidates(current: Option<&str>) -> [(&'static str, bool); 3] {
 // ---- R12: 表の場面 ----
 
 #[test]
-fn r12_without_a_karaoke_the_step_says_the_search_waits_for_one() {
+fn r12_without_a_karaoke_the_step_has_no_row() {
     let (mut fixture, _gates) = Fixture::with_alignment("va-no-karaoke", false);
-    fixture.assert_row(Some(NO_KARAOKE), None, &[], "何もない");
+    fixture.assert_row(None, None, &[], "何もない");
     fixture.assert_cover_marker(false, "何もない");
 
     fixture.add_analyzed_voice("vocal.wav");
 
-    fixture.assert_row(Some(NO_KARAOKE), None, &[], "ボーカルだけ");
+    fixture.assert_row(None, None, &[], "ボーカルだけ");
     fixture.assert_cover_marker(true, "ボーカルだけ");
 }
 
 #[test]
-fn r12_without_a_vocal_the_step_says_the_search_waits_for_one() {
+fn r12_without_a_vocal_the_step_has_no_row() {
     let (mut fixture, _gates) = Fixture::with_alignment("va-no-vocal", false);
     fixture.add_backing(100);
 
-    fixture.assert_row(Some(NO_VOCAL), None, &[], "カラオケだけ");
+    fixture.assert_row(None, None, &[], "カラオケだけ");
     fixture.assert_cover_marker(false, "カラオケだけ");
 }
 
@@ -484,7 +532,7 @@ fn r12_an_unanalyzed_vocal_and_an_analysis_without_waiting_have_no_row() {
 
     gate.release();
     fixture.wait_analysis(vocal);
-    fixture.assert_row(Some(NOT_YET), Some((ALIGN, true)), &[], "解析が済んだ");
+    fixture.assert_row(None, Some((ALIGN, true)), &[], "解析が済んだ");
 }
 
 #[test]
@@ -509,12 +557,7 @@ fn r12_the_search_shows_its_percent_and_the_step_number() {
     assert!(fixture.has_label("歌い出しの位置を探しています: vocal 50%"));
 
     fixture.finish_search(&gates, 0);
-    fixture.assert_row(
-        Some(MOVED_EARLIER),
-        None,
-        &candidates(Some(EARLIER)),
-        "動かした",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "動かした");
     fixture.assert_cover_marker(true, "動かした");
 }
 
@@ -528,7 +571,7 @@ fn r12_the_step_number_stays_while_searching_after_the_karaoke_is_removed() {
     fixture.edit(Command::RemoveTrack { track: karaoke });
 
     assert!(fixture.session().vocal_alignment_percent(vocal).is_some());
-    fixture.assert_row(Some(NO_KARAOKE), None, &[], "カラオケを消した");
+    fixture.assert_row(None, None, &[], "カラオケを消した");
     fixture.assert_cover_marker(false, "探索は動いている");
 
     fixture.finish_search(&gates, 0);
@@ -536,13 +579,13 @@ fn r12_the_step_number_stays_while_searching_after_the_karaoke_is_removed() {
 }
 
 #[test]
-fn r12_a_waiting_vocal_is_told_during_the_judgement() {
+fn r12_a_waiting_vocal_has_no_row_during_the_judgement() {
     let (mut fixture, gates) = Fixture::with_alignment("va-wait-judge", true);
     gates.judge.hold();
     fixture.add_backing(100);
     fixture.add_voice("vocal.wav");
 
-    fixture.assert_row(Some(WAITING), None, &[], "判定中");
+    fixture.assert_row(None, None, &[], "判定中");
     fixture.assert_cover_marker(true, "判定中");
 
     gates.judge.release();
@@ -559,19 +602,19 @@ fn r12_a_waiting_vocal_is_told_during_the_judgement() {
 }
 
 #[test]
-fn r12_a_waiting_vocal_is_told_during_the_analysis() {
+fn r12_a_waiting_vocal_has_no_row_during_the_analysis() {
     let gate = GatedEstimator::new(Pyin::new());
     let (mut fixture, gates) =
         Fixture::with_alignment_estimator("va-wait-analysis", true, Some(Arc::clone(&gate)));
     fixture.add_judged_backing(100);
     let vocal = fixture.add_voice_unwaited("vocal.wav");
 
-    fixture.assert_row(Some(WAITING), None, &[], "解析中");
+    fixture.assert_row(None, None, &[], "解析中");
 
     gate.release();
     fixture.wait_analysis(vocal);
     fixture.finish_search(&gates, 0);
-    fixture.assert_row(Some(MOVED_EARLIER), None, &candidates(Some(EARLIER)), "後");
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "後");
 }
 
 #[test]
@@ -601,6 +644,52 @@ fn r12_a_shift_under_30_ms_says_the_position_fits() {
     assert_eq!(fixture.vocal_offset_of(vocal), 0);
 }
 
+// ---- J6 (f203): 最良の位置とのずれと、今の位置と候補の差の境 ----
+
+#[test]
+fn j6_a_best_shift_of_29_ms_fits_and_30_ms_is_listed() {
+    let (mut fixture, gates) = Fixture::with_alignment("va-j6-29", true);
+    gates.aligner.set_result(found(0.029, &[]));
+    fixture.add_judged_backing(100);
+    fixture.add_voice("vocal.wav");
+    fixture.finish_search(&gates, 0);
+    fixture.assert_row(Some(IN_PLACE), None, &[(ORIGINAL, true)], "29 ms");
+
+    let (mut fixture, gates) = Fixture::with_alignment("va-j6-30", true);
+    gates.aligner.set_result(found(0.03, &[]));
+    fixture.add_judged_backing(100);
+    fixture.add_voice("vocal.wav");
+    fixture.finish_search(&gates, 0);
+    fixture.assert_row(
+        Some(NAME),
+        None,
+        &[(ORIGINAL, false), ("30 ms 後ろ", true)],
+        "30 ms で動かした",
+    );
+    fixture.undo_once();
+    fixture.assert_row(
+        Some(NAME),
+        None,
+        &[(ORIGINAL, true), ("30 ms 後ろ", false)],
+        "30 ms の元の位置は、合っていますと出さない",
+    );
+}
+
+#[test]
+fn j6_a_position_within_1_ms_of_a_candidate_is_that_candidate() {
+    let (mut fixture, _gates, _, vocal) = aligned("va-j6-1ms");
+    // 120 ms 前は -5760 サンプル。 47 サンプル (0.98 ms) は同じ位置、49 サンプル (1.02 ms) は違う位置
+    fixture.move_vocal(vocal, -5760 + 47);
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "0.98 ms");
+    fixture.move_vocal(vocal, -5760 + 49);
+    fixture.assert_row(
+        Some(NAME),
+        Some((ALIGN, true)),
+        &candidates(None),
+        "1.02 ms",
+    );
+}
+
 #[test]
 fn r12_a_position_taken_back_past_the_result_follows_the_hand_mark() {
     // 手の印がない場合: 自動で動いた後にもう一度探して、2 回戻す
@@ -610,16 +699,11 @@ fn r12_a_position_taken_back_past_the_result_follows_the_hand_mark() {
     fixture.finish_search(&gates, 1);
     assert_eq!(fixture.vocal_offset_of(vocal), -11520);
     fixture.undo_once();
-    fixture.assert_row(
-        Some(BACK_TO_ORIGINAL),
-        None,
-        &candidates(Some(ORIGINAL)),
-        "1 回戻した",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(ORIGINAL)), "1 回戻した");
     fixture.undo_once();
     assert_eq!(fixture.vocal_offset_of(vocal), 0);
     fixture.assert_row(
-        Some(NOT_YET),
+        Some(NAME),
         Some((ALIGN, true)),
         &candidates(None),
         "手の印がない",
@@ -636,7 +720,7 @@ fn r12_a_position_taken_back_past_the_result_follows_the_hand_mark() {
     fixture.undo_once();
     assert_eq!(fixture.vocal_offset_of(vocal), 4800);
     fixture.assert_row(
-        Some(KEPT_BY_HAND),
+        Some(NAME),
         Some((ALIGN, true)),
         &candidates(None),
         "手の印がある",
@@ -656,10 +740,10 @@ fn r12_a_missing_karaoke_says_it_cannot_be_read() {
 #[test]
 fn r12_a_vocal_never_searched_offers_the_button_with_or_without_the_hand_mark() {
     let (mut fixture, gates, _, vocal) = manual("va-no-result");
-    fixture.assert_row(Some(NOT_YET), Some((ALIGN, true)), &[], "手の印がない");
+    fixture.assert_row(None, Some((ALIGN, true)), &[], "手の印がない");
 
     fixture.move_vocal(vocal, 4800);
-    fixture.assert_row(Some(KEPT_BY_HAND), Some((ALIGN, true)), &[], "手の印がある");
+    fixture.assert_row(None, Some((ALIGN, true)), &[], "手の印がある");
 
     fixture.press_row(ALIGN);
     gates.aligner.wait_entered(1);
@@ -672,43 +756,38 @@ fn r12_a_vocal_never_searched_offers_the_button_with_or_without_the_hand_mark() 
     );
     fixture.finish_search(&gates, 0);
     assert_eq!(fixture.vocal_offset_of(vocal), -960);
-    fixture.assert_row(
-        Some(MOVED_EARLIER),
-        None,
-        &candidates(Some(EARLIER)),
-        "結果",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "結果");
 }
 
 #[test]
-fn r12_a_hand_marked_vocal_never_shows_the_waiting_text() {
+fn r12_a_hand_marked_vocal_never_waits() {
     let (mut fixture, gates) = Fixture::with_alignment("va-marked", true);
     let vocal = fixture.add_voice("vocal.wav");
     fixture.move_vocal(vocal, 4800);
     gates.judge.hold();
 
     fixture.add_backing(100);
-    fixture.assert_row(Some(KEPT_BY_HAND), Some((ALIGN, true)), &[], "判定中");
+    fixture.assert_row(None, Some((ALIGN, true)), &[], "判定中");
 
     gates.judge.release();
     fixture.wait_judged();
-    fixture.assert_row(Some(KEPT_BY_HAND), Some((ALIGN, true)), &[], "判定の後");
+    fixture.assert_row(None, Some((ALIGN, true)), &[], "判定の後");
     assert!(gates.aligner.calls().is_empty());
 }
 
 #[test]
-fn r12_a_vocal_tried_with_another_karaoke_never_shows_the_waiting_text() {
+fn r12_a_vocal_tried_with_another_karaoke_never_waits() {
     let (mut fixture, gates, karaoke, _) = aligned("va-tried");
     fixture.edit(Command::RemoveTrack { track: karaoke });
-    fixture.assert_row(Some(NO_KARAOKE), None, &[], "カラオケを消した");
+    fixture.assert_row(None, None, &[], "カラオケを消した");
     gates.judge.hold();
 
     fixture.add_backing(200);
-    fixture.assert_row(Some(NOT_YET), Some((ALIGN, true)), &[], "判定中");
+    fixture.assert_row(None, Some((ALIGN, true)), &[], "判定中");
 
     gates.judge.release();
     fixture.wait_judged();
-    fixture.assert_row(Some(NOT_YET), Some((ALIGN, true)), &[], "判定の後");
+    fixture.assert_row(None, Some((ALIGN, true)), &[], "判定の後");
     assert_eq!(gates.aligner.calls().len(), 1);
 }
 
@@ -732,12 +811,7 @@ fn r7_the_retry_button_searches_again_from_the_moved_position() {
     fixture.finish_search(&gates, 1);
 
     assert_eq!(fixture.vocal_offset_of(vocal), -960);
-    fixture.assert_row(
-        Some(MOVED_EARLIER),
-        None,
-        &candidates(Some(EARLIER)),
-        "動かした",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "動かした");
 }
 
 #[test]
@@ -761,24 +835,14 @@ fn r7_the_retry_button_is_disabled_while_the_karaoke_is_missing() {
 #[test]
 fn r8_pressing_a_candidate_moves_in_one_history_and_the_current_one_does_nothing() {
     let (mut fixture, _gates, _, vocal) = aligned("va-candidates");
-    fixture.assert_row(
-        Some(MOVED_EARLIER),
-        None,
-        &candidates(Some(EARLIER)),
-        "動かした",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "動かした");
     let before = fixture.history_count();
 
     fixture.press_row(LATER);
     assert_eq!(fixture.vocal_offset_of(vocal), 4320);
     assert_eq!(fixture.history_count(), before + 1);
     assert!(fixture.session().document().tracks()[1].offset_by_hand);
-    fixture.assert_row(
-        Some(MOVED_LATER),
-        None,
-        &candidates(Some(LATER)),
-        "90 ms 後ろ",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(LATER)), "90 ms 後ろ");
 
     fixture.press_row(LATER);
     assert_eq!(fixture.history_count(), before + 1, "今の位置のボタン");
@@ -786,12 +850,7 @@ fn r8_pressing_a_candidate_moves_in_one_history_and_the_current_one_does_nothing
     fixture.press_row(ORIGINAL);
     assert_eq!(fixture.vocal_offset_of(vocal), 0);
     assert_eq!(fixture.history_count(), before + 2);
-    fixture.assert_row(
-        Some(BACK_TO_ORIGINAL),
-        None,
-        &candidates(Some(ORIGINAL)),
-        "元の位置",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(ORIGINAL)), "元の位置");
 
     fixture.undo_once();
     assert_eq!(fixture.vocal_offset_of(vocal), 4320, "1 回で戻る");
@@ -801,12 +860,7 @@ fn r8_pressing_a_candidate_moves_in_one_history_and_the_current_one_does_nothing
 fn r8_a_position_within_1_ms_is_the_current_one() {
     let (mut fixture, _gates, _, vocal) = aligned("va-within");
     fixture.move_vocal(vocal, -5736);
-    fixture.assert_row(
-        Some(MOVED_EARLIER),
-        None,
-        &candidates(Some(EARLIER)),
-        "0.5 ms",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "0.5 ms");
     let before = fixture.history_count();
 
     fixture.press_row(EARLIER);
@@ -824,7 +878,7 @@ fn r8_two_other_candidates_are_listed_in_order() {
     fixture.finish_search(&gates, 0);
 
     fixture.assert_row(
-        Some(MOVED_EARLIER),
+        Some(NAME),
         None,
         &[
             (ORIGINAL, false),
@@ -865,12 +919,7 @@ fn r13_the_same_row_is_shown_after_saving_and_opening_and_nothing_moves() {
 
     fixture.open_dir(&dir);
 
-    fixture.assert_row(
-        Some(MOVED_EARLIER),
-        None,
-        &candidates(Some(EARLIER)),
-        "開き直し",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "開き直し");
     assert_eq!(fixture.vocal_offset_of(vocal), -5760);
     assert_eq!(gates.aligner.calls().len(), 1);
 }
@@ -883,12 +932,7 @@ fn r13_the_same_row_is_shown_after_recovering_the_autosave_and_nothing_moves() {
     fixture.wait_recovered_and_reopen();
     fixture.harness.run();
 
-    fixture.assert_row(
-        Some(MOVED_EARLIER),
-        None,
-        &candidates(Some(EARLIER)),
-        "復旧",
-    );
+    fixture.assert_row(Some(NAME), None, &candidates(Some(EARLIER)), "復旧");
     let tracks = fixture.session().document().tracks();
     assert_eq!(tracks[1].offset.0, -5760);
     assert!(fixture.session().jobs().is_empty(), "探索は始まらない");
@@ -1276,10 +1320,9 @@ fn the_row_buttons_do_nothing_in_the_frame_of_the_close_request() {
 
 // ---- 幅 ----
 
-/// 歌い出しの行の文が省略されずに折り返して描かれ、ボタンと候補がガイドの内側で重ならず、①-3 の題がその下にある
-/// ことを確かめる。 ボタンと候補の行の数を返す。
+/// ガイドの描いた文 `text` が、省略されずに折り返して、ガイドの内側にあることを確かめ、その矩形を返す。
 #[track_caller]
-fn assert_row_wrapped(fixture: &Fixture, text: &str) -> usize {
+fn assert_sentence_wrapped(fixture: &Fixture, text: &str) -> egui::Rect {
     let area = fixture.guide_area().expand(1e-3);
     let painted: Vec<(egui::Rect, usize, bool)> = fixture
         .shapes()
@@ -1305,16 +1348,20 @@ fn assert_row_wrapped(fixture: &Fixture, text: &str) -> usize {
         area.contains_rect(sentence),
         "{sentence:?} は {area:?} の内側"
     );
+    sentence
+}
 
+/// 歌い出しの行のボタンと候補が、ガイドの内側で、`top` より下で重ならず、①-3 の題がその下にあることを確かめる。
+/// ボタンと候補の行の数を返す。
+#[track_caller]
+fn assert_row_buttons_fit(fixture: &Fixture, top: f32) -> usize {
+    let area = fixture.guide_area().expand(1e-3);
     let buttons = fixture.alignment_buttons();
     let mut tops: Vec<f32> = Vec::new();
     for (index, button) in buttons.iter().enumerate() {
         let rect = button.rect;
         assert!(area.contains_rect(rect), "{button:?} は {area:?} の内側");
-        assert!(
-            rect.top() >= sentence.bottom() - 1e-3,
-            "{button:?} は文の下"
-        );
+        assert!(rect.top() >= top - 1e-3, "{button:?} は {top} より下");
         for other in &buttons[index + 1..] {
             assert!(
                 !rect.shrink(0.5).intersects(other.rect.shrink(0.5)),
@@ -1329,7 +1376,7 @@ fn assert_row_wrapped(fixture: &Fixture, text: &str) -> usize {
     let bottom = buttons
         .iter()
         .map(|button| button.rect.bottom())
-        .fold(sentence.bottom(), f32::max);
+        .fold(top, f32::max);
     assert!(
         next.top() >= bottom - 1e-3,
         "①-3 の題 {next:?} は下 ({bottom})"
@@ -1348,8 +1395,9 @@ fn the_longest_row_and_four_candidates_wrap_inside_the_narrowest_side_pane() {
     let vocal = fixture.add_voice("vocal.wav");
     fixture.finish_search(&gates, 0);
 
-    assert_row_wrapped(&fixture, NOT_FOUND);
+    let sentence = assert_sentence_wrapped(&fixture, NOT_FOUND);
     assert_eq!(fixture.alignment_buttons().len(), 1);
+    assert_row_buttons_fit(&fixture, sentence.bottom());
 
     gates.aligner.set_result(found(-0.12, &[0.09, 0.2]));
     fixture.press_row(RETRY);
@@ -1357,7 +1405,7 @@ fn the_longest_row_and_four_candidates_wrap_inside_the_narrowest_side_pane() {
     fixture.move_vocal(vocal, 2400);
 
     fixture.assert_row(
-        Some(KEPT_BY_HAND),
+        Some(NAME),
         Some((ALIGN, true)),
         &[
             (ORIGINAL, false),
@@ -1367,6 +1415,7 @@ fn the_longest_row_and_four_candidates_wrap_inside_the_narrowest_side_pane() {
         ],
         "候補 4 つ",
     );
-    let rows = assert_row_wrapped(&fixture, KEPT_BY_HAND);
+    let (top, _) = fixture.alignment_band();
+    let rows = assert_row_buttons_fit(&fixture, top);
     assert!(rows >= 3, "ボタンと候補は折り返す: {rows} 行");
 }

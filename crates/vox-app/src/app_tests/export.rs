@@ -28,6 +28,7 @@ use super::*;
 use crate::export_window::{BitDepth, ExportView, ExportWindow};
 use crate::guide::{CoverVocalStep, ExportStep, GuideStage, KaraokeStep};
 use crate::os_features::OsFeatures;
+use crate::test_shapes::text_styles;
 
 const TITLE: &str = "MIX 音源を書き出す";
 const MENU: &str = "MIX 音源を書き出す…";
@@ -1797,7 +1798,7 @@ fn guide_alone(
                         karaoke: KaraokeStep::NoKaraoke,
                         karaoke_analysis: crate::availability::Availability::ENABLED,
                         notes_analysis: crate::availability::Availability::ENABLED,
-                        alignment: None,
+                        alignment: Default::default(),
                         alignment_availability: crate::availability::Availability::ENABLED,
                         correction_done: false,
                         load_enabled: true,
@@ -1831,28 +1832,6 @@ fn guide_alone(
 }
 
 // ---- f203 J17・J25: ④-1 の文 ----
-
-/// 直近の描画の、文が `text` のものの (文字の大きさ, 色)。
-fn text_styles<State>(harness: &Harness<'_, State>, text: &str) -> Vec<(f32, Color32)> {
-    crate::test_shapes::painted_shapes(harness)
-        .into_iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(shape) if shape.galley.text() == text => {
-                let format = &shape.galley.job.sections[0].format;
-                let color = if format.color == Color32::PLACEHOLDER {
-                    shape.fallback_color
-                } else {
-                    format.color
-                };
-                Some((
-                    format.font_id.size,
-                    shape.override_text_color.unwrap_or(color),
-                ))
-            }
-            _ => None,
-        })
-        .collect()
-}
 
 #[test]
 fn j17_the_export_step_starts_with_the_button() {

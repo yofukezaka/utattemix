@@ -328,7 +328,7 @@ impl VoxApp {
 
     // ---- 解析 ----
 
-    /// 「テンポとキーを解析し直す」と ①-1 の `判定する`。
+    /// 「テンポとキーを解析し直す」と ①-1 の `テンポとキーを判定する`。
     pub(super) fn karaoke_analysis_availability(&self) -> Availability {
         Availability::when(self.session.can_start_karaoke_analysis(), || {
             let Some(karaoke) = self.session.committed_document().used_karaoke() else {
