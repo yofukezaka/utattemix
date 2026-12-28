@@ -111,7 +111,7 @@ $LASTEXITCODE
 
 ### 配布のスクリプトやワークフローを変えたとき
 
-次の 4 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-release-workflow.ps1` は、examples か benches の `test` の指定を `Cargo.toml` に足した PR でも流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。
+次の 4 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-release-workflow.ps1` は、`main.yml` か `scripts/decide-main-ci.ps1` を変えた PR と、examples か benches の `test` の指定を `Cargo.toml` に足した PR でも流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。
 
 ```powershell
 pwsh scripts/test-package.ps1
