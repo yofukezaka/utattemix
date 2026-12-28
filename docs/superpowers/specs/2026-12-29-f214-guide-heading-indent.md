@@ -84,7 +84,7 @@
 - ①-3 と ①-4 の中身に、①-1、①-2、④-1 と同じ `status_body_ui` と `allocate_status_body` を使うか
 - 見出しの大きさを `TextStyle::Heading` で渡すか、`theme.rs` の `HEADING_TEXT_SIZE` を公開して渡すか
 - 強さを保存しないことを確かめるテスト (`app_tests/auto_correction.rs` の `PERSISTED_NEEDLES`) の語。 `弱` の 1 字は、保存したファイルの中身と偶然に一致しうるので、単純に置き換えない
-- CI の環境の Segoe UI Symbol が印の 2 字を持つかを確かめる手順。 egui_kittest 0.38.0 は、字を持つ書体がないと既定で panic する (`src/builder.rs` の `missing_glyph_policy`)
+- CI の環境の Segoe UI Symbol が印の 2 字を持つかを確かめる手順と、持たなかったときに H3、H4 と、ガイドを描くほかのテストをどう扱うか。 egui_kittest 0.38.0 は、字を持つ書体がないと既定で panic する (`src/builder.rs` の `missing_glyph_policy`)
 - 直すテストの全一覧と、各検証項目の具体値
 
 ## 範囲外

@@ -70,6 +70,7 @@
 | Segoe UI Symbol | どちらもある |
 
 - 文字を持つ最初の書体で描くこと、どれにもなければ先頭の書体の □ になることは、epaint 0.38.0 の `src/text/family.rs` の `find_face_for_char_in`、`notdef_face` で確かめた
+- egui の標準の書体のうち有効な Ubuntu-Light、Hack、egui-icons にも、2 字はない (epaint_default_fonts 0.38.0 の `fonts/` の書体ファイルで実測)。 2 字を持つ emoji-icon-font は、`monochrome_emoji_fonts` が有効なときだけ加わり (epaint 0.38.0 の `src/text/font_definitions.rs`)、アプリでは有効にしていない (`crates/vox-app/Cargo.toml` の eframe の機能は `wgpu`、`default_fonts`、`persistence`)
 - Segoe UI Symbol がない PC では、日本語の書体によらず □ になる。 見出しは押せて、アプリは止まらない
 
 ### 手順の中身の左端
@@ -113,7 +114,7 @@
 ### 確かめていないこと
 
 - 起動時の幅で 1 行に入ることは、Noto Sans JP と Segoe UI の環境だけで確かめた。 ほかの書体では折り返すことがあるが、切れなければよいとする
-- Windows 10 と CI の環境の Segoe UI Symbol が、印の 2 字を持つかは確かめていない。 CI は、実装の早い段階で確かめる
+- Windows 10 と CI の環境の Segoe UI Symbol が、印の 2 字を持つかは確かめていない。 CI は、実装の早い段階で確かめる。 Windows 10 は対象の OS なので、2 字がなければ `### 印の書体` と同じく □ になり (見出しは押せる)、持たないと分かった時点でユーザーに確認する
 
 ## 以前の設計との関係
 
