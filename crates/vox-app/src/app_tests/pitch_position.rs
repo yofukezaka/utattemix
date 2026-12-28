@@ -135,7 +135,7 @@ impl Fixture {
         let index = self.shown_index(id);
         let list = must(self.app().layout().track_list, "track_list");
         let top = self.app().layout().track_list_row_tops[index];
-        let pos = Pos2::new(list.left() + 100.0, top + 40.0);
+        let pos = Pos2::new(list.left() + 100.0, top + 29.0);
         self.harness.hover_at(pos);
         self.harness.drag_at(pos);
         self.harness.drop_at(pos);

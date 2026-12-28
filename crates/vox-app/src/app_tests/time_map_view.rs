@@ -994,7 +994,7 @@ fn lane_time_map_of(fixture: &Fixture, index: usize) -> Option<Arc<TimeMap>> {
     lane_time_map(fixture.session(), &fixture.track_at(index))
 }
 
-/// 歌ってみたボーカルのレーン (先頭。 高さ 80 px) の、山の縦線 (長さ 10 px を超えるもの) の x。
+/// 歌ってみたボーカルのレーン (先頭。 高さ 96 px) の、山の縦線 (長さ 10 px を超えるもの) の x。
 pub(super) fn peak_xs(fixture: &Fixture) -> Vec<f32> {
     let left = must(fixture.app().layout().timeline, "timeline").left();
     let top = fixture.app().layout().lane_tops[0];
@@ -1009,7 +1009,7 @@ pub(super) fn peak_xs(fixture: &Fixture) -> Vec<f32> {
                     && (points[1].y - points[0].y).abs() > 10.0
                     && points
                         .iter()
-                        .all(|point| point.y >= top && point.y <= top + 80.0) =>
+                        .all(|point| point.y >= top && point.y <= top + 96.0) =>
             {
                 Some(points[0].x - left)
             }

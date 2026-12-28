@@ -771,7 +771,7 @@ fn s1_left_click_on_a_lane_selects_the_track() {
     let (first, second) = (fixture.track_id(0), fixture.track_id(1));
     assert_eq!(fixture.app().selected_track(), None);
 
-    // 2 本目のレーン (上端から 80〜160 px) をクリック: 2 本目が選ばれ、再生位置も押した位置へ移る
+    // 2 本目のレーン (上端から 96〜192 px) をクリック: 2 本目が選ばれ、再生位置も押した位置へ移る
     let pos = fixture.lane_pos(300.0, 1);
     fixture.click_at(pos);
     assert_eq!(fixture.app().selected_track(), Some(second));
@@ -822,14 +822,14 @@ fn s1_a_hidden_tracks_lane_also_selects_the_track() {
 fn s1_the_last_lanes_bottom_edge_selects_inside_and_not_outside() {
     let mut fixture = two_track_scene("pz-s1-edge");
     let (first, second) = (fixture.track_id(0), fixture.track_id(1));
-    // 最後のレーン (2 本目) は上端から 80〜160 px。 159 px は内側
+    // 最後のレーン (2 本目) は上端から 96〜192 px。 191 px は内側
     fixture.click_row(0);
-    let pos = fixture.lanes_pos(400.0, 159.0);
+    let pos = fixture.lanes_pos(400.0, 191.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().selected_track(), Some(second), "159 px");
+    assert_eq!(fixture.app().selected_track(), Some(second), "191 px");
 
-    // 160 px と 161 px はレーンのない部分: 選ばない。 再生位置は移る
-    for (dy, x) in [(160.0, 500.0), (161.0, 600.0)] {
+    // 192 px と 193 px はレーンのない部分: 選ばない。 再生位置は移る
+    for (dy, x) in [(192.0, 500.0), (193.0, 600.0)] {
         fixture.click_row(0);
         let pos = fixture.lanes_pos(x, dy);
         fixture.click_at(pos);
@@ -912,7 +912,7 @@ fn s2_lane_drag_empty_area_and_ruler_clicks_keep_the_selection() {
 
     // レーンのない下の部分のクリックと、時間ルーラーのクリック: 選択は変わらない
     fixture.click_row(0);
-    let below = fixture.lanes_pos(500.0, 200.0);
+    let below = fixture.lanes_pos(500.0, 232.0);
     fixture.click_at(below);
     assert_eq!(fixture.app().selected_track(), Some(first));
     assert_near(fixture.playhead_sec(), 5.0, "下の部分のクリック");

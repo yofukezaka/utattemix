@@ -20,7 +20,7 @@ pub(crate) const SLIDER_HEIGHT: f32 = 24.0;
 const RAIL_HEIGHT: f32 = 4.0;
 const RAIL_CORNER_RADIUS: u8 = 2;
 /// つまみの半径 (px)。
-const KNOB_RADIUS: f32 = 8.0;
+pub(crate) const KNOB_RADIUS: f32 = 8.0;
 /// つまみの輪の色 (黒の不透明度 10%)。
 const KNOB_RING: Color32 = Color32::from_black_alpha(26);
 /// つまみの下の影。
@@ -180,6 +180,11 @@ pub(crate) fn snaps(x: f32, x0: f32, x1: f32, target: f64, alt: bool) -> bool {
         && (x - target).abs() <= SNAP_DISTANCE_PX + ROUNDING_PX
 }
 
+/// つまみの中心が `x0`〜`x1` を動くスライダーの、割合 `ratio` (0.0〜1.0) のつまみの中心の x。
+pub(crate) fn knob_x(x0: f32, x1: f32, ratio: f64) -> f32 {
+    x0 + (x1 - x0) * ratio as f32
+}
+
 /// 部品の矩形 `rect` の中で、つまみの中心が動く範囲の左端と右端の x。
 fn knob_range(rect: Rect) -> (f32, f32) {
     (rect.left() + KNOB_RADIUS, rect.right() - KNOB_RADIUS)
@@ -190,7 +195,7 @@ fn knob_range(rect: Rect) -> (f32, f32) {
 fn paint_slider(painter: &Painter, rect: Rect, ratio: f64, with_center_mark: bool) {
     let (x0, x1) = knob_range(rect);
     let y = rect.center().y;
-    let knob = pos2(x0 + (x1 - x0) * ratio as f32, y);
+    let knob = pos2(knob_x(x0, x1, ratio), y);
     let rail = Rect::from_min_max(
         pos2(rect.left(), y - RAIL_HEIGHT / 2.0),
         pos2(rect.right(), y + RAIL_HEIGHT / 2.0),

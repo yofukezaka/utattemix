@@ -205,8 +205,11 @@ impl VoxApp {
         // パネルの境界のドラッグは、その時点の幅のまま終わる
         self.cancel_tools(CancelKind::Discard);
         self.timeline.lane_axis.vertical_scroll = 0.0;
-        // 同じ TrackId が別のトラックを指しうるため、描いたレーンの順は、描き直すまで引かない
+        // 同じ TrackId が別のトラックを指しうるため、縮小の状態と行の高さも引き継がない
+        self.timeline.reset_lanes();
+        // 同じ TrackId が別のトラックを指しうるため、描いたレーンの順と一覧の音量スライダーは、描き直すまで引かない
         self.layout.lane_tracks.clear();
+        self.layout.track_volume_sliders.clear();
         // 差し替えたプロジェクトで最初に表示されるボーカルに、ボーカル編集の縦の表示位置を合わせ直す (拡大率とカーブの
         // 表示は変えない)
         self.vocal_editor.request_recenter();

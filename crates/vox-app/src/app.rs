@@ -75,7 +75,7 @@ use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
 use crate::timing_drag::drag_text;
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
-use crate::track_list::{self, TrackListView};
+use crate::track_list::{self, TrackListAction, TrackListView, TrackVolumeSlider};
 use crate::track_time::TrackTime;
 use crate::usage_window::UsageWindow;
 use crate::version_window::VersionWindow;
@@ -83,6 +83,7 @@ use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
     self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
 };
+use crate::volume_text;
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -152,6 +153,8 @@ pub struct Layout {
     pub guide: Option<Rect>,
     pub volume_slider: Option<SliderLayout>,
     pub pan_slider: Option<SliderLayout>,
+    /// トラック一覧の音量スライダー。 一覧を隠しているときは空。
+    pub track_volume_sliders: Vec<TrackVolumeSlider>,
     /// 「音符」の欄の揺れのスライダー (欄の見えている部分に切った当たり判定。 見えなければ `None`)。
     pub modulation_slider: Option<SliderLayout>,
     /// 「音符」の欄のふらつきのスライダー (揺れのスライダーと同じ)。
@@ -684,6 +687,8 @@ impl VoxApp {
 
         // 下段のタブと表示対象に依らず出すので、下段の描画とは別に呼ぶ
         self.show_lane_drag_text(&ctx);
+        // パネルをすべて描いた後に、最前面に描く
+        self.show_track_volume_text(&ctx);
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
@@ -981,10 +986,15 @@ impl VoxApp {
                 let rects = TimelineRects::new(timeline_rect);
                 // 表示の順 (カラオケ音源、歌ってみたボーカル、オリジナルの順)。 行・レーン・参照切れの表示は、この順で作る
                 let tracks = track_list::display_order(self.session.document().tracks());
+                // 一覧の最上段が押されていれば、高さを決める前に切り替えて、行とレーンを同じ描画で変える
+                if track_list_visible && let Some(id) = track_list::toggled_track(ui, &tracks) {
+                    self.timeline.toggle_collapsed(id);
+                }
+                // 行とレーンの高さを表示の順に渡す。 なくなったトラックの縮小の状態は、ここで捨てる
+                self.timeline.set_lanes(&tracks);
                 self.timeline.set_geometry(
                     f64::from(timeline_rect.width()),
                     rects.view_height(),
-                    tracks.len(),
                     project_len,
                 );
                 // 拡大・縮小のボタン。 表示の前に置き、押した結果を同じフレームの表示に反映する
@@ -1006,6 +1016,7 @@ impl VoxApp {
                 self.layout.track_list_row_tops.clear();
                 self.layout.track_strips.clear();
                 self.layout.track_rows.clear();
+                self.layout.track_volume_sliders.clear();
                 self.layout.lane_tops.clear();
                 self.layout.lane_tracks.clear();
                 self.layout.track_list = None;
@@ -1013,20 +1024,17 @@ impl VoxApp {
                 if track_list_visible {
                     let view = TrackListView {
                         tracks: &tracks,
-                        lane_axis: self.timeline.lane_axis,
+                        lane_axis: &self.timeline.lane_axis,
                         selected: self.selection.track,
                         missing: &missing_flags,
                     };
-                    let clicked = track_list::show(
-                        ui,
-                        list_rect,
-                        &view,
-                        &mut self.layout.track_list_row_tops,
-                        &mut self.layout.track_rows,
-                        &mut self.layout.track_strips,
-                    );
-                    if let Some(id) = clicked {
-                        self.select_track(id);
+                    let output = track_list::show(ui, list_rect, &view);
+                    self.layout.track_list_row_tops = output.row_tops;
+                    self.layout.track_rows = output.rows;
+                    self.layout.track_strips = output.strips;
+                    self.layout.track_volume_sliders = output.volume_sliders;
+                    if let Some(action) = output.action {
+                        self.run_track_list_action(action);
                     }
                     self.layout.track_list = Some(list_rect);
                     self.layout.resize_handle = Some(panels::handle_rect(list_rect, Edge::Right));
@@ -1925,6 +1933,40 @@ impl VoxApp {
         edit_tool::commit_open_transaction(&mut self.session);
     }
 
+    /// トラック一覧の操作を実行する。 `MUTE` と `SOLO` は、入力中の欄を先に確定してから 1 つのコマンドにする
+    /// (1 回のクリックが「元に戻す」の 1 回になる)。 選択と表示対象は変えない。
+    fn run_track_list_action(&mut self, action: TrackListAction) {
+        let command = match action {
+            TrackListAction::Select(id) => return self.select_track(id),
+            TrackListAction::SetMute(track, on) => Command::SetMute { track, on },
+            TrackListAction::SetSolo(track, on) => Command::SetSolo { track, on },
+        };
+        self.inspector.commit_pending(&mut self.session);
+        self.session.apply(command);
+    }
+
+    /// トラック一覧の音量を押している間の吹き出し。 そのトラックの行がない (一覧を隠した、トラックが消えた) ときと、
+    /// つまみの全部が一覧の表示の外にあるときは出さない。
+    fn show_track_volume_text(&self, ctx: &egui::Context) {
+        let Some(id) = self.inspector.pressed_track_volume() else {
+            return;
+        };
+        let shown = self
+            .layout
+            .track_volume_sliders
+            .iter()
+            .find(|shown| shown.track == id && shown.knob_visible);
+        let track = self
+            .session
+            .document()
+            .tracks()
+            .iter()
+            .find(|track| track.id == id);
+        if let (Some(shown), Some(track)) = (shown, track) {
+            volume_text::paint(ctx, &shown.slider, shown.part, track.volume_db);
+        }
+    }
+
     /// トラック `id` を選ぶ。 トラック一覧の行のクリックと、レーンのクリック (`select_track_from_lane`) の手順。
     /// 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから選ぶ。 表示対象が変わるなら、
     /// このフレームのボーカル編集を描く前に、選んでいる音符を改める。 縦の表示位置は、表示対象の切り替えだけでは
@@ -2159,6 +2201,18 @@ impl VoxApp {
     #[cfg(test)]
     pub fn viewport(&self) -> crate::time_axis::TimeAxis {
         self.timeline.viewport
+    }
+
+    /// テストが、画面の操作を通さずにトラックの縦のスクロール量を置く (次の描画で上限に収める)。
+    #[cfg(test)]
+    pub fn set_vertical_scroll_for_test(&mut self, scroll: f64) {
+        self.timeline.lane_axis.vertical_scroll = scroll;
+    }
+
+    /// テストが、画面の操作を通さずにトラックの縮小と展開を切り替える。
+    #[cfg(test)]
+    pub fn toggle_collapsed_for_test(&mut self, id: TrackId) {
+        self.timeline.toggle_collapsed(id);
     }
 
     #[cfg(test)]

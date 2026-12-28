@@ -224,7 +224,7 @@ impl Fixture {
     fn heights(&self) -> [(&'static str, f32); 3] {
         [
             ("時間ルーラー", self.ruler_pos(0.0).y),
-            ("レーンの 2 行目", self.lanes_pos(0.0, 120.0).y),
+            ("レーンの 2 行目", self.lanes_pos(0.0, 144.0).y),
             ("「＋」", self.zoom_rect().center().y),
         ]
     }
@@ -468,7 +468,7 @@ impl Fixture {
         let layout = self.app().layout();
         let (border, part) = match name {
             "行" => {
-                let y = self.lanes_pos(0.0, 120.0).y;
+                let y = self.lanes_pos(0.0, 144.0).y;
                 (
                     pos2(self.list_line() - 6.0, y),
                     pos2(self.list_line() - 7.0, y),
@@ -742,7 +742,7 @@ fn press_border_while_holding(
 /// 戻してから求める。
 fn held_borders(fixture: &mut Fixture, x: f32) -> [(&'static str, Pos2); 4] {
     fixture.reset_panes();
-    let y = fixture.lanes_pos(0.0, 200.0).y;
+    let y = fixture.lanes_pos(0.0, 240.0).y;
     [
         ("下段の線ちょうど", pos2(x, fixture.lower_line())),
         ("下段の途中", pos2(x, fixture.lower_line() + 3.0)),
@@ -975,7 +975,7 @@ fn b7_a_lower_border_that_cannot_move_starts_nothing_else() {
 #[test]
 fn b8_the_grab_ranges_and_cursors_are_unchanged() {
     let mut fixture = border_scene("bp-b8a");
-    let y = fixture.lanes_pos(0.0, 120.0).y;
+    let y = fixture.lanes_pos(0.0, 144.0).y;
     let x = fixture.lanes_pos(500.0, 0.0).x;
     let (list, side, lower) = (
         fixture.list_line(),
@@ -1002,7 +1002,7 @@ fn b8_the_grab_ranges_and_cursors_are_unchanged() {
 #[test]
 fn b8_the_cursor_stays_while_a_border_is_dragged() {
     let mut fixture = border_scene("bp-b8f");
-    let y = fixture.lanes_pos(0.0, 120.0).y;
+    let y = fixture.lanes_pos(0.0, 144.0).y;
     let x = fixture.lanes_pos(500.0, 0.0).x;
     let (list, side, lower) = (
         fixture.list_line(),
@@ -1102,7 +1102,7 @@ fn b8_hovering_and_pressing_a_border_paints_nothing_new() {
         let away = fixture.lanes_pos(500.0, 300.0);
         fixture.hover(away);
         let baseline = fixture.shapes();
-        let y = fixture.lanes_pos(0.0, 120.0).y;
+        let y = fixture.lanes_pos(0.0, 144.0).y;
         let x = fixture.lanes_pos(500.0, 0.0).x;
         let (list, side, lower) = (
             fixture.list_line(),
@@ -1242,7 +1242,7 @@ fn b8_the_tab_key_does_not_stop_on_a_border() {
 fn b9_the_timeline_side_of_a_border_works_as_before() {
     let mut fixture = border_scene("bp-b9a");
     let ruler = fixture.ruler_pos(0.0).y;
-    let row = fixture.lanes_pos(0.0, 120.0).y;
+    let row = fixture.lanes_pos(0.0, 144.0).y;
     let plus = fixture.zoom_rect().center().y;
 
     // 一覧の境界の線の 1 px タイムライン側: 表示の左端 (2 秒) の 0.01 秒後
@@ -1284,7 +1284,7 @@ fn b9_the_scrollbar_side_of_the_lower_border_works_as_before() {
 fn b9_the_panel_side_beyond_6_px_works_as_before() {
     let mut fixture = border_scene("bp-b9c");
     // 内側の端 (6 px) のすぐ外
-    let row = pos2(fixture.list_line() - 7.0, fixture.lanes_pos(0.0, 120.0).y);
+    let row = pos2(fixture.list_line() - 7.0, fixture.lanes_pos(0.0, 144.0).y);
     fixture.perform(row, Click);
     assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
 
@@ -1328,7 +1328,7 @@ fn b10_hidden_panels_leave_no_border() {
     fixture.toggle_panel("右ペイン");
     fixture.toggle_panel("トラック一覧");
     let timeline = must(fixture.app().layout().timeline, "timeline");
-    let row = fixture.lanes_pos(0.0, 120.0).y;
+    let row = fixture.lanes_pos(0.0, 144.0).y;
     // 画面の左右の端と、出しているときに境界になる範囲
     let xs = [
         timeline.left(),

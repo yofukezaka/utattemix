@@ -4,13 +4,14 @@
 //! ホイールは egui の型を持たずに状態を変え、押す・動かす・離す (時間ルーラー・レーン・スクロールバー) は
 //! `EditTool` の状態機械 (`TimelineTools`) が動かす。 描画は状態を読むだけにする。
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 use vox_core::{
-    Command, FrameOffset, PeakSource, Seconds, Session, Source, SourceFrame, TimeMap, TrackId,
-    TrackTimebase, WaveformPeaks, ZOOMED_LEVEL, select_zoomed_source, visible_range,
+    Command, FrameOffset, PeakSource, Seconds, Session, Source, SourceFrame, TimeMap, Track,
+    TrackId, TrackTimebase, WaveformPeaks, ZOOMED_LEVEL, select_zoomed_source, visible_range,
 };
 
 use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine, ToolState};
@@ -19,7 +20,7 @@ use crate::interaction::{
     DRAG_THRESHOLD_PX, Gesture, Surface, TimeSelection, TimelineEdit, offset_delta_samples,
     resolve_gesture,
 };
-use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
+use crate::lane_axis::LaneAxis;
 use crate::loop_band::{LoopEdgeDrag, paint_loop_band};
 use crate::playback_paging::PlaybackPaging;
 use crate::ruler::visible_ticks;
@@ -160,6 +161,8 @@ pub struct TimelineState {
     pub playhead: Seconds,
     /// 再生中のページ送り。
     pub paging: PlaybackPaging,
+    /// 行とレーンを縮小しているトラック。 保存せず、「元に戻す」の対象にもしない。
+    collapsed: HashSet<TrackId>,
     wheel: WheelAccumulator,
 }
 
@@ -170,27 +173,52 @@ impl TimelineState {
             lane_axis: LaneAxis::new(),
             playhead: Seconds(0.0),
             paging: PlaybackPaging::default(),
+            collapsed: HashSet::new(),
             wheel: WheelAccumulator::new(),
         }
     }
 
+    /// トラックの行とレーンを縮小しているか。
+    pub fn is_collapsed(&self, track: TrackId) -> bool {
+        self.collapsed.contains(&track)
+    }
+
+    /// トラックの行とレーンの、縮小と展開を切り替える。 高さは、次の `set_lanes` で反映する。
+    pub fn toggle_collapsed(&mut self, track: TrackId) {
+        if !self.collapsed.remove(&track) {
+            self.collapsed.insert(track);
+        }
+    }
+
+    /// 表示の順のトラックの高さを `lane_axis` に渡す。 `tracks` にないトラックの縮小の状態は捨てる
+    /// (同じ識別子が後で別のトラックに使われても、展開で始まる)。
+    pub fn set_lanes(&mut self, tracks: &[Arc<Track>]) {
+        self.collapsed
+            .retain(|id| tracks.iter().any(|track| track.id == *id));
+        let collapsed: Vec<bool> = tracks
+            .iter()
+            .map(|track| self.is_collapsed(track.id))
+            .collect();
+        self.lane_axis.set_lanes(collapsed);
+    }
+
+    /// ドキュメントの差し替えで、縮小の状態とレーンの並びを空にする。
+    pub fn reset_lanes(&mut self) {
+        self.collapsed.clear();
+        self.lane_axis.clear_lanes();
+    }
+
     /// 表示幅と表示の高さを更新し、表示開始時刻と縦スクロール量の不変条件をかける。
-    pub fn set_geometry(
-        &mut self,
-        width: f64,
-        view_height: f64,
-        lanes: usize,
-        project_len_sec: Seconds,
-    ) {
+    pub fn set_geometry(&mut self, width: f64, view_height: f64, project_len_sec: Seconds) {
         self.viewport.width_px = width;
         self.lane_axis.view_height = view_height;
-        self.clamp(lanes, project_len_sec);
+        self.clamp(project_len_sec);
     }
 
     /// 表示開始時刻と縦スクロール量の不変条件をかける。
-    pub fn clamp(&mut self, lanes: usize, project_len_sec: Seconds) {
+    pub fn clamp(&mut self, project_len_sec: Seconds) {
         self.viewport.clamp(project_len_sec);
-        self.lane_axis.clamp(lanes);
+        self.lane_axis.clamp();
     }
 
     /// 横軸を手の操作で動かす。 手のスクロールと拡大・縮小は、すべてここを通す。 表示開始時刻か拡大率が変わったら、
@@ -265,7 +293,6 @@ impl TimelineState {
         modifiers: WheelModifiers,
         delta: WheelDelta,
         pointer_x: Option<f64>,
-        lanes: usize,
         project_len_sec: Seconds,
     ) {
         if modifiers == WheelModifiers::Ctrl {
@@ -277,7 +304,7 @@ impl TimelineState {
             return;
         }
         match modifiers {
-            WheelModifiers::None => self.lane_axis.scroll_by_notches(notches, lanes),
+            WheelModifiers::None => self.lane_axis.scroll_by_notches(notches),
             WheelModifiers::Shift => self.scroll_time_by_notches(notches, project_len_sec),
             // Ctrl は上で早く return し、Alt はタイムラインへ渡されない (`WheelKeys::for_timeline`) ので来ない
             WheelModifiers::Ctrl | WheelModifiers::Alt => {}
@@ -1211,11 +1238,11 @@ pub fn paint(
     // レーン
     let lanes_painter = painter.with_clip_rect(rects.lanes);
     lanes_painter.rect_filled(rects.lanes, 0.0, LANE_BACKGROUND);
-    let lane_height = LANE_HEIGHT as f32;
     // 表示の中のレーンの (番号, 矩形)
     let mut visible_lanes: Vec<(usize, Rect)> = Vec::new();
     for index in 0..lanes.len() {
         let top = state.lane_axis.lane_top(index, rects.lanes.top());
+        let lane_height = state.lane_axis.lane_height(index);
         lane_tops.push(top);
         let lane_rect = Rect::from_min_size(
             Pos2::new(left, top),
@@ -1353,7 +1380,71 @@ fn paint_waveform(painter: &egui::Painter, lane_rect: Rect, vp: &TimeAxis, lane:
 
 #[cfg(test)]
 mod tests {
+    use vox_core::{FrameCount, SourceHash, TrackKey, TrackRole};
+
     use super::*;
+
+    fn track(id: u64) -> Arc<Track> {
+        Arc::new(Track {
+            id: TrackId(id),
+            role: TrackRole::CoverVocal,
+            source: SourceHash([0; 32]),
+            name: String::new(),
+            volume_db: 0.0,
+            pan: 0.0,
+            fade_in: FrameCount(0),
+            fade_out: FrameCount(0),
+            mute: false,
+            solo: false,
+            visible: true,
+            offset: FrameOffset(0),
+            offset_by_hand: false,
+            key: TrackKey::default(),
+            analysis: None,
+        })
+    }
+
+    #[test]
+    fn toggle_collapsed_twice_returns_to_expanded() {
+        let mut timeline = TimelineState::new();
+        assert!(!timeline.is_collapsed(TrackId(1)));
+        timeline.toggle_collapsed(TrackId(1));
+        assert!(timeline.is_collapsed(TrackId(1)));
+        assert!(!timeline.is_collapsed(TrackId(2)));
+        timeline.toggle_collapsed(TrackId(1));
+        assert!(!timeline.is_collapsed(TrackId(1)));
+    }
+
+    #[test]
+    fn set_lanes_forgets_the_state_of_a_missing_track() {
+        let mut timeline = TimelineState::new();
+        timeline.toggle_collapsed(TrackId(1));
+        timeline.toggle_collapsed(TrackId(2));
+        timeline.set_lanes(&[track(1), track(2)]);
+        assert!(timeline.is_collapsed(TrackId(2)));
+        assert_eq!(timeline.lane_axis.lane_height(1), 44.0);
+
+        timeline.set_lanes(&[track(1)]);
+        assert!(!timeline.is_collapsed(TrackId(2)));
+        // 同じ識別子が後で現れても展開。 残ったトラックの状態は変わらない
+        timeline.set_lanes(&[track(1), track(2)]);
+        assert!(!timeline.is_collapsed(TrackId(2)));
+        assert_eq!(timeline.lane_axis.lane_height(1), 96.0);
+        assert!(timeline.is_collapsed(TrackId(1)));
+        assert_eq!(timeline.lane_axis.lane_height(0), 44.0);
+    }
+
+    #[test]
+    fn reset_lanes_expands_every_track_and_drops_the_lane_heights() {
+        let mut timeline = TimelineState::new();
+        timeline.toggle_collapsed(TrackId(1));
+        timeline.set_lanes(&[track(1)]);
+        assert!(timeline.is_collapsed(TrackId(1)));
+
+        timeline.reset_lanes();
+        assert!(!timeline.is_collapsed(TrackId(1)));
+        assert_eq!(timeline.lane_axis.lane_index_at(0.0), None);
+    }
 
     /// 左端 200、上端 50、幅 1000、高さ 400 のタイムライン。
     fn rects() -> TimelineRects {

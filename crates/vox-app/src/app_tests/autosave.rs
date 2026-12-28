@@ -2719,7 +2719,9 @@ fn input_is_ignored_while_the_shutdown_waits_for_a_stopped_write() {
 /// G7: 終了の待ちの最中 (止めた書き込みを待っている間)。 保存済みのプロジェクトで音量 2.0 に変えた後、待ちの間に
 /// セッションの API で元に戻し、やり直せて、保存されていない変更がある状態にする (終了の待ちの間は、画面の操作で
 /// 編集も保存もできない)。 履歴は「読み込み」が元に戻せ、「音量 2.0」がやり直せる。
-fn g7_shutdown_wait_with_redo_and_unsaved_change(label: &str) -> (AutoFixture, Arc<StopHandle>) {
+pub(super) fn g7_shutdown_wait_with_redo_and_unsaved_change(
+    label: &str,
+) -> (AutoFixture, Arc<StopHandle>) {
     let fs = ScriptAutosaveFs::new();
     let mut fixture = AutoFixture::start(label, Opts::new().fs(&fs));
     fixture.load_a();

@@ -113,6 +113,7 @@ mod timing_menu;
 mod timing_nudge;
 mod toolbar;
 mod track_key;
+mod track_row;
 mod ui_actions;
 mod usage_window;
 mod version_window;
@@ -1225,18 +1226,22 @@ fn u1_the_app_starts_and_shows_menus_and_toolbar() {
 #[test]
 fn u2_the_menu_loads_a_track_with_each_role() {
     let cases = [
-        ("カラオケ音源", TrackRole::Karaoke),
-        ("オリジナル音源", TrackRole::OriginalMix),
-        ("オリジナルボーカル", TrackRole::OriginalVocal),
-        ("歌ってみたボーカル", TrackRole::CoverVocal),
+        ("カラオケ音源", TrackRole::Karaoke, "KARAOKE"),
+        ("オリジナル音源", TrackRole::OriginalMix, "ORIGINAL"),
+        (
+            "オリジナルボーカル",
+            TrackRole::OriginalVocal,
+            "ORIGINAL VOCAL",
+        ),
+        ("歌ってみたボーカル", TrackRole::CoverVocal, "VOCAL 01"),
     ];
-    for (item, role) in cases {
+    for (item, role, kind) in cases {
         let mut fixture = Fixture::new("u2");
         let path = fixture.tmp.write("sine.wav", &l1_wav());
         fixture.start_load(item, &path);
         fixture.wait_jobs_and_reopen();
         assert_eq!(fixture.label_count("sine"), 1, "{item}: トラックの名前");
-        assert_eq!(fixture.label_count(item), 1, "{item}: 役割の表示");
+        assert_eq!(fixture.label_count(kind), 1, "{item}: 種類の表記");
         let tracks = fixture.session().document().tracks().to_vec();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].role, role, "{item}");
@@ -2309,14 +2314,15 @@ fn u11_the_track_list_scrolls_with_the_timeline_and_the_scroll_is_clamped() {
     assert_eq!(rows[2], before_rows[2] - 160.0);
     assert_eq!(lanes[2], before_lanes[2] - 160.0);
 
-    // (a) 10 段 (b) 30 段 (c) 続けて奥に 30 段
+    // 96 × 10 = 960、表示の高さ 400 → 上限 560 (14 段)
+    // (a) 14 段 (b) 30 段 (c) 続けて奥に 30 段
     let mut a = Fixture::new("u11a");
     a.load_long_tracks(10);
     a.calibrate_default(Some(1000.0));
     let pos = a.lanes_pos(250.0, 10.0);
     a.hover(pos);
-    a.lines(10.0, NONE);
-    assert_eq!(a.app().vertical_scroll(), 400.0);
+    a.lines(14.0, NONE);
+    assert_eq!(a.app().vertical_scroll(), 560.0);
 
     let mut b = Fixture::new("u11b");
     b.load_long_tracks(10);
@@ -2324,31 +2330,31 @@ fn u11_the_track_list_scrolls_with_the_timeline_and_the_scroll_is_clamped() {
     let pos = b.lanes_pos(250.0, 10.0);
     b.hover(pos);
     b.lines(30.0, NONE);
-    assert_eq!(b.app().vertical_scroll(), 400.0);
+    assert_eq!(b.app().vertical_scroll(), 560.0);
     b.lines(-30.0, NONE);
     assert_eq!(b.app().vertical_scroll(), 0.0);
 
-    // (d) 縦スクロール量 400 の状態で表示の高さを 600 px にする
+    // (d) 縦スクロール量 560 の状態で表示の高さを 600 px にする
     let mut d = Fixture::new("u11d");
     d.load_long_tracks(10);
     d.calibrate_default(Some(1000.0));
     let pos = d.lanes_pos(250.0, 10.0);
     d.hover(pos);
-    d.lines(10.0, NONE);
-    assert_eq!(d.app().vertical_scroll(), 400.0);
+    d.lines(14.0, NONE);
+    assert_eq!(d.app().vertical_scroll(), 560.0);
     d.calibrate(None, 600.0);
-    assert_eq!(d.app().vertical_scroll(), 200.0);
+    assert_eq!(d.app().vertical_scroll(), 360.0);
 
-    // (e) 縦スクロール量 200、表示の高さ 400 px の状態で、表示の高さを 600 px にする
+    // (e) 縦スクロール量 360、表示の高さ 400 px の状態で、表示の高さを 600 px にする
     let mut e = Fixture::new("u11e");
     e.load_long_tracks(10);
     e.calibrate_default(Some(1000.0));
     let pos = e.lanes_pos(250.0, 10.0);
     e.hover(pos);
-    e.lines(5.0, NONE);
-    assert_eq!(e.app().vertical_scroll(), 200.0);
+    e.lines(9.0, NONE);
+    assert_eq!(e.app().vertical_scroll(), 360.0);
     e.calibrate(None, 600.0);
-    assert_eq!(e.app().vertical_scroll(), 200.0);
+    assert_eq!(e.app().vertical_scroll(), 360.0);
 }
 
 // ---- V8、V12、V20、V22、V23: 座標とクリック ----

@@ -1,12 +1,13 @@
-//! 共通の部品: 主なボタン、チェックとラジオ、入力欄、ツールチップ、省略するラベル。 呼び出し側は `theme` から使う。
+//! 共通の部品: 主なボタン、オンとオフを切り替える小さなボタン、チェックとラジオ、入力欄、ツールチップ、省略するラベル。 呼び出し側は `theme` から使う。
 //!
 //! 部品の動作、キーボード操作、読み上げは egui のものを使い、色と寸法だけを当てる。 部品ごとの Style は、部品を置く
 //! 間だけ同じ `Ui` で替える (`theme::with_style`)。 子の `Ui` を作ると、折り返す行の配置が変わるためである。
 
 use eframe::egui::epaint::CircleShape;
 use eframe::egui::{
-    Align2, Button, Checkbox, Color32, CornerRadius, Label, Painter, RadioButton, Rect, Response,
-    RichText, Shape, Stroke, StrokeKind, Style, TextEdit, Ui, Vec2, pos2, vec2,
+    Align2, Button, Checkbox, Color32, CornerRadius, FontId, FontSelection, Label, Painter,
+    RadioButton, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Style, TextEdit,
+    TextWrapMode, Ui, Vec2, WidgetInfo, WidgetText, accesskit, pos2, vec2,
 };
 
 use crate::theme;
@@ -21,8 +22,8 @@ const CHECK_CORNER_RADIUS: u8 = 5;
 const CHECK_LINE_SIZE: f32 = 8.0;
 /// ラジオの中の丸の半径 (px)。
 const RADIO_DOT_RADIUS: f32 = 5.0;
-/// 文を省いたとみなす、元の大きさと部品の大きさの差 (px)。 egui は大きさを 1/32 px の刻みに丸める。
-const ELISION_TOLERANCE: f32 = 0.5;
+/// 両端が丸い、オンとオフのボタンの角 (px)。 ボタンの高さの半分。
+const TOGGLE_CORNER_RADIUS: u8 = 10;
 
 /// 主なボタン。 橙で塗り、文字は `theme::ON_ACCENT`。 大きさと余白は、置く場所の Style のままにする。
 /// 無効のときは、通常の橙を薄くして描く。
@@ -44,6 +45,69 @@ pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
             ui.add_enabled(enabled, Button::new(text))
         },
     )
+}
+
+/// 両端が丸い、オンとオフを切り替える小さなボタンを `rect` に置く (文字は 12 px)。 オンは橙で塗る。 色は、通常、
+/// ポインターを重ねている間、押しているかフォーカスがある間で変え、後者は 1 px の白い枠を付ける。 読み上げの名前は
+/// `accessible_label` で、オンとオフを伝える。 値は変えないので、呼び出し側が `clicked` で切り替える。
+pub fn toggle_button(
+    ui: &mut Ui,
+    rect: Rect,
+    text: &str,
+    on: bool,
+    accessible_label: &str,
+) -> Response {
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("toggle_button", text)),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            accesskit::Role::Button,
+            ui.is_enabled(),
+            on,
+            accessible_label,
+        )
+    });
+    let (normal, hovered, pressed, ink) = if on {
+        (
+            theme::ACCENT,
+            theme::ACCENT_HOVERED,
+            theme::ACCENT_PRESSED,
+            theme::ON_ACCENT,
+        )
+    } else {
+        (
+            theme::BORDER,
+            theme::CONTROL_HOVERED,
+            theme::CONTROL_PRESSED,
+            theme::TEXT,
+        )
+    };
+    let (fill, outline) = if is_pressed_or_focused(&response) {
+        (pressed, ui.visuals().widgets.active.bg_stroke)
+    } else if response.hovered() {
+        (hovered, Stroke::NONE)
+    } else {
+        (normal, Stroke::NONE)
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(TOGGLE_CORNER_RADIUS),
+        fill,
+        outline,
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(theme::SMALL_TEXT_SIZE),
+        ink,
+    );
+    response
 }
 
 /// チェックボックス。 行の高さは `theme::CHECK_ROW_HEIGHT` で、オンは橙で塗る。
@@ -211,16 +275,22 @@ pub fn truncated_label(ui: &mut Ui, text: RichText) -> Response {
 /// `truncated_label` と同じで、部品が無効のときは `reason` も出す。 省いていれば、1 行目を全文、2 行目を理由にする。
 pub fn truncated_label_with_reason(ui: &mut Ui, text: RichText, reason: Option<&str>) -> Response {
     let full = text.text().to_owned();
+    // 省くかどうかは、ラベルと同じ折り返しで組んで調べる。 元の大きさと部品の大きさの差は、画素への丸めで
+    // 0.5 px を超えることがあり、入っている文も省いたことになる
+    let elided = WidgetText::from(text.clone())
+        .into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            ui.available_width(),
+            FontSelection::Default,
+        )
+        .elided;
     let label = Label::new(text)
         .selectable(false)
         .truncate()
         // egui が出す全文の吹き出しは、ラベルの文字の大きさになる
         .show_tooltip_when_elided(false);
     let response = ui.add(label);
-    let elided = response.intrinsic_size().is_some_and(|size| {
-        size.x > response.rect.width() + ELISION_TOLERANCE
-            || size.y > response.rect.height() + ELISION_TOLERANCE
-    });
     let response = if elided {
         hover_text(response, &full)
     } else {
