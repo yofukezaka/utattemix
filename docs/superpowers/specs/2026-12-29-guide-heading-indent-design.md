@@ -169,4 +169,4 @@ f056 では、題の左端にそろえる案を、最小の幅で揺れのスラ
 
 | feature-id | Issue |
 | --- | --- |
-| f214 | 未登録 |
+| f214 | [#470](https://github.com/yofukezaka/utattemix/issues/470) |
