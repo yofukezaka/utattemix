@@ -269,15 +269,6 @@ pub fn correction_step_done(document: &Document) -> bool {
             .any(|note| note.center.auto.is_some())
 }
 
-/// ガイドの状態の文 1 つ。 種類で大きさが決まる。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StatusLine {
-    /// 今の状態 (小さい文字)。
-    State(String),
-    /// 直し方 (今の大きさ)。
-    Fix(&'static str),
-}
-
 /// ① の手順 1 の状態。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KaraokeStep {
@@ -288,7 +279,7 @@ pub enum KaraokeStep {
     /// 使うカラオケが未判定。 `テンポとキーを判定する` だけを出す。
     NotAnalyzed,
     /// 判定の結果。 文を上から並べる (テンポとキーの両方に有効な値があれば 1 行、なければ 2 行)。
-    Result { lines: Vec<StatusLine> },
+    Result { lines: Vec<String> },
 }
 
 /// 手順 1 の状態を、最後に commit した版のドキュメントと判定のジョブから、上の行から順に決める (design doc
@@ -318,12 +309,12 @@ pub fn karaoke_step(session: &Session) -> KaraokeStep {
 
 /// 判定の結果の文。 テンポとキーの両方に有効な値があれば 1 行、なければテンポの行とキーの行。 有効な値がない方の行は、
 /// 直し方の文にする。
-fn result_lines(document: &Document) -> Vec<StatusLine> {
+fn result_lines(document: &Document) -> Vec<String> {
     match (tempo_value(document), key_value(document)) {
-        (Some(tempo), Some(key)) => vec![StatusLine::State(format!("{tempo}、{key}"))],
+        (Some(tempo), Some(key)) => vec![format!("{tempo}、{key}")],
         (tempo, key) => vec![
-            tempo.map_or(StatusLine::Fix(TEMPO_UNDETECTABLE), StatusLine::State),
-            key.map_or(StatusLine::Fix(KEY_UNDETECTABLE), StatusLine::State),
+            tempo.unwrap_or_else(|| TEMPO_UNDETECTABLE.to_string()),
+            key.unwrap_or_else(|| KEY_UNDETECTABLE.to_string()),
         ],
     }
 }
@@ -380,7 +371,7 @@ impl AlignmentAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlignmentHead {
     /// 候補とボタンの上の行に出す文。
-    Status(StatusLine),
+    Status(String),
     /// 候補と同じ行の左端に置く `歌い出し`。
     Name,
 }
@@ -400,7 +391,7 @@ pub struct AlignmentRow {
 
 impl AlignmentRow {
     /// 候補もボタンもない、文だけの行。
-    fn status(line: StatusLine) -> Self {
+    fn status(line: String) -> Self {
         Self {
             head: Some(AlignmentHead::Status(line)),
             positions: Vec::new(),
@@ -444,14 +435,14 @@ fn alignment_row(session: &Session, target: TrackId) -> Option<AlignmentRow> {
     }
     if let Some(percent) = session.vocal_alignment_percent(target) {
         let text = format!("歌い出しの位置を探しています… {percent}%");
-        return Some(AlignmentRow::status(StatusLine::State(text)));
+        return Some(AlignmentRow::status(text));
     }
     if session.vocal_alignment_waiting(target) || analyzing {
         return None;
     }
     let Some(result) = session.vocal_alignment(target) else {
         if session.missing_source(&karaoke.source).is_some() {
-            return Some(AlignmentRow::status(StatusLine::Fix(ALIGNMENT_UNREADABLE)));
+            return Some(AlignmentRow::status(ALIGNMENT_UNREADABLE.to_string()));
         }
         return Some(AlignmentRow {
             head: None,
@@ -463,7 +454,7 @@ fn alignment_row(session: &Session, target: TrackId) -> Option<AlignmentRow> {
     if result.outcome == AlignmentOutcome::NotFound {
         return Some(AlignmentRow {
             button: Some(AlignmentAction::Retry),
-            ..AlignmentRow::status(StatusLine::Fix(ALIGNMENT_NOT_FOUND))
+            ..AlignmentRow::status(ALIGNMENT_NOT_FOUND.to_string())
         });
     }
     let positions = session.vocal_positions(target);
@@ -473,7 +464,7 @@ fn alignment_row(session: &Session, target: TrackId) -> Option<AlignmentRow> {
         .any(|position| position.kind == VocalPositionKind::Best);
     let (head, button) = match positions.iter().find(|position| position.current) {
         Some(position) if position.kind == VocalPositionKind::Original && !best_is_listed => {
-            let line = StatusLine::State(ALIGNMENT_IN_PLACE.to_string());
+            let line = ALIGNMENT_IN_PLACE.to_string();
             (AlignmentHead::Status(line), None)
         }
         Some(_) => (AlignmentHead::Name, None),
@@ -925,9 +916,9 @@ fn show_karaoke_step(
 }
 
 /// ① の手順 1 の状態を、ボタンの行の下に描く。 題の左端から、右は `SIDE_PADDING` 内側までの幅で、状態の文か
-/// `テンポとキーを判定する` を置き、下に `MANUAL_BOTTOM_PADDING` を空ける。 文は折り返す (選択できない)。 ボタンは
-/// 上に間 `MANUAL_ITEM_GAP` を空け、1 行に入らなければボタンの中で折り返す。 カラオケ音源がなければ、何も置かず、余白も
-/// 空けない。 `テンポとキーを判定する` が押されたら `true`。 `row` と `center` は、手順の行とその番号の丸の中心。
+/// `テンポとキーを判定する` を置き、下に `MANUAL_BOTTOM_PADDING` を空ける。 文は小さい文字で、折り返す (選択できない)。
+/// ボタンは上に間 `MANUAL_ITEM_GAP` を空け、1 行に入らなければボタンの中で折り返す。 カラオケ音源がなければ、何も置かず、
+/// 余白も空けない。 `テンポとキーを判定する` が押されたら `true`。 `row` と `center` は、手順の行とその番号の丸の中心。
 fn show_karaoke_status(
     ui: &mut egui::Ui,
     row: Rect,
@@ -956,7 +947,7 @@ fn show_karaoke_status(
         }
         KaraokeStep::Result { lines } => {
             for line in lines {
-                add_status_line(&mut body, line);
+                add_small_sentence(&mut body, line);
             }
         }
     }
@@ -965,8 +956,8 @@ fn show_karaoke_status(
 }
 
 /// ① の手順 2 の歌い出しの行を、音符の状態の下に描く。 題の左端から、右は `SIDE_PADDING` 内側までの幅で、上から文
-/// (あれば。 折り返す。 選択できない)、候補のボタン (幅に入らなければ折り返す。 名前の行では左端に `歌い出し`)、
-/// ボタン (あれば) を並べ、下に `MANUAL_BOTTOM_PADDING` を空ける。 今の位置の候補は選択の見た目にし、開始位置補正の
+/// (あれば。 小さい文字で、折り返す。 選択できない)、候補のボタン (幅に入らなければ折り返す。 名前の行では左端に
+/// `歌い出し`)、ボタン (あれば) を並べ、下に `MANUAL_BOTTOM_PADDING` を空ける。 今の位置の候補は選択の見た目にし、開始位置補正の
 /// 限度を超える候補は無効にする。 (ボタンが押されたか, 押された今の位置でない候補の位置) を返す。
 fn show_alignment_row(
     ui: &mut egui::Ui,
@@ -979,7 +970,7 @@ fn show_alignment_row(
     let mut body = status_body_ui(ui, row, center, "guide_alignment_row");
     let named = alignment.head == Some(AlignmentHead::Name);
     if let Some(AlignmentHead::Status(line)) = &alignment.head {
-        add_status_line(&mut body, line);
+        add_small_sentence(&mut body, line);
     }
     let mut choice = None;
     if named || !alignment.positions.is_empty() {
@@ -1065,31 +1056,12 @@ fn status_body_ui(
     body
 }
 
-/// 折り返して全文を出す、選択できない文を置く。
-fn add_wrapped_sentence(ui: &mut egui::Ui, sentence: &str) {
-    ui.add(
-        egui::Label::new(RichText::new(sentence).color(theme::TEXT))
-            .selectable(false)
-            .wrap(),
-    );
-}
-
-/// `add_wrapped_sentence` の、小さい文字の文。
+/// 小さい文字の、折り返して全文を出す、選択できない文を置く。
 fn add_small_sentence(ui: &mut egui::Ui, sentence: &str) -> egui::Response {
     let text = RichText::new(sentence)
         .size(theme::SMALL_TEXT_SIZE)
         .color(theme::WEAK_TEXT);
     ui.add(egui::Label::new(text).selectable(false).wrap())
-}
-
-/// 状態の文 1 つを、種類の大きさで置く。
-fn add_status_line(ui: &mut egui::Ui, line: &StatusLine) {
-    match line {
-        StatusLine::State(sentence) => {
-            add_small_sentence(ui, sentence);
-        }
-        StatusLine::Fix(sentence) => add_wrapped_sentence(ui, sentence),
-    }
 }
 
 /// `status_body_ui` の中身の高さと、下の余白を、スクロールの領域の高さに入れる。 `top` は中身の上端。
@@ -1128,7 +1100,7 @@ fn button_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
 /// - 文字 `タイミングの強さ` の行と、その下の行の `しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (見た目は
 ///   `補正の強さ` と同じ。 読み上げの名前は `タイミングの強さ: 弱い` の形。 名前と項目にホバー)
 /// - ボタン `補正する` と `補正を取り消す` (`apply`・`clear` が使えなければ無効で、重ねると理由を出す)
-/// - 結果の短い文 (あれば。 小さい文字で、手で直したまま残した値があればホバー)、直し方の文、知らせ。 どれも折り返して
+/// - 結果の短い文 (あれば。 手で直したまま残した値があればホバー)、直し方の文、知らせ。 どれも小さい文字で、折り返して
 ///   全文を出す
 ///
 /// キーの選択で選ばれたものと、押されたボタンを返す。
@@ -1220,7 +1192,7 @@ fn show_correction_step(
         fixes = result.fixes();
     }
     for sentence in fixes.iter().map(String::as_str).chain(notices) {
-        add_wrapped_sentence(&mut body, sentence);
+        add_small_sentence(&mut body, sentence);
     }
     // 中身の高さと、下の余白を、スクロールの領域の高さに入れる
     let used = body.min_rect();

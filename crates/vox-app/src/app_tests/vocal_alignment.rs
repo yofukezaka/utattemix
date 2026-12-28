@@ -316,7 +316,7 @@ impl Fixture {
 
     /// 歌い出しの行が、文か名前 `text`、ボタン `action` (名前と、押せるか)、候補 `positions` (名前と、今の位置か) で
     /// あることを確かめる。 並びは、文か名前、候補、ボタンの順。 名前 (`歌い出し`) は、最初の候補と同じ行の左に置く。
-    /// 直し方の文と名前は 14 px の `#E6E8EE`、そのほかの文は 12 px の `#9AA1B2` で描く。
+    /// 名前は 14 px の `#E6E8EE`、直し方の文を含むそのほかの文は 12 px の `#9AA1B2` で描く。
     #[track_caller]
     fn assert_row(
         &self,
@@ -365,7 +365,7 @@ impl Fixture {
                 painted.iter().any(|found| found == text),
                 "{what}: 「{text}」が描かれている: {painted:?}"
             );
-            let style = if [NAME, NOT_FOUND, UNREADABLE].contains(&text) {
+            let style = if text == NAME {
                 (14.0, Color32::from_rgb(0xE6, 0xE8, 0xEE))
             } else {
                 (12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2))
@@ -735,6 +735,23 @@ fn r12_a_missing_karaoke_says_it_cannot_be_read() {
     fixture.open_dir(&dir);
 
     fixture.assert_row(Some(UNREADABLE), None, &[], "参照切れ");
+}
+
+/// f210 の G5: 右ペインが最小の幅で、読み込めないときの文が折り返し、①-3 の題に重ならない。
+#[test]
+fn g5_the_unreadable_sentence_wraps_above_the_next_step_in_the_narrowest_side_pane() {
+    let (mut fixture, _gates, _, _) = manual("va-missing-narrow");
+    let dir = fixture.save_as("missing");
+    std::fs::remove_file(fixture.tmp.path().join("karaoke100.wav")).unwrap();
+    fixture.open_dir(&dir);
+    fixture.narrow_side_pane();
+
+    let sentence = assert_sentence_wrapped(&fixture, UNREADABLE);
+    let next = must_part(fixture.guide_part(Role::Label, CORRECT_TITLE)).0;
+    assert!(
+        sentence.bottom() <= next.top() + 1e-3,
+        "文 {sentence:?} は ①-3 の題 {next:?} の上"
+    );
 }
 
 #[test]

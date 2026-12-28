@@ -26,7 +26,7 @@ use crate::error_window::ErrorWindow;
 use crate::export_window::{ExportView, ExportWindow};
 use crate::guide::{
     self, AlignmentAction, AlignmentHead, AlignmentRow, AlignmentStep, CorrectionView,
-    CoverVocalStep, ExportStep, GuideOutput, GuideStage, GuideView, KaraokeStep, StatusLine,
+    CoverVocalStep, ExportStep, GuideOutput, GuideStage, GuideView, KaraokeStep,
 };
 use crate::note_section::ScaleView;
 use crate::recovery_dialog;
@@ -791,9 +791,7 @@ fn cover_scene(cover: CoverVocalStep) -> GuideScene {
     GuideScene {
         cover,
         alignment: Some(AlignmentRow {
-            head: Some(AlignmentHead::Status(StatusLine::State(
-                NEXT_SENTENCE.to_string(),
-            ))),
+            head: Some(AlignmentHead::Status(NEXT_SENTENCE.to_string())),
             positions: Vec::new(),
             button: None,
             kept_by_hand: false,
@@ -904,9 +902,10 @@ fn narrowest_scenes() -> [GuideScene; 3] {
             cover: CoverVocalStep::Analyzed { notes: 12345 },
             karaoke: KaraokeStep::NotAnalyzed,
             alignment: Some(AlignmentRow {
-                head: Some(AlignmentHead::Status(StatusLine::Fix(
-                    "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください",
-                ))),
+                head: Some(AlignmentHead::Status(
+                    "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください"
+                        .to_string(),
+                )),
                 button: Some(AlignmentAction::Align),
                 positions: vec![
                     position(VocalPositionKind::Original, 0.0, 0, true),

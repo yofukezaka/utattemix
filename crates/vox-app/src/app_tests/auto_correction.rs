@@ -1201,8 +1201,8 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
             drawn.contains(sentence),
             "「{sentence}」の全文を描く: {drawn}"
         );
-        // 短い結果の文は、書体によっては 1 行に入る (長い結果の折り返しは f203 の画面のテストが確かめる)
-        if !sentence.starts_with("音の高さ") {
+        // 短い結果の文と知らせは、書体によっては 1 行に入る (長い結果の折り返しは f203 の画面のテストが確かめる)
+        if sentence == NO_TEMPO_ROW {
             assert!(galley.rows.len() >= 2, "最小の幅では折り返す: {sentence}");
         }
         assert!(

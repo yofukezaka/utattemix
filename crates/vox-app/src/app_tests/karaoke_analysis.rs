@@ -132,7 +132,7 @@ impl Fixture {
     }
 
     /// ①-1 の文が `texts` で、`テンポとキーを判定する` の有無が `button` (有効か) で、文が描かれた文字としても出ていることを
-    /// 確かめる。 直し方の文は 14 px の `#E6E8EE`、そのほかの文は 12 px の `#9AA1B2` で描く。
+    /// 確かめる。 直し方の文を含め、どの文も 12 px の `#9AA1B2` で描く。
     #[track_caller]
     fn assert_step(&self, texts: &[&str], button: Option<bool>, what: &str) {
         assert_eq!(self.karaoke_texts(), texts, "{what}: 文");
@@ -147,14 +147,9 @@ impl Fixture {
                 painted.iter().any(|found| found == text),
                 "{what}: 「{text}」が描かれている: {painted:?}"
             );
-            let style = if [NO_TEMPO, NO_KEY_DETECTED].contains(text) {
-                (14.0, Color32::from_rgb(0xE6, 0xE8, 0xEE))
-            } else {
-                (12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2))
-            };
             assert_eq!(
                 text_styles(&self.harness, text),
-                [style],
+                [(12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2))],
                 "{what}: 「{text}」の大きさと色"
             );
         }
