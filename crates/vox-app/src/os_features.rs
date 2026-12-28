@@ -76,7 +76,7 @@ impl OsFeatures for SystemOsFeatures {
 
     fn open_link(&self, url: &str) -> bool {
         // `ShellExecuteW` はファイルやプログラムも開くので、`https://` で始まらないものは、OS を呼ばずに断る
-        if !url.starts_with("https://") {
+        if !is_https_link(url) {
             return false;
         }
         shell_execute("open", url.as_ref())
@@ -91,6 +91,7 @@ impl OsFeatures for SystemOsFeatures {
             CLIPBOARD_OPEN_ATTEMPTS,
             || std::thread::sleep(CLIPBOARD_OPEN_WAIT),
             // SAFETY: 持ち主のウィンドウは、省略できるので null を渡す。
+            // null で開いても `SetClipboardData` が成功することは、実際に動かして確かめた (Windows 11 10.0.26300)。
             || unsafe { OpenClipboard(null_mut()) } != 0,
         );
         let copied = opened && {
@@ -124,6 +125,11 @@ impl OsFeatures for SystemOsFeatures {
             build: info.dwBuildNumber,
         })
     }
+}
+
+/// `url` が `https://` で始まるか。
+fn is_https_link(url: &str) -> bool {
+    url.starts_with("https://")
 }
 
 /// `target` を、動詞 `verb` の `ShellExecuteW` に渡す。 成功したら `true`。
@@ -221,6 +227,14 @@ mod tests {
             "",
         ] {
             assert!(!SystemOsFeatures.open_link(url), "{url:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_link_that_starts_with_https_is_accepted() {
+        assert!(is_https_link("https://github.com/"));
+        for url in ["https:/example.com", "http://example.com", ""] {
+            assert!(!is_https_link(url), "{url:?}");
         }
     }
 
