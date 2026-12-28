@@ -6,6 +6,7 @@
 use eframe::egui;
 use vox_core::{Session, buffer_options, device_options, find_device, rate_options};
 
+use crate::labeled_combo::{label_column_width, labeled_combo};
 use crate::messages::{buffer_option_label, device_option_label, rate_option_label};
 use crate::{menu_style, theme};
 
@@ -13,6 +14,10 @@ use crate::{menu_style, theme};
 const TITLE: &str = "オーディオ設定";
 /// 選択肢の表示幅 (px)。
 const COMBO_WIDTH: f32 = 280.0;
+/// 行の名前 (上から順)。 名前の列の幅は、この中でいちばん広い名前に合わせる。
+const DEVICE_NAME: &str = "出力デバイス";
+const RATE_NAME: &str = "サンプルレート";
+const BUFFER_NAME: &str = "バッファサイズ";
 
 /// ウィンドウの表示状態。 開いているかだけを持つ (設定の値はセッションが持つ)。
 #[derive(Default)]
@@ -57,82 +62,71 @@ fn show_choices(ui: &mut egui::Ui, session: &mut Session) {
     let rate_choices = rate_options(&settings, device);
     let buffer_choices = buffer_options(&settings, device);
 
-    egui::Grid::new("audio_settings_choices")
-        .num_columns(1)
-        .show(ui, |ui| {
-            let selected = device_choices
-                .iter()
-                .find(|option| option.choice == settings.device)
-                .map(device_option_label)
-                .unwrap_or_default();
-            let mut chosen = None;
-            let combo = egui::ComboBox::from_label("出力デバイス")
-                .selected_text(selected)
-                .width(COMBO_WIDTH);
-            menu_style::combo_box(combo).show_ui(ui, |ui| {
-                for option in &device_choices {
-                    let is_selected = option.choice == settings.device;
-                    let label = device_option_label(option);
-                    if menu_style::list_item(ui, is_selected, true, &label).clicked()
-                        && !is_selected
-                    {
-                        chosen = Some(option.choice.clone());
-                    }
-                }
-            });
-            if let Some(choice) = chosen {
-                session.set_output_device(choice);
-            }
-            ui.end_row();
+    let name_width = label_column_width(ui, &[DEVICE_NAME, RATE_NAME, BUFFER_NAME]);
 
-            let selected = rate_choices
-                .iter()
-                .find(|option| option.choice == settings.rate)
-                .map(rate_option_label)
-                .unwrap_or_default();
-            let mut chosen = None;
-            let combo = egui::ComboBox::from_label("サンプルレート")
-                .selected_text(selected)
-                .width(COMBO_WIDTH);
-            menu_style::combo_box(combo).show_ui(ui, |ui| {
-                for option in &rate_choices {
-                    let is_selected = option.choice == settings.rate;
-                    let label = rate_option_label(option);
-                    if menu_style::list_item(ui, is_selected, true, &label).clicked()
-                        && !is_selected
-                    {
-                        chosen = Some(option.choice);
-                    }
-                }
-            });
-            if let Some(choice) = chosen {
-                session.set_sample_rate(choice);
+    let selected = device_choices
+        .iter()
+        .find(|option| option.choice == settings.device)
+        .map(device_option_label)
+        .unwrap_or_default();
+    let mut chosen = None;
+    let combo = egui::ComboBox::from_id_salt("audio_settings_device")
+        .selected_text(selected)
+        .width(COMBO_WIDTH);
+    labeled_combo(ui, DEVICE_NAME, name_width, combo, |ui| {
+        for option in &device_choices {
+            let is_selected = option.choice == settings.device;
+            let label = device_option_label(option);
+            if menu_style::list_item(ui, is_selected, true, &label).clicked() && !is_selected {
+                chosen = Some(option.choice.clone());
             }
-            ui.end_row();
+        }
+    });
+    if let Some(choice) = chosen {
+        session.set_output_device(choice);
+    }
 
-            let selected = buffer_choices
-                .iter()
-                .find(|option| option.choice == settings.buffer)
-                .map(buffer_option_label)
-                .unwrap_or_default();
-            let mut chosen = None;
-            let combo = egui::ComboBox::from_label("バッファサイズ")
-                .selected_text(selected)
-                .width(COMBO_WIDTH);
-            menu_style::combo_box(combo).show_ui(ui, |ui| {
-                for option in &buffer_choices {
-                    let is_selected = option.choice == settings.buffer;
-                    let label = buffer_option_label(option);
-                    if menu_style::list_item(ui, is_selected, true, &label).clicked()
-                        && !is_selected
-                    {
-                        chosen = Some(option.choice);
-                    }
-                }
-            });
-            if let Some(choice) = chosen {
-                session.set_buffer_size(choice);
+    let selected = rate_choices
+        .iter()
+        .find(|option| option.choice == settings.rate)
+        .map(rate_option_label)
+        .unwrap_or_default();
+    let mut chosen = None;
+    let combo = egui::ComboBox::from_id_salt("audio_settings_rate")
+        .selected_text(selected)
+        .width(COMBO_WIDTH);
+    labeled_combo(ui, RATE_NAME, name_width, combo, |ui| {
+        for option in &rate_choices {
+            let is_selected = option.choice == settings.rate;
+            let label = rate_option_label(option);
+            if menu_style::list_item(ui, is_selected, true, &label).clicked() && !is_selected {
+                chosen = Some(option.choice);
             }
-            ui.end_row();
-        });
+        }
+    });
+    if let Some(choice) = chosen {
+        session.set_sample_rate(choice);
+    }
+
+    let selected = buffer_choices
+        .iter()
+        .find(|option| option.choice == settings.buffer)
+        .map(buffer_option_label)
+        .unwrap_or_default();
+    let mut chosen = None;
+    let combo = egui::ComboBox::from_id_salt("audio_settings_buffer")
+        .selected_text(selected)
+        .width(COMBO_WIDTH);
+    labeled_combo(ui, BUFFER_NAME, name_width, combo, |ui| {
+        for option in &buffer_choices {
+            let is_selected = option.choice == settings.buffer;
+            let label = buffer_option_label(option);
+            if menu_style::list_item(ui, is_selected, true, &label).clicked() && !is_selected {
+                chosen = Some(option.choice);
+            }
+        }
+    });
+    if let Some(choice) = chosen {
+        session.set_buffer_size(choice);
+    }
 }

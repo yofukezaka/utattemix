@@ -10,6 +10,7 @@ use vox_core::{
 
 use crate::availability::Availability;
 use crate::export_messages::{khz_text, match_rate_label, range_label};
+use crate::labeled_combo::{label_column_width, labeled_combo};
 use crate::{menu_style, theme};
 
 /// ウィンドウの題。
@@ -22,6 +23,11 @@ const COMBO_WIDTH: f32 = 280.0;
 const NOTICES_MAX_HEIGHT: f32 = 140.0;
 /// ボタンの行の上に足す間 (px)。 部品の間の 4 px と合わせて、24 px 空く。
 const BUTTON_ROW_GAP: f32 = 20.0;
+/// 行の名前 (上から順)。 名前の列の幅は、この中でいちばん広い名前に合わせる。
+const RANGE_NAME: &str = "範囲";
+const RATE_NAME: &str = "サンプルレート";
+const DEPTH_NAME: &str = "ビット深度";
+const CHANNELS_NAME: &str = "チャンネル";
 
 const RATE_DESCRIPTION: &str =
     "1 秒間の音を、どれだけ細かく記録するかです。 投稿先に指定がなければ、そのままで大丈夫です";
@@ -183,10 +189,12 @@ impl ExportWindow {
 
     /// 中身を上から順に描く。
     fn show_rows(&mut self, ui: &mut egui::Ui, view: &ExportView) -> Pressed {
-        self.range_row(ui, view);
-        self.rate_row(ui, view);
-        self.depth_row(ui);
-        self.channels_row(ui, view.enabled);
+        let names = [RANGE_NAME, RATE_NAME, DEPTH_NAME, CHANNELS_NAME];
+        let name_width = label_column_width(ui, &names);
+        self.range_row(ui, view, name_width);
+        self.rate_row(ui, view, name_width);
+        self.depth_row(ui, name_width);
+        self.channels_row(ui, view.enabled, name_width);
         self.dither_row(ui, view.enabled);
         notices(ui, view);
         // 文がないときも同じ間が空くように、欄の外で足す
@@ -198,16 +206,16 @@ impl ExportWindow {
         .inner
     }
 
-    fn range_row(&mut self, ui: &mut egui::Ui, view: &ExportView) {
+    fn range_row(&mut self, ui: &mut egui::Ui, view: &ExportView, name_width: f32) {
         let name = |choice| match choice {
             RangeChoice::Whole => "曲全体".to_string(),
             RangeChoice::Selection => range_label("選択範囲", view.selection),
             RangeChoice::Loop => range_label("ループ範囲", view.loop_range),
         };
-        let combo = egui::ComboBox::from_label("範囲")
+        let combo = egui::ComboBox::from_id_salt("export_window_range")
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.range));
-        menu_style::combo_box(combo).show_ui(ui, |ui| {
+        labeled_combo(ui, RANGE_NAME, name_width, combo, |ui| {
             let selection =
                 Availability::when(view.selection.is_some(), || Some(NO_SELECTION_IN_SONG));
             let loop_range =
@@ -227,53 +235,49 @@ impl ExportWindow {
         });
     }
 
-    fn rate_row(&mut self, ui: &mut egui::Ui, view: &ExportView) {
+    fn rate_row(&mut self, ui: &mut egui::Ui, view: &ExportView, name_width: f32) {
         let name = |choice| match choice {
             RateChoice::MatchCoverVocal => match_rate_label(view.match_rate),
             RateChoice::Fixed(rate) => khz_text(rate),
         };
-        let combo = egui::ComboBox::from_label("サンプルレート")
+        let combo = egui::ComboBox::from_id_salt("export_window_rate")
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.rate));
-        let response = menu_style::combo_box(combo)
-            .show_ui(ui, |ui| {
-                let fixed = RATE_CHOICES.map(RateChoice::Fixed);
-                for choice in std::iter::once(RateChoice::MatchCoverVocal).chain(fixed) {
-                    let selected = self.choices.rate == choice;
-                    if menu_style::list_item(ui, selected, true, &name(choice)).clicked() {
-                        self.choices.rate = choice;
-                    }
+        let response = labeled_combo(ui, RATE_NAME, name_width, combo, |ui| {
+            let fixed = RATE_CHOICES.map(RateChoice::Fixed);
+            for choice in std::iter::once(RateChoice::MatchCoverVocal).chain(fixed) {
+                let selected = self.choices.rate == choice;
+                if menu_style::list_item(ui, selected, true, &name(choice)).clicked() {
+                    self.choices.rate = choice;
                 }
-            })
-            .response;
+            }
+        });
         theme::hover_text(response, RATE_DESCRIPTION);
     }
 
-    fn depth_row(&mut self, ui: &mut egui::Ui) {
+    fn depth_row(&mut self, ui: &mut egui::Ui, name_width: f32) {
         let name = |depth| match depth {
             BitDepth::Int24 => "24 bit",
             BitDepth::Int16 => "16 bit",
             BitDepth::Float32 => "32 bit float",
         };
-        let combo = egui::ComboBox::from_label("ビット深度")
+        let combo = egui::ComboBox::from_id_salt("export_window_depth")
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.depth));
-        let response = menu_style::combo_box(combo)
-            .show_ui(ui, |ui| {
-                for depth in [BitDepth::Int24, BitDepth::Int16, BitDepth::Float32] {
-                    let selected = self.choices.depth == depth;
-                    if menu_style::list_item(ui, selected, true, name(depth)).clicked() {
-                        self.choices.depth = depth;
-                    }
+        let response = labeled_combo(ui, DEPTH_NAME, name_width, combo, |ui| {
+            for depth in [BitDepth::Int24, BitDepth::Int16, BitDepth::Float32] {
+                let selected = self.choices.depth == depth;
+                if menu_style::list_item(ui, selected, true, name(depth)).clicked() {
+                    self.choices.depth = depth;
                 }
-            })
-            .response;
+            }
+        });
         theme::hover_text(response, DEPTH_DESCRIPTION);
     }
 
     /// `モノラル` の説明は、一覧の項目と、`モノラル` を選んでいるときの名前と欄に出す。 `enabled` はウィンドウを
     /// 操作できるか。 一覧は別の層で、ウィンドウが無効でも重ねられるので、項目の説明はここで止める。
-    fn channels_row(&mut self, ui: &mut egui::Ui, enabled: bool) {
+    fn channels_row(&mut self, ui: &mut egui::Ui, enabled: bool, name_width: f32) {
         let name = |channels| match channels {
             ExportChannels::Stereo => "ステレオ",
             ExportChannels::Mono => "モノラル",
@@ -282,21 +286,19 @@ impl ExportWindow {
             ExportChannels::Stereo => None,
             ExportChannels::Mono => Some(MONO_DESCRIPTION),
         };
-        let combo = egui::ComboBox::from_label("チャンネル")
+        let combo = egui::ComboBox::from_id_salt("export_window_channels")
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.channels));
-        let response = menu_style::combo_box(combo)
-            .show_ui(ui, |ui| {
-                for channels in [ExportChannels::Stereo, ExportChannels::Mono] {
-                    let selected = self.choices.channels == channels;
-                    let response = menu_style::list_item(ui, selected, true, name(channels));
-                    let hint = description(channels).filter(|_| enabled);
-                    if theme::hints(response, hint, None).clicked() {
-                        self.choices.channels = channels;
-                    }
+        let response = labeled_combo(ui, CHANNELS_NAME, name_width, combo, |ui| {
+            for channels in [ExportChannels::Stereo, ExportChannels::Mono] {
+                let selected = self.choices.channels == channels;
+                let response = menu_style::list_item(ui, selected, true, name(channels));
+                let hint = description(channels).filter(|_| enabled);
+                if theme::hints(response, hint, None).clicked() {
+                    self.choices.channels = channels;
                 }
-            })
-            .response;
+            }
+        });
         theme::hints(response, description(self.choices.channels), None);
     }
 

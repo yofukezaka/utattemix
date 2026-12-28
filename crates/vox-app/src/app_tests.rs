@@ -45,6 +45,7 @@ mod compare;
 mod correction_off;
 mod correction_result;
 mod curve_draw;
+mod dialog_rows;
 mod disabled_reasons_notes;
 mod disabled_reasons_rest;
 mod drop_load;

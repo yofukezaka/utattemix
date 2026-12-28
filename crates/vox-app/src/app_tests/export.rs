@@ -219,7 +219,7 @@ impl Fixture {
     }
 
     /// 長さ 100 フレーム、8000 Hz の音源を、役割 `role_item` で読み込む。
-    fn load_short(&mut self, role_item: &str, name: &str) {
+    pub(super) fn load_short(&mut self, role_item: &str, name: &str) {
         let path = self.tmp.write(name, &wav_pcm16(1, 8000, &[1000; 100]));
         self.start_load(role_item, &path);
         self.wait_jobs_and_reopen();

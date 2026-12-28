@@ -56,6 +56,23 @@ fn no_hovers() -> Hovers {
     hovers("", "", "", "")
 }
 
+impl Hovers {
+    /// 書き出しの画面の説明と理由だけを残す。 上に重なる画面の部品の説明は除く。
+    fn only_of_the_export_window(mut self) -> Hovers {
+        let own = [RATE_HINT, DEPTH_HINT, MONO_HINT, DITHER_HINT, FLOAT_REASON];
+        let parts = [
+            &mut self.rate,
+            &mut self.depth,
+            &mut self.channels,
+            &mut self.dither,
+        ];
+        for lines in parts.into_iter().flatten() {
+            lines.retain(|line| own.contains(&line.as_str()));
+        }
+        self
+    }
+}
+
 impl Fixture {
     /// 選択の部品 `name` の、名前の中心と欄の中心。
     #[track_caller]
@@ -210,7 +227,12 @@ fn j20_the_confirm_dialog_leaves_no_hover() {
             Vec::<String>::new(),
             "{depth}: 一覧の項目があった所"
         );
-        assert_eq!(fixture.export_hovers(), no_hovers(), "{depth}");
+        // 確認の画面のボタンが重なる所では、そのボタンの説明が出る
+        assert_eq!(
+            fixture.export_hovers().only_of_the_export_window(),
+            no_hovers(),
+            "{depth}"
+        );
     }
 }
 
