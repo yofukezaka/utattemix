@@ -103,7 +103,8 @@ function Get-TreeFiles([string]$Sha, [string[]]$Fields) {
 function Get-DifferentPaths($Left, $Right) {
     $paths = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($files in $Left, $Right) {
-        foreach ($path in $files.Keys) { [void]$paths.Add($path) }
+        # ファイル名が Keys だと、.Keys はその値を返すので、get_Keys() を使う
+        foreach ($path in $files.get_Keys()) { [void]$paths.Add($path) }
     }
     foreach ($path in $paths) {
         if (-not ($Left.ContainsKey($path) -and $Right.ContainsKey($path) -and (Test-Same $Left[$path] $Right[$path]))) { $path }
@@ -258,6 +259,12 @@ try {
         } catch {
             $skip = $false
             Write-Output "$($warning): 結果の書き出し: $($_.Exception.Message -replace '[\r\n]+', ' ')"
+            # 概要が「省いた」のまま残らないようにする。 追記できなくても、すべて流すことは変わらない
+            if ($env:GITHUB_STEP_SUMMARY) {
+                try {
+                    [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "`n結果を書き出せなかったので、すべて流す`n", $utf8)
+                } catch { }
+            }
         }
     }
     Write-Output "skip=$($skip ? 'true' : 'false')"

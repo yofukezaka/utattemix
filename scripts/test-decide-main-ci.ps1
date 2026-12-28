@@ -166,7 +166,8 @@ function New-Response([string]$Body, [int]$Code = 0) {
 function New-TreeValue([string]$Sha, $Files) {
     $directories = [System.Collections.Generic.SortedDictionary[string, string]]::new([System.StringComparer]::Ordinal)
     $entries = [System.Collections.Generic.List[object]]::new()
-    foreach ($path in $Files.Keys) {
+    # ファイル名が Keys だと、.Keys はその値を返すので、get_Keys() を使う
+    foreach ($path in $Files.get_Keys()) {
         $mode, $blob = $Files[$path].Split(' ', 2)
         $entries.Add(@{ path = $path; mode = $mode; type = 'blob'; sha = $blob })
         $parts = $path.Split('/')
@@ -175,7 +176,7 @@ function New-TreeValue([string]$Sha, $Files) {
             $directories[$directory] = "$($directories[$directory]);$path=$($Files[$path])"
         }
     }
-    foreach ($directory in $directories.Keys) {
+    foreach ($directory in $directories.get_Keys()) {
         $entries.Add(@{ path = $directory; mode = '040000'; type = 'tree'; sha = "tree-of-$($directories[$directory])" })
     }
     return @{ sha = $Sha; truncated = $false; tree = $entries.ToArray() }
@@ -316,6 +317,7 @@ try {
             'failure'     = @(New-Run 10 'completed' 'failure')
             'cancelled'   = @(New-Run 10 'completed' 'cancelled')
             'in_progress' = @(New-Run 10 'in_progress' $null)
+            'in_progress で conclusion が success' = @(New-Run 10 'in_progress' 'success')
             '実行なし'    = @()
         }
         foreach ($label in $cases.Keys) {
@@ -379,7 +381,7 @@ try {
         $lib = 'crates/x/src/lib.rs'
         $changes = [ordered]@{
             '中身'       = @{ Path = $lib; Apply = { param($f) $f[$lib] = '100644 changed' } }
-            '追加'       = @{ Path = 'crates/x/src/new.rs'; Apply = { param($f) [void]$f.Remove($lib); $f[$lib] = "100644 blob-of-$lib"; $f['crates/x/src/new.rs'] = '100644 new' } }
+            '追加'       = @{ Path = 'crates/x/src/new.rs'; Apply = { param($f) $f['crates/x/src/new.rs'] = '100644 new' } }
             '削除'       = @{ Path = $lib; Apply = { param($f) [void]$f.Remove($lib) } }
             '名前の変更' = @{ Path = 'crates/x/src/other.rs'; Apply = { param($f) $f['crates/x/src/other.rs'] = $f[$lib]; [void]$f.Remove($lib) } }
             '大小だけの名前の変更' = @{ Path = 'crates/x/src/Lib.rs'; Apply = { param($f) $f['crates/x/src/Lib.rs'] = $f[$lib]; [void]$f.Remove($lib) } }
@@ -427,6 +429,17 @@ try {
         $result = Invoke-Decide $scenario
         Assert-Skip $result 'true' 'crates/x/src/lib.rs'
         Assert-Verdict $result '依存と Rust の版' '満たす' 'crates/x/src/lib.rs'
+
+        # 直下に Keys という名前のファイルがあっても、違いを見落とさない
+        $scenario = New-Scenario
+        foreach ($files in $scenario.HeadFiles, $scenario.CommitFiles, $scenario.BeforeFiles) { $files['Keys'] = '100644 blob-of-Keys' }
+        $scenario.BeforeFiles['Cargo.lock'] = '100644 before'
+        $result = Invoke-Decide $scenario
+        Assert-Verdict $result '依存と Rust の版' '満たさない' 'Keys と Cargo.lock'
+        Assert-Verdict $result '中身' '満たす' 'Keys と Cargo.lock'
+        Assert-Skip $result 'false' 'Keys と Cargo.lock'
+        $scenario.BeforeFiles['Cargo.lock'] = $scenario.CommitFiles['Cargo.lock']
+        Assert-Skip (Invoke-Decide $scenario) 'true' 'Keys だけ'
     }
 
     Invoke-Case 'T10' {
@@ -510,6 +523,7 @@ try {
         Assert-True ($result.Code -eq 0) "出力に書けないときの終了コード $($result.Code): $($result.Output)"
         Assert-Contains $result.Output '::warning::' '出力に書けないときの警告'
         Assert-True (-not $result.Output.Contains('skip=true')) "出力に書けないのに skip=true が出る: $($result.Output)"
+        Assert-Contains $result.Summary '結果を書き出せなかったので、すべて流す' '出力に書けないときの概要'
 
         $result = Invoke-Decide (New-Scenario) @{ GITHUB_REPOSITORY = '' }
         Assert-Skip $result 'false' 'GITHUB_REPOSITORY が空'

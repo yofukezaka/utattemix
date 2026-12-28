@@ -12,7 +12,7 @@
 # 出力: 1 件ごとに `Y1 ok` か `Y1 NG: 理由`。 1 つでも NG なら終了コード 1。
 
 param(
-    # 確かめるワークフロー。 一時的に書き換えた版を確かめるときに変える
+    # 確かめるファイル。 一時的に書き換えた版を確かめるときに変える
     [string]$WorkflowPath,
     [string]$CiPath,
     [string]$MainPath,
@@ -69,7 +69,7 @@ function Set-TextFile([string]$Path, [string]$Content) {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8)
 }
 
-# --- YAML の読み取り。 この 2 つのワークフローで使う書き方だけを扱い、ほかは失敗にする ---
+# --- YAML の読み取り。 この 3 つのワークフローで使う書き方だけを扱い、ほかは失敗にする ---
 
 function ConvertFrom-SimpleYaml([string]$Text) {
     $script:yamlLines = $Text.Replace("`r`n", "`n").Split("`n")

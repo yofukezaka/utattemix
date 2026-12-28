@@ -2,7 +2,7 @@ name: Main
 
 # main への push で、PR で確かめたのと同じ中身の CI を省く。 省くと決まらなければ ci.yml を呼ぶ。
 # main の実行どうしを待たせると、待っている実行が取り消されて確かめられないまま残るので、concurrency は付けない。
-# 判定は scripts/decide-main-ci.ps1、形は scripts/test-release-workflow.ps1 で確かめる。
+# 判定の中身は scripts/decide-main-ci.ps1 にある。 この形は scripts/test-release-workflow.ps1 で確かめる。
 on:
   push:
     branches: [main]
