@@ -1,0 +1,75 @@
+name: Main
+
+# main への push で、PR で確かめたのと同じ中身の CI を省く。 省くと決まらなければ ci.yml を呼ぶ。
+# main の実行どうしを待たせると、待っている実行が取り消されて確かめられないまま残るので、concurrency は付けない。
+# 判定の中身は scripts/decide-main-ci.ps1 にある。 この形は scripts/test-release-workflow.ps1 で確かめる。
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.claude/**'
+
+permissions:
+  contents: read
+
+jobs:
+  decide:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      skip: ${{ steps.decide.outputs.skip }}
+    # キャッシュのキーに入るので、ci.yml のジョブと同じにする
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      # ci.yml の 3 つのジョブのキャッシュがあるかだけを調べる。 復元も保存もしない。
+      # 調べられなければ「ない」となるだけなので、失敗しても判定に進む
+      - uses: Swatinem/rust-cache@v2
+        id: cache-test-lib
+        continue-on-error: true
+        with:
+          shared-key: test-lib
+          lookup-only: true
+          save-if: false
+      - uses: Swatinem/rust-cache@v2
+        id: cache-lint-and-bin
+        continue-on-error: true
+        with:
+          shared-key: lint-and-bin
+          lookup-only: true
+          save-if: false
+      - uses: Swatinem/rust-cache@v2
+        id: cache-test-integration
+        continue-on-error: true
+        with:
+          shared-key: test-integration
+          lookup-only: true
+          save-if: false
+      - id: decide
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CACHE_TEST_LIB: ${{ steps.cache-test-lib.outputs.cache-hit }}
+          CACHE_LINT_AND_BIN: ${{ steps.cache-lint-and-bin.outputs.cache-hit }}
+          CACHE_TEST_INTEGRATION: ${{ steps.cache-test-integration.outputs.cache-hit }}
+        run: pwsh scripts/decide-main-ci.ps1
+
+  ci:
+    needs: decide
+    # decide が失敗や時間切れでも流す
+    if: ${{ !cancelled() && needs.decide.outputs.skip != 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml

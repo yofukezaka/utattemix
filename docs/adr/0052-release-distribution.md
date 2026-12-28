@@ -195,7 +195,7 @@ ZIP を一時フォルダに展開して確かめる。 落ちたものをすべ
 | ジョブ | 内容 | 実行環境 | 書き込みの権限 |
 | --- | --- | --- | --- |
 | `verify` | 版と `Cargo.lock` の照合 (`check-release-version.ps1`)。 タグの push では、タグとの一致と、CHANGELOG の項目の取り出し (`changelog-entry.ps1`) も行う | `windows-latest` | なし |
-| `check` | `ci.yml` を呼ぶ (`workflow_call`)。 検査を二重に書かないためである | `ci.yml` に従う | なし |
+| `check` | `ci.yml` を呼ぶ (`workflow_call`)。 検査を二重に書かないためである。 `test-lib`、`lint-and-bin`、`test-integration` の 3 つのジョブが流れる | `ci.yml` に従う | なし |
 | `package` | `build-package.ps1` で ZIP を作り、`check-package.ps1` で確かめる。 キャッシュは使わない | `windows-latest` | なし |
 | `draft` | 下書きのリリースを作る。 前の 3 つがすべて成功し、出来事が `push` のときだけ動く | `ubuntu-latest` | `contents: write` |
 
@@ -231,12 +231,17 @@ ZIP を一時フォルダに展開して確かめる。 落ちたものをすべ
 
 下書きができて確かめも済んだ後の取り消しでは、そろった下書きが残る。
 
-下書きのほかに、キャッシュが残る。 `check` が呼ぶ `ci.yml` の rust-cache は、同じ鍵のキャッシュを復元できずに成功すると、タグの範囲にキャッシュを残す (1 個 約 780 MB)。 本番のタグでも残ることがある。 `package` はキャッシュを使わないので、配布物には混ざらない。
+下書きのほかに、キャッシュが残る。 `check` が呼ぶ `ci.yml` の rust-cache は、同じ鍵のキャッシュを復元できずに成功すると、タグの範囲にキャッシュを残す (ジョブごとに 1 個、最大 3 個。 1 個 約 240〜480 MB、3 個で約 1.1 GB)。 本番のタグでも残ることがある。 `package` はキャッシュを使わないので、配布物には混ざらない。
 
 #### 確かめ方
 
-`pwsh scripts/test-release-workflow.ps1` で、手元で確かめる。 CI では実行しないので、`release.yml` か `ci.yml` を変えた PR では手元で実行する。
+`pwsh scripts/test-release-workflow.ps1` で、手元で確かめる。 CI では実行しないので、`release.yml`、`ci.yml`、`main.yml`、`scripts/decide-main-ci.ps1` を変えた PR と、examples か benches の `test` の指定を `Cargo.toml` に足した PR では手元で実行する。
 
 - `release.yml` の構造。 ワークフロー、ジョブ、段が持つキーは、決めた一覧と完全に一致させる (`continue-on-error` や `if` が加わると、検査が効かないまま下書きができるためである)。 段やキーを足すときは、この一覧も直す
-- `ci.yml` の、きっかけとその条件、`concurrency`、書き込みの権限を求めていないこと。 検査の段の中身は見ない
+- `ci.yml` の、きっかけとその条件、`concurrency`、書き込みの権限を求めていないこと。 ジョブと段は丸ごと比べる (テストや検査が減ることと、失敗を成功に変える指定や飛ばす条件が足されることを見逃さないためである)
+- どのクレートの examples と benches にも `test = true` がないこと (あると、そのテストはどのジョブでも流れない)
+- `main.yml` の、きっかけとその条件、権限、ジョブ、`decide` の段、`ci` が動く条件と、`concurrency` がないこと。 `decide` の環境変数が `ci.yml` のジョブと同じこと (違うと、`ci.yml` のキャッシュが見つからない)
+- 動かない条件が、`ci.yml`、`main.yml`、判定が文書とみなす範囲でそろっていること
 - 各段のコマンドの失敗の扱いと、下書きの段の動き (偽の `gh`)
+
+省略の判定の動きは、`pwsh scripts/test-decide-main-ci.ps1` で、偽の `gh` を使って確かめる。 これも CI では実行しないので、`scripts/decide-main-ci.ps1` を変えた PR では手元で実行する。

@@ -1,18 +1,23 @@
 #Requires -Version 7
-# .github/workflows/release.yml と ci.yml を確かめる。
-# PowerShell 7 で `pwsh scripts/test-release-workflow.ps1` として実行する。 git と Git Bash が要る。
+# .github/workflows/release.yml、ci.yml、main.yml を確かめる。
+# PowerShell 7 で `pwsh scripts/test-release-workflow.ps1` として実行する。 git と Git Bash と cargo が要る。
 # ネットは使わない。 GitHub の上でワークフローは動かさず、本物の gh も呼ばない。
 #
-# Y1〜Y9 は、YAML を読んで構造を確かめる。
+# Y1〜Y10 と Y12 は、YAML を読んで構造を確かめる。
+# Y11 は、cargo metadata で、CI のどのジョブでも流れないテストがないことを確かめる。
+# Y13 は、CI が動かない範囲と、判定が文書とみなす範囲がそろうことを確かめる。
 # S1〜S7 は、verify と package のジョブの pwsh の段を取り出し、作り物のスクリプトで動かす。
 # D1〜D11 は、draft のジョブの bash の段を取り出し、偽の gh と偽の sleep で動かす。
 #
 # 出力: 1 件ごとに `Y1 ok` か `Y1 NG: 理由`。 1 つでも NG なら終了コード 1。
 
 param(
-    # 確かめるワークフロー。 一時的に書き換えた版を確かめるときに変える
+    # 確かめるファイル。 一時的に書き換えた版を確かめるときに変える
     [string]$WorkflowPath,
-    [string]$CiPath
+    [string]$CiPath,
+    [string]$MainPath,
+    [string]$DecidePath,
+    [string]$ManifestPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +25,9 @@ $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 if (-not $WorkflowPath) { $WorkflowPath = Join-Path $repositoryRoot '.github/workflows/release.yml' }
 if (-not $CiPath) { $CiPath = Join-Path $repositoryRoot '.github/workflows/ci.yml' }
+if (-not $MainPath) { $MainPath = Join-Path $repositoryRoot '.github/workflows/main.yml' }
+if (-not $DecidePath) { $DecidePath = Join-Path $repositoryRoot 'scripts/decide-main-ci.ps1' }
+if (-not $ManifestPath) { $ManifestPath = Join-Path $repositoryRoot 'Cargo.toml' }
 # 自分で作るフォルダ。 最後に消すのはこのフォルダだけ
 $workDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('utattemix-workflow-test-' + [guid]::NewGuid().ToString('N'))
 $utf8 = [System.Text.UTF8Encoding]::new($false)
@@ -61,7 +69,7 @@ function Set-TextFile([string]$Path, [string]$Content) {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8)
 }
 
-# --- YAML の読み取り。 この 2 つのワークフローで使う書き方だけを扱い、ほかは失敗にする ---
+# --- YAML の読み取り。 この 3 つのワークフローで使う書き方だけを扱い、ほかは失敗にする ---
 
 function ConvertFrom-SimpleYaml([string]$Text) {
     $script:yamlLines = $Text.Replace("`r`n", "`n").Split("`n")
@@ -186,6 +194,22 @@ function Get-Shape($Map) {
     return @($parts | Sort-Object) -join ','
 }
 
+# 段の中身の全部を、キーと値を並べた 1 つの文にする。 env と with は中も並べる
+function ConvertTo-StepText($Step) {
+    $parts = foreach ($key in $Step.Keys | Sort-Object) {
+        if ($Step[$key] -is [System.Collections.IDictionary]) { "$key={$(ConvertTo-KeyValueText $Step[$key])}" }
+        else { "$key=$($Step[$key])" }
+    }
+    return $parts -join '; '
+}
+
+function Assert-Steps($Job, [string[]]$Expected, [string]$JobId) {
+    $actual = @($Job.steps | ForEach-Object { ConvertTo-StepText $_ })
+    for ($i = 0; $i -lt [System.Math]::Max($actual.Count, $Expected.Count); $i++) {
+        Assert-Equal $Expected[$i] $actual[$i] "$JobId の $($i + 1) 番目の段"
+    }
+}
+
 # 段の env の ${{ 名前 }} を、$Context の値に置き換える
 function Resolve-StepEnvironment($Step, [System.Collections.IDictionary]$Context) {
     $resolved = @{}
@@ -220,7 +244,7 @@ function Invoke-Process([string]$FileName, [string[]]$Arguments, [string]$Workin
     $standardOutput = $process.StandardOutput.ReadToEndAsync()
     $standardError = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
-    return @{ Code = $process.ExitCode; Output = $standardOutput.Result + $standardError.Result }
+    return @{ Code = $process.ExitCode; Output = $standardOutput.Result + $standardError.Result; StandardOutput = $standardOutput.Result }
 }
 
 # --- verify と package の pwsh の段 ---
@@ -519,11 +543,9 @@ try {
 
     Invoke-Case 'Y6' {
         $ci = Read-Workflow $CiPath
-        Assert-Equal 'pull_request,push,workflow_call' (@($ci.on.Keys | Sort-Object) -join ',') 'ci.yml のきっかけ'
+        Assert-Equal 'pull_request,workflow_call' (@($ci.on.Keys | Sort-Object) -join ',') 'ci.yml のきっかけ'
         Assert-Equal '' (ConvertTo-KeyValueText $ci.on.workflow_call) 'workflow_call の指定'
-        foreach ($trigger in 'push', 'pull_request') {
-            Assert-Equal 'branches=main; paths-ignore=docs/**,**/*.md,.claude/**' (ConvertTo-KeyValueText $ci.on[$trigger]) "ci.yml の $trigger の条件"
-        }
+        Assert-Equal 'branches=main; paths-ignore=docs/**,**/*.md,.claude/**' (ConvertTo-KeyValueText $ci.on.pull_request) 'ci.yml の pull_request の条件'
         Assert-Equal ('cancel-in-progress=${{ github.event_name == ''pull_request'' }}; ' +
             'group=${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}') `
             (ConvertTo-KeyValueText $ci.concurrency) 'ci.yml の concurrency'
@@ -608,6 +630,108 @@ try {
         foreach ($id in 'verify', 'package') {
             Assert-Equal 'rustup toolchain install' @((Get-Job $workflow $id).steps)[1].run "$id の 2 番目の段"
         }
+    }
+
+    Invoke-Case 'Y10' {
+        # 段を丸ごと比べる。 テストや検査が減ること、失敗を成功に変える指定や飛ばす条件が足されることを見逃さない
+        $workflow = Read-Workflow $CiPath
+        Assert-Equal 'concurrency,jobs,name,on' (Get-Shape $workflow) 'ci.yml の一番上のキー'
+        Assert-Equal 'lint-and-bin,test-integration,test-lib' (@($workflow.jobs.Keys | Sort-Object) -join ',') 'ci.yml のジョブ'
+        $check = 'if=${{ !cancelled() && steps.setup.outcome == ''success'' }}'
+        $checks = [ordered]@{
+            'test-lib'         = @("$check; run=cargo test --workspace --lib --no-fail-fast")
+            'lint-and-bin'     = @(
+                "$check; run=cargo fmt --all -- --check"
+                "$check; run=cargo clippy --workspace --all-targets -- -D warnings"
+                "$check; run=pwsh scripts/update-license-notices.ps1 -Check"
+                "$check; run=cargo test --workspace --bins --no-fail-fast"
+                "$check; uses=taiki-e/install-action@v2; with={tool=cargo-deny@0.22.3}"
+                "$check; run=cargo deny check licenses"
+            )
+            'test-integration' = @(
+                "$check; run=cargo test --workspace --test '*' --no-fail-fast"
+                "$check; run=cargo test --workspace --doc --no-fail-fast"
+                "$check; run=cargo build --workspace --examples --profile test"
+            )
+        }
+        foreach ($id in $checks.Keys) {
+            $job = Get-Job $workflow $id
+            Assert-Equal 'env(CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG),runs-on,steps' (Get-Shape $job) "$id のキー"
+            Assert-Equal 'windows-latest' $job['runs-on'] "$id の実行環境"
+            Assert-Equal 'CARGO_INCREMENTAL=0; CARGO_PROFILE_DEV_DEBUG=0; CARGO_PROFILE_TEST_DEBUG=0' (ConvertTo-KeyValueText $job.env) "$id の env"
+            $setup = @(
+                'uses=actions/checkout@v7'
+                'run=rustup toolchain install'
+                "id=setup; uses=Swatinem/rust-cache@v2; with={shared-key=$id}"
+            )
+            Assert-Steps $job ($setup + $checks[$id]) $id
+        }
+    }
+
+    Invoke-Case 'Y11' {
+        # examples と benches のテストは、どのジョブのコマンドも選ばない
+        $result = Invoke-Process 'cargo' @('metadata', '--no-deps', '--offline', '--format-version', '1', '--manifest-path', $ManifestPath) $repositoryRoot @{}
+        Assert-True ($result.Code -eq 0) "cargo metadata が失敗した: $($result.Output)"
+        $found = @(foreach ($package in (ConvertFrom-Json -InputObject $result.StandardOutput).packages) {
+                foreach ($target in $package.targets) {
+                    if ($target.test -and ($target.kind -contains 'example' -or $target.kind -contains 'bench')) {
+                        "$($package.name) の $($target.kind -join ',') $($target.name)"
+                    }
+                }
+            })
+        Assert-True ($found.Count -eq 0) "test = true の対象がある: $($found -join '、')。 どのジョブでも流れないので ci.yml を直す"
+    }
+
+    Invoke-Case 'Y12' {
+        $workflow = Read-Workflow $MainPath
+        Assert-Equal 'jobs,name,on,permissions' (Get-Shape $workflow) 'main.yml の一番上のキー'
+        Assert-Equal 'push' (@($workflow.on.Keys | Sort-Object) -join ',') 'main.yml のきっかけ'
+        Assert-Equal 'branches=main; paths-ignore=docs/**,**/*.md,.claude/**' (ConvertTo-KeyValueText $workflow.on.push) 'main.yml の push の条件'
+        Assert-Equal 'contents=read' (ConvertTo-KeyValueText $workflow.permissions) '全体の権限'
+        Assert-Equal 'ci,decide' (@($workflow.jobs.Keys | Sort-Object) -join ',') 'main.yml のジョブ'
+
+        $ci = Get-Job $workflow 'ci'
+        Assert-Equal 'if,needs,permissions,uses=./.github/workflows/ci.yml' (Get-Shape $ci) 'ci のキー'
+        Assert-Equal 'contents=read' (ConvertTo-KeyValueText $ci.permissions) 'ci の権限'
+        Assert-Equal 'decide' (@($ci.needs) -join ',') 'ci が待つもの'
+        # 判定が失敗しても流れるように、decide の成否は条件にしない
+        Assert-Equal '${{ !cancelled() && needs.decide.outputs.skip != ''true'' }}' $ci.if 'ci の条件'
+
+        $decide = Get-Job $workflow 'decide'
+        Assert-Equal 'env(CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG),outputs,permissions,runs-on,steps,timeout-minutes' (Get-Shape $decide) 'decide のキー'
+        Assert-Equal 'windows-latest' $decide['runs-on'] 'decide の実行環境'
+        Assert-Equal '10' $decide['timeout-minutes'] 'decide の時間の上限'
+        Assert-Equal 'actions=read; contents=read; pull-requests=read' (ConvertTo-KeyValueText $decide.permissions) 'decide の権限'
+        Assert-Equal 'skip=${{ steps.decide.outputs.skip }}' (ConvertTo-KeyValueText $decide.outputs) 'decide の出力'
+        # 環境変数はキャッシュのキーに入るので、違うと ci.yml のキャッシュが見つからない
+        $jobs = (Read-Workflow $CiPath).jobs
+        foreach ($id in $jobs.Keys) {
+            Assert-Equal (ConvertTo-KeyValueText $jobs[$id].env) (ConvertTo-KeyValueText $decide.env) "decide の env と $id の env"
+        }
+        $lookups = foreach ($id in 'test-lib', 'lint-and-bin', 'test-integration') {
+            "continue-on-error=true; id=cache-$id; uses=Swatinem/rust-cache@v2; with={lookup-only=true; save-if=false; shared-key=$id}"
+        }
+        $judge = 'env={BEFORE_SHA=${{ github.event.before }}; ' +
+            'CACHE_LINT_AND_BIN=${{ steps.cache-lint-and-bin.outputs.cache-hit }}; ' +
+            'CACHE_TEST_INTEGRATION=${{ steps.cache-test-integration.outputs.cache-hit }}; ' +
+            'CACHE_TEST_LIB=${{ steps.cache-test-lib.outputs.cache-hit }}; ' +
+            'GH_TOKEN=${{ github.token }}}; id=decide; run=pwsh scripts/decide-main-ci.ps1; shell=pwsh; timeout-minutes=5'
+        Assert-Steps $decide (@('uses=actions/checkout@v7', 'run=rustup toolchain install') + $lookups + @($judge)) 'decide'
+    }
+
+    Invoke-Case 'Y13' {
+        $expected = 'docs/**,**/*.md,.claude/**'
+        Assert-Equal $expected ((Read-Workflow $CiPath).on.pull_request['paths-ignore'] -join ',') 'ci.yml の動かない条件'
+        Assert-Equal $expected ((Read-Workflow $MainPath).on.push['paths-ignore'] -join ',') 'main.yml の動かない条件'
+        # 判定のスクリプトは動かさず、代入の右辺の値だけを読む
+        $syntax = [System.Management.Automation.Language.Parser]::ParseFile($DecidePath, [ref]$null, [ref]$null)
+        $assignments = @($syntax.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                    $node.Left.Extent.Text -eq '$documentPatterns'
+                }, $true))
+        Assert-True ($assignments.Count -eq 1) "判定のスクリプトで、`$documentPatterns への代入が $($assignments.Count) 個ある"
+        Assert-Equal $expected (@($assignments[0].Right.Expression.SafeGetValue()) -join ',') '判定が文書とみなす範囲'
     }
 
     Invoke-Case 'S1' {

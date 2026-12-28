@@ -111,12 +111,13 @@ $LASTEXITCODE
 
 ### 配布のスクリプトやワークフローを変えたとき
 
-次の 3 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。
+次の 4 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-release-workflow.ps1` は、`main.yml` か `scripts/decide-main-ci.ps1` を変えた PR と、examples か benches の `test` の指定を `Cargo.toml` に足した PR でも流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。
 
 ```powershell
 pwsh scripts/test-package.ps1
 pwsh scripts/test-release-scripts.ps1
 pwsh scripts/test-release-workflow.ps1
+pwsh scripts/test-decide-main-ci.ps1
 ```
 
 どれも、1 件ごとに `ok` (流さない件は `skip`) が出て、`NG` がなければ成功です。
@@ -136,7 +137,7 @@ gh run watch <実行の ID>
 
 2 行目で出る一覧の `ID` の列が、実行の ID です。 起動した直後は、一覧に前の実行だけが出ることがあります。 `BRANCH` の列が準備の PR のブランチで、始まった時刻 (`AGE` の列) が今のものかを見ます。 出ていなければ、少し待ってから 2 行目をもう一度実行します。 今回の実行が出てから、3 行目を実行します。
 
-成功すると、`verify`、`check / check`、`package` の 3 つのジョブが成功し、`draft` のジョブは動きません (飛ばされます)。 全体で 10 分前後かかります (2026-12-23 の手での実行は約 8 分)。
+成功すると、`verify`、`check / test-lib`、`check / lint-and-bin`、`check / test-integration`、`package` の 5 つのジョブが成功し、`draft` のジョブは動きません (飛ばされます)。 全体で約 13 分かかります (2026-12-28 の手での実行の値)。
 
 ### ZIP を取り出す
 
@@ -315,7 +316,7 @@ if ("$commit" -match '\A[0-9a-f]{40}\z') {
 
 - タグは 1 つだけを送ります。 4 つ以上をまとめて送ると、ワークフローが動きません。
 
-タグを送ると、GitHub の上で検査とビルドが始まります。 全体で約 12 分かかります (2026-12-23 の試験)。
+タグを送ると、GitHub の上で検査とビルドが始まります。 全体で約 13 分かかります (2026-12-28 の手での実行の値。 タグでは測っていません)。
 
 ```powershell
 gh run list --workflow release.yml --event push --limit 3
@@ -324,7 +325,7 @@ gh run watch <実行の ID>
 
 送った直後は、一覧に前の実行だけが出ることがあります。 `BRANCH` の列が今回のタグ (`v0.1.0`) で、始まった時刻 (`AGE` の列) が今のものかを見ます。 出ていなければ、少し待ってから 1 行目をもう一度実行します。 今回の実行が出てから、その `ID` の値を使って 2 行目を実行します。
 
-`verify`、`check / check`、`package`、`draft` の 4 つのジョブがすべて成功すると、下書きのリリースができます。 失敗したら、9 を見ます。
+`verify`、`check / test-lib`、`check / lint-and-bin`、`check / test-integration`、`package`、`draft` の 6 つのジョブがすべて成功すると、下書きのリリースができます。 失敗したら、9 を見ます。
 
 ### 下書きの見方
 
@@ -438,7 +439,7 @@ gh run view <実行の ID> --log-failed
 | 失敗したジョブ | 主な原因 |
 | --- | --- |
 | `verify` | タグと版が違う。 `Cargo.lock` が直っていない。 `CHANGELOG.md` に版の項目がない |
-| `check / check` | CI と同じ検査 (フォーマット、lint、テスト、ライセンス) に落ちた |
+| `check / test-lib`、`check / lint-and-bin`、`check / test-integration` | CI と同じ検査 (フォーマット、lint、テスト、ライセンス) に落ちた |
 | `package` | ビルドに失敗した。 ZIP の確認に落ちた (`NG` で始まる行) |
 | `draft` | 同じタグのリリースが、下書きか公開済みですでにある。 下書きを作れなかった |
 
