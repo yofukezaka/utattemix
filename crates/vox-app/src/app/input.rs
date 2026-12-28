@@ -56,7 +56,8 @@ enum InputEvent {
     /// 中ボタンを離した位置。
     MiddleRelease(Pos2),
     Move(Pos2),
-    Release(Pos2),
+    /// 離した位置と、離した出来事の修飾キー (揺れ・ふらつき・音量・パンのスライダーが、吸い付くかを決める)。
+    Release(Pos2, Modifiers),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
     FocusLost,
 }
@@ -281,10 +282,11 @@ impl VoxApp {
                     }
                     self.send_to_borders(ToolEvent::Move(pos));
                     self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
-                    self.inspector.move_to(pos, &mut self.session);
+                    let alt = ctx.input(|i| i.modifiers.alt);
+                    self.inspector.move_to(pos, alt, &mut self.session);
                     self.scale_slider.handle(
                         &mut self.session,
-                        &mut NoteScaleEnv::idle(),
+                        &mut NoteScaleEnv::idle(alt),
                         ToolEvent::Move(pos),
                     );
                     self.timeline_tools.track_pointer(pos);
@@ -301,16 +303,18 @@ impl VoxApp {
                         );
                     }
                 }
-                InputEvent::Release(pos) => {
+                InputEvent::Release(pos, modifiers) => {
                     self.primary_held = false;
                     self.return_button_guard
                         .release(PointerButton::Primary, time);
                     self.send_to_borders(ToolEvent::Release(pos));
                     self.send_to_note_select(ToolEvent::Release(pos), ctx.input(|i| i.modifiers));
-                    self.inspector.release(pos, &mut self.session);
+                    // 同じ描画で離した後に Alt が変わっても、離した出来事の時点の Alt で決める
+                    self.inspector
+                        .release(pos, modifiers.alt, &mut self.session);
                     self.scale_slider.handle(
                         &mut self.session,
-                        &mut NoteScaleEnv::idle(),
+                        &mut NoteScaleEnv::idle(modifiers.alt),
                         ToolEvent::Release(pos),
                     );
                     if let Some(rects) = timeline_rects {
@@ -344,6 +348,7 @@ impl VoxApp {
             }
         }
         self.reapply_timing_snap(ctx);
+        self.reapply_slider_snap(ctx);
         // ポインターの形は、後に設定したものが勝つので、弱い順に設定する (つかめる形、左右の矢印、十字、パネルの境界、
         // ドラッグしている間の形)
         if let Some(pos) = pos
@@ -413,6 +418,22 @@ impl VoxApp {
             .map(|drag| drag.pointer);
         if let Some(pointer) = pointer {
             self.send_to_note_select(ToolEvent::Move(pointer), modifiers);
+        }
+    }
+
+    /// 音量・パン・揺れ・ふらつきのスライダーのドラッグの最中に、Alt が最後に当てたものと違えば、ポインターが動かなくても
+    /// 当て直す。
+    fn reapply_slider_snap(&mut self, ctx: &egui::Context) {
+        let alt = ctx.input(|i| i.modifiers.alt);
+        self.inspector.reapply_snap(alt, &mut self.session);
+        if matches!(self.scale_slider.state(), ToolState::Dragging { .. })
+            && let Some(pointer) = self.scale_slider.tool().pointer_to_reapply(alt)
+        {
+            self.scale_slider.handle(
+                &mut self.session,
+                &mut NoteScaleEnv::idle(alt),
+                ToolEvent::Move(pointer),
+            );
         }
     }
 
@@ -786,7 +807,7 @@ impl VoxApp {
     fn cancel_scale_slider(&mut self, kind: CancelKind) {
         self.scale_slider.handle(
             &mut self.session,
-            &mut NoteScaleEnv::idle(),
+            &mut NoteScaleEnv::idle(false),
             ToolEvent::Cancel(kind),
         );
     }
@@ -821,6 +842,7 @@ impl VoxApp {
             x0: slider.x0,
             x1: slider.x1,
             pixels_per_point: ctx.pixels_per_point(),
+            alt: ctx.input(|i| i.modifiers.alt),
         };
         self.scale_slider
             .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
@@ -1077,7 +1099,7 @@ fn input_events(event: &Event) -> Vec<InputEvent> {
         } => vec![if *pressed {
             InputEvent::Press(*pos, *modifiers)
         } else {
-            InputEvent::Release(*pos)
+            InputEvent::Release(*pos, *modifiers)
         }],
         Event::PointerButton {
             pos,

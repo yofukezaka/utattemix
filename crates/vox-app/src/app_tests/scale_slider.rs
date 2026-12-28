@@ -79,7 +79,7 @@ impl Fixture {
 
     /// スライダーの溝の中央に最も近い整数の x に、`offset` px (右が正) 足した位置。 マウスのポインターは整数の位置に来るので、
     /// 小数の x を使う `scale_slider_at` では見つからない、溝の幅が奇数のときの中央の押し方を確かめるのに使う。
-    fn scale_slider_center_pixel(&self, kind: NoteScaleKind, offset: f32) -> Pos2 {
+    pub(super) fn scale_slider_center_pixel(&self, kind: NoteScaleKind, offset: f32) -> Pos2 {
         let slider = self.scale_slider(kind);
         Pos2::new(
             ((slider.x0 + slider.x1) / 2.0).round() + offset,
@@ -146,7 +146,7 @@ impl Fixture {
     }
 
     /// 音符 `id` のふらつきの手動値。
-    fn drift_of(&self, id: u64) -> Option<f64> {
+    pub(super) fn drift_of(&self, id: u64) -> Option<f64> {
         self.scale_note(id).drift_scale.manual
     }
 
@@ -467,7 +467,8 @@ fn va5_slider_stops_at_0_and_200_and_moves_by_one_percent() {
     fixture.harness.run();
     assert_eq!(fixture.modulation_of(1), Some(2.0));
 
-    // 1% 刻み: 端と、100% の両側
+    // 1% 刻み: 端と、100% の両側。 99% と 101% の位置は 100% の吸い付く範囲の中なので、Alt を押して確かめる
+    fixture.hold(ALT);
     for (percent, expected) in [
         (0.0, Some(0.0)),
         (1.0, Some(0.01)),
@@ -478,7 +479,7 @@ fn va5_slider_stops_at_0_and_200_and_moves_by_one_percent() {
         (200.0, Some(2.0)),
     ] {
         let pos = fixture.scale_slider_at(NoteScaleKind::Modulation, percent);
-        fixture.click_with(pos, NONE);
+        fixture.click_with(pos, ALT);
         assert_eq!(fixture.modulation_of(1), expected, "{percent}% の位置");
     }
 }
@@ -504,19 +505,24 @@ fn va5_an_odd_wide_rail_can_still_select_100_at_a_whole_pixel() {
         assert_eq!(fixture.shown_percent(kind), "100%");
         assert_eq!(fixture.history(), history + 1);
 
-        // 1 画素ずれると 100% でなくなる (吸着の帯はない。 溝の幅は 125 px で、1 画素は 1.6%)
-        fixture.click_with(fixture.scale_slider_center_pixel(kind, -1.0), NONE);
+        // Alt を押している間は、1 画素ずれると 100% でなくなる (溝の幅は 125 px で、1 画素は 1.6%)
+        fixture.hold(ALT);
+        fixture.click_with(fixture.scale_slider_center_pixel(kind, -1.0), ALT);
         assert_eq!(fixture.shown_percent(kind), "98%", "{kind:?}");
-        fixture.click_with(fixture.scale_slider_center_pixel(kind, 1.0), NONE);
+        fixture.click_with(fixture.scale_slider_center_pixel(kind, 1.0), ALT);
         assert_eq!(fixture.shown_percent(kind), "102%", "{kind:?}");
+        fixture.hold(NONE);
     }
 }
 
 #[test]
-fn r6_only_the_center_physical_pixel_is_100_at_every_scale() {
-    for pixels_per_point in SCALES {
+fn s2_the_scale_snap_is_centered_on_the_100_percent_pixel_at_every_scale() {
+    // (表示倍率, 100% になる端の物理画素の数, そのすぐ外の数)。 どれも 4 px
+    for (pixels_per_point, inside, outside) in [(1.0, 4.0, 5.0), (1.25, 5.0, 6.0), (1.5, 6.0, 7.0)]
+    {
+        assert!(SCALES.contains(&pixels_per_point));
         for kind in [NoteScaleKind::Modulation, NoteScaleKind::Drift] {
-            let mut fixture = screen_fixture("r6-center", pixels_per_point);
+            let mut fixture = screen_fixture("s2-center", pixels_per_point);
             fixture.load_and_select("cover.wav", 48000, 480_000);
             let mut note = note_a();
             note.modulation_scale.manual = Some(1.5);
@@ -529,17 +535,49 @@ fn r6_only_the_center_physical_pixel_is_100_at_every_scale() {
             let slider = fixture.scale_slider(kind);
             let center =
                 ((slider.x0 + slider.x1) / 2.0 * pixels_per_point).round() / pixels_per_point;
+            let at =
+                |offset: f32| Pos2::new(center + offset / pixels_per_point, slider.rect.center().y);
             let what = format!("{kind:?}、表示倍率 {pixels_per_point}");
+            for (offset, is_100) in [
+                (inside, true),
+                (-inside, true),
+                (outside, false),
+                (-outside, false),
+            ] {
+                // 150% にしてから押す
+                fixture.click_with(fixture.scale_slider_at(kind, 150.0), NONE);
+                fixture.click_with(at(offset), NONE);
+                let shown = fixture.shown_percent(kind);
+                assert_eq!(
+                    shown == "100%",
+                    is_100,
+                    "{what}: 中央から {offset} 画素 ({shown})"
+                );
+                // 範囲の外は、押した位置の値になる (右は 100% より大きく、押す前の 150% でもない。 左は 100% より小さい)
+                if !is_100 {
+                    let percent = shown.trim_end_matches('%').parse::<u32>();
+                    assert!(
+                        percent.is_ok_and(|percent| if offset > 0.0 {
+                            percent > 100 && percent != 150
+                        } else {
+                            percent < 100
+                        }),
+                        "{what}: 中央から {offset} 画素 ({shown})"
+                    );
+                }
+            }
+            // Alt を押している間は、中央の画素だけが 100%
+            fixture.hold(ALT);
             for (offset, is_100) in [(0.0, true), (-1.0, false), (1.0, false)] {
-                let x = center + offset / pixels_per_point;
-                fixture.click_with(Pos2::new(x, slider.rect.center().y), NONE);
+                fixture.click_with(at(offset), ALT);
                 assert_eq!(
                     fixture.shown_percent(kind) == "100%",
                     is_100,
-                    "{what}: 中央から {offset} 画素 ({})",
+                    "{what}: Alt、中央から {offset} 画素 ({})",
                     fixture.shown_percent(kind)
                 );
             }
+            fixture.hold(NONE);
         }
     }
 }

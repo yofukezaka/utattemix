@@ -266,10 +266,10 @@ fn k3_a_focused_rate_slider_keeps_its_value_while_notes_are_selected() {
     fixture.show_detail();
     fixture.press_key_on_rate_slider(RIGHT, 1);
     assert_eq!(timing_of(&fixture, 1), span(1010, 300));
-    assert_eq!(fixture.rate_slider_value(), Some(80.0));
+    assert_eq!(fixture.rate_slider_value(), Some(50.0));
     fixture.tap(SHIFT, RIGHT);
     assert_eq!(timing_of(&fixture, 1), span(1011, 300));
-    assert_eq!(fixture.rate_slider_value(), Some(80.0));
+    assert_eq!(fixture.rate_slider_value(), Some(50.0));
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn k3_a_focused_rate_slider_moves_without_a_selection() {
     fixture.show_detail();
     let before = snapshot(&fixture);
     fixture.press_key_on_rate_slider(RIGHT, 1);
-    assert_eq!(fixture.rate_slider_value(), Some(81.0));
+    assert_eq!(fixture.rate_slider_value(), Some(51.0));
     assert_unchanged(&fixture, &before, "選択なし");
 }
 
@@ -312,7 +312,7 @@ fn k3_arrows_piled_up_in_one_frame_move_once_and_never_reach_the_rate_slider() {
         fixture.press_key_on_rate_slider(RIGHT, 0);
         let history = fixture.history();
         fixture.tap_in_one_frame(presses);
-        assert_eq!(fixture.rate_slider_value(), Some(80.0), "{label}");
+        assert_eq!(fixture.rate_slider_value(), Some(50.0), "{label}");
         assert_eq!(timing_of(&fixture, 1), expected, "{label}");
         assert_eq!(fixture.history(), history + 1, "{label}");
     }
@@ -325,7 +325,7 @@ fn k3_an_arrow_in_the_same_frame_as_a_pitch_key_is_dropped() {
     fixture.press_key_on_rate_slider(RIGHT, 0);
     let history = fixture.history();
     fixture.tap_in_one_frame(&[(NONE, Key::ArrowUp), (NONE, RIGHT)]);
-    assert_eq!(fixture.rate_slider_value(), Some(80.0));
+    assert_eq!(fixture.rate_slider_value(), Some(50.0));
     assert_eq!(timing_of(&fixture, 1), None, "開始位置は動かさない");
     assert_eq!(
         note_of(&fixture, 1).center.manual,
@@ -343,7 +343,7 @@ fn k3_an_arrow_in_the_same_frame_as_space_is_dropped() {
     assert!(!fixture.session().is_playing(), "前提");
     let before = snapshot(&fixture);
     fixture.tap_in_one_frame(&[(NONE, Key::Space), (NONE, RIGHT)]);
-    assert_eq!(fixture.rate_slider_value(), Some(80.0));
+    assert_eq!(fixture.rate_slider_value(), Some(50.0));
     assert!(fixture.session().is_playing(), "Space は行う");
     assert_unchanged(&fixture, &before, "Space と →");
 }
@@ -355,7 +355,7 @@ fn k3_arrows_piled_up_in_one_frame_reach_the_rate_slider_without_a_selection() {
     fixture.press_key_on_rate_slider(RIGHT, 0);
     let before = snapshot(&fixture);
     fixture.tap_in_one_frame(&[(NONE, RIGHT), (NONE, RIGHT)]);
-    assert_eq!(fixture.rate_slider_value(), Some(82.0));
+    assert_eq!(fixture.rate_slider_value(), Some(52.0));
     assert_unchanged(&fixture, &before, "選択なし");
 }
 

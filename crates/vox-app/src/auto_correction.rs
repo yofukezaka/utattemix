@@ -251,7 +251,7 @@ pub enum CorrectionRequest {
 
 /// 「詳細」の補正率のスライダーの起動時の値 (%)。
 pub fn default_percent() -> u8 {
-    80
+    50
 }
 
 /// 最後に commit した版の補正の記録から決める知らせ。 キー、線とのずれ、再解析の知らせの順。 `timing_off` は、同じ版に
@@ -408,7 +408,7 @@ mod tests {
                 CorrectionStrength::Strong
             ]
         );
-        assert_eq!(default_percent(), 80);
+        assert_eq!(default_percent(), 50);
     }
 
     #[test]

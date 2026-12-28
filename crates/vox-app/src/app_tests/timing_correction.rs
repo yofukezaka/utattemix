@@ -201,7 +201,7 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
             fixture.app().correction_strength(),
             CorrectionStrength::Normal
         );
-        assert_eq!(fixture.app().correction_percent(), 80);
+        assert_eq!(fixture.app().correction_percent(), 50);
     }
     // 逆に、補正の強さを変えても、タイミングの強さは変わらない
     fixture.press_step("弱い");
@@ -619,13 +619,14 @@ fn cluster_scene(label: &str) -> Fixture {
     with_tempo(label, notes, &[(1100, 1450), (3100, 3400)])
 }
 
-/// `off_line_scene` の音符 1 を選び、「詳細」を出して、細かさを 16 分にしたもの。 「詳細」の起動時の値 (80%・50%) は、
-/// ①-3 の起動時の値 (ふつう) と同じ割合である。
+/// `off_line_scene` の音符 1 を選び、「詳細」を出して、細かさを 16 分にし、補正率を 80% にしたもの。 「詳細」の値
+/// (80%・起動時の 50%) は、①-3 の起動時の値 (ふつう) と同じ割合になる。
 fn selected_one(label: &str) -> Fixture {
     let mut fixture = off_line_scene(label);
     fixture.set_resolution(BeatResolution::Sixteenth);
     fixture.show_detail();
     fixture.select_notes_of(0, &[1]);
+    fixture.set_percent(80.0);
     fixture
 }
 
@@ -773,7 +774,7 @@ fn z4_the_timing_slider_runs_from_0_to_100_in_1_percent_steps_and_starts_at_50()
     assert!(fixture.side_part(Role::Label, "100%").is_some());
 
     assert_eq!(fixture.history(), history, "履歴は増えない");
-    assert_eq!(fixture.app().correction_percent(), 80);
+    assert_eq!(fixture.app().correction_percent(), 50);
     assert_eq!(fixture.app().timing_strength(), TimingStrength::Normal);
 }
 
@@ -792,6 +793,15 @@ fn z4_the_timing_percent_survives_new_and_open_but_not_restart() {
 
     let restarted = fixture.restart_with_same_settings("z4-keep-restart");
     assert_eq!(restarted.app().timing_percent(), 50);
+}
+
+#[test]
+fn s1_a_click_near_the_middle_of_the_timing_strength_gives_50() {
+    let mut fixture = off_line_scene("s1-timing");
+    fixture.show_detail();
+    fixture.assert_a_click_near_the_middle_snaps_to_50(TIMING_LABEL, |fixture| {
+        fixture.app().timing_percent()
+    });
 }
 
 #[test]
@@ -854,6 +864,8 @@ fn z4_applying_to_a_short_tail_note_alone_keeps_the_timing() {
     fixture.set_resolution(BeatResolution::Sixteenth);
     fixture.show_detail();
     fixture.select_notes_of(0, &[2]);
+    // 音の高さは 80% にする (6040 → 6008)
+    fixture.set_percent(80.0);
     fixture.set_timing_percent(100.0);
     fixture.press_detail(APPLY_SELECTED);
     assert_eq!([1, 2, 3].map(|id| quantize_of(&fixture, id)), [None; 3]);
@@ -1085,6 +1097,8 @@ fn the_arrows_move_the_selected_note_while_the_timing_slider_has_focus() {
 fn the_section_lists_the_rate_the_resolution_the_timing_and_the_buttons_from_the_top() {
     let mut fixture = off_line_scene("z4-layout");
     fixture.show_detail();
+    // `50%` をタイミングの強さの行の値だけにする
+    fixture.set_percent(80.0);
     let side = must(fixture.app().layout().side_pane, "side_pane");
     let heading = must_part(fixture.side_part(Role::Label, "自動補正")).0;
     let rate = must_part(fixture.side_part(Role::Slider, "補正率")).0;

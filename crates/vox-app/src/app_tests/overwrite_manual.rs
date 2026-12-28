@@ -724,6 +724,19 @@ fn f8_selected_notes_use_the_detail_values_and_show_in_the_status() {
     assert_one_history_entry(&mut fixture, &before, history);
 }
 
+#[test]
+fn s8_the_untouched_rate_overwrites_the_selected_notes_at_50_percent() {
+    let mut fixture = run_scene("ow-s8");
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1, 4]);
+    fixture.open_overwrite();
+    assert_eq!(fixture.target_state(&selected_label(1)), (true, true));
+    fixture.press_overwrite();
+
+    // 起動時の 50% (6040 → 6020)
+    assert_eq!([1, 4].map(|id| auto_of(&fixture, id)), [Some(6020.0); 2]);
+}
+
 // ---- F9: タイミングを補正しないとき ----
 
 /// 開始位置の手の値と前の自動の値を持つ音符 1 つ (1100〜1400 ms、中心 6040 セント)。

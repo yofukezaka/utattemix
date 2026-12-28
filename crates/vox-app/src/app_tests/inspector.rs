@@ -889,6 +889,387 @@ fn h4_undo_does_not_change_the_ui_state() {
     assert!(fixture.app().layout().inspector.is_none());
 }
 
+// ---- f207: スライダーの吸い付き (S1、S3〜S7) ----
+
+/// 吸い付きを確かめるスライダー。
+#[derive(Debug, Clone, Copy)]
+enum Snapping {
+    Volume,
+    Pan,
+    Modulation,
+    Drift,
+}
+
+const SNAPPING: [Snapping; 4] = [
+    Snapping::Volume,
+    Snapping::Pan,
+    Snapping::Modulation,
+    Snapping::Drift,
+];
+
+impl Snapping {
+    /// 吸い付く値 (音量は dB、揺れとふらつきは倍率)。
+    fn base(self) -> f64 {
+        match self {
+            Snapping::Volume | Snapping::Pan => 0.0,
+            Snapping::Modulation | Snapping::Drift => 1.0,
+        }
+    }
+
+    /// `set_away_from_base` で入れる、吸い付く値から離れた値。
+    fn away(self) -> f64 {
+        match self {
+            Snapping::Volume => -12.0,
+            Snapping::Pan => 0.5,
+            Snapping::Modulation | Snapping::Drift => 1.5,
+        }
+    }
+}
+
+/// 音符 (識別子 1) を選んで「詳細」を出し、4 つのスライダーが見える高さにした場面。
+fn snapping_fixture(label: &str) -> Fixture {
+    let mut fixture = Fixture::scale_fixture(label, &[]);
+    fixture.raise_window(DETAIL_EXTRA_HEIGHT);
+    fixture.select_notes_for_scale(&[1], Some(1));
+    fixture
+}
+
+impl Fixture {
+    /// 値を、吸い付く値から離れた値にする。
+    fn set_away_from_base(&mut self, slider: Snapping) {
+        let track = self.track_id(0);
+        let value = slider.away();
+        let scale = |kind| Command::SetNoteScale {
+            track,
+            kind,
+            notes: vec![NoteId(1)],
+            scale: value,
+        };
+        let command = match slider {
+            Snapping::Volume => Command::SetVolume { track, db: value },
+            Snapping::Pan => Command::SetPan { track, pan: value },
+            Snapping::Modulation => scale(NoteScaleKind::Modulation),
+            Snapping::Drift => scale(NoteScaleKind::Drift),
+        };
+        self.session_mut().apply(command);
+        self.harness.run();
+    }
+
+    /// 今の値。
+    fn snapping_value(&self, slider: Snapping) -> f64 {
+        match slider {
+            Snapping::Volume => self.track_at(0).volume_db,
+            Snapping::Pan => self.track_at(0).pan,
+            Snapping::Modulation => self.modulation_of(1).unwrap_or(1.0),
+            Snapping::Drift => self.drift_of(1).unwrap_or(1.0),
+        }
+    }
+
+    /// 吸い付く位置から `offset` px (右が正) の位置。 音量の 0 dB は、範囲の左端から 60/66。
+    fn snap_pos(&self, slider: Snapping, offset: f32) -> Pos2 {
+        match slider {
+            Snapping::Volume => self.volume_slider_at(60.0 / 66.0) + vec2(offset, 0.0),
+            Snapping::Pan => self.pan_slider_at(0.5) + vec2(offset, 0.0),
+            Snapping::Modulation => {
+                self.scale_slider_center_pixel(NoteScaleKind::Modulation, offset)
+            }
+            Snapping::Drift => self.scale_slider_center_pixel(NoteScaleKind::Drift, offset),
+        }
+    }
+}
+
+#[test]
+fn s1_a_click_near_the_base_value_gives_exactly_it() {
+    let mut fixture = snapping_fixture("s1-click");
+    for slider in SNAPPING {
+        // (吸い付く範囲の中の距離, 外の距離)
+        let (inside, outside) = match slider {
+            Snapping::Volume | Snapping::Pan => (3.9, 4.5),
+            Snapping::Modulation | Snapping::Drift => (4.0, 5.0),
+        };
+        for offset in [inside, -inside] {
+            fixture.set_away_from_base(slider);
+            let pos = fixture.snap_pos(slider, offset);
+            fixture.click_at(pos);
+            assert_eq!(
+                fixture.snapping_value(slider),
+                slider.base(),
+                "{slider:?}: {offset} px は吸い付く"
+            );
+        }
+        for offset in [outside, -outside] {
+            fixture.set_away_from_base(slider);
+            let pos = fixture.snap_pos(slider, offset);
+            fixture.click_at(pos);
+            let value = fixture.snapping_value(slider);
+            assert!(
+                if offset > 0.0 {
+                    value > slider.base()
+                } else {
+                    value < slider.base()
+                },
+                "{slider:?}: {offset} px は吸い付かない: {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn s1_a_drag_snaps_inside_and_follows_the_pointer_outside() {
+    let mut fixture = snapping_fixture("s1-drag");
+    for slider in [Snapping::Volume, Snapping::Modulation] {
+        fixture.set_away_from_base(slider);
+        let history = fixture.history();
+        // 音量は -30 dB の位置、揺れは 50% の位置で押す
+        let start = match slider {
+            Snapping::Volume => fixture.volume_slider_at(volume_ratio(-30.0)),
+            _ => fixture.scale_slider_at(NoteScaleKind::Modulation, 50.0),
+        };
+        fixture.press_with(start, NONE);
+        for (offset, snapped) in [(3.0, true), (-10.0, false), (-3.0, true)] {
+            let pos = fixture.snap_pos(slider, offset);
+            fixture.move_to(pos);
+            assert_eq!(
+                fixture.snapping_value(slider) == slider.base(),
+                snapped,
+                "{slider:?}: {offset} px へ動かした値 {}",
+                fixture.snapping_value(slider)
+            );
+        }
+        let end = fixture.snap_pos(slider, -3.0);
+        fixture.release_with(end, NONE);
+        fixture.harness.run();
+        assert_eq!(fixture.snapping_value(slider), slider.base(), "{slider:?}");
+        assert_eq!(fixture.history(), history + 1, "{slider:?}: 1 回分");
+        fixture.ctrl_z();
+        assert_eq!(fixture.snapping_value(slider), slider.away(), "{slider:?}");
+        assert_eq!(fixture.history(), history, "{slider:?}");
+    }
+}
+
+#[test]
+fn s3_a_narrow_pane_still_reaches_the_maximum_volume() {
+    let mut fixture = Fixture::new("s3-narrow");
+    fixture.show_detail();
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+    let (x0, x1) = fixture.app().volume_slider_range();
+    // 最小の幅でも 0 dB と右端の間は 4 px より長い。 4 px より短い場合の右端の優先は、`inspector.rs` の
+    // 単体テスト (`SliderKind::command`) が確かめる
+    assert!((x1 - x0) * 6.0 / 66.0 > 4.0, "範囲 {x0}〜{x1}");
+    let y = fixture.volume_slider_at(1.0).y;
+    for x in [x1, x1 + 1.0] {
+        let track = fixture.track_id(0);
+        fixture
+            .session_mut()
+            .apply(Command::SetVolume { track, db: -12.0 });
+        fixture.harness.run();
+        fixture.click_at(Pos2::new(x, y));
+        assert_eq!(fixture.track_at(0).volume_db, 6.0, "x = {x}");
+    }
+}
+
+#[test]
+fn s4_alt_turns_the_snap_off_for_clicks_and_drags() {
+    let mut fixture = snapping_fixture("s4-alt");
+    for slider in SNAPPING {
+        // クリック
+        fixture.set_away_from_base(slider);
+        let near = fixture.snap_pos(slider, 3.0);
+        fixture.hold(ALT);
+        fixture.click_with(near, ALT);
+        let value = fixture.snapping_value(slider);
+        assert!(value > slider.base(), "{slider:?}: クリック {value}");
+        fixture.hold(NONE);
+
+        // ドラッグ
+        fixture.set_away_from_base(slider);
+        let far = fixture.snap_pos(slider, -30.0);
+        fixture.hold(ALT);
+        fixture.press_with(far, ALT);
+        fixture.move_to(near);
+        let value = fixture.snapping_value(slider);
+        assert!(value > slider.base(), "{slider:?}: ドラッグの最中 {value}");
+        fixture.release_with(near, ALT);
+        fixture.harness.run();
+        let value = fixture.snapping_value(slider);
+        assert!(value > slider.base(), "{slider:?}: 離した後 {value}");
+        fixture.hold(NONE);
+    }
+}
+
+#[test]
+fn s5_alt_during_a_drag_changes_the_value_without_moving_the_pointer() {
+    let mut fixture = snapping_fixture("s5-drag");
+    for slider in [Snapping::Volume, Snapping::Modulation] {
+        fixture.set_away_from_base(slider);
+        let history = fixture.history();
+        let far = fixture.snap_pos(slider, -30.0);
+        let near = fixture.snap_pos(slider, 3.0);
+        fixture.press_with(far, NONE);
+        fixture.move_to(near);
+        assert_eq!(fixture.snapping_value(slider), slider.base(), "{slider:?}");
+        fixture.hold(ALT);
+        let value = fixture.snapping_value(slider);
+        assert!(value > slider.base(), "{slider:?}: Alt を押した {value}");
+        fixture.hold(NONE);
+        assert_eq!(
+            fixture.snapping_value(slider),
+            slider.base(),
+            "{slider:?}: Alt を離した"
+        );
+        fixture.release_with(near, NONE);
+        fixture.hold(ALT);
+        assert_eq!(
+            fixture.snapping_value(slider),
+            slider.base(),
+            "{slider:?}: ボタンを離した後の Alt"
+        );
+        assert_eq!(fixture.history(), history + 1, "{slider:?}: 1 回分");
+        fixture.hold(NONE);
+    }
+}
+
+#[test]
+fn s5_a_rail_click_uses_alt_at_the_release() {
+    let mut fixture = snapping_fixture("s5-click");
+    for slider in SNAPPING {
+        // (a) Alt なしで押し、Alt を押して離す
+        fixture.set_away_from_base(slider);
+        let history = fixture.history();
+        let near = fixture.snap_pos(slider, 3.0);
+        fixture.press_with(near, NONE);
+        fixture.hold(ALT);
+        assert_eq!(fixture.snapping_value(slider), slider.away(), "{slider:?}");
+        assert_eq!(fixture.history(), history, "{slider:?}");
+        fixture.release_with(near, ALT);
+        fixture.harness.run();
+        let value = fixture.snapping_value(slider);
+        assert!(value > slider.base(), "{slider:?}: (a) {value}");
+        fixture.hold(NONE);
+
+        // (b) Alt を押して押し、Alt を離してから離す
+        fixture.set_away_from_base(slider);
+        let history = fixture.history();
+        fixture.hold(ALT);
+        fixture.press_with(near, ALT);
+        fixture.hold(NONE);
+        assert_eq!(fixture.snapping_value(slider), slider.away(), "{slider:?}");
+        assert_eq!(fixture.history(), history, "{slider:?}");
+        fixture.release_with(near, NONE);
+        fixture.harness.run();
+        assert_eq!(
+            fixture.snapping_value(slider),
+            slider.base(),
+            "{slider:?}: (b)"
+        );
+    }
+}
+
+#[test]
+fn s5_alt_pressed_in_the_same_frame_after_the_release_is_ignored() {
+    let mut fixture = snapping_fixture("s5-same-frame");
+    for slider in SNAPPING {
+        let near = fixture.snap_pos(slider, 3.0);
+        // クリック
+        fixture.set_away_from_base(slider);
+        fixture.press_with(near, NONE);
+        fixture.frame_with(vec![
+            primary_button_with(near, false, NONE),
+            egui::Event::ModifiersChanged(ALT),
+        ]);
+        assert_eq!(
+            fixture.snapping_value(slider),
+            slider.base(),
+            "{slider:?}: クリック"
+        );
+        fixture.hold(NONE);
+
+        // ドラッグ
+        fixture.set_away_from_base(slider);
+        let far = fixture.snap_pos(slider, -30.0);
+        fixture.press_with(far, NONE);
+        fixture.move_to(near);
+        fixture.frame_with(vec![
+            primary_button_with(near, false, NONE),
+            egui::Event::ModifiersChanged(ALT),
+        ]);
+        assert_eq!(
+            fixture.snapping_value(slider),
+            slider.base(),
+            "{slider:?}: ドラッグ"
+        );
+        fixture.hold(NONE);
+    }
+}
+
+#[test]
+fn s5_losing_the_focus_with_alt_commits_the_value_at_that_time() {
+    let mut fixture = snapping_fixture("s5-focus");
+    for slider in SNAPPING {
+        fixture.set_away_from_base(slider);
+        let history = fixture.history();
+        let far = fixture.snap_pos(slider, -30.0);
+        let near = fixture.snap_pos(slider, 3.0);
+        fixture.hold(ALT);
+        fixture.press_with(far, ALT);
+        fixture.move_to(near);
+        let dragged = fixture.snapping_value(slider);
+        assert!(dragged > slider.base(), "{slider:?}: {dragged}");
+
+        fixture.harness.event(egui::Event::WindowFocused(false));
+        fixture.harness.run();
+        assert!(!fixture.session().in_transaction(), "{slider:?}");
+        assert_eq!(fixture.snapping_value(slider), dragged, "{slider:?}");
+        assert_eq!(fixture.history(), history + 1, "{slider:?}");
+
+        fixture.hold(ALT);
+        fixture.hold(NONE);
+        fixture.release_with(near, NONE);
+        fixture.harness.run();
+        assert_eq!(fixture.snapping_value(slider), dragged, "{slider:?}");
+        assert_eq!(fixture.history(), history + 1, "{slider:?}");
+    }
+}
+
+#[test]
+fn s6_the_volume_field_accepts_values_next_to_the_base() {
+    let mut fixture = Fixture::new("s6-field");
+    fixture.show_detail();
+    fixture.load_and_select("sine.wav", 44100, 100);
+    for (text, db) in [("0.1", 0.1), ("-0.1", -0.1)] {
+        fixture.enter_text("音量", text);
+        assert_eq!(fixture.track_at(0).volume_db, db, "{text}");
+    }
+}
+
+#[test]
+fn s7_a_click_or_drag_that_keeps_the_base_value_pushes_no_history() {
+    let mut fixture = Fixture::new("s7-same");
+    fixture.show_detail();
+    fixture.load_and_select("sine.wav", 44100, 100);
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    let history = fixture.history();
+    let pos = fixture.snap_pos(Snapping::Volume, 3.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
+
+    // 範囲の中だけのドラッグ (6 px 動くので、クリックではなくドラッグになる)
+    let end = fixture.snap_pos(Snapping::Volume, -3.0);
+    fixture.press_with(pos, NONE);
+    fixture.move_to(end);
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    fixture.release_with(end, NONE);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
+}
+
 // ---- H5: スライダーのドラッグ ----
 
 #[test]
@@ -1074,15 +1455,15 @@ fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_next_drag_is
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.history(), history + 1);
 
-    // 20 px 動かして離すと、新しい押しのドラッグ。 離した位置の値 (-0.7941 dB) の 1 つの履歴
-    let released = again + vec2(20.0, 0.0);
+    // 30 px 動かして離すと、新しい押しのドラッグ。 離した位置の値 (4.0588 dB。 0 dB の吸い付く範囲の外) の 1 つの履歴
+    let released = again + vec2(30.0, 0.0);
     fixture.harness.hover_at(released);
     fixture.harness.run();
     assert!(fixture.session().in_transaction(), "新しいドラッグの最中");
     fixture.harness.drop_at(released);
     fixture.harness.run();
     assert!(!fixture.session().in_transaction());
-    assert!((fixture.track_at(0).volume_db - -0.7941).abs() <= 0.01);
+    assert!((fixture.track_at(0).volume_db - 4.0588).abs() <= 0.01);
     assert_eq!(fixture.history(), history + 2);
 }
 
@@ -1926,10 +2307,10 @@ fn assert_detail_sliders(fixture: &Fixture, ratios: [f32; 6], what: &str) {
 fn r5_the_six_sliders_in_the_detail_share_one_look() {
     for pixels_per_point in SCALES {
         let fixture = detail_sliders_fixture("r5-look", pixels_per_point);
-        // 音量 0 dB、パン中央、揺れとふらつき 100%、補正率 80%、タイミングの強さ 50%
+        // 音量 0 dB、パン中央、揺れとふらつき 100%、補正率 50%、タイミングの強さ 50%
         assert_detail_sliders(
             &fixture,
-            [60.0 / 66.0, 0.5, 0.5, 0.5, 0.8, 0.5],
+            [60.0 / 66.0, 0.5, 0.5, 0.5, 0.5, 0.5],
             &format!("表示倍率 {pixels_per_point}"),
         );
     }

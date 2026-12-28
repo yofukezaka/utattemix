@@ -10,14 +10,14 @@ use vox_core::{
 };
 
 use crate::availability::Availability;
-use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine};
+use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine, ToolState};
 use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::messages::NO_TRACK_SELECTED;
 use crate::number_input::{
     clamp_to_samples, format_millis, format_pan, format_volume, millis_to_samples_clamped,
     parse_number,
 };
-use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider};
+use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider, snaps};
 use crate::{theme, toolbar};
 
 /// 文字列の入力欄。
@@ -153,17 +153,24 @@ enum SliderKind {
 }
 
 impl SliderKind {
-    /// スライダーの x に当たる値のコマンド。
-    fn command(self, track: TrackId, x: f32, x0: f32, x1: f32) -> Command {
+    /// スライダーの x に当たる値のコマンド。 音量の 0 dB とパンの中央には吸い付き (`slider::snaps`。
+    /// Alt を押している (`alt`) 間は吸い付かない)、吸い付いた値はちょうど 0.0 にする。
+    fn command(self, track: TrackId, x: f32, x0: f32, x1: f32, alt: bool) -> Command {
+        let base = match self {
+            SliderKind::Volume => ratio_of_volume(0.0),
+            SliderKind::Pan => ratio_of_pan(0.0),
+        };
+        let target = f64::from(x0) + (f64::from(x1) - f64::from(x0)) * base;
+        let snapped = snaps(x, x0, x1, target, alt);
         let ratio = slider_ratio(x, x0, x1);
         match self {
             SliderKind::Volume => Command::SetVolume {
                 track,
-                db: volume_at(ratio),
+                db: if snapped { 0.0 } else { volume_at(ratio) },
             },
             SliderKind::Pan => Command::SetPan {
                 track,
-                pan: pan_at(ratio),
+                pan: if snapped { 0.0 } else { pan_at(ratio) },
             },
         }
     }
@@ -180,6 +187,12 @@ struct FieldEdit {
     text: String,
 }
 
+/// スライダーの操作が、値を決める時点で見るもの。
+pub struct SliderEnv {
+    /// Alt を押しているか (押している間は吸い付かない)。 押す・取り消しでは読まない。
+    pub alt: bool,
+}
+
 /// スライダーを押す操作。 クリックは押した x の値にする 1 つのコマンド、水平に 4 px 以上動かしたドラッグは、
 /// トランザクションで動くたびに値を仮の版に反映する。 押すスライダーは、押す前に `arm` で渡す。
 pub struct SliderTool {
@@ -189,6 +202,9 @@ pub struct SliderTool {
     x1: f32,
     /// ドラッグを始めようとしたか (始められなかったときに、動くたびに始め直さない)。
     tried: bool,
+    /// ドラッグで最後に値を当てた、ポインターの位置と Alt。
+    applied_pointer: Pos2,
+    applied_alt: bool,
 }
 
 impl SliderTool {
@@ -199,6 +215,8 @@ impl SliderTool {
             x0: 0.0,
             x1: 0.0,
             tried: false,
+            applied_pointer: Pos2::ZERO,
+            applied_alt: false,
         }
     }
 
@@ -212,13 +230,13 @@ impl SliderTool {
     }
 
     /// x の値を表すコマンド。
-    fn command_at(&self, x: f32) -> Command {
-        self.kind.command(self.track, x, self.x0, self.x1)
+    fn command_at(&self, x: f32, alt: bool) -> Command {
+        self.kind.command(self.track, x, self.x0, self.x1, alt)
     }
 }
 
 impl EditTool for SliderTool {
-    type Env<'a> = ();
+    type Env<'a> = SliderEnv;
 
     fn threshold(&self) -> f64 {
         DRAG_THRESHOLD_PX
@@ -235,7 +253,7 @@ impl EditTool for SliderTool {
 
     /// 始めるのは 1 回だけ試す。 押してから動くまでに対象のトラックが消えていたら (Ctrl+Z など)、始めない。
     /// 始められなかったら、そのあとの動きでも始め直さない。
-    fn can_begin(&mut self, session: &Session, _env: &()) -> bool {
+    fn can_begin(&mut self, session: &Session, _env: &SliderEnv) -> bool {
         if self.tried {
             return false;
         }
@@ -248,13 +266,15 @@ impl EditTool for SliderTool {
     }
 
     /// ドラッグ中の x の値を、トランザクションの仮の版に反映する。
-    fn on_drag(&mut self, session: &mut Session, _env: &mut (), _press: Pos2, now: Pos2) {
-        session.update_transaction(self.command_at(now.x));
+    fn on_drag(&mut self, session: &mut Session, env: &mut SliderEnv, _press: Pos2, now: Pos2) {
+        self.applied_pointer = now;
+        self.applied_alt = env.alt;
+        session.update_transaction(self.command_at(now.x, env.alt));
     }
 
-    /// クリックは、押した x の値にする 1 つのコマンド。
-    fn on_click(&mut self, session: &mut Session, _env: &mut (), press: Pos2) {
-        session.apply(self.command_at(press.x));
+    /// クリックは、押した x の値にする 1 つのコマンド。 吸い付くかは、離した時点の Alt で決める。
+    fn on_click(&mut self, session: &mut Session, env: &mut SliderEnv, press: Pos2) {
+        session.apply(self.command_at(press.x, env.alt));
     }
 }
 
@@ -317,8 +337,11 @@ impl InspectorState {
     /// その時点の値で確定し (離すイベントが来ないままドラッグが終わったとき、ウィンドウを閉じるとき)、
     /// `Discard` は確定せずに捨てる (ドキュメントの差し替えのとき)。
     pub fn cancel_slider(&mut self, session: &mut Session, kind: CancelKind) {
-        self.slider
-            .handle(session, &mut (), ToolEvent::Cancel(kind));
+        self.slider.handle(
+            session,
+            &mut SliderEnv { alt: false },
+            ToolEvent::Cancel(kind),
+        );
     }
 
     /// スライダーの上で押した。 押したスライダーがあればその識別子 (フォーカスを渡す先) を返す。
@@ -347,20 +370,34 @@ impl InspectorState {
         self.slider
             .tool_mut()
             .arm(kind, track, slider.x0, slider.x1);
-        self.slider.handle(session, &mut (), ToolEvent::Press(pos));
+        self.slider.handle(
+            session,
+            &mut SliderEnv { alt: false },
+            ToolEvent::Press(pos),
+        );
         Some(slider.id)
     }
 
     /// 押したまま動いた。 4 px 以上動いたらドラッグとして、トランザクションを始めて値を仮の版に反映する。
-    pub fn move_to(&mut self, pos: Pos2, session: &mut Session) {
-        self.slider.handle(session, &mut (), ToolEvent::Move(pos));
+    pub fn move_to(&mut self, pos: Pos2, alt: bool, session: &mut Session) {
+        self.slider
+            .handle(session, &mut SliderEnv { alt }, ToolEvent::Move(pos));
     }
 
     /// 離した。 クリックなら押した x の値にする 1 つのコマンド、ドラッグなら離した位置まで動かして
     /// トランザクションを確定する。
-    pub fn release(&mut self, pos: Pos2, session: &mut Session) {
+    pub fn release(&mut self, pos: Pos2, alt: bool, session: &mut Session) {
         self.slider
-            .handle(session, &mut (), ToolEvent::Release(pos));
+            .handle(session, &mut SliderEnv { alt }, ToolEvent::Release(pos));
+    }
+
+    /// ドラッグの最中に Alt が最後に当てたものと違えば、ポインターが動かなくても当て直す。
+    pub fn reapply_snap(&mut self, alt: bool, session: &mut Session) {
+        let tool = self.slider.tool();
+        if matches!(self.slider.state(), ToolState::Dragging { .. }) && tool.applied_alt != alt {
+            let pointer = tool.applied_pointer;
+            self.move_to(pointer, alt, session);
+        }
     }
 }
 
@@ -720,6 +757,77 @@ mod tests {
         assert_eq!(ratio_of_pan(-1.0), 0.0);
         assert_eq!(ratio_of_pan(1.0), 1.0);
         assert_eq!(ratio_of_pan(-0.5), 0.25);
+    }
+
+    // ---- スライダーの吸い付き (f207) ----
+
+    /// `kind` のスライダー (範囲 `x0`〜`x1`) の x の値 (音量は dB)。
+    fn slider_value(kind: SliderKind, x: f32, x0: f32, x1: f32, alt: bool) -> f64 {
+        match kind.command(T1, x, x0, x1, alt) {
+            Command::SetVolume { db, .. } => db,
+            Command::SetPan { pan, .. } => pan,
+            _ => f64::NAN,
+        }
+    }
+
+    /// (x0, x1, x, Alt なしの値, Alt ありの値) の表を確かめる。 吸い付く値の 0.0 は、ちょうどで比べる。
+    #[track_caller]
+    fn assert_slider_values(kind: SliderKind, cases: &[(f32, f32, f32, f64, f64)]) {
+        for &(x0, x1, x, without_alt, with_alt) in cases {
+            for (alt, expected) in [(false, without_alt), (true, with_alt)] {
+                let value = slider_value(kind, x, x0, x1, alt);
+                let what = format!("{kind:?} x0 = {x0}, x1 = {x1}, x = {x}, Alt = {alt}");
+                if expected == 0.0 {
+                    assert_eq!(value, 0.0, "{what}");
+                } else {
+                    assert!(
+                        (value - expected).abs() < 1e-9,
+                        "{what}: {value} は {expected} のはず"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_volume_snaps_to_0_db_within_4_px() {
+        // 幅 132 px は 2 px が 1 dB で、0 dB は 220
+        assert_slider_values(
+            SliderKind::Volume,
+            &[
+                (100.0, 232.0, 215.5, -2.25, -2.25),
+                (100.0, 232.0, 216.0, 0.0, -2.0),
+                (100.0, 232.0, 224.0, 0.0, 2.0),
+                (100.0, 232.0, 224.5, 2.25, 2.25),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_narrow_volume_slider_still_reaches_the_maximum() {
+        // 幅 33 px は 0 dB が 130 で、右端 (133) の 3 px 手前
+        assert_slider_values(
+            SliderKind::Volume,
+            &[
+                (100.0, 133.0, 132.5, 0.0, 5.0),
+                (100.0, 133.0, 133.0, 6.0, 6.0),
+                (100.0, 133.0, 140.0, 6.0, 6.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_pan_snaps_to_the_center_within_4_px() {
+        // 中央は 150
+        assert_slider_values(
+            SliderKind::Pan,
+            &[
+                (100.0, 200.0, 145.5, -0.09, -0.09),
+                (100.0, 200.0, 146.0, 0.0, -0.08),
+                (100.0, 200.0, 154.0, 0.0, 0.08),
+                (100.0, 200.0, 154.5, 0.09, 0.09),
+            ],
+        );
     }
 
     // ---- 入力欄の表示 (U9、U10) ----
