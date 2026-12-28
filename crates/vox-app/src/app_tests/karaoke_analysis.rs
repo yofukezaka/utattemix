@@ -25,7 +25,8 @@ const NEXT_TITLE: &str = "歌ってみたボーカルを読み込む";
 const ANALYZE: &str = "テンポとキーを判定する";
 const LOAD: &str = "読み込む…";
 const NO_TEMPO: &str = "テンポを判定できませんでした。ツールバーの BPM を押して入力してください";
-const NO_KEY_DETECTED: &str = "キーを判定できませんでした。キーの一覧から選んでください";
+const NO_KEY_DETECTED: &str =
+    "キーを判定できませんでした。ツールバーのキーの一覧から選んでください";
 const RESULT: &str = "テンポ 114 BPM、キー E major";
 const MENU_ITEM: &str = "テンポとキーを解析し直す";
 
@@ -285,7 +286,6 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                             enabled: true,
                         },
                         correction: crate::guide::CorrectionView {
-                            key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
@@ -319,12 +319,6 @@ fn j5_the_result_shows_the_estimated_values_and_one_undo_returns_to_not_analyzed
             "ツールバーに「{text}」: {toolbar:?}"
         );
     }
-    // ①-3 のキーの選択の `推定` は残る
-    let guide = fixture.painted_texts_in(fixture.guide_area());
-    assert!(
-        guide.iter().any(|found| found == "E major 推定"),
-        "①-3 のキーの選択に `推定`: {guide:?}"
-    );
     let node = fixture.toolbar_key_node();
     assert!(node.is_some(), "キーの選択がある");
     if let Some(node) = node {

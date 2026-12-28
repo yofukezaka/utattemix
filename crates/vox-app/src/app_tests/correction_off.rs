@@ -70,7 +70,7 @@ impl Fixture {
     /// ①-3 の補正の強さの項目 `item` を押す。
     #[track_caller]
     fn choose_correction(&mut self, item: &str) {
-        self.press_step(item);
+        self.press_step(&format!("補正の強さ: {item}"));
     }
 
     /// 補正の強さを `しない` にして、`補正する` を押す。
@@ -132,7 +132,7 @@ fn n4_choosing_off_changes_nothing_and_it_survives_new_and_open() {
     let toggled = |fixture: &Fixture| {
         fixture
             .harness
-            .query_by_role_and_label(Role::Button, "しない")
+            .query_by_role_and_label(Role::Button, "補正の強さ: しない")
             .and_then(|node| node.accesskit_node().toggled())
     };
     assert_eq!(
@@ -464,6 +464,7 @@ fn sentences_after_selected(label: &str, item: &str) -> Vec<String> {
     fixture.show_detail();
     fixture.select_notes_of(0, &[1]);
     fixture.press_detail("選択を補正");
+    assert!(auto_of(&fixture, 1).is_some(), "{item}: 値を書いている");
     fixture.show_guide();
     fixture.step_sentences()
 }

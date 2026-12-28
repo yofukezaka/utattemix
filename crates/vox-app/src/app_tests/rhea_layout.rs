@@ -11,8 +11,8 @@ use egui::Rect;
 use egui::accesskit::Role;
 use egui::epaint::TextShape;
 use vox_core::{
-    FrameOffset, GridPosition, KeyMode, LeftoverSession, MusicalKey, Seconds, SongKey,
-    VocalPosition, VocalPositionKind,
+    FrameOffset, GridPosition, LeftoverSession, MusicalKey, Seconds, SongKey, VocalPosition,
+    VocalPositionKind,
 };
 
 use super::fonts_layout::{SCALES, report_missing_app_fonts, screen_fixture};
@@ -652,7 +652,6 @@ fn record(output: &GuideOutput, pressed: &mut Vec<&'static str>) {
         (output.position_choice.is_some(), "position"),
         (output.correction == Some(CorrectionRequest::Apply), "apply"),
         (output.correction == Some(CorrectionRequest::Clear), "clear"),
-        (output.key_choice.is_some(), "key"),
         (output.export_requested, "export"),
         (output.open_export_folder, "folder"),
     ];
@@ -687,7 +686,6 @@ pub(super) fn guide_screen(
             let mut root = ui.new_child(egui::UiBuilder::new().max_rect(full));
             root.set_clip_rect(full);
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(screen.width, 1400.0));
-            let key = MusicalKey::new(1, KeyMode::Minor).unwrap();
             let scale = ScaleView {
                 availability: crate::availability::Availability::ENABLED,
                 modulation_percent: 100,
@@ -720,10 +718,6 @@ pub(super) fn guide_screen(
                         enabled: true,
                     },
                     correction: CorrectionView {
-                        key: SongKey {
-                            detected: Some([key, key, key]),
-                            manual: None,
-                        },
                         strength: &mut strength,
                         timing_strength: &mut timing_strength,
                         apply: crate::availability::Availability::ENABLED,
@@ -1038,7 +1032,7 @@ fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
     }
 }
 
-/// 最小の幅の ① 基本補正で、チェックボックス、強さの選択肢、キーと合わせる単位の選択、段階の見出しを押せる。
+/// 最小の幅の ① 基本補正で、チェックボックス、強さの選択肢、合わせる単位の選択、段階の見出しを押せる。
 #[test]
 fn r15_the_checks_and_selections_in_the_narrowest_side_pane_can_be_pressed() {
     report_missing_app_fonts(
@@ -1062,9 +1056,10 @@ fn r15_the_checks_and_selections_in_the_narrowest_side_pane_can_be_pressed() {
 
         // 強さの選択肢: 押したものが選ばれる。 はじめから選ばれている `ふつう` は、ほかを選んだ後に押す
         for label in [
-            "弱い",
-            "強い",
-            "ふつう",
+            "補正の強さ: しない",
+            "補正の強さ: 弱い",
+            "補正の強さ: 強い",
+            "補正の強さ: ふつう",
             "タイミングの強さ: しない",
             "タイミングの強さ: 弱い",
             "タイミングの強さ: 強い",
@@ -1080,14 +1075,6 @@ fn r15_the_checks_and_selections_in_the_narrowest_side_pane_can_be_pressed() {
         }
 
         // 選択: 押すと一覧が開き、選べる
-        press(&mut harness, Role::ComboBox, "キー");
-        // 一覧は高さの上限でスクロールするので、上の方の項目を選ぶ
-        press(&mut harness, Role::Button, "キーなし");
-        assert_eq!(
-            harness.state().pressed.borrow().as_slice(),
-            ["key"],
-            "{what}: キーを選べる"
-        );
         press(&mut harness, Role::ComboBox, "合わせる単位");
         press(&mut harness, Role::Button, "4分");
         let unit = harness
@@ -1206,35 +1193,33 @@ fn r15_the_detail_buttons_can_be_pressed_on_their_visible_part() {
     }
 }
 
-/// `キー` の行と `合わせる単位` の行は、文字の横に選択が入らないとき、選択を次の行に置く。
+/// `合わせる単位` の行は、文字の横に選択が入らないとき、選択を次の行に置く。
 #[test]
-fn r15_the_selections_move_to_the_next_line_when_they_do_not_fit_beside_their_names() {
+fn r15_the_selection_moves_to_the_next_line_when_it_does_not_fit_beside_its_name() {
     for pixels_per_point in SCALES {
-        for name in ["キー", "合わせる単位"] {
-            let what = format!("表示倍率 {pixels_per_point} の「{name}」の行");
-            let mut harness = guide_screen(pixels_per_point, 480.0, GuideScene::default());
-            let rects = |harness: &Harness<'_, GuideScreen>| {
-                (
-                    harness.get_by_role_and_label(Role::Label, name).rect(),
-                    harness.get_by_role_and_label(Role::ComboBox, name).rect(),
-                )
-            };
-            let (_, combo) = rects(&harness);
-            // 左端から選択の右端まで、右の余白 8 px
-            let exact = combo.right() + 8.0;
-            set_guide_width(&mut harness, exact + 1.0);
-            let (label, combo) = rects(&harness);
-            assert!(
-                label.right() <= combo.left() && label.center().y < combo.bottom(),
-                "{what}: 入るときは横 {label:?} {combo:?}"
-            );
-            set_guide_width(&mut harness, exact - 2.0);
-            let (label, combo) = rects(&harness);
-            assert!(
-                combo.top() >= label.bottom()
-                    && combo.right() <= exact - 2.0 - 8.0 + PIXEL_ROUNDING,
-                "{what}: 入らないときは次の行 {label:?} {combo:?}"
-            );
-        }
+        let name = "合わせる単位";
+        let what = format!("表示倍率 {pixels_per_point} の「{name}」の行");
+        let mut harness = guide_screen(pixels_per_point, 480.0, GuideScene::default());
+        let rects = |harness: &Harness<'_, GuideScreen>| {
+            (
+                harness.get_by_role_and_label(Role::Label, name).rect(),
+                harness.get_by_role_and_label(Role::ComboBox, name).rect(),
+            )
+        };
+        let (_, combo) = rects(&harness);
+        // 左端から選択の右端まで、右の余白 8 px
+        let exact = combo.right() + 8.0;
+        set_guide_width(&mut harness, exact + 1.0);
+        let (label, combo) = rects(&harness);
+        assert!(
+            label.right() <= combo.left() && label.center().y < combo.bottom(),
+            "{what}: 入るときは横 {label:?} {combo:?}"
+        );
+        set_guide_width(&mut harness, exact - 2.0);
+        let (label, combo) = rects(&harness);
+        assert!(
+            combo.top() >= label.bottom() && combo.right() <= exact - 2.0 - 8.0 + PIXEL_ROUNDING,
+            "{what}: 入らないときは次の行 {label:?} {combo:?}"
+        );
     }
 }

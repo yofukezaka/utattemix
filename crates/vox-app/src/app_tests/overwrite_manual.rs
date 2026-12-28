@@ -645,7 +645,7 @@ fn f8_all_notes_use_the_step_3_strengths_and_show_in_the_result_line() {
     assert_eq!(rows_below_name(&fixture).len(), 1, "前提");
     fixture.show_guide();
     // ①-3 は、音高 50%、タイミング 80%
-    fixture.press_step("弱い");
+    fixture.press_step("補正の強さ: 弱い");
     fixture.choose_timing("強い");
     let before = (**fixture.session().document()).clone();
     let history = fixture.history();

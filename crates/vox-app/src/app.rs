@@ -926,7 +926,8 @@ impl VoxApp {
         }
     }
 
-    /// (`補正する` を押せるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。
+    /// (補正するものがあるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。 `補正する` と「補正」メニューの
+    /// `ボーカルを自動補正` は、これに加えて 2 つの強さも見る (`apply_correction_availability`。 両方が `しない` なら無効)。
     pub(crate) fn correction_enabled(&self) -> (bool, bool) {
         let document = self.session.committed_document();
         let counts = pitch_correction_counts(document);
@@ -1360,7 +1361,6 @@ impl VoxApp {
                         scale: &scales,
                         export,
                         correction: guide::CorrectionView {
-                            key: *self.session.document().song_key(),
                             strength: &mut self.correction_strength,
                             apply,
                             clear,
@@ -1384,9 +1384,6 @@ impl VoxApp {
                         vocal_editor_target(self.selection.track, self.session.committed_document())
                 {
                     self.session.start_analysis(track);
-                }
-                if let Some(choice) = output.key_choice {
-                    self.run_toolbar_command(choice.into());
                 }
                 if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
                     self.run_correction(request);

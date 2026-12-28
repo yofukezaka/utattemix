@@ -4,7 +4,7 @@
 use egui::Rect;
 use egui::accesskit::{Role, Toggled};
 use egui::epaint::TextShape;
-use vox_core::{SnapUnit, SongKey};
+use vox_core::SnapUnit;
 
 use super::fonts_layout::report_missing_app_fonts;
 use super::layout_and_hints::{DRIFT_HINT, MODULATION_HINT};
@@ -117,7 +117,6 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
                     enabled: true,
                 },
                 correction: guide::CorrectionView {
-                    key: SongKey::default(),
                     strength: &mut strength,
                     timing_strength: &mut timing_strength,
                     apply: crate::availability::Availability::ENABLED,

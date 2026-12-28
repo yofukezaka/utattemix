@@ -1,7 +1,7 @@
-//! ガイドの ①-3 (キー・補正の強さ・補正する・補正を取り消す・結果の行・知らせ) の画面のテスト
+//! ガイドの ①-3 (補正の強さ・補正する・補正を取り消す・結果の行・知らせ) の画面のテスト
 //! (feature doc f062 の `### ①-3 ボーカルを自動補正`・`### ①-3 の知らせと結果の行`・`### 強さとスライダーの値`、検証項目
 //! GC3〜GC8・GC11 の強さの部分と、実装計画の Review Focus 1〜3)。 知らせがトラックのキーに従うことは、f129 の
-//! 検証項目 A7・A8。
+//! 検証項目 A7・A8。 ①-3 にキーの選択がないことは、f211 の検証項目 N1。
 //!
 //! 期待値は feature doc の literal。 補正の値は、キーなしのとき最も近い半音 (100 セントの倍数) になる。 音符の
 //! 中心音高 (基準値) は、種類ごとに 6040 (→6000)、6060 (→6100)、6070 (→6100) セントなど、半音の中間 (6050) を避けて選ぶ。
@@ -171,7 +171,7 @@ impl Fixture {
         self.harness.run_steps(3);
     }
 
-    /// ①-3 の題の下の、ラベル (役割が `Label`) の文言を、`キー`・`補正の強さ`・`タイミングの強さ` を除いて上から順に。
+    /// ①-3 の題の下の、ラベル (役割が `Label`) の文言を、`補正の強さ`・`タイミングの強さ` を除いて上から順に。
     /// 結果の行と知らせ。
     pub(super) fn step_sentences(&self) -> Vec<String> {
         let mut found: Vec<(f32, String)> = self
@@ -179,7 +179,7 @@ impl Fixture {
             .into_iter()
             .filter(|(role, text, _, _)| {
                 *role == Role::Label
-                    && ![KEY, STRENGTH, TIMING_STRENGTH, STAGES[0].1[STEP]].contains(&text.as_str())
+                    && ![STRENGTH, TIMING_STRENGTH, STAGES[0].1[STEP]].contains(&text.as_str())
             })
             .map(|(_, text, _, rect)| (rect.top(), text))
             .collect();
@@ -202,47 +202,13 @@ impl Fixture {
     fn strength_toggles(&self) -> Vec<Option<Toggled>> {
         ["しない", "弱い", "ふつう", "強い"]
             .into_iter()
-            .map(|label| {
-                let node = self.step_node_by_label(label);
+            .map(|item| {
+                let label = format!("{STRENGTH}: {item}");
+                let node = self.step_node_by_label(&label);
                 assert!(node.is_some(), "強さ「{label}」の部品がある");
                 node.and_then(|node| node.accesskit_node().toggled())
             })
             .collect()
-    }
-
-    /// ガイドの ①-3 のキーの選択のノード。 ガイドを描いていなければ `None`。
-    pub(super) fn guide_key_node(&self) -> Option<egui_kittest::Node<'_>> {
-        let area = self.app().layout().guide?;
-        self.harness
-            .root()
-            .children_recursive()
-            .filter(|node| node.accesskit_node().role() == Role::ComboBox)
-            .filter(|node| node.accesskit_node().label().as_deref() == Some(KEY))
-            .find(|node| area.contains(node.rect().center()))
-    }
-
-    /// ガイドの ①-3 のキーの選択の、選んでいる文言。
-    fn guide_key_text(&self) -> Option<String> {
-        self.guide_key_node()
-            .and_then(|node| node.accesskit_node().value())
-    }
-
-    /// ガイドの ①-3 のキーの選択を開き、項目 `name` を押す。 項目は一覧の見える範囲にある (上の方のキーだけを選ぶ)。
-    pub(super) fn choose_key_in_guide(&mut self, name: &str) {
-        let node = self.guide_key_node();
-        assert!(node.is_some(), "ガイドに「{KEY}」の選択がある");
-        if let Some(node) = node {
-            node.click();
-        }
-        self.harness.run_steps(3);
-        let item = self
-            .popup_choices()
-            .into_iter()
-            .find(|node| node.accesskit_node().label().as_deref() == Some(name))
-            .map(|node| node.rect());
-        assert!(item.is_some(), "一覧に「{name}」がある");
-        self.click_at(item.map_or(egui::Pos2::ZERO, |rect| rect.center()));
-        self.harness.run_steps(3);
     }
 
     /// 補正の記録を `record` にした版を置く (履歴に積む)。
@@ -358,7 +324,7 @@ pub(super) fn rows_of(nodes: Vec<(Role, String, bool, egui::Rect)>) -> Vec<Vec<(
 }
 
 #[test]
-fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
+fn gc3_step_3_lists_the_strengths_and_the_buttons_in_order() {
     let mut fixture = Fixture::new("gc3");
     // 4 つの項目が 1 行に入るかは書体の幅で変わるので、右ペインを広げて確かめる (折り返しは f203 の J15 が確かめる)
     fixture.widen_side_pane();
@@ -373,8 +339,8 @@ fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
     );
     assert_eq!(circle_colors(&fixture)[STEP], theme::TEXT);
 
-    // 題の下に、キー → 補正の強さ → タイミングの強さの名前 → その 4 つの項目 → 2 つのボタンの順。 結果の行も
-    // 知らせもない
+    // 題の下に、補正の強さの名前 → その 4 つの項目 → タイミングの強さの名前 → その 4 つの項目 → 2 つのボタンの順。
+    // 結果の行も知らせもない
     let nodes: Vec<_> = fixture
         .guide_step_nodes(STEP)
         .into_iter()
@@ -383,16 +349,12 @@ fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
     assert_eq!(
         rows_of(nodes),
         vec![
+            vec![(Role::Label, STRENGTH.to_string())],
             vec![
-                (Role::Label, KEY.to_string()),
-                (Role::ComboBox, KEY.to_string())
-            ],
-            vec![
-                (Role::Label, STRENGTH.to_string()),
-                (Role::Button, "しない".to_string()),
-                (Role::Button, "弱い".to_string()),
-                (Role::Button, "ふつう".to_string()),
-                (Role::Button, "強い".to_string()),
+                (Role::Button, "補正の強さ: しない".to_string()),
+                (Role::Button, "補正の強さ: 弱い".to_string()),
+                (Role::Button, "補正の強さ: ふつう".to_string()),
+                (Role::Button, "補正の強さ: 強い".to_string()),
             ],
             vec![(Role::Label, TIMING_STRENGTH.to_string())],
             vec![
@@ -408,7 +370,18 @@ fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
         ]
     );
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
-    assert_eq!(fixture.guide_key_text().as_deref(), Some("キーなし"));
+    // 読み上げの名前に欄の名前を付けても、見た目の文言は項目の名前のまま
+    let painted = fixture.painted_texts();
+    for item in ["しない", "弱い", "ふつう", "強い"] {
+        assert!(
+            painted.iter().any(|text| text == item),
+            "{item}: {painted:?}"
+        );
+    }
+    assert!(
+        !painted.iter().any(|text| text.starts_with("補正の強さ:")),
+        "{painted:?}"
+    );
 
     // 起動直後は `ふつう` だけが選ばれている
     assert_eq!(
@@ -436,22 +409,22 @@ fn gc3_choosing_a_strength_selects_only_it() {
     let mut fixture = Fixture::new("gc3-strength");
     for (label, expected, toggles) in [
         (
-            "しない",
+            "補正の強さ: しない",
             CorrectionStrength::Off,
             [true, false, false, false],
         ),
         (
-            "弱い",
+            "補正の強さ: 弱い",
             CorrectionStrength::Weak,
             [false, true, false, false],
         ),
         (
-            "強い",
+            "補正の強さ: 強い",
             CorrectionStrength::Strong,
             [false, false, false, true],
         ),
         (
-            "ふつう",
+            "補正の強さ: ふつう",
             CorrectionStrength::Normal,
             [false, false, true, false],
         ),
@@ -467,43 +440,44 @@ fn gc3_choosing_a_strength_selects_only_it() {
     }
 }
 
-// ---- GC4: キーの選択はツールバーと同じ ----
+// ---- f211 N1: ①-3 にキーはなく、キーはツールバーで選ぶ ----
 
 #[test]
-fn gc4_step_3_key_select_and_toolbar_show_the_same_key() {
-    let mut fixture = Fixture::new("gc4");
-    let history = fixture.history();
-    assert_eq!(fixture.key_text().as_deref(), Some("キーなし"));
-    assert_eq!(fixture.guide_key_text().as_deref(), Some("キーなし"));
+fn n1_step_3_has_no_key_and_the_toolbar_key_select_keeps_working() {
+    let mut fixture = Fixture::new("n1");
+    fixture.load_silent_karaoke(2);
+    // 判定の 1 位は E major
+    fixture.detect_keys(
+        [
+            (4, KeyMode::Major),
+            (1, KeyMode::Minor),
+            (9, KeyMode::Major),
+        ]
+        .map(|(tonic, mode)| MusicalKey::new(tonic, mode).expect("主音の番号は 0 以上 11 以下")),
+    );
+    let key_parts: Vec<(Role, String)> = fixture
+        .guide_step_nodes(STEP)
+        .into_iter()
+        .filter(|(role, text, _, _)| text == KEY || *role == Role::ComboBox)
+        .map(|(role, text, _, _)| (role, text))
+        .collect();
+    assert_eq!(key_parts, vec![], "①-3 にキーの名前も選択もない");
 
-    // ガイドで選ぶ: ツールバーも変わり、履歴が 1 段増える
-    fixture.choose_key_in_guide("D major");
+    // ツールバーで選ぶ (`Command::SetKey`) と、戻す (`Command::ResetKey`)
+    let history = fixture.history();
+    fixture.choose_key("D major");
     assert_eq!(fixture.session().document().key(), d_major());
-    assert_eq!(fixture.guide_key_text().as_deref(), Some("D major"));
     assert_eq!(fixture.key_text().as_deref(), Some("D major"));
     assert_eq!(fixture.history(), history + 1);
 
-    // すでに選んでいるキーを選んでも、履歴は増えない
-    fixture.choose_key_in_guide("D major");
-    assert_eq!(fixture.history(), history + 1);
-
-    // ツールバーで「キーなし」を選ぶ: ガイドも変わる
-    fixture.choose_key(NO_KEY_NAME);
-    assert_eq!(fixture.session().document().key(), None);
-    assert_eq!(fixture.key_text().as_deref(), Some("キーなし"));
-    assert_eq!(fixture.guide_key_text().as_deref(), Some("キーなし"));
+    fixture.choose_key("自動判定の値に戻す");
+    assert_eq!(
+        fixture.session().document().key(),
+        key_of(4, KeyMode::Major)
+    );
+    assert_eq!(fixture.key_text().as_deref(), Some("E major 推定"));
     assert_eq!(fixture.history(), history + 2);
-
-    // ガイドで「キーなし」でないキーから「キーなし」へ
-    fixture.choose_key_in_guide("C major");
-    assert_eq!(fixture.guide_key_text().as_deref(), Some("C major"));
-    fixture.choose_key_in_guide(NO_KEY_NAME);
-    assert_eq!(fixture.session().document().key(), None);
-    assert_eq!(fixture.key_text().as_deref(), Some("キーなし"));
-    assert_eq!(fixture.guide_key_text().as_deref(), Some("キーなし"));
 }
-
-const NO_KEY_NAME: &str = "キーなし";
 
 // ---- GC5: 補正する ----
 
@@ -516,7 +490,7 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
     assert_eq!((counts.notes, counts.hand_edited), (7, 4));
 
     // 強い (補正率 1.0)。 手で直した音符にも補正の値が書かれる (基準 6030 → 6000、6050 → 6100、6060 → 6100、6020 → 6000)
-    fixture.press_step("強い");
+    fixture.press_step("補正の強さ: 強い");
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.autos(0),
@@ -544,7 +518,7 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
     assert_eq!(fixture.history(), history + 1);
 
     // 弱い (補正率 0.5) に変えて押すと、置き換わる。 かけ直しでは、前の補正の後に手を入れた音符はないので、M は 4 のまま
-    fixture.press_step("弱い");
+    fixture.press_step("補正の強さ: 弱い");
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.autos(0),
@@ -1283,7 +1257,7 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
         CorrectionStrength::Normal
     );
     assert_eq!(fixture.app().correction_percent(), 50);
-    fixture.press_step("弱い");
+    fixture.press_step("補正の強さ: 弱い");
     assert_eq!(
         fixture.app().correction_strength(),
         CorrectionStrength::Weak
@@ -2030,7 +2004,7 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
     assert_eq!(fixture.app().correction_percent(), 50);
 
     // 強さを変えても、補正率は変わらない
-    fixture.press_step("弱い");
+    fixture.press_step("補正の強さ: 弱い");
     assert_eq!(fixture.app().correction_percent(), 50);
     // 補正率を変えても、強さは変わらない
     fixture.show_detail();
@@ -2153,7 +2127,7 @@ fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
     for (strength, track0, track1) in cases {
         let mut fixture = two_track_fixture("gc10-apply");
         let history = fixture.history();
-        fixture.press_step(strength);
+        fixture.press_step(&format!("{STRENGTH}: {strength}"));
         fixture.choose_correction_item(APPLY_ITEM);
         assert_autos_close(fixture.autos(0), &track0, strength);
         assert_autos_close(fixture.autos(1), &track1, strength);
@@ -2249,7 +2223,7 @@ fn a8_menu_apply_matches_step_3_with_zero_and_one_note() {
     let mut by_menu = Fixture::correction_fixture("a8-menu", &[plain(&[Kind::Plain])]);
     let mut by_button = Fixture::correction_fixture("a8-button", &[plain(&[Kind::Plain])]);
     for fixture in [&mut by_menu, &mut by_button] {
-        fixture.press_step("弱い");
+        fixture.press_step("補正の強さ: 弱い");
     }
     assert!(by_menu.correction_item_enabled(APPLY_ITEM));
     assert!(by_menu.step_button_enabled(APPLY));
@@ -2345,7 +2319,7 @@ fn gc10_closing_does_not_run_menu_corrections() {
     // 閉じる処理の最中は画面全体が無効になりメニューを開けないため、`run_menu_outcome` に選ばれた項目を直接渡して確かめる
     let mut fixture = two_track_fixture("gc10-closing");
     fixture.press_step(APPLY);
-    fixture.press_step("弱い");
+    fixture.press_step("補正の強さ: 弱い");
     let history = fixture.history();
     let row = fixture.app().correction_result_text();
     assert!(row.is_some());

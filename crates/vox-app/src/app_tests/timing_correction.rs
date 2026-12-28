@@ -206,7 +206,7 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
         assert_eq!(fixture.app().correction_percent(), 50);
     }
     // 逆に、補正の強さを変えても、タイミングの強さは変わらない
-    fixture.press_step("弱い");
+    fixture.press_step("補正の強さ: 弱い");
     assert_eq!(
         fixture.app().correction_strength(),
         CorrectionStrength::Weak
@@ -263,7 +263,7 @@ fn z2_the_same_item_names_keep_their_own_ratios() {
         ("強い", 6000.0, (48_960, 14_400)),
     ] {
         let mut fixture = off_line_scene("z2-same-name");
-        fixture.press_step(item);
+        fixture.press_step(&format!("補正の強さ: {item}"));
         fixture.choose_timing(item);
         fixture.press_step(APPLY);
         assert_eq!(auto_of(&fixture, 1), Some(center), "{item}");
