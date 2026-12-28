@@ -47,6 +47,7 @@ mod disabled_reasons_rest;
 mod drop_load;
 mod edit_during_save;
 mod export;
+mod export_hints;
 mod extended_source;
 mod fonts_layout;
 mod grab_cursor;

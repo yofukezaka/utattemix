@@ -388,17 +388,18 @@ fn r10_the_texts_on_the_screens_use_the_new_sizes() {
 
     let mut fixture = loaded_fixture("rs-sizes-export", 1.0);
     fixture.open_export();
-    let window = window_rect(&fixture.harness, "MIX 音源を書き出す");
-    let shapes = painted_shapes(&fixture.harness);
-    let description = shapes.iter().find_map(|shape| match shape {
-        Shape::Text(text)
-            if window.contains(text.pos) && text.galley.text().starts_with("とても小さな雑音") =>
-        {
-            Some(text.galley.job.sections[0].format.font_id.size)
-        }
-        _ => None,
-    });
-    assert_eq!(description, Some(12.0), "書き出しの説明");
+    let dither = fixture
+        .harness
+        .get_by_role_and_label(Role::CheckBox, "小さな音のざらつきを抑える（ディザ）")
+        .rect();
+    fixture.hover_and_wait(dither.center());
+    assert_size_in(
+        &painted_shapes(&fixture.harness),
+        screen,
+        "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です",
+        12.0,
+        "書き出しの説明のホバー",
+    );
 }
 
 // ---- ツールチップの枠 ----

@@ -1307,7 +1307,7 @@ impl VoxApp {
                 let alignment_availability = self.vocal_alignment_availability(alignment_target);
                 let export = guide::ExportStep {
                     percent: export_percent,
-                    result: self.export_result_text(),
+                    result: self.export_result_summary(),
                     enabled: !self.flow.closing,
                 };
                 let output = guide::show(

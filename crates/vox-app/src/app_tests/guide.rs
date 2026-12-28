@@ -42,9 +42,6 @@ pub(super) const STAGES: [(&str, &[&str]); 4] = [
     ("④ 書き出し", &["MIX 音源を書き出す"]),
 ];
 
-/// ④-1 の説明の文 (手順の題ではない)。
-const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
-
 /// ①-1 の案内の文 (カラオケのトラックが 1 つもないとき)。
 const KARAOKE_OPTIONAL: &str = "カラオケ音源がなくても、次の手順へ進めます";
 
@@ -175,7 +172,6 @@ impl Fixture {
                     && text != KARAOKE_OPTIONAL
                     && !is_alignment_text(text)
                     && !is_manual_step_text(text)
-                    && text != EXPORT_DESCRIPTION
                     && !step_3_body.is_some_and(|(top, bottom)| {
                         rect.center().y > top && rect.center().y < bottom
                     })

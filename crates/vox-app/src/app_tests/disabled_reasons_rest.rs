@@ -548,7 +548,7 @@ fn h11_the_export_ranges_need_a_range_that_starts_before_the_end_of_the_song() {
 }
 
 #[test]
-fn h8_the_export_button_and_the_float_dither_give_no_reason() {
+fn h8_the_export_button_gives_no_reason_and_the_float_dither_gives_its_reason() {
     // トラックがないので書き出せない。 理由は画面に出ている
     let mut fixture = Fixture::new("dr-rest-export-silent");
     fixture.open_export();
@@ -557,6 +557,6 @@ fn h8_the_export_button_and_the_float_dither_give_no_reason() {
     fixture.choose_export("ビット深度", "32 bit float");
     assert_eq!(
         fixture.part_shown(Role::CheckBox, "小さな音のざらつきを抑える（ディザ）"),
-        silent()
+        blocked("32 bit float では必要ありません")
     );
 }

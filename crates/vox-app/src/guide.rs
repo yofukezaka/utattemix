@@ -79,8 +79,6 @@ const ALIGNMENT_UNREADABLE: &str = "カラオケ音源を読み込めないた�
 const RESULT_GAP: f32 = 8.0;
 /// 開始位置補正の限度を超える候補の理由。
 const BEYOND_OFFSET_LIMIT: &str = "動かせる範囲を超えるため、選べません";
-/// ④ の手順 1 の説明の文。
-const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
 
 /// ガイドの段階。 起動時は ① を開く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -489,7 +487,7 @@ fn alignment_row_contents(session: &Session, target: Option<TrackId>) -> Option<
 pub struct ExportStep {
     /// 書き出しのジョブの進捗 (0〜100)。 動いていなければ `None`。
     pub percent: Option<u8>,
-    /// 終わった書き出しの結果の文。 なければ `None`。
+    /// 終わった書き出しの結果の文 (最後の句点なし)。 なければ `None`。
     pub result: Option<String>,
     /// ボタンを押せるか。
     pub enabled: bool,
@@ -1013,9 +1011,9 @@ fn show_alignment_row(
 }
 
 /// ④ の手順 1 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む (済みの印は出さない)。 中身は題と
-/// 同じ左端から、説明の文、`MIX 音源を書き出す…`、進み具合 (`export.percent`) か結果の文 (`export.result`) と
-/// `フォルダを開く` を上から並べる (進み具合があれば結果は出さない)。 文は折り返す。 `export.enabled` が `false` なら、
-/// ボタンは無効。 押された (`MIX 音源を書き出す…`, `フォルダを開く`) の組を返す。
+/// 同じ左端から、`MIX 音源を書き出す…`、進み具合 (`export.percent`) か結果の文 (`export.result`) と
+/// `フォルダを開く` を上から並べる (進み具合があれば結果は出さない)。 文は小さい文字で、折り返す。 `export.enabled` が
+/// `false` なら、ボタンは無効。 押された (`MIX 音源を書き出す…`, `フォルダを開く`) の組を返す。
 fn show_export_step(ui: &mut egui::Ui, step: &GuideStep, export: &ExportStep) -> (bool, bool) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
@@ -1025,14 +1023,13 @@ fn show_export_step(ui: &mut egui::Ui, step: &GuideStep, export: &ExportStep) ->
 
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_export_step");
-    add_wrapped_sentence(&mut body, EXPORT_DESCRIPTION);
     let requested =
         theme::primary_button(&mut body, "MIX 音源を書き出す…", export.enabled).clicked();
     let mut open_folder = false;
     if let Some(percent) = export.percent {
-        add_wrapped_sentence(&mut body, &format!("書き出しています… {percent}%"));
+        add_small_sentence(&mut body, &format!("書き出しています… {percent}%"));
     } else if let Some(result) = &export.result {
-        add_wrapped_sentence(&mut body, result);
+        add_small_sentence(&mut body, result);
         open_folder = body
             .add_enabled(export.enabled, egui::Button::new("フォルダを開く"))
             .clicked();
@@ -1072,6 +1069,14 @@ fn add_wrapped_sentence(ui: &mut egui::Ui, sentence: &str) {
             .selectable(false)
             .wrap(),
     );
+}
+
+/// `add_wrapped_sentence` の、小さい文字の文。
+fn add_small_sentence(ui: &mut egui::Ui, sentence: &str) -> egui::Response {
+    let text = RichText::new(sentence)
+        .size(theme::SMALL_TEXT_SIZE)
+        .color(theme::WEAK_TEXT);
+    ui.add(egui::Label::new(text).selectable(false).wrap())
 }
 
 /// `status_body_ui` の中身の高さと、下の余白を、スクロールの領域の高さに入れる。 `top` は中身の上端。

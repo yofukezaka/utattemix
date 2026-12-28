@@ -330,8 +330,8 @@ fn r13_the_export_window_with_the_tallest_notices_fits_the_screen() {
 
 // ---- f190 T6: 書き出しの画面のボタンの上の間 ----
 
-/// 書き出しの画面の、ディザの説明の文 (16 bit と 24 bit のとき)。
-const DITHER_NOTE: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
+/// 書き出しの画面の、ディザのチェックの名前。
+const DITHER_CHECK: &str = "小さな音のざらつきを抑える（ディザ）";
 
 /// 勧めの文と、書き出せない理由の文。
 type Notices = (Vec<String>, Vec<String>);
@@ -382,7 +382,7 @@ fn assert_gap(actual: f32, expected: f32, what: &str) {
     );
 }
 
-/// 文を `notices` にして描き直し、(ディザの説明の下端, 文の矩形, ボタンの上端, ウィンドウの高さ) を返す。
+/// 文を `notices` にして描き直し、(ディザのチェックの下端, 文の矩形, ボタンの上端, ウィンドウの高さ) を返す。
 /// 文の矩形は、欄で切る前のもの。
 #[track_caller]
 fn show_notices(
@@ -407,7 +407,7 @@ fn show_notices(
         .get_by_role_and_label(Role::Window, "MIX 音源を書き出す")
         .rect();
     (
-        rect_of(DITHER_NOTE).bottom(),
+        rect_of(DITHER_CHECK).bottom(),
         lines.iter().map(|line| rect_of(line)).collect(),
         rect_of("書き出す…").top(),
         window.height(),
@@ -470,7 +470,7 @@ fn t6_the_buttons_of_the_export_window_are_24_px_below_whatever_is_above() {
         assert_gap(
             button - note,
             4.0 + height + 24.0,
-            &format!("{what_below}: 説明の下からボタンの上まで"),
+            &format!("{what_below}: チェックの下からボタンの上まで"),
         );
 
         // 超えるとスクロールし、欄の下端は 140 px で止まる
