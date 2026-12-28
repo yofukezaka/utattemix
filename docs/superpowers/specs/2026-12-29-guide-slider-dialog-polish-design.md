@@ -302,4 +302,9 @@
 
 ## 登録 Issue
 
-仕様レビューの合格後に登録し、番号をここに書く。
+| feature-id | Issue |
+| --- | --- |
+| f210 | [#460](https://github.com/yofukezaka/utattemix/issues/460) |
+| f211 | [#461](https://github.com/yofukezaka/utattemix/issues/461) |
+| f212 | [#462](https://github.com/yofukezaka/utattemix/issues/462) |
+| f213 | [#463](https://github.com/yofukezaka/utattemix/issues/463) |
