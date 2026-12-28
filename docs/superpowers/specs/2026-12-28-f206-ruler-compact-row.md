@@ -48,6 +48,7 @@
 
 - `selection_band.rs` の `u3_an_edge_under_a_menu_is_not_grabbed`: `LOWER_ROW` が今の値のままだと、時間ルーラーではなくレーンの上を確かめる
 - `bar_lines.rs` の `k6_both_sides_of_the_row_border_…` の 2 つ: 今の値のままだと、両側とも下の段になり、段の境を確かめない
+- `fonts_layout.rs` の `k2_the_time_labels_stay_inside_the_upper_row`: 段の下端が 18 px のままだと、行の箱も数字の形も収まって通り、新しい段の下端 (14 px) を確かめない
 
 ### 文書
 
