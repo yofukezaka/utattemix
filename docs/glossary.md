@@ -187,7 +187,7 @@
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
 | ページ送り | `PlaybackPaging`（vox-app の `playback_paging.rs`）、`PagingInput`、`TimelineState::paging`、`TimelineState::move_view_by_hand` | 再生中に再生位置が表示の外へ出たら、表示の横の位置を動かすこと（右端から出たら 1 画面分、飛んだ先と再生の始まりは左端）。 停止中と一時停止中、ボタンを押している間は動かさない。 「先読み」の「ページ」（ソースキャッシュの単位）とは別のもの |
 | 休む（ページ送り） | `PlaybackPaging` の `resting`、`PlaybackPaging::is_resting` | 手で表示を動かして再生位置が見えなくなり、ページ送りを止めている状態。 再生位置が表示の中に入るか、再生を始め直すか、`再生位置へ戻る` を押すと解ける |
-| 再生位置へ戻る | `PlaybackPaging::return_to_playhead`、`TimelineRects::return_button_rect`、`TimelineRects::return_button`、`Layout::return_button`、`VoxApp::show_return_button` | ページ送りを休んでいる間だけ、レーンの下端の中央に重ねて出すボタン。 押すと、再生位置が左端に来るように表示を動かして、休みを解く。 再生位置は変えない |
+| 再生位置へ戻る | `PlaybackPaging::return_to_playhead`、`TimelineRects::return_button_rect`、`TimelineRects::return_button`、`Layout::return_button`、`VoxApp::show_return_button`、`ReturnButtonGuard`、`VoxApp::return_button_guard` | ページ送りを休んでいる間だけ、レーンの下端の中央に重ねて出すボタン。 押すと、再生位置が左端に来るように表示を動かして、休みを解く。 再生位置は変えない。 押して離した直後の 0.5 秒は、ボタンがあった所で始めた左と中の押しを `ReturnButtonGuard` が受け止めて、レーンに渡さない |
 | 範囲選択 | `TimeSelection` | タイムライン上で選んだ時間の範囲。 時間ルーラーのドラッグで作り、両端をドラッグで直せる。 値が変わるのは離したとき (「範囲選択の帯」「範囲選択の端」)。 ループ再生がオンの間は、離すとループ範囲になり、範囲選択は残らない。 補正の部分適用 (`selection`) と、ループ範囲 (`loop_range`) とは別のもの |
 | 範囲選択の帯 | `selection_band::paint_selection_band`、`ShownSelection`、`TimelineTools::shown_selection` | 時間ルーラーとタイムラインのレーンに描く、範囲選択の半透明の帯 (f180)。 ドラッグの間は、時間ルーラーの中に両端の縦線も描く。 `shown_selection` は描く範囲で、ドラッグの間は動かした後の範囲 |
 | 範囲選択の端 | `RangeEdge`、`selection_edge_at`、`SelectionDrag`、`EDGE_GRAB_PX`、`TimelineTools::holds_edge` | 範囲選択の始め (`Start`) と終わり (`End`)。 時間ルーラーで端の近くを押してドラッグすると動く (f180)。 反対の端を越えると入れ替わり、長さ 0 で離すと範囲選択が消える。 ループ範囲の端が近い所では、ループ範囲の端が先 |

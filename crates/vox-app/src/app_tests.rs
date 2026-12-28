@@ -82,6 +82,7 @@ mod playback_paging;
 mod pointer_and_zoom;
 mod project;
 mod recent;
+mod return_button_guard;
 mod return_to_playhead;
 mod rhea_layout;
 mod rhea_menus;

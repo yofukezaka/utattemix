@@ -22,7 +22,7 @@ const STOP: &str = "停止";
 const BUTTON_FILL: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
 
 impl Fixture {
-    fn return_button(&self) -> Option<Rect> {
+    pub(super) fn return_button(&self) -> Option<Rect> {
         self.query_part(Role::Button, BUTTON)
             .map(|node| node.rect())
     }
@@ -69,7 +69,7 @@ impl Fixture {
         ]
     }
 
-    fn offsets(&self) -> Vec<FrameOffset> {
+    pub(super) fn offsets(&self) -> Vec<FrameOffset> {
         self.session()
             .document()
             .tracks()
@@ -122,7 +122,7 @@ impl Fixture {
         self.harness.run_steps(3);
     }
 
-    fn drag_stepping(&mut self, from: Pos2, to: Pos2) {
+    pub(super) fn drag_stepping(&mut self, from: Pos2, to: Pos2) {
         self.pointer_to(from);
         self.button_down(from, PointerButton::Primary);
         self.pointer_to(to);

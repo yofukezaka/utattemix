@@ -62,6 +62,7 @@ use crate::note_select_tool::{NoteSelectTool, reference_note, selected_notes};
 use crate::os_features::{OsFeatures, SystemOsFeatures};
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::playback_paging::PagingInput;
+use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
@@ -298,6 +299,8 @@ pub struct VoxApp {
     /// 中ボタンを押した位置 (中クリックが効く場所で押したときだけ)。 離したときの位置との距離が 4 px 未満なら、
     /// 押した位置の時刻へ再生位置を移す。 左ボタンの押下とフォーカスの喪失で忘れる。
     middle_press: Option<Pos2>,
+    /// `再生位置へ戻る` を押して離した直後の、ボタンがあった所の押しを受け止める状態。
+    return_button_guard: ReturnButtonGuard,
     /// 左ボタンを押しているか (`Press` で真、`Release` と `FocusLost` で偽)。 押している間の中ボタンは無視する。
     primary_held: bool,
     /// ウィンドウがフォーカスを失い、その後押し直していないボタン (添字は `PointerButton as usize`)。 egui はボタンごとの
@@ -423,6 +426,7 @@ impl VoxApp {
             repaint_after: None,
             timeline_tools: TimelineTools::new(),
             middle_press: None,
+            return_button_guard: ReturnButtonGuard::default(),
             primary_held: false,
             abandoned_buttons: [false; NUM_POINTER_BUTTONS],
             flow: Flow::default(),
