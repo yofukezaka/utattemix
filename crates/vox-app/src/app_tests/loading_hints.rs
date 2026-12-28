@@ -18,7 +18,6 @@ const BUTTON: &str = "音符に分ける";
 const ADD: &str = "＋ 追加";
 const LOAD: &str = "読み込む…";
 const STEP_TITLE: &str = "歌ってみたボーカルを読み込む";
-const NOT_YET: &str = "まだ音符に分けていません";
 const HINT: &str = "歌ってみたボーカルとして読み込みます";
 const COVER_TITLE: &str = "歌ってみたボーカルのファイルを選ぶ";
 const KARAOKE_TITLE: &str = "カラオケ音源のファイルを選ぶ";
@@ -132,7 +131,7 @@ fn l1_the_notes_button_shows_only_while_not_analyzed_and_not_analyzing() {
     assert!(
         fixture
             .cover_step_labels()
-            .contains(&"音符に分けました（2 個）".to_string())
+            .contains(&"音符数 2".to_string())
     );
     assert!(fixture.guide_step_part(1, Role::Button, ADD).is_some());
 }
@@ -204,16 +203,12 @@ fn near(a: egui::Rect, b: egui::Rect) -> bool {
 fn assert_placed_below_the_row(fixture: &Fixture, what: &str) {
     let (title, _) = must_part(fixture.guide_part(Role::Label, STEP_TITLE));
     let (add, _) = must_part(fixture.guide_step_part(1, Role::Button, ADD));
-    let (sentence, _) = must_part(fixture.guide_step_part(1, Role::Label, NOT_YET));
     let (button, _) = must_part(fixture.notes_button());
     assert_close(f64::from(button.left()), f64::from(title.left()), what);
-    // 文が折り返して行が `＋ 追加` より高いときは、行の下端から 6 px
     assert_close(
-        f64::from(button.top() - add.bottom().max(sentence.bottom())),
+        f64::from(button.top() - add.bottom()),
         6.0,
-        &format!(
-            "{what}: 行の下端から 6 px 下 (`＋ 追加` {add:?}、文 {sentence:?}、ボタン {button:?})"
-        ),
+        &format!("{what}: 行の下端から 6 px 下 (`＋ 追加` {add:?}、ボタン {button:?})"),
     );
     let guide = fixture.guide_area();
     assert!(
@@ -232,20 +227,12 @@ fn assert_placed_below_the_row(fixture: &Fixture, what: &str) {
         .collect();
     assert!(!fills.is_empty(), "{what}: ボタンの塗りがある");
     assert!(!fills.contains(&ORANGE), "{what}: 橙でない {fills:?}");
-    // 説明の文は増えない
-    assert_eq!(
-        fixture.cover_step_labels(),
-        [
-            STEP_TITLE,
-            NOT_YET,
-            "カラオケ音源を読み込むと、歌い出しを自動で合わせます"
-        ],
-        "{what}: 文"
-    );
+    // 未解析では、題のほかの文はない
+    assert_eq!(fixture.cover_step_labels(), [STEP_TITLE], "{what}: 文");
 }
 
 #[test]
-fn l3_the_button_sits_below_the_sentence_row_and_is_not_orange() {
+fn l3_the_button_sits_below_the_load_button_row_and_is_not_orange() {
     let mut fixture = Fixture::new("lh-l3");
     fixture.load_vocal_wav("vocal.wav", &two_note_wav());
     assert_placed_below_the_row(&fixture, "既定の幅");

@@ -125,10 +125,7 @@ fn r1_the_parts_of_the_side_pane_are_32_high_with_12_px_margins_and_18_corners()
         fixture.harness.remove_cursor();
         fixture.harness.run();
         let side = must(fixture.app().layout().side_pane, "side_pane");
-        for (role, name) in [
-            (Role::Button, "選択中の音符を補正"),
-            (Role::ComboBox, "16分"),
-        ] {
+        for (role, name) in [(Role::Button, "選択を補正"), (Role::ComboBox, "16分")] {
             assert_named_part(&fixture.harness, side, role, name, &what("「詳細」"));
         }
         // いちばん上の欄 (トラックの名前)
@@ -388,17 +385,18 @@ fn r10_the_texts_on_the_screens_use_the_new_sizes() {
 
     let mut fixture = loaded_fixture("rs-sizes-export", 1.0);
     fixture.open_export();
-    let window = window_rect(&fixture.harness, "MIX 音源を書き出す");
-    let shapes = painted_shapes(&fixture.harness);
-    let description = shapes.iter().find_map(|shape| match shape {
-        Shape::Text(text)
-            if window.contains(text.pos) && text.galley.text().starts_with("とても小さな雑音") =>
-        {
-            Some(text.galley.job.sections[0].format.font_id.size)
-        }
-        _ => None,
-    });
-    assert_eq!(description, Some(12.0), "書き出しの説明");
+    let dither = fixture
+        .harness
+        .get_by_role_and_label(Role::CheckBox, "小さな音のざらつきを抑える（ディザ）")
+        .rect();
+    fixture.hover_and_wait(dither.center());
+    assert_size_in(
+        &painted_shapes(&fixture.harness),
+        screen,
+        "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です",
+        12.0,
+        "書き出しの説明のホバー",
+    );
 }
 
 // ---- ツールチップの枠 ----

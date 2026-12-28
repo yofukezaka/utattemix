@@ -1,10 +1,14 @@
 //! 「詳細」の「自動補正」の欄 (f062、f141)。 補正率のスライダー、自動補正の細かさの選択、タイミングの強さのスライダーと、
-//! 選んだ音符への 2 つの操作のボタンを置く。
+//! 選んだ音符への 2 つの操作のボタンを置く。 2 つのボタンは、欄の幅に入れば 1 行に並べ、入らなければ上下に置く。
+//! 欄の高さと並べ方は、同じ判定 (`buttons_fit_in_one_row`) で決める。
 //!
 //! 選択とスライダーは UI 状態の値 (割合は `u8` の %) を直接書き換え、コマンドを出さない (履歴に積まない)。
 //! f054 の揺れ・ふらつきのスライダー (`scale_slider`) は 0〜200% 固定で `NoteScaleKind` の文言が決まっているため使わない。
 
-use eframe::egui::{Align, Button, Layout, Rect, RichText, Stroke, TextStyle, Ui, UiBuilder, vec2};
+use eframe::egui::{
+    Align, Button, Layout, Rect, RichText, Stroke, TextStyle, TextWrapMode, Ui, UiBuilder,
+    WidgetText, vec2,
+};
 use vox_core::BeatResolution;
 
 use crate::availability::Availability;
@@ -12,21 +16,28 @@ use crate::slider::{SLIDER_HEIGHT, percent_slider};
 use crate::theme;
 use crate::toolbar::list_select;
 
-/// 欄の高さ (px)。 区切りの線と上下の余白 (8 px ずつ)、見出し (19 px)、補正率とタイミングの強さの行 (24 px)、細かさの行
-/// (32 px)、ボタン 2 つ (32 px ずつ、上から下に 1 つずつ) が、行の間隔 6 px で入る大きさ。
-pub const AUTO_CORRECTION_SECTION_HEIGHT: f32 = 209.0;
+/// ボタンが 1 行のときの欄の高さ (px)。 区切りの線と上下の余白 (8 px ずつ)、見出し (19 px)、補正率とタイミングの強さの
+/// 行 (24 px)、細かさの行 (32 px)、ボタンの行 (32 px) が、行の間隔 6 px で入る大きさ。
+const ONE_ROW_HEIGHT: f32 = 171.0;
+/// ボタンが上下 2 段のときの欄の高さ (px)。 1 行の高さに、ボタン 1 つ (32 px) と行の間隔 6 px を足した大きさ。
+const TWO_ROWS_HEIGHT: f32 = 209.0;
+/// 項目の間 (px)。 行の間と、1 行に並ぶ部品の間の両方。
+const ITEM_GAP: f32 = 6.0;
 /// 欄の内側の余白 (px)。 「音符」の欄とそろえる。
 const PADDING: f32 = 8.0;
 /// スライダーの幅の下限 (px)。 右ペインが最小の幅 (200 px) のとき、`タイミングの強さ` の行 (名前が長い) が欄に収まる値。
 const MIN_SLIDER_WIDTH: f32 = 32.0;
+/// 選んだ音符への 2 つの操作のボタンの名前。
+const APPLY_LABEL: &str = "選択を補正";
+const CLEAR_LABEL: &str = "選択の補正を消す";
 /// 細かさの行の名前と、選択の部品の読み上げの名前。
 const RESOLUTION_NAME: &str = "細かさ";
 /// タイミングの強さの欄の名前。
 const TIMING_STRENGTH_NAME: &str = "タイミングの強さ";
 /// タイミングの強さの説明。 「詳細」とガイドの ①-3 で出す。
-pub(crate) const TIMING_STRENGTH_HINT: &str = "歌うタイミングを、どれだけ拍に近づけるかです。";
+pub(crate) const TIMING_STRENGTH_HINT: &str = "音符をどれだけ拍に近づけるかを指定します";
 /// 細かさの選択の説明の吹き出し。
-const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください。";
+const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください";
 
 /// 細かさの項目の文言。
 fn resolution_text(resolution: BeatResolution) -> &'static str {
@@ -43,16 +54,42 @@ fn resolution_text(resolution: BeatResolution) -> &'static str {
 /// 欄の操作の結果。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AutoCorrectionOutput {
-    /// `選択中の音符を補正` が押された。
+    /// `選択を補正` が押された。
     pub apply: bool,
-    /// `選択中の音符の補正を消す` が押された。
+    /// `選択の補正を消す` が押された。
     pub clear: bool,
+}
+
+/// 2 つのボタンが、幅 `section_width` の欄の内側に 1 行で入るか。 名前を折り返さずに組んだ幅に、ボタンの左右の余白と、
+/// 間の `ITEM_GAP` を足して比べる。
+pub fn buttons_fit_in_one_row(ui: &Ui, section_width: f32) -> bool {
+    let button_width = |label: &str| {
+        let text = WidgetText::from(label).into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Button,
+        );
+        text.size().x + 2.0 * ui.spacing().button_padding.x
+    };
+    button_width(APPLY_LABEL) + ITEM_GAP + button_width(CLEAR_LABEL)
+        <= section_width - 2.0 * PADDING
+}
+
+/// 幅 `section_width` の欄の高さ (px)。
+pub fn section_height(ui: &Ui, section_width: f32) -> f32 {
+    if buttons_fit_in_one_row(ui, section_width) {
+        ONE_ROW_HEIGHT
+    } else {
+        TWO_ROWS_HEIGHT
+    }
 }
 
 /// 「自動補正」の欄を `rect` に描く。 背景は `rect` の全体に塗り、上端に区切りの線を引く。 見出し「自動補正」の下に、補正率の行
 /// (文字、スライダー、値の `<整数>%`)、細かさの行 (文字と、一覧から 1 つを選ぶ部品)、タイミングの強さの行 (補正率の行と同じ
-/// 形) と、2 つのボタンを置く。 スライダーは `percent`・`timing_percent` を 0〜100 の整数で、選択は `resolution` を読み
-/// 書きする。 ボタンは `apply_availability`・`clear_availability` が押せなければ無効で、押されたかを返す。
+/// 形) と、2 つのボタンを置く。 ボタンは `選択を補正`、`選択の補正を消す` の順で、`buttons_fit_in_one_row` なら左から
+/// 1 行に、そうでなければ上から 1 つずつ並べる。 スライダーは `percent`・`timing_percent` を 0〜100 の整数で、選択は
+/// `resolution` を読み書きする。 ボタンは `apply_availability`・`clear_availability` が押せなければ無効で、押されたかを返す。
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
@@ -75,7 +112,7 @@ pub fn show(
             .layout(Layout::top_down(Align::Min)),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    child.spacing_mut().item_spacing = vec2(6.0, 6.0);
+    child.spacing_mut().item_spacing = vec2(ITEM_GAP, ITEM_GAP);
     child.label(RichText::new("自動補正").strong());
     show_percent_row(&mut child, "補正率", percent, None);
     child.horizontal(|row| {
@@ -94,9 +131,15 @@ pub fn show(
         timing_percent,
         Some(TIMING_STRENGTH_HINT),
     );
-    let apply = show_button(&mut child, "選択中の音符を補正", apply_availability);
-    let clear = show_button(&mut child, "選択中の音符の補正を消す", clear_availability);
-    AutoCorrectionOutput { apply, clear }
+    let buttons = |ui: &mut Ui| AutoCorrectionOutput {
+        apply: show_button(ui, APPLY_LABEL, apply_availability),
+        clear: show_button(ui, CLEAR_LABEL, clear_availability),
+    };
+    if buttons_fit_in_one_row(ui, rect.width()) {
+        child.horizontal(buttons).inner
+    } else {
+        buttons(&mut child)
+    }
 }
 
 /// 欄のボタン 1 つを描き、押されたかを返す。

@@ -24,7 +24,7 @@ use crate::vocal_editor::vocal_editor_target;
 
 /// 「編集」の「音符を分割」の理由。 分割はポインターの位置が要るため、この項目はいつも押せない。
 const SPLIT_IN_MENU: &str =
-    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください。";
+    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください";
 
 /// 「編集」メニューの項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub(super) enum TrackAction {
 // 3 つとも解析のやり直しのため、接頭辞がそろう
 #[allow(clippy::enum_variant_names)]
 pub(crate) enum AnalysisAction {
-    /// 「テンポとキーを解析し直す」。 使うカラオケのテンポとキーの判定を始める。 ①-1 の `判定する` と同じ操作。
+    /// 「テンポとキーを解析し直す」。 使うカラオケのテンポとキーの判定を始める。 ①-1 の `テンポとキーを判定する` と同じ操作。
     ReanalyzeTempoAndKey,
     /// 「歌い出しの位置を解析し直す」。 メニューを開いた時点の表示対象のボーカル (探索を始められるもの) の探索を始める。
     /// ①-2 の `歌い出しを合わせる` と同じ操作。
@@ -598,7 +598,7 @@ impl VoxApp {
     pub(super) fn run_edit_action(&mut self, action: EditAction) {
         self.commit_pending_input();
         match action {
-            // 履歴が実際に動いたときだけ、補正の結果の行を消す
+            // 履歴が実際に動いたときだけ、補正の結果の文を消す
             EditAction::Undo => {
                 if self.session.undo() {
                     self.correction_result = None;

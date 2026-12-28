@@ -40,14 +40,14 @@ const WIDEST_BAR_BEAT: GridPosition = GridPosition {
     beat: 6,
 };
 /// BPM のボタンの説明。
-const BPM_BUTTON_HINT: &str = "曲の速さです。 押すと「テンポと拍子」の画面が開きます。";
+const BPM_BUTTON_HINT: &str = "曲の速さです。 押すと「テンポと拍子」の画面が開きます";
 /// 拍子のボタンのツールチップ。
 const TIME_SIGNATURE_BUTTON_HINT: &str = "テンポと拍子";
 /// 「左右で比較」の説明。 ツールバーと「再生」メニューで出す。
 pub(crate) const SPLIT_COMPARE_HINT: &str =
-    "左から比較する音、右から補正後の音を流します。 「比較なし」のときは変わりません。";
+    "左から比較する音、右から補正後の音を流します。 「比較なし」のときは変わりません";
 /// 「曲のキーと同じ」の説明。
-const SAME_AS_SONG_HINT: &str = "画面の上で選んだ曲のキーを、このトラックにも使います。";
+const SAME_AS_SONG_HINT: &str = "画面の上で選んだ曲のキーを、このトラックにも使います";
 /// 小節と拍の、値がないときの表示。 BPM は `NO_BPM`。
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";

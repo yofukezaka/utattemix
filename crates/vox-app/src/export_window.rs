@@ -1,5 +1,6 @@
 //! 書き出しの設定画面 (モーダルでないウィンドウ)。 選んだ値を持って描くだけで、書き出しの判定と開始は
-//! `app/export_flow.rs` が行う。 選んだ値はアプリを閉じるまで覚え、保存しない。
+//! `app/export_flow.rs` が行う。 選んだ値はアプリを閉じるまで覚え、保存しない。 設定の説明は、画面に出さず
+//! ホバーで出す。
 
 use eframe::egui;
 use vox_core::{
@@ -22,16 +23,16 @@ const NOTICES_MAX_HEIGHT: f32 = 140.0;
 /// ボタンの行の上に足す間 (px)。 部品の間の 4 px と合わせて、24 px 空く。
 const BUTTON_ROW_GAP: f32 = 20.0;
 
-const INTRO: &str =
-    "カラオケと歌を合わせた 1 つの WAV ファイルを作ります。 迷ったら、設定はそのままで大丈夫です。";
 const RATE_DESCRIPTION: &str =
-    "1 秒間の音を、どれだけ細かく記録するかです。 投稿先に指定がなければ、そのままで大丈夫です。";
-const DEPTH_DESCRIPTION: &str = "音の大きさを、どれだけ細かく記録するかです。 迷ったら 24 bit のままにしてください。 16 bit は投稿先に指定されたとき、32 bit float はほかの音楽ソフトで続きを作るときに選びます。";
-const DITHER_DESCRIPTION: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
-const DITHER_DESCRIPTION_FLOAT: &str = "32 bit float では必要ありません。";
+    "1 秒間の音を、どれだけ細かく記録するかです。 投稿先に指定がなければ、そのままで大丈夫です";
+const DEPTH_DESCRIPTION: &str = "音の大きさを、どれだけ細かく記録するかです。 迷ったら 24 bit のままにしてください。 16 bit は投稿先に指定されたとき、32 bit float はほかの音楽ソフトで続きを作るときに選びます";
+const MONO_DESCRIPTION: &str = "左右を混ぜて 1 つにします";
+const DITHER_DESCRIPTION: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です";
+/// 32 bit float でディザを選べない理由。
+const DITHER_FLOAT_REASON: &str = "32 bit float では必要ありません";
 /// 範囲の一覧の、選べない項目の理由。
-const NO_SELECTION_IN_SONG: &str = "タイムラインで、曲の中の範囲を選ぶと使えます。";
-const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます。";
+const NO_SELECTION_IN_SONG: &str = "タイムラインで、曲の中の範囲を選ぶと使えます";
+const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます";
 
 /// 書き出す範囲の選択。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,14 +183,11 @@ impl ExportWindow {
 
     /// 中身を上から順に描く。
     fn show_rows(&mut self, ui: &mut egui::Ui, view: &ExportView) -> Pressed {
-        ui.label(INTRO);
         self.range_row(ui, view);
         self.rate_row(ui, view);
-        description(ui, RATE_DESCRIPTION);
         self.depth_row(ui);
-        description(ui, DEPTH_DESCRIPTION);
-        self.channels_row(ui);
-        self.dither_row(ui);
+        self.channels_row(ui, view.enabled);
+        self.dither_row(ui, view.enabled);
         notices(ui, view);
         // 文がないときも同じ間が空くように、欄の外で足す
         ui.add_space(BUTTON_ROW_GAP);
@@ -237,15 +235,18 @@ impl ExportWindow {
         let combo = egui::ComboBox::from_label("サンプルレート")
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.rate));
-        menu_style::combo_box(combo).show_ui(ui, |ui| {
-            let fixed = RATE_CHOICES.map(RateChoice::Fixed);
-            for choice in std::iter::once(RateChoice::MatchCoverVocal).chain(fixed) {
-                let selected = self.choices.rate == choice;
-                if menu_style::list_item(ui, selected, true, &name(choice)).clicked() {
-                    self.choices.rate = choice;
+        let response = menu_style::combo_box(combo)
+            .show_ui(ui, |ui| {
+                let fixed = RATE_CHOICES.map(RateChoice::Fixed);
+                for choice in std::iter::once(RateChoice::MatchCoverVocal).chain(fixed) {
+                    let selected = self.choices.rate == choice;
+                    if menu_style::list_item(ui, selected, true, &name(choice)).clicked() {
+                        self.choices.rate = choice;
+                    }
                 }
-            }
-        });
+            })
+            .response;
+        theme::hover_text(response, RATE_DESCRIPTION);
     }
 
     fn depth_row(&mut self, ui: &mut egui::Ui) {
@@ -257,44 +258,74 @@ impl ExportWindow {
         let combo = egui::ComboBox::from_label("ビット深度")
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.depth));
-        menu_style::combo_box(combo).show_ui(ui, |ui| {
-            for depth in [BitDepth::Int24, BitDepth::Int16, BitDepth::Float32] {
-                let selected = self.choices.depth == depth;
-                if menu_style::list_item(ui, selected, true, name(depth)).clicked() {
-                    self.choices.depth = depth;
+        let response = menu_style::combo_box(combo)
+            .show_ui(ui, |ui| {
+                for depth in [BitDepth::Int24, BitDepth::Int16, BitDepth::Float32] {
+                    let selected = self.choices.depth == depth;
+                    if menu_style::list_item(ui, selected, true, name(depth)).clicked() {
+                        self.choices.depth = depth;
+                    }
                 }
-            }
-        });
+            })
+            .response;
+        theme::hover_text(response, DEPTH_DESCRIPTION);
     }
 
-    fn channels_row(&mut self, ui: &mut egui::Ui) {
+    /// `モノラル` の説明は、一覧の項目と、`モノラル` を選んでいるときの名前と欄に出す。 `enabled` はウィンドウを
+    /// 操作できるか。 一覧は別の層で、ウィンドウが無効でも重ねられるので、項目の説明はここで止める。
+    fn channels_row(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let name = |channels| match channels {
             ExportChannels::Stereo => "ステレオ",
-            ExportChannels::Mono => "モノラル（左右を混ぜて 1 つにします）",
+            ExportChannels::Mono => "モノラル",
+        };
+        let description = |channels| match channels {
+            ExportChannels::Stereo => None,
+            ExportChannels::Mono => Some(MONO_DESCRIPTION),
         };
         let combo = egui::ComboBox::from_label("チャンネル")
             .width(COMBO_WIDTH)
             .selected_text(name(self.choices.channels));
-        menu_style::combo_box(combo).show_ui(ui, |ui| {
-            for channels in [ExportChannels::Stereo, ExportChannels::Mono] {
-                let selected = self.choices.channels == channels;
-                if menu_style::list_item(ui, selected, true, name(channels)).clicked() {
-                    self.choices.channels = channels;
+        let response = menu_style::combo_box(combo)
+            .show_ui(ui, |ui| {
+                for channels in [ExportChannels::Stereo, ExportChannels::Mono] {
+                    let selected = self.choices.channels == channels;
+                    let response = menu_style::list_item(ui, selected, true, name(channels));
+                    let hint = description(channels).filter(|_| enabled);
+                    if theme::hints(response, hint, None).clicked() {
+                        self.choices.channels = channels;
+                    }
                 }
-            }
-        });
+            })
+            .response;
+        theme::hints(response, description(self.choices.channels), None);
     }
 
-    /// ディザのチェックと説明。 32 bit float では、チェックを外した見た目で無効にし、覚えた値は変えない。
-    fn dither_row(&mut self, ui: &mut egui::Ui) {
+    /// ディザのチェック。 32 bit float では、チェックを外した見た目で無効にし、覚えた値は変えない。 ホバーは、
+    /// 16 bit と 24 bit では説明、32 bit float では理由。 `window_enabled` が `false` なら、理由も出さない。
+    fn dither_row(&mut self, ui: &mut egui::Ui, window_enabled: bool) {
         let mut unused = false;
-        let (dither, enabled, text) = match self.choices.depth {
-            BitDepth::Int16 => (&mut self.choices.dither_16, true, DITHER_DESCRIPTION),
-            BitDepth::Int24 => (&mut self.choices.dither_24, true, DITHER_DESCRIPTION),
-            BitDepth::Float32 => (&mut unused, false, DITHER_DESCRIPTION_FLOAT),
+        let (dither, enabled, description, reason) = match self.choices.depth {
+            BitDepth::Int16 => (
+                &mut self.choices.dither_16,
+                true,
+                Some(DITHER_DESCRIPTION),
+                None,
+            ),
+            BitDepth::Int24 => (
+                &mut self.choices.dither_24,
+                true,
+                Some(DITHER_DESCRIPTION),
+                None,
+            ),
+            BitDepth::Float32 => (
+                &mut unused,
+                false,
+                None,
+                window_enabled.then_some(DITHER_FLOAT_REASON),
+            ),
         };
-        theme::checkbox(ui, dither, "小さな音のざらつきを抑える（ディザ）", enabled);
-        description(ui, text);
+        let response = theme::checkbox(ui, dither, "小さな音のざらつきを抑える（ディザ）", enabled);
+        theme::hints(response, description, reason);
     }
 }
 
@@ -303,11 +334,6 @@ impl ExportWindow {
 struct Pressed {
     export: bool,
     close: bool,
-}
-
-/// 選択肢の下の説明の文。
-fn description(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).small().weak());
 }
 
 /// 解析の途中の勧めと、書き出せない理由。 多くてもボタンが画面の外に出ないように、高さを限ってスクロールする。

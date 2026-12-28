@@ -300,15 +300,15 @@ fn b2_other_widgets_keep_their_sizes() {
     assert_close(f64::from(snap.height()), 24.0, "チェックボックスの高さ");
 }
 
-/// (a) 「詳細」の枠ありのボタン (`選択中の音符を補正`) も、ガイドとダイアログのボタンと同じ余白と高さ。
+/// (a) 「詳細」の枠ありのボタン (`選択を補正`) も、ガイドとダイアログのボタンと同じ余白と高さ。
 #[test]
 fn b2_the_detail_button_uses_the_common_padding() {
     let mut fixture = Fixture::new("f076-b2-detail");
     let ctx = fixture.harness.ctx.clone();
     fixture.show_detail();
-    let rect = fixture.button_rect("選択中の音符を補正");
-    let text = button_text_size(&ctx, "選択中の音符を補正");
-    assert_common_button(rect, text, "選択中の音符を補正");
+    let rect = fixture.button_rect("選択を補正");
+    let text = button_text_size(&ctx, "選択を補正");
+    assert_common_button(rect, text, "選択を補正");
 }
 
 #[test]
@@ -325,9 +325,9 @@ fn b2_the_inspector_button_uses_the_common_padding() {
 // ---- T1・T2: 揺れとふらつきの説明 ----
 
 pub(super) const MODULATION_HINT: &str =
-    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります。";
+    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります";
 pub(super) const DRIFT_HINT: &str =
-    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります。";
+    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります";
 
 impl Fixture {
     /// ポインターを `pos` に置き、ツールチップの遅れ (egui の既定 0.5 秒) より十分長く描画を進める。

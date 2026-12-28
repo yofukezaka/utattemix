@@ -18,7 +18,6 @@ use super::guide::must_part;
 use super::note_selection::note_c;
 use super::vocal_editor::{note_a, note_b};
 use super::*;
-use crate::auto_correction_section::AUTO_CORRECTION_SECTION_HEIGHT;
 use crate::note_section::NOTE_SECTION_HEIGHT;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::test_shapes::{SLIDER_ENABLED, assert_knob_not_clipped, assert_slider_look};
@@ -1697,10 +1696,13 @@ impl Fixture {
     /// インスペクターの見えている範囲 (右ペインの中身から、下の「音符」の欄と「自動補正」の欄を除いた部分)。
     fn inspector_view(&self) -> egui::Rect {
         let content = self.inspector_rect();
-        let below = NOTE_SECTION_HEIGHT + AUTO_CORRECTION_SECTION_HEIGHT;
+        let section = must(
+            self.app().layout().auto_correction_section,
+            "auto_correction_section",
+        );
         egui::Rect::from_min_max(
             content.min,
-            Pos2::new(content.right(), content.bottom() - below),
+            Pos2::new(content.right(), section.top() - NOTE_SECTION_HEIGHT),
         )
     }
 

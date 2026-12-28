@@ -121,17 +121,23 @@ pub fn export_failure_message(dest: &Path, failure: &ExportFailure) -> String {
     }
 }
 
-/// 書き出しが終わったときの文。 `attenuation_tenths_db` は、下げた量 (0.1 dB 単位)。
-pub fn export_result_message(dest: &Path, attenuation_tenths_db: Option<u32>) -> String {
-    let written = format!("「{}」に書き出しました。", file_name_of(dest));
+/// ④-1 の、書き出しが終わったときの文。 最後の句点は付けない。 `attenuation_tenths_db` は、下げた量
+/// (0.1 dB 単位)。
+pub fn export_result_summary(dest: &Path, attenuation_tenths_db: Option<u32>) -> String {
+    let written = format!("「{}」に書き出しました", file_name_of(dest));
     match attenuation_tenths_db {
         Some(tenths) => format!(
-            "{written} 音が割れないように、全体の音量を {}.{} dB 下げました。",
+            "{written}。 音が割れないように、全体の音量を {}.{} dB 下げました",
             tenths / 10,
             tenths % 10
         ),
         None => written,
     }
+}
+
+/// ステータス表示の、書き出しが終わったときの文。 `export_result_summary` に最後の句点を足したもの。
+pub fn export_result_message(dest: &Path, attenuation_tenths_db: Option<u32>) -> String {
+    format!("{}。", export_result_summary(dest, attenuation_tenths_db))
 }
 
 /// フォルダを開けないときの文。
@@ -397,6 +403,21 @@ mod tests {
         ];
         for (tenths, expected) in cases {
             assert_eq!(export_result_message(dest, tenths), expected, "{tenths:?}");
+        }
+    }
+
+    #[test]
+    fn export_result_summary_has_no_final_period() {
+        let dest = Path::new(r"C:\a\mix.wav");
+        let cases = [
+            (None, "「mix.wav」に書き出しました"),
+            (
+                Some(12),
+                "「mix.wav」に書き出しました。 音が割れないように、全体の音量を 1.2 dB 下げました",
+            ),
+        ];
+        for (tenths, expected) in cases {
+            assert_eq!(export_result_summary(dest, tenths), expected, "{tenths:?}");
         }
     }
 

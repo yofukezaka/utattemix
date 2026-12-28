@@ -9,7 +9,6 @@ use vox_core::{Command, KeyChoice, KeyMode, MusicalKey, TrackKey, TrackRole};
 use super::auto_correction::{APPLY, Kind, plain};
 use super::key_select::NAMES;
 use super::*;
-use crate::auto_correction_section::AUTO_CORRECTION_SECTION_HEIGHT;
 use crate::note_section::NOTE_SECTION_HEIGHT;
 
 /// 欄の名前。
@@ -70,12 +69,13 @@ impl Fixture {
     /// 「詳細」のインスペクターの領域。 右ペインの中身から、下に置いた「音符」の欄と「自動補正」の欄を除く。
     fn inspector_area(&self) -> egui::Rect {
         let content = self.inspector_rect();
+        let section = must(
+            self.app().layout().auto_correction_section,
+            "auto_correction_section",
+        );
         egui::Rect::from_min_max(
             content.min,
-            egui::pos2(
-                content.right(),
-                content.bottom() - NOTE_SECTION_HEIGHT - AUTO_CORRECTION_SECTION_HEIGHT,
-            ),
+            egui::pos2(content.right(), section.top() - NOTE_SECTION_HEIGHT),
         )
     }
 

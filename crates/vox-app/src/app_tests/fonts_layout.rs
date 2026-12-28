@@ -211,15 +211,19 @@ fn s8_the_last_parts_of_the_detail_sections_keep_8_px_below() {
         fixture.load_and_select("a.wav", 44100, 44100);
         fixture.show_detail();
         let side = must(fixture.app().layout().side_pane, "side_pane");
-        let clear = must_part(fixture.side_part(Role::Button, "選択中の音符の補正を消す")).0;
+        let clear = must_part(fixture.side_part(Role::Button, "選択の補正を消す")).0;
         let onsets = must_part(fixture.side_part(Role::CheckBox, "発音位置を直す")).0;
         assert!(
             side.bottom() - clear.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「自動補正」の欄の下 {clear:?} {side:?}"
         );
-        // 「自動補正」の欄は、右ペインの下端の 209 px
+        // 「音符」の欄は、「自動補正」の欄の上
+        let section = must(
+            fixture.app().layout().auto_correction_section,
+            "auto_correction_section",
+        );
         assert!(
-            (side.bottom() - 209.0) - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
+            section.top() - onsets.bottom() >= 8.0 - OVERFLOW_TOLERANCE,
             "表示倍率 {pixels_per_point}: 「音符」の欄の下 {onsets:?} {side:?}"
         );
     }
@@ -236,14 +240,11 @@ fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
     for pixels_per_point in SCALES {
         let fixture = screen_fixture("s9", pixels_per_point);
         let circles = fixture.guide_circle_centers();
-        // ①-1 と ①-2 の、ボタンの行の下の文
-        let sentences = [
-            "カラオケ音源がなくても、次の手順へ進めます",
-            "カラオケ音源を読み込むと、歌い出しを自動で合わせます",
-        ];
-        for (step, sentence) in sentences.into_iter().enumerate() {
+        // ①-1 と ①-2 の、ボタンの行の下の、次の手順の題
+        let next_titles = ["歌ってみたボーカルを読み込む", "ボーカルを自動補正"];
+        for (step, next_title) in next_titles.into_iter().enumerate() {
             let button = must_part(fixture.guide_step_part(step, Role::Button, "読み込む…")).0;
-            let next = must_part(fixture.guide_part(Role::Label, sentence)).0;
+            let next = must_part(fixture.guide_part(Role::Label, next_title)).0;
             // 行は、手順の題の行 (28 px。 丸の中心の 14 px 下まで) の下の 32 px
             let row_top = circles[step].y + 14.0;
             let row_bottom = row_top + 32.0;
@@ -256,7 +257,10 @@ fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
                 "上の行に重ならない。 {what}"
             );
             assert!(button.bottom() <= row_bottom + 0.02, "行に入る。 {what}");
-            assert!(button.bottom() <= next.top(), "次の文に重ならない。 {what}");
+            assert!(
+                button.bottom() <= next.top(),
+                "次の手順の題に重ならない。 {what}"
+            );
         }
     }
 }
@@ -526,7 +530,7 @@ const GUIDE_CONTENT: &[&str] = &[
     // 未解析のボーカルがあると、①-2 の `音符に分ける` の分だけ、手順 4 の番号と題も下に続く
     "4",
     "気になるところを手で直す",
-    "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。",
+    "音符をドラッグするか矢印キーで移動できます",
     "半音に合わせる",
     "拍に合わせる",
     "合わせる単位",
@@ -569,9 +573,10 @@ fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
     if let Some(guide) = layout.guide {
         return ScrollView::from_top(guide);
     }
-    // 「詳細」のインスペクターは、下の「音符」の欄 (253 px) と「自動補正」の欄 (209 px) より上
+    // 「詳細」のインスペクターは、下の「音符」の欄 (253 px) と「自動補正」の欄より上
     let inspector = must(layout.inspector, "inspector");
-    ScrollView::from_top(inspector.with_max_y(inspector.bottom() - 253.0 - 209.0))
+    let section = must(layout.auto_correction_section, "auto_correction_section");
+    ScrollView::from_top(inspector.with_max_y(section.top() - 253.0))
 }
 
 /// 開いている別ウィンドウ `title` があることを確かめる。

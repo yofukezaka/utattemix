@@ -25,8 +25,8 @@ use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::error_window::ErrorWindow;
 use crate::export_window::{ExportView, ExportWindow};
 use crate::guide::{
-    self, AlignmentAction, AlignmentRow, CorrectionView, CoverVocalStep, ExportStep, GuideOutput,
-    GuideStage, GuideView, KaraokeStep,
+    self, AlignmentAction, AlignmentHead, AlignmentRow, AlignmentStep, CorrectionView,
+    CoverVocalStep, ExportStep, GuideOutput, GuideStage, GuideView, KaraokeStep, StatusLine,
 };
 use crate::note_section::ScaleView;
 use crate::recovery_dialog;
@@ -40,8 +40,8 @@ const TOLERANCE: f32 = 0.05;
 const PIXEL_ROUNDING: f32 = 0.5;
 const BORDER: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
 
-const APPLY_SELECTED: &str = "選択中の音符を補正";
-const CLEAR_SELECTED: &str = "選択中の音符の補正を消す";
+const APPLY_SELECTED: &str = "選択を補正";
+const CLEAR_SELECTED: &str = "選択の補正を消す";
 
 fn screen_rect() -> Rect {
     Rect::from_min_size(Pos2::ZERO, SCREEN)
@@ -140,60 +140,71 @@ fn pure_screen(
 
 // ---- R12: 「詳細」の欄の高さ ----
 
-/// 「音符」の欄 (253 px) と「自動補正」の欄 (209 px) は、3 つの表示倍率のすべてで下の部品の下に 8 px 以上が残る
-/// 最小の高さ (1 px 低いと、どれかの表示倍率で 8 px を下回る)。 余白は、描いた区切りの線と右ペインの下端から測る。
+/// 「音符」の欄 (253 px) と「自動補正」の欄 (ボタンが 1 行なら 171 px、2 段なら 209 px) は、3 つの表示倍率の
+/// すべてで下の部品の下に 8 px 以上が残る最小の高さ (1 px 低いと、どれかの表示倍率で 8 px を下回る)。 余白は、
+/// 描いた区切りの線と右ペインの下端から測る。
 #[test]
 fn r12_the_detail_sections_are_the_smallest_heights_that_keep_8_px_below() {
     let mut note_margins = Vec::new();
-    let mut auto_margins = Vec::new();
-    let mut heights = Vec::new();
-    for pixels_per_point in SCALES {
-        let what = format!("表示倍率 {pixels_per_point}");
-        let mut fixture = screen_fixture("r12-heights", pixels_per_point);
-        fixture.load_and_select("a.wav", 44100, 44100);
-        fixture.show_detail();
-        let side = must(fixture.app().layout().side_pane, "side_pane");
-        // 欄の上端の区切りの線。 下の 2 本が「音符」と「自動補正」の欄の上端
-        let mut lines: Vec<f32> = painted_shapes(&fixture.harness)
-            .into_iter()
-            .filter_map(|shape| match shape {
-                Shape::LineSegment { points, stroke }
-                    if stroke.color == BORDER
-                        && points[0].y == points[1].y
-                        && (points[0].x - side.left()).abs() <= 1.0
-                        && (points[1].x - side.right()).abs() <= 1.0 =>
-                {
-                    Some(points[0].y)
-                }
-                _ => None,
-            })
-            .collect();
-        lines.sort_by(f32::total_cmp);
-        assert!(lines.len() >= 2, "{what}: 区切りの線 {lines:?}");
-        let (note_top, auto_top) = (lines[lines.len() - 2], lines[lines.len() - 1]);
-        let onsets = must_part(fixture.side_part(Role::CheckBox, "発音位置を直す")).0;
-        let clear = must_part(fixture.side_part(Role::Button, CLEAR_SELECTED)).0;
-        note_margins.push(auto_top - onsets.bottom());
-        auto_margins.push(side.bottom() - clear.bottom());
-        heights.push((auto_top - note_top, side.bottom() - auto_top));
+    for (narrow, auto_height) in [(false, 171.0), (true, 209.0)] {
+        let mut auto_margins = Vec::new();
+        let mut heights = Vec::new();
+        for pixels_per_point in SCALES {
+            let what = format!("表示倍率 {pixels_per_point}、最小の幅 {narrow}");
+            let mut fixture = screen_fixture("r12-heights", pixels_per_point);
+            fixture.load_and_select("a.wav", 44100, 44100);
+            fixture.show_detail();
+            if narrow {
+                fixture.narrow_side_pane();
+            }
+            let side = must(fixture.app().layout().side_pane, "side_pane");
+            // 欄の上端の区切りの線。 下の 2 本が「音符」と「自動補正」の欄の上端
+            let mut lines: Vec<f32> = painted_shapes(&fixture.harness)
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    Shape::LineSegment { points, stroke }
+                        if stroke.color == BORDER
+                            && points[0].y == points[1].y
+                            && (points[0].x - side.left()).abs() <= 1.0
+                            && (points[1].x - side.right()).abs() <= 1.0 =>
+                    {
+                        Some(points[0].y)
+                    }
+                    _ => None,
+                })
+                .collect();
+            lines.sort_by(f32::total_cmp);
+            assert!(lines.len() >= 2, "{what}: 区切りの線 {lines:?}");
+            let (note_top, auto_top) = (lines[lines.len() - 2], lines[lines.len() - 1]);
+            let onsets = must_part(fixture.side_part(Role::CheckBox, "発音位置を直す")).0;
+            let clear = must_part(fixture.side_part(Role::Button, CLEAR_SELECTED)).0;
+            note_margins.push(auto_top - onsets.bottom());
+            auto_margins.push(side.bottom() - clear.bottom());
+            heights.push((auto_top - note_top, side.bottom() - auto_top));
+        }
+        assert_smallest_margin("「自動補正」", &auto_margins);
+        for (note, auto) in &heights {
+            assert!(
+                (note - 253.0).abs() <= TOLERANCE && (auto - auto_height).abs() <= TOLERANCE,
+                "欄の高さ (音符、自動補正) {heights:?}"
+            );
+        }
     }
-    for (name, margins) in [("「音符」", note_margins), ("「自動補正」", auto_margins)] {
-        let smallest = margins.iter().copied().fold(f32::INFINITY, f32::min);
-        assert!(
-            smallest >= 8.0 - TOLERANCE,
-            "{name}の欄の下の余白 {margins:?} は 8 px 以上"
-        );
-        assert!(
-            smallest < 9.0 - TOLERANCE,
-            "{name}の欄の下の余白 {margins:?} は、欄を 1 px 低くすると 8 px を下回る"
-        );
-    }
-    for (note, auto) in &heights {
-        assert!(
-            (note - 253.0).abs() <= TOLERANCE && (auto - 209.0).abs() <= TOLERANCE,
-            "欄の高さ (音符、自動補正) {heights:?}"
-        );
-    }
+    assert_smallest_margin("「音符」", &note_margins);
+}
+
+/// 欄の下の余白 `margins` の最小が、8 px 以上で 9 px 未満であること。
+#[track_caller]
+fn assert_smallest_margin(name: &str, margins: &[f32]) {
+    let smallest = margins.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(
+        smallest >= 8.0 - TOLERANCE,
+        "{name}の欄の下の余白 {margins:?} は 8 px 以上"
+    );
+    assert!(
+        smallest < 9.0 - TOLERANCE,
+        "{name}の欄の下の余白 {margins:?} は、欄を 1 px 低くすると 8 px を下回る"
+    );
 }
 
 /// 「詳細」のボタン (「再リンク」と、「自動補正」の欄の 2 つ) は、どれも押せる。
@@ -330,8 +341,8 @@ fn r13_the_export_window_with_the_tallest_notices_fits_the_screen() {
 
 // ---- f190 T6: 書き出しの画面のボタンの上の間 ----
 
-/// 書き出しの画面の、ディザの説明の文 (16 bit と 24 bit のとき)。
-const DITHER_NOTE: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
+/// 書き出しの画面の、ディザのチェックの名前。
+const DITHER_CHECK: &str = "小さな音のざらつきを抑える（ディザ）";
 
 /// 勧めの文と、書き出せない理由の文。
 type Notices = (Vec<String>, Vec<String>);
@@ -382,7 +393,7 @@ fn assert_gap(actual: f32, expected: f32, what: &str) {
     );
 }
 
-/// 文を `notices` にして描き直し、(ディザの説明の下端, 文の矩形, ボタンの上端, ウィンドウの高さ) を返す。
+/// 文を `notices` にして描き直し、(ディザのチェックの下端, 文の矩形, ボタンの上端, ウィンドウの高さ) を返す。
 /// 文の矩形は、欄で切る前のもの。
 #[track_caller]
 fn show_notices(
@@ -407,7 +418,7 @@ fn show_notices(
         .get_by_role_and_label(Role::Window, "MIX 音源を書き出す")
         .rect();
     (
-        rect_of(DITHER_NOTE).bottom(),
+        rect_of(DITHER_CHECK).bottom(),
         lines.iter().map(|line| rect_of(line)).collect(),
         rect_of("書き出す…").top(),
         window.height(),
@@ -470,7 +481,7 @@ fn t6_the_buttons_of_the_export_window_are_24_px_below_whatever_is_above() {
         assert_gap(
             button - note,
             4.0 + height + 24.0,
-            &format!("{what_below}: 説明の下からボタンの上まで"),
+            &format!("{what_below}: チェックの下からボタンの上まで"),
         );
 
         // 超えるとスクロールし、欄の下端は 140 px で止まる
@@ -602,12 +613,13 @@ fn r13_the_error_window_and_the_dialogs_with_long_paths_fit_the_screen() {
 
 /// ガイドに出す値。
 #[derive(Clone)]
-struct GuideScene {
-    stage: GuideStage,
-    cover: CoverVocalStep,
-    karaoke: KaraokeStep,
-    alignment: Option<AlignmentRow>,
-    export_result: Option<String>,
+pub(super) struct GuideScene {
+    pub(super) stage: GuideStage,
+    pub(super) cover: CoverVocalStep,
+    pub(super) karaoke: KaraokeStep,
+    pub(super) alignment: Option<AlignmentRow>,
+    pub(super) alignment_availability: Availability,
+    pub(super) export_result: Option<String>,
 }
 
 impl Default for GuideScene {
@@ -617,16 +629,17 @@ impl Default for GuideScene {
             cover: CoverVocalStep::NoVocal,
             karaoke: KaraokeStep::NoKaraoke,
             alignment: None,
+            alignment_availability: Availability::ENABLED,
             export_result: None,
         }
     }
 }
 
 /// ガイドを、左上から幅 `width` で描く画面。 縦はスクロールしない高さにする。
-struct GuideScreen {
+pub(super) struct GuideScreen {
     width: f32,
     /// 押された操作の名前 (`GuideOutput` の欄)。
-    pressed: Rc<RefCell<Vec<&'static str>>>,
+    pub(super) pressed: Rc<RefCell<Vec<&'static str>>>,
 }
 
 fn record(output: &GuideOutput, pressed: &mut Vec<&'static str>) {
@@ -651,7 +664,7 @@ fn record(output: &GuideOutput, pressed: &mut Vec<&'static str>) {
     );
 }
 
-fn guide_screen(
+pub(super) fn guide_screen(
     pixels_per_point: f32,
     width: f32,
     scene: GuideScene,
@@ -689,8 +702,12 @@ fn guide_screen(
                     karaoke: scene.karaoke.clone(),
                     karaoke_analysis: crate::availability::Availability::ENABLED,
                     notes_analysis: crate::availability::Availability::ENABLED,
-                    alignment: scene.alignment.clone(),
-                    alignment_availability: crate::availability::Availability::ENABLED,
+                    alignment: AlignmentStep {
+                        target: None,
+                        searching: false,
+                        row: scene.alignment.clone(),
+                    },
+                    alignment_availability: scene.alignment_availability,
                     correction_done: false,
                     load_enabled: true,
                     snap_to_semitone: &mut snap,
@@ -711,7 +728,10 @@ fn guide_screen(
                         timing_strength: &mut timing_strength,
                         apply: crate::availability::Availability::ENABLED,
                         clear: crate::availability::Availability::ENABLED,
-                        result: vec!["123456 個の音符を補正しました".to_string()],
+                        result: Some(&crate::auto_correction::CorrectionResult::Cleared {
+                            cleared: 123456,
+                            kept: 0,
+                        }),
                         notices: Vec::new(),
                     },
                 },
@@ -724,7 +744,7 @@ fn guide_screen(
     harness
 }
 
-fn set_guide_width(harness: &mut Harness<'_, GuideScreen>, width: f32) {
+pub(super) fn set_guide_width(harness: &mut Harness<'_, GuideScreen>, width: f32) {
     harness.state_mut().width = width;
     harness.run_steps(3);
 }
@@ -751,7 +771,7 @@ fn toggled(harness: &Harness<'_, GuideScreen>, role: Role, label: &str) -> Optio
 
 /// 描いた文が `text` のもの。 ちょうど 1 つ。
 #[track_caller]
-fn painted_text<State>(harness: &Harness<'_, State>, text: &str) -> TextShape {
+pub(super) fn painted_text<State>(harness: &Harness<'_, State>, text: &str) -> TextShape {
     let found: Vec<TextShape> = clipped_texts(harness)
         .into_iter()
         .map(|(_, shape)| shape)
@@ -764,33 +784,31 @@ fn painted_text<State>(harness: &Harness<'_, State>, text: &str) -> TextShape {
 // ---- R14: ①-2 の文 ----
 
 const COVER_TITLE: &str = "歌ってみたボーカルを読み込む";
-const NEXT_SENTENCE: &str = "歌い出しは、まだ合わせていません";
+const NEXT_SENTENCE: &str = "位置は合っています";
 
-/// ①-2 の文だけの行を、次の行にする場面。
+/// ①-2 の歌い出しの行を、文だけの行にして、次の行にする場面。
 fn cover_scene(cover: CoverVocalStep) -> GuideScene {
     GuideScene {
         cover,
         alignment: Some(AlignmentRow {
-            text: NEXT_SENTENCE.to_string(),
-            button: None,
+            head: Some(AlignmentHead::Status(StatusLine::State(
+                NEXT_SENTENCE.to_string(),
+            ))),
             positions: Vec::new(),
-            target: None,
-            searching: false,
+            button: None,
+            kept_by_hand: false,
         }),
         ..GuideScene::default()
     }
 }
 
 #[test]
-fn r14_the_longest_sentences_wrap_beside_the_button_without_cutting() {
-    report_missing_app_fonts("r14_the_longest_sentences_wrap_beside_the_button_without_cutting");
+fn r14_the_longest_sentences_wrap_below_the_button_without_cutting() {
+    report_missing_app_fonts("r14_the_longest_sentences_wrap_below_the_button_without_cutting");
     for pixels_per_point in SCALES {
         for width in [280.0, 200.0] {
             for (cover, sentence) in [
-                (
-                    CoverVocalStep::Analyzed { notes: 12345 },
-                    "音符に分けました（12345 個）",
-                ),
+                (CoverVocalStep::Analyzed { notes: 12345 }, "音符数 12345"),
                 (
                     CoverVocalStep::Analyzing { percent: 100 },
                     "音符に分けています… 100%",
@@ -809,8 +827,8 @@ fn r14_the_longest_sentences_wrap_beside_the_button_without_cutting() {
                 let title_bottom = harness.get_by_label(COVER_TITLE).rect().center().y + 14.0;
                 let next = harness.get_by_label(NEXT_SENTENCE).rect();
                 assert!(
-                    painted.right() <= button.left() && label.right() <= button.left(),
-                    "{what}: 文 {label:?} はボタン {button:?} の左"
+                    button.bottom() <= label.top() + TOLERANCE,
+                    "{what}: 文 {label:?} はボタン {button:?} の下"
                 );
                 for (name, rect) in [("文", painted), ("ボタン", button)] {
                     assert!(
@@ -818,37 +836,32 @@ fn r14_the_longest_sentences_wrap_beside_the_button_without_cutting() {
                             && rect.bottom() <= next.top() + TOLERANCE,
                         "{what}: {name} {rect:?} は、題の行 (下端 {title_bottom}) と次の行 {next:?} の間"
                     );
+                    assert!(
+                        rect.right() <= width - 8.0 + PIXEL_ROUNDING,
+                        "{what}: {name} {rect:?} は右の余白の内側"
+                    );
                 }
-                assert!(
-                    button.right() <= width - 8.0 + PIXEL_ROUNDING,
-                    "{what}: ボタン {button:?} は右の余白の内側"
-                );
             }
         }
     }
 }
 
-/// 文の幅が、ボタンの左の残りの幅と同じなら 1 行、それより狭いと 2 行になる。 egui は文字の幅が 0.5 px まで超えても
-/// 折り返さず、折り返すかは画素に丸めた字の位置で決める (書体と表示倍率で、画素 1 つ分までずれる) ので、境の両側は、
-/// ちょうどの幅の 0.5 px 上と 1.5 px 下で確かめる。
+/// 文の幅が、題の左端から右の余白までの幅と同じなら 1 行、それより狭いと 2 行になる。 egui は文字の幅が 0.5 px まで
+/// 超えても折り返さず、折り返すかは画素に丸めた字の位置で決める (書体と表示倍率で、画素 1 つ分までずれる) ので、境の
+/// 両側は、ちょうどの幅の 1 px 上と 2 px 下で確かめる。
 #[test]
-fn r14_the_sentence_takes_one_line_when_its_width_equals_the_room_beside_the_button() {
-    report_missing_app_fonts(
-        "r14_the_sentence_takes_one_line_when_its_width_equals_the_room_beside_the_button",
-    );
-    let sentence = "音符に分けました（12345 個）";
+fn r14_the_sentence_takes_one_line_when_its_width_equals_the_room() {
+    report_missing_app_fonts("r14_the_sentence_takes_one_line_when_its_width_equals_the_room");
+    let sentence = "音符数 12345";
     for pixels_per_point in SCALES {
         let what = format!("表示倍率 {pixels_per_point}");
         let cover = CoverVocalStep::Analyzed { notes: 12345 };
         let mut harness = guide_screen(pixels_per_point, 480.0, cover_scene(cover));
         let text = painted_text(&harness, sentence);
         assert_eq!(text.galley.rows.len(), 1, "{what}: 広ければ 1 行");
-        let button = harness
-            .get_by_role_and_label(Role::Button, "＋ 追加")
-            .rect();
-        // 左端から文まで、文、間 8 px、ボタン、右の余白 8 px
-        let exact = text.pos.x + text.galley.size().x + 8.0 + button.width() + 8.0;
-        for (width, rows) in [(exact + 0.5, 1), (exact - 1.5, 2)] {
+        // 左端から文まで、文、右の余白 8 px
+        let exact = text.pos.x + text.galley.size().x + 8.0;
+        for (width, rows) in [(exact + 1.0, 1), (exact - 2.0, 2)] {
             set_guide_width(&mut harness, width);
             let text = painted_text(&harness, sentence);
             assert_eq!(text.galley.rows.len(), rows, "{what}: 幅 {width}");
@@ -891,15 +904,16 @@ fn narrowest_scenes() -> [GuideScene; 3] {
             cover: CoverVocalStep::Analyzed { notes: 12345 },
             karaoke: KaraokeStep::NotAnalyzed,
             alignment: Some(AlignmentRow {
-                text: "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください".to_string(),
+                head: Some(AlignmentHead::Status(StatusLine::Fix(
+                    "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください",
+                ))),
                 button: Some(AlignmentAction::Align),
                 positions: vec![
                     position(VocalPositionKind::Original, 0.0, 0, true),
                     position(VocalPositionKind::Best, -12.34, -1, false),
                     position(VocalPositionKind::Other, 12.34, 1, false),
                 ],
-                target: None,
-                searching: false,
+                kept_by_hand: false,
             }),
             ..GuideScene::default()
         },
@@ -982,7 +996,7 @@ fn r15_the_guide_parts_fit_the_narrowest_side_pane_and_can_be_pressed() {
                 }
                 GuideStage::Basic => &[
                     "読み込む…",
-                    "判定する",
+                    "テンポとキーを判定する",
                     "＋ 追加",
                     "歌い出しを合わせる",
                     "12340 ms 前",

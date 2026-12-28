@@ -1,5 +1,5 @@
 //! 音符と解析と補正のほかの部品の、押せない理由の画面のテスト (feature doc `2026-12-27-f199-hover-hints.md` の検証項目
-//! H3・H5〜H8・H11・H14)。 期待値は feature doc の `### 理由の表` の literal。
+//! H3・H5〜H8・H11・H14)。 期待値は feature doc の `### 理由の表` の literal (最後の句点は f203 で外した)。
 
 use std::sync::Arc;
 
@@ -16,26 +16,26 @@ use super::project::s14;
 use super::*;
 
 const NOT_YET: &str = "今後のバージョンで使えるようになります";
-const NOTHING_TO_UNDO: &str = "元に戻せる操作がありません。";
-const NOTHING_TO_REDO: &str = "やり直せる操作がありません。";
-const SAVING: &str = "保存が終わると使えます。";
-const OPENING: &str = "プロジェクトを開き終わると使えます。";
-const NOTHING_TO_CLEAR_RECENT: &str = "消せる項目がありません。";
-const NO_TRACK: &str = "トラックを選ぶと使えます。";
-const NO_RANGE: &str = "タイムラインをドラッグして範囲を選ぶと使えます。";
-const SHORT_RANGE: &str = "曲の中で 0.1 秒以上選んでください。";
-const NO_LOOP_RANGE: &str = "ループ範囲がありません。";
-const RELINKING: &str = "ファイルを確かめ終わると使えます。";
-const RELINK_HINT: &str = "元の音源ファイルを選び直すと、また使えるようになります。";
-const NO_TEMPO: &str = "BPM を入力すると使えます。";
-const BPM_OUT_OF_RANGE: &str = "BPM が 20〜400 の外になるため、使えません。";
-const SECTION_HERE: &str = "この位置では、もうテンポが切り替わっています。";
-const FIRST_SECTION: &str = "最初のテンポは削除できません。";
-const NO_DETECTED: &str = "自動で判定した値がありません。";
-const STILL_DETECTED: &str = "自動で判定した値のままです。";
-const NO_TARGET: &str = "対象の音符がありません。";
-const NO_SELECTION_RANGE: &str = "タイムラインで、曲の中の範囲を選ぶと使えます。";
-const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます。";
+const NOTHING_TO_UNDO: &str = "元に戻せる操作がありません";
+const NOTHING_TO_REDO: &str = "やり直せる操作がありません";
+const SAVING: &str = "保存が終わると使えます";
+const OPENING: &str = "プロジェクトを開き終わると使えます";
+const NOTHING_TO_CLEAR_RECENT: &str = "消せる項目がありません";
+const NO_TRACK: &str = "トラックを選ぶと使えます";
+const NO_RANGE: &str = "タイムラインをドラッグして範囲を選ぶと使えます";
+const SHORT_RANGE: &str = "曲の中で 0.1 秒以上選んでください";
+const NO_LOOP_RANGE: &str = "ループ範囲がありません";
+const RELINKING: &str = "ファイルを確かめ終わると使えます";
+const RELINK_HINT: &str = "元の音源ファイルを選び直すと、また使えるようになります";
+const NO_TEMPO: &str = "BPM を入力すると使えます";
+const BPM_OUT_OF_RANGE: &str = "BPM が 20〜400 の外になるため、使えません";
+const SECTION_HERE: &str = "この位置では、もうテンポが切り替わっています";
+const FIRST_SECTION: &str = "最初のテンポは削除できません";
+const NO_DETECTED: &str = "自動で判定した値がありません";
+const STILL_DETECTED: &str = "自動で判定した値のままです";
+const NO_TARGET: &str = "対象の音符がありません";
+const NO_SELECTION_RANGE: &str = "タイムラインで、曲の中の範囲を選ぶと使えます";
+const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます";
 
 const HALF: &str = "半分にする";
 const DOUBLE: &str = "2 倍にする";
@@ -548,7 +548,7 @@ fn h11_the_export_ranges_need_a_range_that_starts_before_the_end_of_the_song() {
 }
 
 #[test]
-fn h8_the_export_button_and_the_float_dither_give_no_reason() {
+fn h8_the_export_button_gives_no_reason_and_the_float_dither_gives_its_reason() {
     // トラックがないので書き出せない。 理由は画面に出ている
     let mut fixture = Fixture::new("dr-rest-export-silent");
     fixture.open_export();
@@ -557,6 +557,6 @@ fn h8_the_export_button_and_the_float_dither_give_no_reason() {
     fixture.choose_export("ビット深度", "32 bit float");
     assert_eq!(
         fixture.part_shown(Role::CheckBox, "小さな音のざらつきを抑える（ディザ）"),
-        silent()
+        blocked("32 bit float では必要ありません")
     );
 }

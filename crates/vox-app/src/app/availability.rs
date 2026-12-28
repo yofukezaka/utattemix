@@ -14,30 +14,30 @@ use crate::availability::{
 use crate::vocal_editor::vocal_editor_target;
 
 /// まとめられる列がないときの、結合の理由。
-const MERGE_NO_RUN: &str = "すき間なくつながった音符を 2 つ以上選ぶと結合できます。";
+const MERGE_NO_RUN: &str = "すき間なくつながった音符を 2 つ以上選ぶと結合できます";
 /// ほかの原因で結合できないときの理由。
-const MERGE_OTHER: &str = "この音符は結合できません。";
+const MERGE_OTHER: &str = "この音符は結合できません";
 /// メニューを開いた位置で分割できないときの理由。
-const SPLIT_HERE: &str = "この位置では分割できません。";
-const ALREADY_MUTED: &str = "選んだ音符は、もう無音です。";
-const NOTHING_MUTED: &str = "選んだ音符に、無音のものがありません。";
-const NOTHING_TO_RESET: &str = "選んだ音符に、解析した値へ戻せるものがありません。";
-const NOTHING_CONNECTED: &str = "後ろに、まだ選んでいない、すき間なくつながった音符がありません。";
-const NOTHING_PITCH: &str = "選んだ音符の音の高さは、手で変えていません。";
-const NOTHING_TIMING: &str = "選んだ音符の開始位置と長さは、手で変えていません。";
-const NOTHING_CURVE: &str = "選んだ音符に、描いたカーブがありません。";
-const JUDGING: &str = "テンポとキーの判定が終わると使えます。";
-const SEARCHING: &str = "歌い出しの位置を探し終わると使えます。";
-const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません。";
-const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません。";
-const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません。";
-const NOTHING_TO_UNDO: &str = "元に戻せる操作がありません。";
-const NOTHING_TO_REDO: &str = "やり直せる操作がありません。";
-const NOTHING_RECENT: &str = "消せる項目がありません。";
-const NO_TRACK: &str = "トラックを選ぶと使えます。";
-const NO_RANGE: &str = "タイムラインをドラッグして範囲を選ぶと使えます。";
-const SHORT_RANGE: &str = "曲の中で 0.1 秒以上選んでください。";
-const NO_LOOP_RANGE: &str = "ループ範囲がありません。";
+const SPLIT_HERE: &str = "この位置では分割できません";
+const ALREADY_MUTED: &str = "選んだ音符は、もう無音です";
+const NOTHING_MUTED: &str = "選んだ音符に、無音のものがありません";
+const NOTHING_TO_RESET: &str = "選んだ音符に、解析した値へ戻せるものがありません";
+const NOTHING_CONNECTED: &str = "後ろに、まだ選んでいない、すき間なくつながった音符がありません";
+const NOTHING_PITCH: &str = "選んだ音符の音の高さは、手で変えていません";
+const NOTHING_TIMING: &str = "選んだ音符の開始位置と長さは、手で変えていません";
+const NOTHING_CURVE: &str = "選んだ音符に、描いたカーブがありません";
+const JUDGING: &str = "テンポとキーの判定が終わると使えます";
+const SEARCHING: &str = "歌い出しの位置を探し終わると使えます";
+const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません";
+const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません";
+const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません";
+const NOTHING_TO_UNDO: &str = "元に戻せる操作がありません";
+const NOTHING_TO_REDO: &str = "やり直せる操作がありません";
+const NOTHING_RECENT: &str = "消せる項目がありません";
+const NO_TRACK: &str = "トラックを選ぶと使えます";
+const NO_RANGE: &str = "タイムラインをドラッグして範囲を選ぶと使えます";
+const SHORT_RANGE: &str = "曲の中で 0.1 秒以上選んでください";
+const NO_LOOP_RANGE: &str = "ループ範囲がありません";
 
 /// 識別子 `id` のトラック。
 fn track_of(document: &Document, id: TrackId) -> Option<&Track> {
@@ -249,7 +249,7 @@ impl VoxApp {
         Availability::when(self.can_clear_selected_curves(), || Some(NOTHING_CURVE))
     }
 
-    /// 「選択中の音符を補正」。
+    /// 「選択を補正」。
     pub(super) fn apply_to_selection_availability(&self) -> Availability {
         Availability::when(self.can_apply_correction_to_selected_notes(), || {
             self.selection_reason()
@@ -257,7 +257,7 @@ impl VoxApp {
         .and_quiet(!self.flow.closing)
     }
 
-    /// 「選択中の音符の補正を消す」。
+    /// 「選択の補正を消す」。
     pub(super) fn clear_selection_correction_availability(&self) -> Availability {
         Availability::when(self.can_clear_correction_of_selected_notes(), || {
             self.selection_reason().or(Some(NOTHING_TO_CLEAR_SELECTED))
@@ -328,7 +328,7 @@ impl VoxApp {
 
     // ---- 解析 ----
 
-    /// 「テンポとキーを解析し直す」と ①-1 の `判定する`。
+    /// 「テンポとキーを解析し直す」と ①-1 の `テンポとキーを判定する`。
     pub(super) fn karaoke_analysis_availability(&self) -> Availability {
         Availability::when(self.session.can_start_karaoke_analysis(), || {
             let Some(karaoke) = self.session.committed_document().used_karaoke() else {

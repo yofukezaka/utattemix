@@ -21,7 +21,7 @@ use vox_core::{
 
 use super::VoxApp;
 use crate::auto_correction::timing_sentences;
-use crate::messages::MERGE_REFUSED_MESSAGE;
+use crate::messages::{MERGE_REFUSED_MESSAGE, MERGE_REFUSED_REASON};
 use crate::note_select_tool::DrawableNote;
 use crate::split_point::round_to_hop;
 use crate::track_time::TrackTime;
@@ -202,7 +202,7 @@ impl VoxApp {
             self.planned_merge(),
             Some((_, MergeDecision::MovesHandPlacedNote))
         )
-        .then_some(MERGE_REFUSED_MESSAGE)
+        .then_some(MERGE_REFUSED_REASON)
     }
 
     /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が音符の領域の中 (欄の上を除く) で、音符の本体の上にあり
@@ -394,7 +394,7 @@ impl VoxApp {
     }
 
     /// 選んだ音符を、「詳細」の補正率 (`correction_percent`)・タイミングの強さ (`timing_percent`)・細かさで補正する
-    /// (`Session::plan_correction_of_notes` のコマンド)。 全体の補正の結果の行は変えず、タイミングの結果の文
+    /// (`Session::plan_correction_of_notes` のコマンド)。 全体の補正の結果の文は変えず、タイミングの結果の文
     /// (`timing_sentences`) をステータス表示に出す (文がなければ、出ている文を消す)。 コマンドを適用して履歴を積んだら真。
     /// トランザクションの最中と、選んだ音符がない (表示対象のトラックの音符でない) ときは何もせず偽。
     pub(crate) fn apply_correction_to_selected_notes(&mut self) -> bool {
@@ -429,7 +429,7 @@ impl VoxApp {
         (f64::from(self.correction_percent) / 100.0, timing)
     }
 
-    /// 選んだ音符の補正の値を消す (`Session::plan_clear_correction_of_notes` のコマンド)。 全体の補正の結果の行は変えず、
+    /// 選んだ音符の補正の値を消す (`Session::plan_clear_correction_of_notes` のコマンド)。 全体の補正の結果の文は変えず、
     /// ステータス表示の文は消す。 コマンドを適用して履歴を積んだら真。 トランザクションの最中と、選んだ音符がない
     /// (表示対象のトラックの音符でない) ときは何もせず偽。
     pub(crate) fn clear_correction_of_selected_notes(&mut self) -> bool {
@@ -448,12 +448,12 @@ impl VoxApp {
         applied
     }
 
-    /// `選択中の音符を補正` の有効。 表示対象のトラックの音符を 1 つ以上選んでいる。
+    /// `選択を補正` の有効。 表示対象のトラックの音符を 1 つ以上選んでいる。
     pub(crate) fn can_apply_correction_to_selected_notes(&self) -> bool {
         self.selected_notes_of_target().is_some()
     }
 
-    /// `選択中の音符の補正を消す` の有効。 消すと値が消える (`Session::can_clear_correction_of_notes`)。
+    /// `選択の補正を消す` の有効。 消すと値が消える (`Session::can_clear_correction_of_notes`)。
     pub(crate) fn can_clear_correction_of_selected_notes(&self) -> bool {
         self.selected_notes_of_target()
             .is_some_and(|(track, notes)| self.session.can_clear_correction_of_notes(track, &notes))

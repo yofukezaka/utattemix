@@ -1,5 +1,5 @@
 //! 音符と解析と補正の部品の、押せない理由の画面のテスト (feature doc `2026-12-27-f199-hover-hints.md` の検証項目
-//! H3・H5・H6・H8〜H10・H12 と、f198 の L12)。 期待値は feature doc の `### 理由の表` と `### 分割と結合の理由` の literal。
+//! H3・H5・H6・H8〜H10・H12 と、f198 の L12)。 期待値は feature doc の `### 理由の表` と `### 分割と結合の理由` の literal (最後の句点は f203 で外した)。
 
 use std::sync::Arc;
 
@@ -23,40 +23,42 @@ use super::vocal_alignment::{Gates, not_found};
 use super::vocal_editor::{SCROLL_NOTCHES, note, note_a, note_b};
 use super::*;
 
-const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます。";
-const NO_KARAOKE: &str = "カラオケ音源を読み込むと使えます。";
-const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-const KARAOKE_MISSING: &str = "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-const ANALYZING: &str = "音符に分け終わると使えます。";
-const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます。";
-const NO_NOTES: &str = "このトラックには音符がありません。";
-const NO_SELECTION: &str = "音符を選ぶと使えます。";
-const NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください。";
+const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます";
+const NO_KARAOKE: &str = "カラオケ音源を読み込むと使えます";
+const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
+const KARAOKE_MISSING: &str = "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
+const ANALYZING: &str = "音符に分け終わると使えます";
+const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます";
+const NO_NOTES: &str = "このトラックには音符がありません";
+const NO_SELECTION: &str = "音符を選ぶと使えます";
+const NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください";
 const SPLIT_IN_MENU: &str =
-    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください。";
-const MERGE_NO_RUN: &str = "すき間なくつながった音符を 2 つ以上選ぶと結合できます。";
-const MERGE_REFUSED: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
-const MERGE_OTHER: &str = "この音符は結合できません。";
-const SPLIT_HERE: &str = "この位置では分割できません。";
-const ALREADY_MUTED: &str = "選んだ音符は、もう無音です。";
-const NOTHING_MUTED: &str = "選んだ音符に、無音のものがありません。";
-const NOTHING_TO_RESET: &str = "選んだ音符に、解析した値へ戻せるものがありません。";
-const NOTHING_CONNECTED: &str = "後ろに、まだ選んでいない、すき間なくつながった音符がありません。";
-const NOTHING_PITCH: &str = "選んだ音符の音の高さは、手で変えていません。";
-const NOTHING_TIMING: &str = "選んだ音符の開始位置と長さは、手で変えていません。";
-const NOTHING_CURVE: &str = "選んだ音符に、描いたカーブがありません。";
-const JUDGING: &str = "テンポとキーの判定が終わると使えます。";
-const SEARCHING: &str = "歌い出しの位置を探し終わると使えます。";
-const BEYOND_LIMIT: &str = "動かせる範囲を超えるため、選べません。";
-const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません。";
-const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません。";
-const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません。";
+    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください";
+const MERGE_NO_RUN: &str = "すき間なくつながった音符を 2 つ以上選ぶと結合できます";
+const MERGE_REFUSED: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます";
+/// J を押したときのステータス表示の文 (ホバーと違い、最後の句点がある)。
+const MERGE_REFUSED_STATUS: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
+const MERGE_OTHER: &str = "この音符は結合できません";
+const SPLIT_HERE: &str = "この位置では分割できません";
+const ALREADY_MUTED: &str = "選んだ音符は、もう無音です";
+const NOTHING_MUTED: &str = "選んだ音符に、無音のものがありません";
+const NOTHING_TO_RESET: &str = "選んだ音符に、解析した値へ戻せるものがありません";
+const NOTHING_CONNECTED: &str = "後ろに、まだ選んでいない、すき間なくつながった音符がありません";
+const NOTHING_PITCH: &str = "選んだ音符の音の高さは、手で変えていません";
+const NOTHING_TIMING: &str = "選んだ音符の開始位置と長さは、手で変えていません";
+const NOTHING_CURVE: &str = "選んだ音符に、描いたカーブがありません";
+const JUDGING: &str = "テンポとキーの判定が終わると使えます";
+const SEARCHING: &str = "歌い出しの位置を探し終わると使えます";
+const BEYOND_LIMIT: &str = "動かせる範囲を超えるため、選べません";
+const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません";
+const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません";
+const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません";
 
 const MODULATION_HINT: &str =
-    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります。";
+    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります";
 const DRIFT_HINT: &str =
-    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります。";
-const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します。";
+    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります";
+const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します";
 
 /// (有効か, ホバーで出た行)。
 pub(super) type Shown = (bool, Vec<String>);
@@ -122,7 +124,7 @@ impl Fixture {
     }
 
     /// 「詳細」の「音符」の欄の 2 つと、「自動補正」の欄の 2 つの部品の (有効か, ホバーの行)。 上から、揺れ、ふらつき、
-    /// 「カーブを描く」、「発音位置を直す」、「選択中の音符を補正」、「選択中の音符の補正を消す」。
+    /// 「カーブを描く」、「発音位置を直す」、「選択を補正」、「選択の補正を消す」。
     #[track_caller]
     fn detail_shown(&mut self) -> [Shown; 6] {
         [
@@ -130,8 +132,8 @@ impl Fixture {
             self.part_shown(Role::Slider, "ふらつき"),
             self.part_shown(Role::CheckBox, "カーブを描く"),
             self.part_shown(Role::CheckBox, "発音位置を直す"),
-            self.part_shown(Role::Button, "選択中の音符を補正"),
-            self.part_shown(Role::Button, "選択中の音符の補正を消す"),
+            self.part_shown(Role::Button, "選択を補正"),
+            self.part_shown(Role::Button, "選択の補正を消す"),
         ]
     }
 
@@ -553,10 +555,7 @@ fn h5_the_clear_parts_become_available_after_a_correction() {
     assert_eq!(fixture.menu_shown("補正", "補正を取り消す"), open());
     fixture.open_detail_of_first();
     fixture.choose_on_first(&[1]);
-    assert_eq!(
-        fixture.part_shown(Role::Button, "選択中の音符の補正を消す"),
-        open()
-    );
+    assert_eq!(fixture.part_shown(Role::Button, "選択の補正を消す"), open());
     fixture.open_guide();
     assert_eq!(fixture.guide_shown(Role::Button, "補正を取り消す"), open());
 }
@@ -624,7 +623,7 @@ fn h9_a_note_moved_by_hand_behind_gives_the_same_sentence_as_j() {
     let history = fixture.history();
     fixture.press_key_in_one_frame(Modifiers::NONE, Key::J);
     fixture.harness.run();
-    assert!(rows_below_name(&fixture).contains(&MERGE_REFUSED.to_string()));
+    assert!(rows_below_name(&fixture).contains(&MERGE_REFUSED_STATUS.to_string()));
     assert_eq!(fixture.history(), history);
 }
 
@@ -921,13 +920,16 @@ fn h5_a_missing_karaoke_blocks_the_judgement_and_the_search() {
     fixture.add_backing(100);
     fixture.add_voice_unwaited("vocal.wav");
     fixture.open_guide();
-    assert_eq!(fixture.guide_shown(Role::Button, "判定する"), open());
+    assert_eq!(
+        fixture.guide_shown(Role::Button, "テンポとキーを判定する"),
+        open()
+    );
     let dir = fixture.save_as("karaoke");
     std::fs::remove_file(fixture.tmp.path().join("karaoke100.wav")).unwrap();
     fixture.open_dir(&dir);
 
     assert_eq!(
-        fixture.guide_shown(Role::Button, "判定する"),
+        fixture.guide_shown(Role::Button, "テンポとキーを判定する"),
         blocked(KARAOKE_MISSING)
     );
     assert_eq!(
@@ -1042,9 +1044,11 @@ fn h5_the_align_button_explains_a_missing_karaoke() {
         samples: FrameOffset(2400),
     }));
     fixture.open_guide();
+    // 位置を手で決めているので、押せるときはその説明が出る (f203)
+    let kept_by_hand = "ボーカルの位置を手で決めているため、自動では動かしていません";
     assert_eq!(
         fixture.guide_shown(Role::Button, "歌い出しを合わせる"),
-        open()
+        (true, vec![kept_by_hand.to_string()])
     );
 
     let dir = fixture.save_as("align");
@@ -1112,12 +1116,9 @@ fn h8_only_closing_gives_no_reason_on_the_selection_buttons() {
     });
     request_close_and_wait(&mut fixture);
 
+    assert_eq!(fixture.part_shown(Role::Button, "選択を補正"), silent());
     assert_eq!(
-        fixture.part_shown(Role::Button, "選択中の音符を補正"),
-        silent()
-    );
-    assert_eq!(
-        fixture.part_shown(Role::Button, "選択中の音符の補正を消す"),
+        fixture.part_shown(Role::Button, "選択の補正を消す"),
         blocked(NOTHING_TO_CLEAR_SELECTED)
     );
     stop.release();

@@ -786,7 +786,7 @@ fn o8_a_heard_position_that_cannot_be_kept() {
 
 // ---- f138: 補正のために止まった理由 ----
 
-const CORRECTED_POSITION: &str = "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択中の音符の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。";
+const CORRECTED_POSITION: &str = "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。";
 
 #[test]
 fn f138_a_corrected_position_that_cannot_be_kept() {
@@ -1088,8 +1088,12 @@ fn the_note_section_is_253_px_and_the_onset_checkbox_is_below_draw_curve() {
     let (Some(heading), Some(draw), Some(onset)) = (heading, draw, onset) else {
         return;
     };
-    // 「自動補正」の欄は 209 px。 その上の「音符」の欄は 253 px で、見出しは欄の上端から 8 px
-    let section_bottom = content.bottom() - 209.0;
+    // 「自動補正」の欄の上の「音符」の欄は 253 px で、見出しは欄の上端から 8 px
+    let section_bottom = must(
+        fixture.app().layout().auto_correction_section,
+        "auto_correction_section",
+    )
+    .top();
     assert!(
         near(heading.top(), section_bottom - 253.0 + 8.0),
         "欄の上端: heading {heading:?}, content {content:?}"

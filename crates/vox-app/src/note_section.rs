@@ -19,12 +19,12 @@ const PADDING: f32 = 8.0;
 /// 合わせる単位の行の名前と、選択の部品の読み上げの名前。
 const SNAP_UNIT_NAME: &str = "合わせる単位";
 /// 「拍に合わせる」の説明。 「詳細」とガイドの ①-4 で出す。
-pub(crate) const SNAP_TO_BEAT_HINT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします。";
+pub(crate) const SNAP_TO_BEAT_HINT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします";
 /// 合わせる単位の説明。
 const SNAP_UNIT_HINT: &str =
-    "音符を手で動かすときに吸い付く線の細かさです。 自動補正には使いません。";
+    "音符を手で動かすときに吸い付く線の細かさです。 自動補正には使いません";
 /// 「発音位置を直す」の説明。
-const EDIT_ONSETS_HINT: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します。";
+const EDIT_ONSETS_HINT: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します";
 
 /// 合わせる単位の項目の文言。
 fn snap_unit_text(unit: SnapUnit) -> &'static str {

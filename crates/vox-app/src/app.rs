@@ -31,7 +31,7 @@ use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{
     self, CorrectionRequest, CorrectionResult, CorrectionStrength, TimingOffMemo, TimingStrength,
 };
-use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
+use crate::auto_correction_section;
 use crate::availability::Availability;
 use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
@@ -139,6 +139,8 @@ pub struct Layout {
     pub zoom_buttons: Option<Rect>,
     /// 「詳細」のときの、切り替えの行より下の領域 (インスペクターと「音符」の欄を合わせた全体)。 「ガイド」のときは `None`。
     pub inspector: Option<Rect>,
+    /// 「詳細」のときの、下端の「自動補正」の欄。 「ガイド」のときと、右ペインを隠しているときは `None`。
+    pub auto_correction_section: Option<Rect>,
     /// 右ペインの切り替えの行。
     pub side_pane_tabs: Option<Rect>,
     /// 右ペインの境界をつかむ場所。
@@ -248,7 +250,7 @@ pub struct VoxApp {
     /// 「詳細」のタイミングの強さのスライダーの値 (0〜100 の整数。 %)。 ①-3 の `timing_strength` とは別の値。 UI 状態で、
     /// 保存しない。 ドキュメントの差し替えでは変えない。
     timing_percent: u8,
-    /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消し・全体の上書きを押した後に出す結果の行。 UI 状態で、保存しない。
+    /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消し・全体の上書きを押した後に出す結果の文。 UI 状態で、保存しない。
     /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
     correction_result: Option<CorrectionResult>,
     /// 補正したタイミングが線とずれたかの判定の結果。 最後に commit した版が替わったときだけ判定し直す。
@@ -798,14 +800,14 @@ impl VoxApp {
         }
     }
 
-    /// 全体の補正か取り消しを実行し、結果の行を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。
+    /// 全体の補正か取り消しを実行し、結果の文を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。
     /// トランザクション (ドラッグ) の最中は何もしない。 最中に押されると、数える版 (最後に commit した版) と適用される版
     /// (ドラッグの仮の版) がずれるため。 `set_selected_notes_muted` などの音符の操作と同じである。 処理の順は次のとおり。
     /// 1. 入力中の欄があれば確定する
     /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数で決める。 押せない状態なら何もしない)
     /// 3. 全体の補正の計画 (`Session::plan_correction`。 選んでいる `補正の強さ` の補正率と、`タイミングの強さ`・細かさ) の
     ///    コマンドか、`ClearPitchCorrection` を適用する。 タイミングの結果の文は、適用する前の版から作る
-    /// 4. 結果の行を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)。 ステータス表示の文は、版が
+    /// 4. 結果の文を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)。 ステータス表示の文は、版が
     ///    変わらないときも残らないように消す
     pub(crate) fn run_correction(&mut self, request: CorrectionRequest) {
         if self.session.in_transaction() {
@@ -827,7 +829,7 @@ impl VoxApp {
                     CorrectionResult::Applied {
                         notes: counts.notes,
                         hand_edited: counts.hand_edited,
-                        timing: auto_correction::timing_sentences(document, &plan.tracks),
+                        timing: auto_correction::timing_outcome(document, &plan.tracks),
                     },
                     plan.command,
                 )
@@ -861,7 +863,7 @@ impl VoxApp {
 
     /// 手で直した値を消して、`target` の音符を補正し直す。 消すことと補正は 1 つの履歴になる。 結果はふつうの補正と同じ所に
     /// 出し、数と文は手の値を消した後の版 (`OverwritePlan::cleared`) から作る。 `すべての音符` は ①-3 の強さで補正して
-    /// 結果の行を置き (ステータス表示の文は消す)、`選んだ音符` は「詳細」の値で補正してステータス表示に出す (結果の行は
+    /// 結果の文を置き (ステータス表示の文は消す)、`選んだ音符` は「詳細」の値で補正してステータス表示に出す (結果の文は
     /// 変えない)。 計画を作れないとき (トランザクションの最中、選んだ音符がない) は何もしない。
     fn overwrite_manual_edits(&mut self, target: ManualOverwriteTarget) {
         match target {
@@ -874,10 +876,7 @@ impl VoxApp {
                 let result = CorrectionResult::Applied {
                     notes: counts.notes,
                     hand_edited: counts.hand_edited,
-                    timing: auto_correction::timing_sentences(
-                        &plan.cleared,
-                        &plan.correction.tracks,
-                    ),
+                    timing: auto_correction::timing_outcome(&plan.cleared, &plan.correction.tracks),
                 };
                 self.session.apply(plan.correction.command);
                 self.correction_result = Some(result);
@@ -1184,6 +1183,7 @@ impl VoxApp {
         self.layout.side_pane_tabs = None;
         self.layout.side_pane_handle = None;
         self.layout.inspector = None;
+        self.layout.auto_correction_section = None;
         self.layout.guide = None;
         self.layout.volume_slider = None;
         self.layout.pan_slider = None;
@@ -1203,8 +1203,11 @@ impl VoxApp {
             SidePaneMode::Detail => {
                 self.clear_stale_selection();
                 // 下から「自動補正」の欄、「音符」の欄を置き、残りにインスペクターを描く (どれも全体に背景を塗る)。
-                // 2 つの欄の高さの和は、中身の高さまでに抑える。 残りに入らないインスペクターは、縦にスクロールする
-                let auto_height = AUTO_CORRECTION_SECTION_HEIGHT.min(rects.content.height());
+                // 2 つの欄の高さの和は、中身の高さまでに抑える。 残りに入らないインスペクターは、縦にスクロールする。
+                // 「自動補正」の欄の高さは、ボタンが 1 行に入る幅かで変わる
+                let auto_height =
+                    auto_correction_section::section_height(ui, rects.content.width())
+                        .min(rects.content.height());
                 let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height() - auto_height);
                 let inspector_rect = Rect::from_min_max(
                     rects.content.min,
@@ -1254,7 +1257,7 @@ impl VoxApp {
                     apply_availability,
                     clear_availability,
                 );
-                // 選んだ音符への操作は、結果の行を変えない (結果の行は、全体の補正と取り消しだけが置く)
+                // 選んだ音符への操作は、結果の文を変えない (結果の文は、全体の補正と取り消しだけが置く)
                 if correction.apply {
                     self.apply_correction_to_selected_notes();
                 }
@@ -1262,6 +1265,7 @@ impl VoxApp {
                     self.clear_correction_of_selected_notes();
                 }
                 self.layout.inspector = Some(rects.content);
+                self.layout.auto_correction_section = Some(auto_rect);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;
                 self.layout.modulation_slider = scale_sliders.modulation;
@@ -1302,12 +1306,12 @@ impl VoxApp {
                     .get(committed, || self.session.timing_is_off_the_lines());
                 let notices = auto_correction::notices(committed, timing_off);
                 // ①-2 の歌い出しの行と、そのボタンと候補が操作するトラック
-                let alignment = guide::alignment_row(&self.session, self.selection.track);
-                let alignment_target = alignment.as_ref().and_then(|row| row.target);
+                let alignment = guide::alignment_step(&self.session, self.selection.track);
+                let alignment_target = alignment.target;
                 let alignment_availability = self.vocal_alignment_availability(alignment_target);
                 let export = guide::ExportStep {
                     percent: export_percent,
-                    result: self.export_result_text(),
+                    result: self.export_result_summary(),
                     enabled: !self.flow.closing,
                 };
                 let output = guide::show(
@@ -1334,11 +1338,7 @@ impl VoxApp {
                             apply,
                             clear,
                             timing_strength: &mut self.timing_strength,
-                            result: self
-                                .correction_result
-                                .as_ref()
-                                .map(CorrectionResult::lines)
-                                .unwrap_or_default(),
+                            result: self.correction_result.as_ref(),
                             notices,
                         },
                     },
@@ -1364,7 +1364,7 @@ impl VoxApp {
                 if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
                     self.run_correction(request);
                 }
-                // 終了の途中は `draw` が画面全体を無効にする (`ui.disable()`) ため、`判定する` は押せない
+                // 終了の途中は `draw` が画面全体を無効にする (`ui.disable()`) ため、`テンポとキーを判定する` は押せない
                 if output.karaoke_analysis_requested {
                     self.session.start_karaoke_analysis();
                 }
@@ -2329,18 +2329,29 @@ impl VoxApp {
         self.correction_resolution
     }
 
-    /// 結果の行を、`run_correction` を通さずに置く。
+    /// 結果の文を、`run_correction` を通さずに置く。
     #[cfg(test)]
     pub fn set_correction_result_for_test(&mut self, result: Option<CorrectionResult>) {
         self.correction_result = result;
     }
 
-    /// 結果の行の文 (複数の行は改行でつなぐ)。 出していなければ `None`。
+    /// 結果の文と直し方の文 (改行でつなぐ)。 出していなければ `None`。
     #[cfg(test)]
     pub fn correction_result_text(&self) -> Option<String> {
+        self.correction_result.as_ref().map(|result| {
+            std::iter::once(result.summary())
+                .chain(result.fixes().iter().cloned())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+
+    /// 結果の文のホバー。 出していないか、ホバーがなければ `None`。
+    #[cfg(test)]
+    pub fn correction_result_hint(&self) -> Option<String> {
         self.correction_result
             .as_ref()
-            .map(|result| result.lines().join("\n"))
+            .and_then(CorrectionResult::kept_hint)
     }
 
     /// ガイドで開いている段階。

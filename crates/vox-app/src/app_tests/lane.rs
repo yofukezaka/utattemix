@@ -716,14 +716,7 @@ impl Fixture {
             .into_iter()
             .filter_map(|shape| match shape {
                 Shape::Text(text) if text.galley.text() == name && list.contains(text.pos) => {
-                    text.galley.job.sections.first().map(|section| {
-                        let color = section.format.color;
-                        if color == Color32::PLACEHOLDER {
-                            text.fallback_color
-                        } else {
-                            color
-                        }
-                    })
+                    Some(crate::test_shapes::text_style(&text).1)
                 }
                 _ => None,
             })

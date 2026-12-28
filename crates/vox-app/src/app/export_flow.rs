@@ -10,8 +10,8 @@ use vox_core::{PreparedExport, Seconds, StartExportError, TrackId};
 use super::VoxApp;
 use super::project_flow::Env;
 use crate::export_messages::{
-    analyzing_message, default_export_name, export_result_message, open_folder_failed_message,
-    refusal_messages, source_in_use_message, with_wav_extension,
+    analyzing_message, default_export_name, export_result_message, export_result_summary,
+    open_folder_failed_message, refusal_messages, source_in_use_message, with_wav_extension,
 };
 use crate::export_window::{ExportView, ExportWindow, RangeChoice};
 
@@ -130,7 +130,15 @@ impl VoxApp {
         }
     }
 
-    /// ④-1 とステータス表示の結果の文。 終わった書き出しがなければ `None`。
+    /// ④-1 の結果の文 (最後の句点なし)。 終わった書き出しがなければ `None`。
+    pub(super) fn export_result_summary(&self) -> Option<String> {
+        self.export
+            .result
+            .as_ref()
+            .map(|result| export_result_summary(&result.dest, result.attenuation_tenths_db))
+    }
+
+    /// ステータス表示の結果の文。 終わった書き出しがなければ `None`。
     pub(super) fn export_result_text(&self) -> Option<String> {
         self.export
             .result

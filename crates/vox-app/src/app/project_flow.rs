@@ -194,7 +194,7 @@ impl VoxApp {
         // 同じ識別子の音符が差し替えの後にもありうるため、選んでいる音符は版の比べに任せず空にする
         self.selection.notes = NoteSelection::default();
         self.note_selection_document = None;
-        // 補正の結果の行は、差し替える前のドキュメントのもの。 強さと補正率は UI の設定として引き継ぐ
+        // 補正の結果の文は、差し替える前のドキュメントのもの。 強さと補正率は UI の設定として引き継ぐ
         self.correction_result = None;
         // 書き出しの結果も消す (差し替えた後に終わった書き出しの結果は、また出る)
         self.export.result = None;

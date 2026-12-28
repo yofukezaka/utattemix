@@ -28,6 +28,7 @@ use super::*;
 use crate::export_window::{BitDepth, ExportView, ExportWindow};
 use crate::guide::{CoverVocalStep, ExportStep, GuideStage, KaraokeStep};
 use crate::os_features::OsFeatures;
+use crate::test_shapes::text_styles;
 
 const TITLE: &str = "MIX 音源を書き出す";
 const MENU: &str = "MIX 音源を書き出す…";
@@ -38,14 +39,6 @@ const RATE: &str = "サンプルレート";
 const DEPTH: &str = "ビット深度";
 const CHANNELS: &str = "チャンネル";
 const DITHER: &str = "小さな音のざらつきを抑える（ディザ）";
-
-const INTRO: &str =
-    "カラオケと歌を合わせた 1 つの WAV ファイルを作ります。 迷ったら、設定はそのままで大丈夫です。";
-const RATE_NOTE: &str =
-    "1 秒間の音を、どれだけ細かく記録するかです。 投稿先に指定がなければ、そのままで大丈夫です。";
-const DEPTH_NOTE: &str = "音の大きさを、どれだけ細かく記録するかです。 迷ったら 24 bit のままにしてください。 16 bit は投稿先に指定されたとき、32 bit float はほかの音楽ソフトで続きを作るときに選びます。";
-const DITHER_NOTE: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
-const DITHER_NOTE_FLOAT: &str = "32 bit float では必要ありません。";
 
 const NO_AUDIBLE: &str = "音が出るトラックがないため、書き出せません。 音源を読み込むか、トラックのミュートを外してください。";
 const TOO_MANY: &str = "音が出るトラックが多すぎるため、書き出せません。 使わないトラックをミュートして、256 本以下にしてください。";
@@ -82,7 +75,7 @@ impl Fixture {
     }
 
     /// 書き出しの設定画面の中の、役割が `role` で文言が `text` のノード。
-    fn export_node(&self, role: Role, text: &str) -> Option<egui_kittest::Node<'_>> {
+    pub(super) fn export_node(&self, role: Role, text: &str) -> Option<egui_kittest::Node<'_>> {
         self.harness
             .query_by_role_and_label(Role::Window, TITLE)?
             .children_recursive()
@@ -299,33 +292,16 @@ fn the_window_shows_the_fixed_texts_from_top_to_bottom() {
     fixture.open_export();
 
     // コンボボックスの名前もラベルとして並ぶ。 並びは feature doc の `### 設定画面` の順
-    assert_eq!(
-        fixture.export_labels(),
-        [
-            INTRO,
-            RANGE,
-            RATE,
-            RATE_NOTE,
-            DEPTH,
-            DEPTH_NOTE,
-            CHANNELS,
-            DITHER_NOTE,
-        ]
-    );
+    assert_eq!(fixture.export_labels(), [RANGE, RATE, DEPTH, CHANNELS]);
     let dither = fixture
         .export_node(Role::CheckBox, DITHER)
         .map(|n| n.rect());
-    let note = fixture
-        .export_node(Role::Label, DITHER_NOTE)
-        .map(|n| n.rect());
     let export = fixture.export_node(Role::Button, EXPORT).map(|n| n.rect());
     let close = fixture.export_node(Role::Button, CLOSE).map(|n| n.rect());
-    let (Some(dither), Some(note), Some(export), Some(close)) = (dither, note, export, close)
-    else {
-        panic!("ディザ・説明・ボタンがある");
+    let (Some(dither), Some(export), Some(close)) = (dither, export, close) else {
+        panic!("ディザ・ボタンがある");
     };
-    assert!(dither.bottom() <= note.top());
-    assert!(note.bottom() <= export.top());
+    assert!(dither.bottom() <= export.top());
     assert!(export.right() <= close.left());
 
     assert_eq!(
@@ -340,7 +316,7 @@ fn the_window_shows_the_fixed_texts_from_top_to_bottom() {
         fixture.choice_states(CHANNELS),
         [
             ("ステレオ".to_string(), true),
-            ("モノラル（左右を混ぜて 1 つにします）".to_string(), true),
+            ("モノラル".to_string(), true),
         ]
     );
 }
@@ -378,16 +354,12 @@ fn v2_the_choices_start_at_the_defaults_and_stay_until_the_app_closes() {
 
     fixture.choose_export(RATE, "48 kHz");
     fixture.choose_export(DEPTH, "16 bit");
-    fixture.choose_export(CHANNELS, "モノラル（左右を混ぜて 1 つにします）");
+    fixture.choose_export(CHANNELS, "モノラル");
     fixture.click_dither();
     let assert_changed = |fixture: &Fixture, what: &str| {
         assert_eq!(fixture.selected(RATE), "48 kHz", "{what}");
         assert_eq!(fixture.selected(DEPTH), "16 bit", "{what}");
-        assert_eq!(
-            fixture.selected(CHANNELS),
-            "モノラル（左右を混ぜて 1 つにします）",
-            "{what}"
-        );
+        assert_eq!(fixture.selected(CHANNELS), "モノラル", "{what}");
         assert_eq!(fixture.dither(), (Some(Toggled::False), true), "{what}");
     };
     assert_changed(&fixture, "変えた直後");
@@ -447,18 +419,11 @@ fn v3_the_dither_is_remembered_for_each_depth() {
 
     fixture.choose_export(DEPTH, "32 bit float");
     assert_eq!(fixture.dither(), (Some(Toggled::False), false));
-    assert!(
-        fixture
-            .export_node(Role::Label, DITHER_NOTE_FLOAT)
-            .is_some()
-    );
-    assert!(fixture.export_node(Role::Label, DITHER_NOTE).is_none());
     // 無効のチェックは押しても変わらない
     fixture.click_dither();
     assert_eq!(fixture.dither(), (Some(Toggled::False), false));
     fixture.choose_export(DEPTH, "24 bit");
     assert_eq!(fixture.dither(), on, "24 bit の値は残る");
-    assert!(fixture.export_node(Role::Label, DITHER_NOTE).is_some());
     fixture.choose_export(DEPTH, "16 bit");
     assert_eq!(fixture.dither(), on, "16 bit の値は残る");
 }
@@ -690,15 +655,15 @@ fn many_missing_tracks_keep_the_buttons_on_the_screen() {
             "{label}: {rect:?} は {screen:?} の中"
         );
     }
-    // 理由の欄は高さ 140 px まで。 ディザの説明とボタンの間は、欄の上の 4 px、欄、ボタンの行の上の 24 px になる
-    let note = fixture
-        .export_node(Role::Label, DITHER_NOTE)
+    // 理由の欄は高さ 140 px まで。 ディザのチェックとボタンの間は、欄の上の 4 px、欄、ボタンの行の上の 24 px になる
+    let dither = fixture
+        .export_node(Role::CheckBox, DITHER)
         .map(|n| n.rect());
     let export = fixture.export_node(Role::Button, EXPORT).map(|n| n.rect());
-    let (Some(note), Some(export)) = (note, export) else {
-        panic!("ディザの説明とボタンがある");
+    let (Some(dither), Some(export)) = (dither, export) else {
+        panic!("ディザのチェックとボタンがある");
     };
-    let between = export.top() - note.bottom();
+    let between = export.top() - dither.bottom();
     assert!((167.0..=169.0).contains(&between), "間の高さ: {between}");
 }
 
@@ -892,13 +857,13 @@ fn the_window_does_not_respond_while_a_modal_or_the_shutdown_is_in_progress() {
 
 // ---- 画面だけ: `書き出す…` を押したことを返すか ----
 
-struct Alone {
+pub(super) struct Alone {
     window: ExportWindow,
-    view: ExportView,
+    pub(super) view: ExportView,
     pressed: usize,
 }
 
-fn alone(refusal: &[&str], enabled: bool) -> Harness<'static, Alone> {
+pub(super) fn alone(refusal: &[&str], enabled: bool) -> Harness<'static, Alone> {
     let builder = with_app_fonts(Harness::builder().with_size(INITIAL_SIZE));
     let state = Alone {
         window: ExportWindow::default(),
@@ -1593,12 +1558,12 @@ fn the_selection_stays_chosen_after_closing_and_reopening() {
 
 const EXPORT_STAGE: &str = "▸ ④ 書き出し";
 const STEP_TITLE: &str = "MIX 音源を書き出す";
-const GUIDE_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
 const OPEN_FOLDER: &str = "フォルダを開く";
 const EXPORTING: &str = "書き出しています";
 
-fn written_text(name: &str) -> String {
-    format!("「{name}」に書き出しました。")
+/// ④-1 の結果の文。 ステータス表示は、これに句点を足した文になる。
+fn written_summary(name: &str) -> String {
+    format!("「{name}」に書き出しました")
 }
 
 /// フォルダを開く呼び出しを覚える偽の OS の機能。 `fail` が真なら開けないと答える。
@@ -1669,8 +1634,8 @@ impl Fixture {
         self.harness.run_steps(3);
     }
 
-    /// ④-1 とステータス表示の結果の行 (`「` で始まる行) が、どちらも `expected` だけであること。 `None` なら、
-    /// どちらにもなく、`フォルダを開く` もないこと。
+    /// 結果の行 (`「` で始まる行) が、④-1 は `expected` だけ、ステータス表示は `expected` に句点を足した文だけ
+    /// であること。 `None` なら、どちらにもなく、`フォルダを開く` もないこと。
     #[track_caller]
     fn assert_result(&self, expected: Option<&str>, what: &str) {
         let guide: Vec<String> = self
@@ -1684,7 +1649,9 @@ impl Fixture {
             .collect();
         let expected: Vec<String> = expected.into_iter().map(str::to_string).collect();
         assert_eq!(guide, expected, "{what}: ④-1");
-        assert_eq!(status, expected, "{what}: ステータス表示");
+        let expected_status: Vec<String> =
+            expected.iter().map(|text| format!("{text}。")).collect();
+        assert_eq!(status, expected_status, "{what}: ステータス表示");
         assert_eq!(
             self.guide_part(Role::Button, OPEN_FOLDER).is_some(),
             !expected.is_empty(),
@@ -1718,7 +1685,7 @@ impl Fixture {
 #[test]
 fn v1_the_guide_button_opens_the_same_window() {
     let (mut fixture, fs) = export_stage_fixture("ex-v1-guide");
-    assert_eq!(fixture.export_step_texts(), [STEP_TITLE, GUIDE_DESCRIPTION]);
+    assert_eq!(fixture.export_step_texts(), [STEP_TITLE]);
     fixture.assert_export_step_keeps_the_number("書き出しの前");
 
     fixture.press_guide_button(MENU);
@@ -1754,7 +1721,7 @@ fn v1_the_guide_button_opens_the_same_window() {
     stop.release();
     fixture.wait_jobs();
     fixture.harness.run_steps(3);
-    fixture.assert_result(Some(&written_text("mix.wav")), "完了");
+    fixture.assert_result(Some(&written_summary("mix.wav")), "完了");
     fixture.assert_export_step_keeps_the_number("結果が出た後");
 }
 
@@ -1831,7 +1798,7 @@ fn guide_alone(
                         karaoke: KaraokeStep::NoKaraoke,
                         karaoke_analysis: crate::availability::Availability::ENABLED,
                         notes_analysis: crate::availability::Availability::ENABLED,
-                        alignment: None,
+                        alignment: Default::default(),
                         alignment_availability: crate::availability::Availability::ENABLED,
                         correction_done: false,
                         load_enabled: true,
@@ -1850,7 +1817,7 @@ fn guide_alone(
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
                             clear: crate::availability::Availability::when(false, || None),
-                            result: Vec::new(),
+                            result: None,
                             notices: Vec::new(),
                         },
                     },
@@ -1862,6 +1829,37 @@ fn guide_alone(
         );
     harness.run();
     harness
+}
+
+// ---- f203 J17・J25: ④-1 の文 ----
+
+#[test]
+fn j17_the_export_step_starts_with_the_button() {
+    let (fixture, _fs) = export_stage_fixture("ex-j17-first");
+    let below_title: Vec<(Role, String)> = fixture
+        .guide_nodes()
+        .into_iter()
+        .map(|(role, text, _, _)| (role, text))
+        .skip_while(|(role, text)| !(*role == Role::Label && text == STEP_TITLE))
+        .skip(1)
+        .collect();
+    assert_eq!(below_title, [(Role::Button, MENU.to_string())]);
+}
+
+#[test]
+fn j25_the_export_step_writes_the_progress_and_the_result_in_small_weak_text() {
+    let cases = [
+        (Some(42_u8), None, "書き出しています… 42%"),
+        (None, Some("結果の文"), "結果の文"),
+    ];
+    for (percent, result, text) in cases {
+        let harness = guide_alone(percent, result, true);
+        assert_eq!(
+            text_styles(&harness, text),
+            [(12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2))],
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -1903,7 +1901,7 @@ fn v9_the_result_is_shown_until_the_next_export_or_a_replacement() {
     let saved = fixture.save_as("p0");
     let first = fixture.tmp.path().join("mix.wav");
     fixture.export_and_wait(&first);
-    let result = written_text("mix.wav");
+    let result = written_summary("mix.wav");
     fixture.assert_result(Some(&result), "完了");
 
     // 編集と「元に戻す」では残る
@@ -1932,7 +1930,7 @@ fn v9_the_result_is_shown_until_the_next_export_or_a_replacement() {
     fixture.wait_jobs();
     fixture.harness.run_steps(3);
     *fs.stop_create.lock().unwrap() = None;
-    fixture.assert_result(Some(&written_text("second.wav")), "2 つ目の完了");
+    fixture.assert_result(Some(&written_summary("second.wav")), "2 つ目の完了");
 
     // 新規で消える
     fixture.file_item("新規プロジェクト");
@@ -1982,13 +1980,13 @@ fn v9_the_result_is_shown_until_the_next_export_or_a_replacement() {
 #[test]
 fn v9_the_attenuation_is_shown_only_when_lowered() {
     let cases = [
-        (1.0_f32, "24 bit", "「mix.wav」に書き出しました。"),
+        (1.0_f32, "24 bit", "「mix.wav」に書き出しました"),
         (
             1.01,
             "24 bit",
-            "「mix.wav」に書き出しました。 音が割れないように、全体の音量を 0.1 dB 下げました。",
+            "「mix.wav」に書き出しました。 音が割れないように、全体の音量を 0.1 dB 下げました",
         ),
-        (1.01, "32 bit float", "「mix.wav」に書き出しました。"),
+        (1.01, "32 bit float", "「mix.wav」に書き出しました"),
     ];
     for (peak, depth, expected) in cases {
         let mut fixture = Fixture::new("ex-v9-level");
@@ -2022,7 +2020,7 @@ fn v9_an_export_that_ends_after_a_replacement_is_shown() {
     stop.release();
     fixture.wait_jobs();
     fixture.wait_reopen();
-    fixture.assert_result(Some(&written_text("mix.wav")), "差し替えた後の完了");
+    fixture.assert_result(Some(&written_summary("mix.wav")), "差し替えた後の完了");
 }
 
 #[test]
@@ -2056,7 +2054,7 @@ fn v12_the_folder_button_opens_the_folder_of_the_file() {
             folder.display()
         )]
     );
-    fixture.assert_result(Some(&written_text("mix.wav")), "開けなくても結果は残る");
+    fixture.assert_result(Some(&written_summary("mix.wav")), "開けなくても結果は残る");
 }
 
 #[test]
@@ -2068,11 +2066,10 @@ fn the_narrowest_side_pane_and_a_long_name_keep_the_export_step_complete() {
     let name = format!("{}.wav", "a".repeat(80));
     fixture.export_and_wait(&fixture.tmp.path().join(&name));
 
-    let result = written_text(&name);
+    let result = written_summary(&name);
     fixture.assert_result(Some(&result), "長い名前");
     let side = must(fixture.app().layout().side_pane, "side_pane");
     for (role, label) in [
-        (Role::Label, GUIDE_DESCRIPTION),
         (Role::Button, MENU),
         (Role::Label, result.as_str()),
         (Role::Button, OPEN_FOLDER),
@@ -2097,7 +2094,16 @@ fn the_narrowest_side_pane_and_a_long_name_keep_the_export_step_complete() {
             _ => None,
         })
         .collect();
-    for label in [GUIDE_DESCRIPTION, MENU, result.as_str(), OPEN_FOLDER] {
+    let height = painted
+        .iter()
+        .find(|(text, _, _)| *text == result)
+        .map(|(_, rect, _)| rect.height());
+    // 12 px の 1 行は 20 px より低い
+    assert!(
+        height.is_some_and(|height| height > 20.0),
+        "結果は折り返す: {height:?}"
+    );
+    for label in [MENU, result.as_str(), OPEN_FOLDER] {
         let found = painted.iter().find(|(text, _, _)| text == label);
         assert!(
             found.is_some_and(|(_, rect, elided)| !elided && rect.right() <= side.right()),
@@ -2109,7 +2115,7 @@ fn the_narrowest_side_pane_and_a_long_name_keep_the_export_step_complete() {
 #[test]
 fn the_status_keeps_the_notice_the_result_and_the_job_rows() {
     let notice = "動かせる所まで動かしました。".repeat(4);
-    let result = written_text(&format!("{}.wav", "a".repeat(60)));
+    let result = format!("{}。", written_summary(&format!("{}.wav", "a".repeat(60))));
     let reports = [AlignmentReport {
         track: TrackId(1),
         track_name: "歌".to_string(),

@@ -9,9 +9,10 @@ use vox_core::{
     format_saved_at,
 };
 
-/// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J ではステータス表示に、選べない結合の
-/// 項目ではホバーの文に出す。
+/// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J でステータス表示に出す。
 pub const MERGE_REFUSED_MESSAGE: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
+/// `MERGE_REFUSED_MESSAGE` の、選べない結合の項目のホバーに出す形 (最後の句点がない)。
+pub const MERGE_REFUSED_REASON: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます";
 
 /// 開始位置と長さの変更が止まった理由の文 (design doc `2026-12-22-phase3-timing-edit-design.md` の
 /// `### 理由の文の一覧`)。 左右と右端のドラッグのポインターの近くと、← / → のステータス表示に出す。
@@ -84,7 +85,7 @@ pub fn onset_stop_message(stop: OnsetStop) -> &'static str {
             "曲の頭に届いたため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。"
         }
         OnsetStop::MovesCorrectedPosition => {
-            "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択中の音符の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。"
+            "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。"
         }
         OnsetStop::MovesHeardPosition => {
             "この音符か近くの音符のタイミングを変えてあるため、これ以上動かせません。先にその音符の「タイミングを元に戻す」を使うと動かせます。"
@@ -204,16 +205,16 @@ pub fn buffer_option_label(option: &BufferOption) -> String {
 pub const UNSAVED_CHANGES_QUESTION: &str = "変更を保存しますか?";
 
 /// 確認のダイアログの、元に戻せないボタンのホバーの文: 未保存の変更の確認の「保存しない」。
-pub const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません。";
+pub const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません";
 
 /// 同じく、復旧の提案の「破棄する」。
-pub const DISCARD_RECOVERY_HINT: &str = "自動保存した作業は消えて、元に戻せません。";
+pub const DISCARD_RECOVERY_HINT: &str = "自動保存した作業は消えて、元に戻せません";
 
 /// 同じく、プロジェクトの保存先の「上書きする」。
-pub const OVERWRITE_PROJECT_HINT: &str = "前のプロジェクトは消えて、元に戻せません。";
+pub const OVERWRITE_PROJECT_HINT: &str = "前のプロジェクトは消えて、元に戻せません";
 
 /// 同じく、書き出し先の「上書きする」。
-pub const OVERWRITE_EXPORT_HINT: &str = "前のファイルは消えて、元に戻せません。";
+pub const OVERWRITE_EXPORT_HINT: &str = "前のファイルは消えて、元に戻せません";
 
 /// 画面が出る前の起動の失敗のメッセージの文。 `log_file` は今回のログのファイルで、作れていないときは `None`
 /// (ログを案内する最後の段落を出さない)。
@@ -359,8 +360,8 @@ pub fn shift_text(shift: Seconds) -> String {
     format!("{millis} ms {direction}")
 }
 
-/// 歌い出しを `shift` だけ動かしたことの文。 ガイドの ①-2 と、ステータス表示の結果の行が使う。
-pub fn alignment_moved_text(shift: Seconds) -> String {
+/// 歌い出しを `shift` だけ動かしたことの文。 ステータス表示の結果の行 (`alignment_report_text`) だけが使う。
+fn alignment_moved_text(shift: Seconds) -> String {
     format!("歌い出しを {}へ動かしました", shift_text(shift))
 }
 
@@ -489,7 +490,7 @@ mod tests {
             ),
             (
                 OnsetStop::MovesCorrectedPosition,
-                "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択中の音符の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。",
+                "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。",
             ),
             (
                 OnsetStop::MovesHeardPosition,
@@ -900,6 +901,14 @@ mod tests {
         assert_eq!(
             MERGE_REFUSED_MESSAGE,
             "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。"
+        );
+    }
+
+    #[test]
+    fn the_hover_reason_for_a_refused_merge_drops_only_the_last_period() {
+        assert_eq!(
+            MERGE_REFUSED_REASON,
+            "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます"
         );
     }
 

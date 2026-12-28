@@ -67,7 +67,7 @@ pub enum ManualOverwriteChoice {
 const MANUAL_OVERWRITE_WIDTH: f32 = 440.0;
 
 /// 対象の音符が 0 個で押せないときの理由。
-const NO_TARGET_NOTES: &str = "対象の音符がありません。";
+const NO_TARGET_NOTES: &str = "対象の音符がありません";
 
 /// Esc が押されていれば、そのイベントを取り出して `true` を返す。
 fn escape_pressed(ctx: &egui::Context) -> bool {
