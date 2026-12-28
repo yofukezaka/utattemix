@@ -145,7 +145,7 @@ fn resting_scene(label: &str) -> (Fixture, FakeOutput) {
     (fixture, fake)
 }
 
-/// 5 本のトラックのレーンが、レーンの表示領域 (400 px) を下まで埋める場面。 下端の中央のボタンは、5 本目のレーンに重なる。
+/// 5 本のトラックのレーンが、レーンの表示領域 (480 px) を下まで埋める場面。 下端の中央のボタンは、5 本目のレーンに重なる。
 #[track_caller]
 pub(super) fn five_lane_scene(label: &str) -> (Fixture, FakeOutput) {
     let (mut fixture, fake) = paging_scene(label, 40);

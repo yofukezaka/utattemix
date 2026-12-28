@@ -19,7 +19,7 @@ use crate::slider::{KNOB_RADIUS, SLIDER_HEIGHT, SliderLayout, draw_slider, knob_
 use crate::theme;
 use crate::time_axis::RULER_HEIGHT;
 
-/// 役割の表示名 (メニューの項目と一覧の行で同じ文言を使う)。
+/// 役割の表示名 (メニューの項目に使う。 一覧の行の表記は `kind_labels`)。
 pub const ROLE_LABELS: [(&str, TrackRole); 4] = [
     ("カラオケ音源", TrackRole::Karaoke),
     ("オリジナル音源", TrackRole::OriginalMix),

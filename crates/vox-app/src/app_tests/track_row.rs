@@ -1233,10 +1233,15 @@ fn t6_the_list_slider_works_whatever_is_selected_or_shown() {
 #[test]
 fn t6_the_list_slider_works_on_a_missing_track() {
     let (mut fixture, _, _) = super::project::s14("f209-missing-volume", None);
+    // 操作しない行を選んでおき、選択が移ることも外れることも分かるようにする
+    fixture.click_row(1);
+    let selected = fixture.app().selected_track();
+    assert_eq!(selected, Some(fixture.row_track(1).id));
     let pos = fixture.slider_pos(0, 101.0);
     fixture.click_slider(pos);
     assert_db(fixture.row_volume(0), -27.0);
     assert_eq!(fixture.row_volume(1), 0.0);
+    assert_eq!(fixture.app().selected_track(), selected);
 }
 
 #[test]
