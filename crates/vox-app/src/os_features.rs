@@ -79,7 +79,8 @@ impl OsFeatures for SystemOsFeatures {
             CLIPBOARD_OPEN_ATTEMPTS,
             || std::thread::sleep(CLIPBOARD_OPEN_WAIT),
             // SAFETY: 持ち主のウィンドウは、省略できるので null を渡す。
-            // null で開いても `SetClipboardData` が成功することは、実際に動かして確かめた (Windows 11 10.0.26300)。
+            // Microsoft の文書は、null で開いて `EmptyClipboard` を呼ぶと `SetClipboardData` が失敗すると書くが、
+            // Windows 11 (10.0.26300) で置けることを確かめた。 経緯は `docs/thoughts/2026-12-28-f152-plan-decisions.md`。
             || unsafe { OpenClipboard(null_mut()) } != 0,
         );
         let copied = opened && {

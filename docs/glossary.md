@@ -183,7 +183,7 @@
 | 選んだ音符 | `NoteSelection` | ボーカル編集の表示対象のトラックの識別子 (`target`)、選んだ音符の識別子 (`NoteId`) の集合 (`ids`)、起点の音符 (`anchor`) を持つ値。 表示対象が変わると空になり、ドキュメントの版が変わると表示対象のトラックにない識別子を外す |
 | 起点の音符 | `NoteSelection::anchor` | 最後にクリックまたは Ctrl+クリックした音符。 Shift+クリックで選ぶ範囲の始まりになる。 なければ `None`。 Shift+クリック、範囲のドラッグ、Ctrl+A では変えない |
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
-| 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の 2 段の欄で、上の段が分・秒の目盛り、下の段が小節番号。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
+| 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の 2 段の欄で、上の段が分・秒の目盛り、下の段が小節番号。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く。 「ショートカット一覧」のマウスの操作では `時間の目盛り` と書く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
 | ページ送り | `PlaybackPaging`（vox-app の `playback_paging.rs`）、`PagingInput`、`TimelineState::paging`、`TimelineState::move_view_by_hand` | 再生中に再生位置が表示の外へ出たら、表示の横の位置を動かすこと（右端から出たら 1 画面分、飛んだ先と再生の始まりは左端）。 停止中と一時停止中、ボタンを押している間は動かさない。 「先読み」の「ページ」（ソースキャッシュの単位）とは別のもの |
 | 休む（ページ送り） | `PlaybackPaging` の `resting`、`PlaybackPaging::is_resting` | 手で表示を動かして再生位置が見えなくなり、ページ送りを止めている状態。 再生位置が表示の中に入るか、再生を始め直すか、`再生位置へ戻る` を押すと解ける |
