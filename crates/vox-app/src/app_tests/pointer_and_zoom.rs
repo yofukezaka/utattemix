@@ -771,7 +771,7 @@ fn s1_left_click_on_a_lane_selects_the_track() {
     let (first, second) = (fixture.track_id(0), fixture.track_id(1));
     assert_eq!(fixture.app().selected_track(), None);
 
-    // 2 本目のレーン (上端から 80〜160 px) をクリック: 2 本目が選ばれ、再生位置も押した位置へ移る
+    // 2 本目のレーン (上端から 96〜192 px) をクリック: 2 本目が選ばれ、再生位置も押した位置へ移る
     let pos = fixture.lane_pos(300.0, 1);
     fixture.click_at(pos);
     assert_eq!(fixture.app().selected_track(), Some(second));

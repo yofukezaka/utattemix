@@ -1007,7 +1007,10 @@ fn t11_a_collapsed_lane_draws_its_waveform_and_background_within_44px() {
         .into_iter()
         .map(|(_, length)| length)
         .fold(0.0, f32::max);
-    assert!(longest <= 96.0, "展開したレーンは 96 px: {longest}");
+    assert!(
+        (90.0..=96.0).contains(&longest),
+        "展開したレーンは 96 px: {longest}"
+    );
     let collapsed_longest = fixture
         .shapes()
         .into_iter()
