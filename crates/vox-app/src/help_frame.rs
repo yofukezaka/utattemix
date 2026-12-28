@@ -1,4 +1,4 @@
-//! 「ヘルプ」メニューから開くウィンドウ (使い方、ショートカット一覧、バージョン情報) の、開閉と枠とスクロール。
+//! 「ヘルプ」メニューから開くウィンドウ (使い方、ショートカット一覧、バージョン情報) の、開閉と枠とスクロールと、中身の見出し。
 //! 中身は、呼ぶ側が描く。 スクロールするウィンドウの大きさの定数は、自分で枠を持つ「ライセンス表記」も使う。
 
 use eframe::egui;
@@ -14,6 +14,17 @@ pub const SCROLL_BODY_MAX_HEIGHT: f32 = 480.0;
 /// スクロールするウィンドウの高さ (題の行と余白を含む) の初めの値。 egui の既定 (420 px) のままだと、本文が
 /// `SCROLL_BODY_MAX_HEIGHT` に届かない。
 pub const SCROLL_WINDOW_DEFAULT_HEIGHT: f32 = SCROLL_BODY_MAX_HEIGHT + 100.0;
+/// 中身の見出しの文字の大きさ (px)。
+const HEADING_SIZE: f32 = 16.0;
+
+/// 中身のまとまりの見出し。
+pub fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(HEADING_SIZE)
+            .color(theme::TEXT),
+    );
+}
 
 /// ウィンドウの題と、開いているか。 ウィンドウの ID は題から作る。
 pub struct HelpFrame {
@@ -49,10 +60,6 @@ impl HelpFrame {
 
     /// 本文が縦にスクロールするウィンドウを描く。 本文の幅は 640 px、文を折り返す幅は 628 px、本文の高さは
     /// 480 px まで。 閉じていれば何もしない。
-    #[allow(
-        dead_code,
-        reason = "「使い方」と「ショートカット一覧」の画面 (#282 の Task 3・4) が使う。 使うときに外す"
-    )]
     pub fn show_scrolling(&mut self, ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
         self.show_window(ctx, Some(SCROLL_WINDOW_DEFAULT_HEIGHT), |ui| {
             ui.set_width(SCROLL_BODY_WIDTH);

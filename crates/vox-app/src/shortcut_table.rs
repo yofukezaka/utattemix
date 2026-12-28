@@ -1,5 +1,6 @@
-//! キーボードのショートカットの表。 キーの割り当てと、それが効く条件、メニューに出す表記を 1 か所に集める。
-//! キーの処理 (`handle_shortcuts`) とメニューの項目の表記は、どちらもこの表から作る。
+//! キーボードのショートカットの表。 キーの割り当てと、それが効く条件、メニューに出す表記、ショートカット一覧に
+//! 出す表記と説明を 1 か所に集める。
+//! キーの処理 (`handle_shortcuts`)、メニューの項目の表記、「ショートカット一覧」の画面は、どれもこの表から作る。
 //! モーダルの表示中に効かないことは、表ではなく呼ぶ側 (`handle_shortcuts`) が先に戻ることで保つ。
 //! ボーカル編集のキー (`ShortcutScope::VocalEditor` の行) は、呼ぶ側が条件を満たすと判定したときだけ
 //! `consume_vocal_editor` で取り出す。 条件を満たさないときは、その行のキーを消費せずに入力に残す。
@@ -70,6 +71,35 @@ impl ShortcutAction {
         ShortcutAction::MuteSelectedNotes,
     ];
 
+    /// ショートカット一覧に出す説明。 操作を足して説明を書かないとビルドが失敗するように、`_` の枝を置かない。
+    pub fn description(self) -> &'static str {
+        match self {
+            ShortcutAction::Undo => "元に戻す",
+            ShortcutAction::Redo => "やり直す",
+            ShortcutAction::SaveProject => "プロジェクトを保存する",
+            ShortcutAction::PlayPause => "再生する、一時停止する",
+            ShortcutAction::SelectAllNotes => "すべての音符を選ぶ",
+            ShortcutAction::ClearNoteSelection => "音符の選択をやめる",
+            ShortcutAction::RaisePitch => "選んだ音符を高くする",
+            ShortcutAction::LowerPitch => "選んだ音符を低くする",
+            ShortcutAction::RaisePitchInverted => {
+                "「半音に合わせる」を逆にして、選んだ音符を高くする"
+            }
+            ShortcutAction::LowerPitchInverted => {
+                "「半音に合わせる」を逆にして、選んだ音符を低くする"
+            }
+            ShortcutAction::RaisePitchFine => "選んだ音符を少しだけ高くする",
+            ShortcutAction::LowerPitchFine => "選んだ音符を少しだけ低くする",
+            ShortcutAction::MoveNotesEarlier => "選んだ音符を前へ動かす",
+            ShortcutAction::MoveNotesLater => "選んだ音符を後ろへ動かす",
+            ShortcutAction::MoveNotesEarlierFine => "選んだ音符を少しだけ前へ動かす",
+            ShortcutAction::MoveNotesLaterFine => "選んだ音符を少しだけ後ろへ動かす",
+            ShortcutAction::SplitNoteAtPointer => "ポインターの位置で音符を分ける",
+            ShortcutAction::MergeSelectedNotes => "選んだ音符をつなげる",
+            ShortcutAction::MuteSelectedNotes => "選んだ音符を無音にする",
+        }
+    }
+
     /// 音符の開始位置を動かす操作 (← / → とその Shift つき) か。
     fn moves_note_starts(self) -> bool {
         matches!(
@@ -129,6 +159,27 @@ pub struct Shortcut {
     pub repeat: bool,
     /// ポップアップ (メニューなど) が開いているときは、そのポップアップを閉じるキーとして譲り、消費しないか。
     pub yields_to_popup: bool,
+}
+
+impl Shortcut {
+    /// ショートカット一覧に出すキーの表記。 修飾キーとキーを `+` でつなぐ。 メニューの表記 (`menu_text`) と違い、
+    /// 矢印は記号、Escape は `Esc` にする (`Key::name` は、矢印を `Up` などの英語で返すため)。
+    pub fn key_text(&self) -> String {
+        let key = match self.key {
+            egui::Key::ArrowUp => "↑",
+            egui::Key::ArrowDown => "↓",
+            egui::Key::ArrowLeft => "←",
+            egui::Key::ArrowRight => "→",
+            egui::Key::Escape => "Esc",
+            key => key.name(),
+        };
+        let modifiers = egui::ModifierNames::NAMES.format(&self.modifiers, false);
+        if modifiers.is_empty() {
+            key.to_string()
+        } else {
+            format!("{modifiers}+{key}")
+        }
+    }
 }
 
 /// ショートカットの表。
@@ -537,6 +588,75 @@ mod tests {
     ) -> Option<ShortcutAction> {
         let mut input = input_with(vec![key_press(key, modifiers)]);
         ShortcutTable::consume(&mut input, text_edit_focused)
+    }
+
+    #[test]
+    fn the_rows_have_the_scope_key_text_and_description_of_the_shortcut_list() {
+        use ShortcutScope::{Anywhere, VocalEditor};
+        let expected = [
+            (Anywhere, "Ctrl+S", "プロジェクトを保存する"),
+            (Anywhere, "Ctrl+Z", "元に戻す"),
+            (Anywhere, "Ctrl+Y", "やり直す"),
+            (Anywhere, "Ctrl+Shift+Z", "やり直す"),
+            (Anywhere, "Space", "再生する、一時停止する"),
+            (VocalEditor, "Ctrl+A", "すべての音符を選ぶ"),
+            (VocalEditor, "Esc", "音符の選択をやめる"),
+            (VocalEditor, "↑", "選んだ音符を高くする"),
+            (VocalEditor, "↓", "選んだ音符を低くする"),
+            (
+                VocalEditor,
+                "Alt+↑",
+                "「半音に合わせる」を逆にして、選んだ音符を高くする",
+            ),
+            (
+                VocalEditor,
+                "Alt+↓",
+                "「半音に合わせる」を逆にして、選んだ音符を低くする",
+            ),
+            (VocalEditor, "Shift+↑", "選んだ音符を少しだけ高くする"),
+            (VocalEditor, "Shift+↓", "選んだ音符を少しだけ低くする"),
+            (VocalEditor, "←", "選んだ音符を前へ動かす"),
+            (VocalEditor, "→", "選んだ音符を後ろへ動かす"),
+            (VocalEditor, "Shift+←", "選んだ音符を少しだけ前へ動かす"),
+            (VocalEditor, "Shift+→", "選んだ音符を少しだけ後ろへ動かす"),
+            (VocalEditor, "S", "ポインターの位置で音符を分ける"),
+            (VocalEditor, "J", "選んだ音符をつなげる"),
+            (VocalEditor, "Delete", "選んだ音符を無音にする"),
+        ];
+        let actual: Vec<(ShortcutScope, String, &str)> = ShortcutTable::ROWS
+            .iter()
+            .map(|row| (row.scope, row.key_text(), row.action.description()))
+            .collect();
+        assert_eq!(
+            actual,
+            expected.map(|(scope, key, description)| (scope, key.to_string(), description))
+        );
+    }
+
+    #[test]
+    fn the_rows_of_one_action_are_next_to_each_other() {
+        for action in ShortcutAction::ALL {
+            let positions: Vec<usize> = ShortcutTable::ROWS
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.action == action)
+                .map(|(index, _)| index)
+                .collect();
+            assert!(
+                positions.windows(2).all(|pair| pair[0] + 1 == pair[1]),
+                "{action:?}: {positions:?}"
+            );
+        }
+    }
+
+    /// ショートカット一覧の表記 (矢印の記号、`Esc`) は、メニューの表記に使わない。
+    #[test]
+    fn menu_texts_keep_the_key_names_of_egui() {
+        assert_eq!(ShortcutTable::menu_text(ShortcutAction::RaisePitch), "Up");
+        assert_eq!(
+            ShortcutTable::menu_text(ShortcutAction::ClearNoteSelection),
+            "Escape"
+        );
     }
 
     #[test]

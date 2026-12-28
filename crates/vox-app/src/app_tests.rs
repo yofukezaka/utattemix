@@ -99,6 +99,7 @@ mod rhea_windows;
 mod scale_slider;
 mod scrollbar;
 mod selection_band;
+mod shortcut_window;
 mod shortcuts;
 mod snap_unit;
 mod split_merge_mute;

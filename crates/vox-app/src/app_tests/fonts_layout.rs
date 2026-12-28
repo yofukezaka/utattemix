@@ -567,6 +567,62 @@ const LICENSE_CONTENT: &[&str] = &[
     "Microsoft の C ランタイムについて",
 ];
 
+/// 「ショートカット一覧」の本文の下に続いて、確かめから除いてよい文。 どの行から下に続くかは、行の高さ (Segoe UI が
+/// あるかどうか) で変わるので、「ボーカル編集で」の表の後ろの方から下を並べる。
+const SHORTCUT_CONTENT: &[&str] = &[
+    "←",
+    "選んだ音符を前へ動かす",
+    "→",
+    "選んだ音符を後ろへ動かす",
+    "Shift+←",
+    "選んだ音符を少しだけ前へ動かす",
+    "Shift+→",
+    "選んだ音符を少しだけ後ろへ動かす",
+    "S",
+    "ポインターの位置で音符を分ける",
+    "J",
+    "選んだ音符をつなげる",
+    "Delete",
+    "選んだ音符を無音にする",
+    "マウスの操作",
+    "時間の目盛り",
+    "クリック",
+    "再生する位置を移す",
+    "ドラッグ",
+    "範囲を選ぶ",
+    "ピンクの帯の端をドラッグ",
+    "ループ範囲を直す",
+    "タイムライン",
+    "Ctrl+ホイール",
+    "横に拡大・縮小する",
+    "Shift+ホイール",
+    "左右に動かす",
+    "中ボタンのクリック",
+    "波形を左右にドラッグ",
+    "トラックの開始位置を動かす",
+    "音符",
+    "音符を選ぶ",
+    "Ctrl+クリック",
+    "選ぶ音符を足す、外す",
+    "Shift+クリック",
+    "前に選んだ音符から、押した音符までを選ぶ",
+    "何もない所をドラッグ",
+    "囲んだ音符を選ぶ",
+    "上下にドラッグ",
+    "音の高さを変える",
+    "左右にドラッグ",
+    "歌い始めの位置を変える",
+    "右端を左右にドラッグ",
+    "長さを変える",
+    "Alt を押しながらドラッグ",
+    "「半音に合わせる」「拍に合わせる」を逆にする",
+    "右クリック",
+    "分ける、つなげる、無音にするなどのメニューを開く",
+    "ウィンドウ",
+    "音声ファイルをドロップ",
+    "歌ってみたボーカルとして読み込む",
+];
+
 /// 右ペインの、今の表示のスクロールする領域。
 fn side_pane_scroll(fixture: &Fixture) -> ScrollView {
     let layout = fixture.app().layout();
@@ -717,6 +773,28 @@ fn check_windows(pixels_per_point: f32) {
         ],
         &[GUIDE_CONTENT, LICENSE_CONTENT].concat(),
         &what("ライセンス表記"),
+    );
+
+    let mut fixture = loaded_fixture("s10-shortcuts", pixels_per_point);
+    fixture.click_menu("ヘルプ");
+    fixture.press("ショートカット一覧");
+    assert_window_is_open(&fixture, "ショートカット一覧");
+    // 本文はスクロールする。 領域は、先頭の見出しを切り抜く範囲
+    let body = fixture
+        .clipped_shapes()
+        .into_iter()
+        .find_map(|(clip, shape)| match shape {
+            Shape::Text(text) if text.galley.text() == "どの画面でも" => Some(clip),
+            _ => None,
+        });
+    assert_nothing_is_cut(
+        &fixture,
+        &[
+            side_pane_scroll(&fixture),
+            ScrollView::from_top(must(body, "ショートカット一覧の本文")),
+        ],
+        &[GUIDE_CONTENT, SHORTCUT_CONTENT].concat(),
+        &what("ショートカット一覧"),
     );
 
     let mut fixture = loaded_fixture("s10-version", pixels_per_point);

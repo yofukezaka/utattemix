@@ -65,6 +65,7 @@ use crate::playback_paging::PagingInput;
 use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
+use crate::shortcut_window::ShortcutWindow;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::slider::SliderLayout;
 use crate::status;
@@ -293,6 +294,7 @@ pub struct VoxApp {
     cache_settings: CacheSettingsWindow,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
+    shortcut_window: ShortcutWindow,
     version_window: VersionWindow,
     /// 書き出しの設定画面と、書き出しの流れの UI 状態。 ドキュメントの差し替えでは、結果だけを消す。 保存しない。
     export: ExportFlow,
@@ -426,6 +428,7 @@ impl VoxApp {
             cache_settings: CacheSettingsWindow::default(),
             tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
+            shortcut_window: ShortcutWindow::default(),
             version_window: VersionWindow::default(),
             export: ExportFlow::default(),
             layout: Layout::default(),
