@@ -42,6 +42,7 @@ mod calibrate;
 mod close_while_opening;
 mod commit_after_save;
 mod compare;
+mod correction_off;
 mod correction_result;
 mod curve_draw;
 mod disabled_reasons_notes;

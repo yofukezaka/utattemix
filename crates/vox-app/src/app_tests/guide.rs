@@ -138,7 +138,7 @@ impl Fixture {
     }
 
     /// ガイドの領域の中の、ラベルの役割のノードのうち `任意` のほか (手順の題) を上から順に。 ① の手順 4 の中身 (説明の文と
-    /// 「揺れ」スライダーの名前・値) と、① の手順 3 の中身 (`キー`・`補正の強さ`・結果の行・知らせ。 手順 3 の題の行の下端から
+    /// 「揺れ」スライダーの名前・値) と、① の手順 3 の中身 (`補正の強さ`・結果の行・知らせ。 手順 3 の題の行の下端から
     /// 手順 4 の題の行の上端までにあるラベル) は数えない。
     pub(super) fn guide_step_titles(&self) -> Vec<(String, bool)> {
         let step_3_body = self.step_3_body_range();
@@ -325,17 +325,17 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             STAGES[index].0
         );
         // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 と手順 2 の `読み込む…` が ① の見出しの下に、手順 3 の
-        // `キー`・`弱い`・`ふつう`・`強い`・タイミングの強さの 4 つの項目・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`合わせる単位`・`揺れ` が
+        // 補正の強さの 4 つの項目・タイミングの強さの 4 つの項目・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`合わせる単位`・`揺れ` が
         // ② の見出しの上に加わる。 ④ を開いたときは、④ の見出しの下に `MIX 音源を書き出す…` が加わる
         let mut expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
         if index == 0 {
             for (offset, label) in [
                 "読み込む…",
                 "読み込む…",
-                "キー",
-                "弱い",
-                "ふつう",
-                "強い",
+                "補正の強さ: しない",
+                "補正の強さ: 弱い",
+                "補正の強さ: ふつう",
+                "補正の強さ: 強い",
                 "タイミングの強さ: しない",
                 "タイミングの強さ: 弱い",
                 "タイミングの強さ: ふつう",
@@ -400,21 +400,20 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     assert_eq!(circles.len(), 4);
     let ctx = &fixture.harness.ctx;
     let button = button_height(ctx);
-    // キーのコンボの高さは、ツールバーのキーの選択と同じ 32 px (#417)
-    let key = 32.0;
+    let pitch_name = must_part(fixture.guide_step_part(2, Role::Label, "補正の強さ")).0;
     let timing_name = must_part(fixture.guide_step_part(2, Role::Label, "タイミングの強さ")).0;
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 32 px のボタンの行が 1 つずつある (J12、f062、#417)。
         // カラオケ音源とボーカルがないときは、手順 1 と手順 2 の下にはボタンの行だけがある (f203)
-        // 手順 3 の下には、キー・補正の強さ・タイミングの強さ・ボタンの行と 8 px の余白がある (f062、f141)。 どのボタンも
-        // 共通の Style の余白を使うので、ボタンの高さは文字の行と上下の余白 12 px で、32 px 以上 (#417)。 タイミングの強さは名前の行と
-        // 項目の行に分かれる (f203)
+        // 手順 3 の下には、補正の強さ・タイミングの強さ・ボタンの行と 8 px の余白がある (f062、f141、f211)。 どのボタンも
+        // 共通の Style の余白を使うので、ボタンの高さは文字の行と上下の余白 12 px で、32 px 以上 (#417)。 2 つの強さは名前の行と
+        // 項目の行に分かれる (f203、f211)
         let expected = match index {
             0 | 1 => f64::from(28.0_f32 + 32.0),
-            // 手順の行 28 px、キーの行、間 6 px、補正の強さ、間 6 px、タイミングの強さの名前、間 6 px、項目の行、間 6 px、
+            // 手順の行 28 px、補正の強さの名前、間 6 px、項目の行、間 6 px、タイミングの強さの名前、間 6 px、項目の行、間 6 px、
             // ボタン、余白 8 px
             2 => f64::from(
-                28.0 + key
+                28.0 + pitch_name.height()
                     + 6.0
                     + button
                     + 6.0
@@ -1210,7 +1209,6 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                             enabled: true,
                         },
                         correction: crate::guide::CorrectionView {
-                            key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
@@ -1268,15 +1266,16 @@ fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
     assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
     let area = fixture.guide_area().expand(1e-3);
 
-    // 歌ってみたボーカルがない: ①-1 と ①-2 の `読み込む…`、①-3 の 5 つのボタン
+    // 歌ってみたボーカルがない: ①-1 と ①-2 の `読み込む…`、①-3 の 6 つのボタン
     for (step, label) in [
         (0, "読み込む…"),
         (1, "読み込む…"),
         (2, "補正する"),
         (2, "補正を取り消す"),
-        (2, "弱い"),
-        (2, "ふつう"),
-        (2, "強い"),
+        (2, "補正の強さ: しない"),
+        (2, "補正の強さ: 弱い"),
+        (2, "補正の強さ: ふつう"),
+        (2, "補正の強さ: 強い"),
     ] {
         let button = must_part(fixture.guide_step_part(step, Role::Button, label)).0;
         assert!(
@@ -1471,7 +1470,6 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                             enabled: true,
                         },
                         correction: crate::guide::CorrectionView {
-                            key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
@@ -2081,7 +2079,6 @@ fn g4_no_description_is_added_to_step_3() {
         before,
         vec![
             "ボーカルを自動補正".to_string(),
-            "キー".to_string(),
             "補正の強さ".to_string(),
             "タイミングの強さ".to_string()
         ]

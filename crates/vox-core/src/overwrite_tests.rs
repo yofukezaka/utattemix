@@ -3,6 +3,7 @@
 //! 曲の組み立ては `correction_plan_tests` と共通で、8192 Hz、120 BPM、C 長調。 16 分の線は 1024 フレーム、8 分の線は
 //! 2048 フレームごと。 解析値の中心音高は 6040 セントで、目標は 6000。 期待値は literal で書く。
 
+use crate::PitchStrength;
 use std::collections::BTreeSet;
 
 use vox_model::TrackRole;
@@ -84,7 +85,7 @@ fn plan_all(
         &song.doc,
         &song.reg.registry,
         &song.store,
-        amount,
+        PitchStrength::Amount(amount),
         settings(strength, resolution),
     )
 }
@@ -445,7 +446,7 @@ fn f7_an_overwrite_is_one_history_entry_that_undoes_and_redoes() {
         let session = &mut fixture.session;
         let timing = settings(1.0, Sixteenth);
         let plan = match selected {
-            None => session.plan_overwrite(1.0, timing),
+            None => session.plan_overwrite(PitchStrength::Amount(1.0), timing),
             Some(notes) => session.plan_overwrite_of_notes(VOCAL, &ids(&notes), 1.0, timing),
         };
         let plan = some(plan, "上書きの計画");
@@ -476,7 +477,9 @@ fn there_is_no_overwrite_plan_during_a_transaction() {
     let plans = |session: &crate::Session| {
         let timing = settings(1.0, Sixteenth);
         (
-            session.plan_overwrite(1.0, timing).is_some(),
+            session
+                .plan_overwrite(PitchStrength::Amount(1.0), timing)
+                .is_some(),
             session
                 .plan_overwrite_of_notes(VOCAL, &ids(&[1]), 1.0, timing)
                 .is_some(),
@@ -825,7 +828,7 @@ fn an_overwrite_command_with_a_bad_value_changes_nothing() {
         record: TimingRecordChange::Keep,
     };
     let all = |amount, timings: Vec<(TrackId, TimingCorrection)>| Command::OverwriteManualEdits {
-        amount,
+        pitch: PitchStrength::Amount(amount),
         timings,
     };
     let selected = |track, notes: &[u64], amount, timing| Command::OverwriteManualEditsOfNotes {
@@ -933,7 +936,7 @@ fn a_track_without_a_registered_source_keeps_its_hand_values() {
 fn an_overwrite_is_a_user_operation_outside_transactions() {
     let commands = [
         Command::OverwriteManualEdits {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
         Command::OverwriteManualEditsOfNotes {
@@ -974,4 +977,52 @@ fn an_ordinary_correction_keeps_the_five_hand_values() {
     let mut song = Song::new("ow-ordinary-sel", vec![f5_notes(|_| true)]);
     song.correct_notes(VOCAL, &[1, 2, 3, 4, 5, 6, 7], 1.0, Sixteenth);
     assert_eq!(hands(&song.doc, VOCAL), expected);
+}
+
+// ---- f211: 音の高さを補正しない上書き ----
+
+#[test]
+fn overwrite_off_clears_manual_edits_and_only_corrects_timing() {
+    // 無音の音符は、手の値がすべてあり、残る値 (無音、境界の印、音量) も持つ
+    let mut first = all_by_hand(muted(note(1, 7975, 9575)), span(8300, 1600));
+    first.boundaries_edited = true;
+    first.gain_db.manual = Some(-3.0);
+    let second = all_by_hand(note(2, 16601, 18201), span(16900, 1600));
+    let mut song = Song::new("ow-off", vec![vec![first, second]]);
+    let previous = some(song.plan_with(0.5, 0.5, Eighth), "前の補正");
+    song.apply(&previous.command);
+    let before = track_notes(&song.doc, VOCAL);
+    assert_eq!(before[0].center.auto, Some(Cents(6020.0)), "前の補正がある");
+
+    let plan = plan_overwrite(
+        &song.doc,
+        &song.reg.registry,
+        &song.store,
+        PitchStrength::Off,
+        settings(1.0, Sixteenth),
+    );
+    let plan = some(plan, "全体の上書きの計画");
+    assert!(matches!(
+        plan.correction.command,
+        Command::OverwriteManualEdits {
+            pitch: PitchStrength::Off,
+            ..
+        }
+    ));
+    assert_eq!(plan.correction.tracks, [result(VOCAL, Corrected, 1, 0)]);
+    song.apply(&plan.correction.command);
+
+    let mut expected = before;
+    for note in &mut expected {
+        note.center.manual = None;
+        note.center.auto = None;
+        note.pitch_correction_held = false;
+        note.modulation_scale.manual = None;
+        note.drift_scale.manual = None;
+        note.curve_override = None;
+        note.timing.manual = None;
+    }
+    expected[1].timing.quantize = Some(span(16384, 1600));
+    assert_eq!(track_notes(&song.doc, VOCAL), expected);
+    assert_eq!(song.record(VOCAL), Some(timing_record(0.0, Sixteenth)));
 }

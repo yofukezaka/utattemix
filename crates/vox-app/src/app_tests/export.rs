@@ -1791,7 +1791,6 @@ fn guide_alone(
                             enabled,
                         },
                         correction: crate::guide::CorrectionView {
-                            key: vox_core::SongKey::default(),
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),

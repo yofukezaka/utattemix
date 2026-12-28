@@ -1,13 +1,16 @@
 //! ガイドの ①-3 と「補正」メニューが使う、お手本なしのピッチ補正の純粋な値と関数 (feature doc f062) と、一緒にかける
-//! タイミングの補正の強さと結果の文 (feature doc f141、f203)。 タイミングの結果の文 (`timing_sentences`) は「詳細」の選んだ
-//! 音符の補正のステータス表示に出し、ガイドは同じ数 (`timing_outcome`) から短い文を作る。
+//! タイミングの補正の強さと結果の文 (feature doc f141、f203、f211)。 タイミングの結果の文 (`timing_sentences`) は
+//! 「詳細」の選んだ音符の補正のステータス表示に出し、ガイドは同じ数 (`timing_outcome`) から短い文を作る。
 //!
-//! 強さ (弱い・ふつう・強い) と補正率、タイミングの強さ、結果の文、知らせの文、補正・取り消しの有効の条件を持つ。 画面にも
-//! セッションにも触れない。 強さと結果の文は UI 状態で、プロジェクトにもアプリの設定にも保存しない。
+//! 強さ (しない・弱い・ふつう・強い) と音の高さの扱い、タイミングの強さ、結果の文、知らせの文、補正・取り消しの
+//! 有効の条件を持つ。 画面にもセッションにも触れない。 強さと結果の文は UI 状態で、プロジェクトにもアプリの設定にも保存しない。
 
 use std::sync::Arc;
 
-use vox_core::{Document, PitchCorrectionCounts, TimingStatus, TrackTimingResult};
+use vox_core::{
+    Document, PitchCorrectionCounts, PitchStrength, TimingStatus, TrackTimingResult,
+    has_pitch_correction,
+};
 
 /// `キーが変わりました。かけ直してください` (補正の記録のキーが今の有効なキーと違うときの知らせ)。
 pub const KEY_CHANGED_NOTICE: &str = "キーが変わりました。かけ直してください";
@@ -20,6 +23,8 @@ pub const REANALYZED_NOTICE: &str = "解析し直しました。かけ直して�
 /// ①-3 の補正の強さ。 起動時は `Normal` (ふつう)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CorrectionStrength {
+    /// `しない`。 音の高さを補正しない。
+    Off,
     Weak,
     #[default]
     Normal,
@@ -28,20 +33,22 @@ pub enum CorrectionStrength {
 
 impl CorrectionStrength {
     /// 左から並べる順。
-    pub const ALL: [CorrectionStrength; 3] = [Self::Weak, Self::Normal, Self::Strong];
+    pub const ALL: [CorrectionStrength; 4] = [Self::Off, Self::Weak, Self::Normal, Self::Strong];
 
-    /// 補正率 (0.0〜1.0)。
-    pub fn amount(self) -> f64 {
+    /// 全体の補正での、音の高さの扱い。
+    pub fn pitch(self) -> PitchStrength {
         match self {
-            Self::Weak => 0.5,
-            Self::Normal => 0.8,
-            Self::Strong => 1.0,
+            Self::Off => PitchStrength::Off,
+            Self::Weak => PitchStrength::Amount(0.5),
+            Self::Normal => PitchStrength::Amount(0.8),
+            Self::Strong => PitchStrength::Amount(1.0),
         }
     }
 
     /// 部品の文言。
     pub fn label(self) -> &'static str {
         match self {
+            Self::Off => "しない",
             Self::Weak => "弱い",
             Self::Normal => "ふつう",
             Self::Strong => "強い",
@@ -176,15 +183,36 @@ pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<St
     std::iter::once(sentence).chain(fixes).collect()
 }
 
+/// 音の高さを補正したときの数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PitchCounts {
+    /// `center.auto` を書いた音符の数 (N。 範囲のすべての音符)。
+    pub notes: usize,
+    /// そのうち補正をかける時点で手で直した音符の数 (M。 音の高さを保った音符)。
+    pub hand_edited: usize,
+}
+
+impl PitchCounts {
+    /// 音の高さの扱い `pitch` の補正で、適用する前の版の数 `counts` から出す数。 音の高さを補正しなければ `None`。
+    pub fn of(pitch: PitchStrength, counts: PitchCorrectionCounts) -> Option<Self> {
+        match pitch {
+            PitchStrength::Off => None,
+            PitchStrength::Amount(_) => Some(Self {
+                notes: counts.notes,
+                hand_edited: counts.hand_edited,
+            }),
+        }
+    }
+}
+
 /// 補正・取り消し・全体の上書きを押した後に出す結果。 数は、コマンドを適用する前の版で数えたもの (上書きでは、手の値を
 /// 消した版)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CorrectionResult {
-    /// 補正した。 `notes` は `center.auto` を書いた音符の数 (N。 範囲のすべての音符)、`hand_edited` はそのうち補正を
-    /// かける時点で手で直した音符の数 (M。 音の高さを保った音符)。
+    /// 補正した。
     Applied {
-        notes: usize,
-        hand_edited: usize,
+        /// 音の高さを補正した数。 音の高さを補正しなかった (`しない`) ときは `None`。
+        pitch: Option<PitchCounts>,
         /// タイミングの結果 (`timing_outcome`)。
         timing: TimingOutcome,
     },
@@ -194,16 +222,22 @@ pub enum CorrectionResult {
 }
 
 impl CorrectionResult {
-    /// ①-3 に出す結果の短い文。 タイミングの数がある補正だけ、タイミングの数も言う。
-    pub fn summary(&self) -> String {
+    /// ①-3 に出す結果の短い文。 音の高さとタイミングのうち、数がある方を言う。 音の高さを補正せず、タイミングの数も
+    /// ない補正は `None` (直し方の文だけを出す)。
+    pub fn summary(&self) -> Option<String> {
         match self {
-            Self::Applied { notes, timing, .. } => match timing.corrected {
-                Some(TimingCounts { moved, .. }) => {
-                    format!("音の高さ {notes} 個、タイミング {moved} 個を補正しました")
+            Self::Applied { pitch, timing } => {
+                let moved = timing.corrected.map(|counts| counts.moved);
+                match (pitch.map(|counts| counts.notes), moved) {
+                    (Some(notes), Some(moved)) => Some(format!(
+                        "音の高さ {notes} 個、タイミング {moved} 個を補正しました"
+                    )),
+                    (Some(notes), None) => Some(format!("音の高さ {notes} 個を補正しました")),
+                    (None, Some(moved)) => Some(format!("タイミング {moved} 個を補正しました")),
+                    (None, None) => None,
                 }
-                None => format!("音の高さ {notes} 個を補正しました"),
-            },
-            Self::Cleared { cleared, .. } => format!("{cleared} 個の補正を取り消しました"),
+            }
+            Self::Cleared { cleared, .. } => Some(format!("{cleared} 個の補正を取り消しました")),
         }
     }
 
@@ -211,12 +245,8 @@ impl CorrectionResult {
     /// タイミングの数を出さない補正では、位置は言わない。
     pub fn kept_hint(&self) -> Option<String> {
         let (pitches, positions) = match self {
-            Self::Applied {
-                hand_edited,
-                timing,
-                ..
-            } => (
-                *hand_edited,
+            Self::Applied { pitch, timing } => (
+                pitch.map_or(0, |counts| counts.hand_edited),
                 timing.corrected.map_or(0, |counts| counts.hand_placed),
             ),
             Self::Cleared { kept, .. } => (*kept, 0),
@@ -261,12 +291,12 @@ pub fn notices(doc: &Document, timing_off: bool) -> Vec<&'static str> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    // 比べる今のキーは、トラックごとの有効なキー。 削除したトラックの記録は見ない
+    // 比べる今のキーは、トラックごとの有効なキー。 削除したトラックの記録は見ない。 音の高さの補正の値を持たないトラックは
+    // (`しない` で補正した後など)、キーを変えても変わるものがないので比べない
     let key_changed = doc.tracks().iter().any(|track| {
-        record
-            .tracks
-            .get(&track.id)
-            .is_some_and(|recorded| recorded.key != track.key.effective(doc.key()))
+        record.tracks.get(&track.id).is_some_and(|recorded| {
+            recorded.key != track.key.effective(doc.key()) && has_pitch_correction(track)
+        })
     });
     if key_changed {
         found.push(KEY_CHANGED_NOTICE);
@@ -329,8 +359,9 @@ mod tests {
     use super::*;
     use crate::test_notes::base_note;
     use vox_core::{
-        AnalysisHash, AutoPitchRecord, KeyChoice, KeyMode, MusicalKey, Note, NoteId, Phrase,
-        SourceHash, TimingStatus, TrackCorrection, TrackId, TrackKey, TrackRole, VocalAnalysis,
+        AnalysisHash, AutoPitchRecord, Cents, FrameCount, KeyChoice, KeyMode, MusicalKey, Note,
+        NoteId, OutputSpan, Phrase, SourceHash, TimingStatus, TrackCorrection, TrackFrame, TrackId,
+        TrackKey, TrackRole, VocalAnalysis,
     };
 
     fn key(tonic: u8, mode: KeyMode) -> Option<MusicalKey> {
@@ -354,7 +385,44 @@ mod tests {
             .with_auto_pitch(record)
     }
 
-    /// トラックのキーが `track_keys` の歌ってみたボーカル (識別子は 1 から順) のドキュメント。
+    /// 音符が持つ補正の値。
+    #[derive(Debug, Clone, Copy)]
+    enum Value {
+        /// 音の高さの補正の値 (`center.auto`)。
+        Pitch,
+        /// タイミングの補正の値 (`timing.quantize`) だけ。
+        TimingOnly,
+        /// どちらもない。
+        Nothing,
+    }
+
+    /// トラック `id` の解析結果を、`value` を持つ音符 1 つにする。
+    fn with_vocal_note(doc: &Document, id: u64, value: Value) -> Document {
+        let mut note = short_note(0);
+        match value {
+            Value::Pitch => note.center.auto = Some(Cents(6000.0)),
+            Value::TimingOnly => {
+                note.timing.quantize = Some(OutputSpan {
+                    start: TrackFrame(0),
+                    len: FrameCount(24000),
+                });
+            }
+            Value::Nothing => {}
+        }
+        let phrase = Phrase::new(vec![note]);
+        assert!(phrase.is_some(), "フレーズを作れる");
+        let analysis = VocalAnalysis {
+            frames: AnalysisHash([0; 32]),
+            phrases: vec![Arc::new(phrase.unwrap())],
+            next_note_id: NoteId(100),
+        };
+        let replaced = doc.with_track_analysis(TrackId(id), Some(analysis));
+        assert!(replaced.is_some(), "解析結果を置ける");
+        replaced.unwrap()
+    }
+
+    /// トラックのキーが `track_keys` の歌ってみたボーカル (識別子は 1 から順) のドキュメント。 どのトラックも、音の高さの
+    /// 補正の値を持つ音符がある。
     fn tracks_of(track_keys: &[TrackKey]) -> Document {
         let mut doc = Document::new();
         for &key in track_keys {
@@ -363,9 +431,10 @@ mod tests {
             assert!(added.is_some(), "足したトラックがある");
             let mut track = added.unwrap();
             track.key = key;
+            let id = track.id;
             let replaced = doc.with_track_replaced(track);
             assert!(replaced.is_some(), "トラックを置き換えられる");
-            doc = replaced.unwrap();
+            doc = with_vocal_note(&replaced.unwrap(), id.0, Value::Pitch);
         }
         doc
     }
@@ -393,21 +462,30 @@ mod tests {
 
     #[test]
     fn strength_amounts_and_labels() {
-        assert_eq!(CorrectionStrength::Weak.amount(), 0.5);
-        assert_eq!(CorrectionStrength::Normal.amount(), 0.8);
-        assert_eq!(CorrectionStrength::Strong.amount(), 1.0);
-        assert_eq!(CorrectionStrength::Weak.label(), "弱い");
-        assert_eq!(CorrectionStrength::Normal.label(), "ふつう");
-        assert_eq!(CorrectionStrength::Strong.label(), "強い");
-        assert_eq!(CorrectionStrength::default(), CorrectionStrength::Normal);
         assert_eq!(
             CorrectionStrength::ALL,
             [
+                CorrectionStrength::Off,
                 CorrectionStrength::Weak,
                 CorrectionStrength::Normal,
                 CorrectionStrength::Strong
             ]
         );
+        // `しない` は、補正率 0% とは別の指定
+        assert_eq!(
+            CorrectionStrength::ALL.map(CorrectionStrength::pitch),
+            [
+                PitchStrength::Off,
+                PitchStrength::Amount(0.5),
+                PitchStrength::Amount(0.8),
+                PitchStrength::Amount(1.0)
+            ]
+        );
+        assert_eq!(
+            CorrectionStrength::ALL.map(CorrectionStrength::label),
+            ["しない", "弱い", "ふつう", "強い"]
+        );
+        assert_eq!(CorrectionStrength::default(), CorrectionStrength::Normal);
         assert_eq!(default_percent(), 50);
     }
 
@@ -441,8 +519,7 @@ mod tests {
         fixes: &[&str],
     ) -> CorrectionResult {
         CorrectionResult::Applied {
-            notes,
-            hand_edited,
+            pitch: Some(PitchCounts { notes, hand_edited }),
             timing: TimingOutcome {
                 corrected: counts.map(|(moved, hand_placed)| TimingCounts { moved, hand_placed }),
                 fixes: fixes.iter().map(|fix| fix.to_string()).collect(),
@@ -450,36 +527,92 @@ mod tests {
         }
     }
 
+    /// 音の高さを補正しなかった結果。 `counts` は (K, T)。
+    fn applied_without_pitch(counts: Option<(usize, usize)>, fixes: &[&str]) -> CorrectionResult {
+        CorrectionResult::Applied {
+            pitch: None,
+            timing: outcome(counts, fixes),
+        }
+    }
+
+    #[test]
+    fn without_pitch_the_summary_names_only_the_timing_and_is_absent_without_counts() {
+        let summary = |counts| applied_without_pitch(counts, &[]).summary();
+        assert_eq!(
+            summary(Some((0, 0))).as_deref(),
+            Some("タイミング 0 個を補正しました")
+        );
+        assert_eq!(
+            summary(Some((12, 0))).as_deref(),
+            Some("タイミング 12 個を補正しました")
+        );
+        assert_eq!(
+            summary(Some((12, 3))).as_deref(),
+            Some("タイミング 12 個を補正しました")
+        );
+        assert_eq!(summary(None), None);
+        // 直し方の文は、結果の文がなくても出す
+        assert_eq!(applied_without_pitch(None, &["a"]).fixes(), ["a"]);
+    }
+
+    #[test]
+    fn without_pitch_the_hint_names_only_the_kept_positions() {
+        let hint = |counts| applied_without_pitch(counts, &[]).kept_hint();
+        assert_eq!(hint(Some((0, 0))), None);
+        assert_eq!(hint(Some((12, 0))), None);
+        for counts in [(0, 3), (12, 3)] {
+            assert_eq!(
+                hint(Some(counts)).as_deref(),
+                Some("手で動かした 3 個の位置は、そのままです"),
+                "{counts:?}"
+            );
+        }
+        assert_eq!(hint(None), None);
+    }
+
     #[test]
     fn the_applied_summary_names_the_timing_only_when_it_was_corrected() {
         let summary = |notes, counts| applied(notes, 0, counts, &[]).summary();
-        assert_eq!(summary(0, None), "音の高さ 0 個を補正しました");
-        assert_eq!(summary(1, None), "音の高さ 1 個を補正しました");
-        assert_eq!(summary(128, None), "音の高さ 128 個を補正しました");
-        assert_eq!(
-            summary(0, Some((0, 0))),
-            "音の高さ 0 個、タイミング 0 個を補正しました"
-        );
-        assert_eq!(
-            summary(1, Some((0, 0))),
-            "音の高さ 1 個、タイミング 0 個を補正しました"
-        );
-        assert_eq!(
-            summary(1, Some((1, 0))),
-            "音の高さ 1 個、タイミング 1 個を補正しました"
-        );
-        assert_eq!(
-            summary(128, Some((96, 2))),
-            "音の高さ 128 個、タイミング 96 個を補正しました"
-        );
+        let cases = [
+            (0, None, "音の高さ 0 個を補正しました"),
+            (1, None, "音の高さ 1 個を補正しました"),
+            (128, None, "音の高さ 128 個を補正しました"),
+            (
+                0,
+                Some((0, 0)),
+                "音の高さ 0 個、タイミング 0 個を補正しました",
+            ),
+            (
+                1,
+                Some((0, 0)),
+                "音の高さ 1 個、タイミング 0 個を補正しました",
+            ),
+            (
+                1,
+                Some((1, 0)),
+                "音の高さ 1 個、タイミング 1 個を補正しました",
+            ),
+            (
+                128,
+                Some((96, 2)),
+                "音の高さ 128 個、タイミング 96 個を補正しました",
+            ),
+        ];
+        for (notes, counts, expected) in cases {
+            assert_eq!(summary(notes, counts).as_deref(), Some(expected));
+        }
     }
 
     #[test]
     fn the_cleared_summary_counts_the_notes() {
         let summary = |cleared| CorrectionResult::Cleared { cleared, kept: 0 }.summary();
-        assert_eq!(summary(0), "0 個の補正を取り消しました");
-        assert_eq!(summary(1), "1 個の補正を取り消しました");
-        assert_eq!(summary(128), "128 個の補正を取り消しました");
+        for (cleared, expected) in [
+            (0, "0 個の補正を取り消しました"),
+            (1, "1 個の補正を取り消しました"),
+            (128, "128 個の補正を取り消しました"),
+        ] {
+            assert_eq!(summary(cleared).as_deref(), Some(expected));
+        }
     }
 
     #[test]
@@ -837,6 +970,38 @@ mod tests {
                 "ケース {index}"
             );
         }
+    }
+
+    #[test]
+    fn the_key_notice_needs_a_pitch_value_on_the_recorded_track() {
+        let c = key(0, KeyMode::Major);
+        let d = key(2, KeyMode::Major);
+        let base = recorded(
+            d,
+            &[TrackKey::SameAsSong, TrackKey::SameAsSong],
+            &[(1, c), (2, d)],
+        );
+        // 記録のキーが違うのはトラック 1 だけ。 その音符の値が、音の高さの補正の値のときだけ知らせる
+        for (value, expected) in [
+            (Value::Pitch, vec![KEY_CHANGED_NOTICE]),
+            (Value::TimingOnly, Vec::new()),
+            (Value::Nothing, Vec::new()),
+        ] {
+            let doc = with_vocal_note(&base, 1, value);
+            assert_eq!(notices(&doc, false), expected, "{value:?}");
+        }
+        // 解析結果がないトラックも同じ
+        let without_analysis = base.with_track_analysis(TrackId(1), None);
+        assert!(without_analysis.is_some(), "解析結果を外せる");
+        assert_eq!(
+            notices(&without_analysis.unwrap(), false),
+            Vec::<&str>::new()
+        );
+        // 再解析と、線とのずれの知らせは、値がなくても出す
+        let mut record = base.auto_pitch().cloned().unwrap();
+        record.reanalyzed = true;
+        let doc = with_vocal_note(&base, 1, Value::Nothing).with_auto_pitch(Some(record));
+        assert_eq!(notices(&doc, true), [TIMING_OFF_NOTICE, REANALYZED_NOTICE]);
     }
 
     #[test]

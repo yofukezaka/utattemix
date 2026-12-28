@@ -1,5 +1,6 @@
 //! ガイドの ①-3 の強さの欄・結果・知らせと、①-4 の説明の画面のテスト (feature doc
-//! `docs/superpowers/specs/2026-12-28-f203-reduce-explanations.md` の検証項目 J11・J12・J14〜J16・J25 の ①-3・①-4 の分)。
+//! `docs/superpowers/specs/2026-12-28-f203-reduce-explanations.md` の検証項目 J11・J12・J14〜J16・J25 の ①-3・①-4 の分) と、
+//! f211 の検証項目 N3 (補正の強さの欄の並び)。
 //!
 //! 期待値は feature doc の literal。
 
@@ -34,6 +35,12 @@ const CANNOT_ESTIMATE: &str = "音符が少なく、どの拍に合わせるか�
 const KEY_CHANGED: &str = "キーが変わりました。かけ直してください";
 const REANALYZED: &str = "解析し直しました。かけ直してください";
 const TIMING_OFF: &str = "テンポか開始位置が変わりました。かけ直してください";
+const CORRECTION_ITEMS: [&str; 4] = [
+    "補正の強さ: しない",
+    "補正の強さ: 弱い",
+    "補正の強さ: ふつう",
+    "補正の強さ: 強い",
+];
 const TIMING_ITEMS: [&str; 4] = [
     "タイミングの強さ: しない",
     "タイミングの強さ: 弱い",
@@ -63,6 +70,10 @@ fn j12_the_result_the_fix_and_the_notices_are_all_small() {
     fixture.press_step(APPLY);
     let result = "音の高さ 1 個を補正しました";
     assert_eq!(fixture.step_sentences(), [result, NO_TEMPO]);
+    // 結果の文は、ボタンの下
+    let clear = must_part(fixture.guide_step_part(CORRECT, Role::Button, CLEAR)).0;
+    let summary = must_part(fixture.guide_step_part(CORRECT, Role::Label, result)).0;
+    assert!(summary.top() >= clear.bottom(), "{summary:?} {clear:?}");
     assert_eq!(text_styles(&fixture.harness, result), [SMALL_WEAK]);
     assert_eq!(text_styles(&fixture.harness, NO_TEMPO), [SMALL_WEAK]);
 
@@ -357,9 +368,10 @@ fn j14_the_correction_strength_name_and_items_hover_the_same_sentence() {
     let mut fixture = Fixture::correction_fixture("gc-j14", &[plain(&[Kind::Plain])]);
     for (role, name) in [
         (Role::Label, "補正の強さ"),
-        (Role::Button, "弱い"),
-        (Role::Button, "ふつう"),
-        (Role::Button, "強い"),
+        (Role::Button, "補正の強さ: しない"),
+        (Role::Button, "補正の強さ: 弱い"),
+        (Role::Button, "補正の強さ: ふつう"),
+        (Role::Button, "補正の強さ: 強い"),
     ] {
         let (rect, _) = must_part(fixture.guide_step_part(CORRECT, role, name));
         assert_eq!(
@@ -380,29 +392,31 @@ fn j14_the_correction_strength_name_and_items_hover_the_same_sentence() {
     }
 }
 
-// ---- J15: タイミングの強さの欄の並び ----
+// ---- J15・f211 N3: 強さの欄の並び ----
 
 #[track_caller]
 fn button_of(harness: &Harness<'_, GuideScreen>, label: &str) -> egui::Rect {
     harness.get_by_role_and_label(Role::Button, label).rect()
 }
 
-#[test]
-fn j15_the_timing_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit() {
-    report_missing_app_fonts(
-        "j15_the_timing_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit",
-    );
+/// 欄の名前 `name` の次の行に、4 つの項目 `items` が左から順に並ぶ。 1 行に入る幅では 1 行、入らない幅では折り返し、
+/// どの項目も重ならず、右の余白の内側にあって押せる。 右ペインが最小の幅 (200 px) でも同じ。
+#[track_caller]
+fn assert_items_below_the_name(name: &str, items: [&str; 4]) {
     for pixels_per_point in SCALES {
         let mut harness = guide_screen(pixels_per_point, 480.0, GuideScene::default());
-        let strong = button_of(&harness, TIMING_ITEMS[3]);
-        // 最後の項目の右端と、右の余白 8 px
-        let exact = strong.right() + 8.0;
-        for (width, one_row) in [(480.0, true), (exact + 1.0, true), (exact - 2.0, false)] {
+        for item in items {
+            let found = harness.query_by_role_and_label(Role::Button, item);
+            assert!(found.is_some(), "「{item}」の部品がある");
+        }
+        // 最後の項目の右端と、右の余白 8 px。 4 つの項目が 1 行に入る幅の下限
+        let exact = button_of(&harness, items[3]).right() + 8.0;
+        for width in [480.0, exact + 1.0, exact - 2.0, 200.0] {
             let what = format!("表示倍率 {pixels_per_point}、幅 {width}");
             set_guide_width(&mut harness, width);
-            let name = harness.get_by_label("タイミングの強さ").rect();
-            let items = TIMING_ITEMS.map(|item| button_of(&harness, item));
-            for rect in items {
+            let name = harness.get_by_label(name).rect();
+            let rects = items.map(|item| button_of(&harness, item));
+            for rect in rects {
                 assert!(
                     rect.top() >= name.bottom() - PIXEL_ROUNDING,
                     "{what}: {rect:?} は名前 {name:?} の下"
@@ -413,16 +427,23 @@ fn j15_the_timing_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit() 
                 );
             }
             assert!(
-                (items[0].left() - name.left()).abs() < PIXEL_ROUNDING,
+                (rects[0].left() - name.left()).abs() < PIXEL_ROUNDING,
                 "{what}: 項目は名前の左端から"
             );
-            let same_row = items
+            // 左から順。 次の項目は、同じ行の右か、下の行にある
+            for pair in rects.windows(2) {
+                let beside = (pair[1].top() - pair[0].top()).abs() < 1.0
+                    && pair[1].left() >= pair[0].right() - PIXEL_ROUNDING;
+                let below = pair[1].top() >= pair[0].bottom() - PIXEL_ROUNDING;
+                assert!(beside || below, "{what}: {rects:?}");
+            }
+            let same_row = rects
                 .iter()
-                .all(|rect| (rect.center().y - items[0].center().y).abs() < 1.0);
-            assert_eq!(same_row, one_row, "{what}: {items:?}");
+                .all(|rect| (rect.top() - rects[0].top()).abs() < 1.0);
+            assert_eq!(same_row, width >= exact, "{what}: {rects:?}");
 
             // どれも押せる。 押した項目が選ばれる
-            for item in TIMING_ITEMS {
+            for item in items {
                 let center = button_of(&harness, item).center();
                 harness.hover_at(center);
                 harness.drag_at(center);
@@ -436,6 +457,22 @@ fn j15_the_timing_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit() 
             }
         }
     }
+}
+
+#[test]
+fn j15_the_timing_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit() {
+    report_missing_app_fonts(
+        "j15_the_timing_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit",
+    );
+    assert_items_below_the_name("タイミングの強さ", TIMING_ITEMS);
+}
+
+#[test]
+fn n3_the_correction_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit() {
+    report_missing_app_fonts(
+        "n3_the_correction_items_sit_below_the_name_and_wrap_only_when_they_do_not_fit",
+    );
+    assert_items_below_the_name("補正の強さ", CORRECTION_ITEMS);
 }
 
 // ---- J16・J25: ①-4 の説明 ----

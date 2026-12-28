@@ -4,6 +4,7 @@
 //! 2048 フレームごとに 0 から並び、どちらも 2 進で正確に表せる。 10 ms は 81.92 フレーム、20 ms は 163.84 フレーム、
 //! 100 ms は 819.2 フレーム。 解析のフレームは 1 フレームごとで、音符の中は有声、間は無音。 期待値は literal で書く。
 
+use crate::PitchStrength;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -163,11 +164,30 @@ impl Song {
         strength: f64,
         resolution: BeatResolution,
     ) -> Option<CorrectionPlan> {
+        self.plan_pitch(PitchStrength::Amount(amount), strength, resolution)
+    }
+
+    fn plan_pitch(
+        &self,
+        pitch: PitchStrength,
+        strength: f64,
+        resolution: BeatResolution,
+    ) -> Option<CorrectionPlan> {
         let timing = TimingSettings {
             strength,
             resolution,
         };
-        plan_correction(&self.doc, &self.reg.registry, &self.store, amount, timing)
+        plan_correction(&self.doc, &self.reg.registry, &self.store, pitch, timing)
+    }
+
+    /// 音の高さを補正しない全体の補正をかける。
+    fn correct_off(&mut self, strength: f64, resolution: BeatResolution) -> CorrectionPlan {
+        let plan = some(
+            self.plan_pitch(PitchStrength::Off, strength, resolution),
+            "全体の計画",
+        );
+        self.apply(&plan.command);
+        plan
     }
 
     /// 全体の計画。 音高の補正率は 1.0。
@@ -828,7 +848,10 @@ fn the_session_looks_at_the_current_version_to_decide_about_clearing() {
     fixture.install(fixture.source);
     let session = &mut fixture.session;
     assert!(!session.can_clear_correction_of_notes(VOCAL, &ids(&[1])));
-    let plan = some(session.plan_correction(1.0, TEMPO), "全体の計画");
+    let plan = some(
+        session.plan_correction(PitchStrength::Amount(1.0), TEMPO),
+        "全体の計画",
+    );
     assert!(session.apply(plan.command));
     assert!(session.can_clear_correction_of_notes(VOCAL, &ids(&[1])));
     assert!(session.undo());
@@ -1617,7 +1640,10 @@ fn planning_does_not_change_the_session_and_apply_is_one_undo_step() {
     let mut fixture = Fixture::new("cp-session");
     let before = fixture.install(fixture.source);
     let session = &mut fixture.session;
-    let plan = some(session.plan_correction(1.0, TEMPO), "全体の計画");
+    let plan = some(
+        session.plan_correction(PitchStrength::Amount(1.0), TEMPO),
+        "全体の計画",
+    );
     assert_eq!(plan.tracks, [result(VOCAL, Corrected, 4, 0)]);
     let notes = session.plan_correction_of_notes(VOCAL, &ids(&[1]), 1.0, TEMPO);
     assert_eq!(
@@ -1646,7 +1672,9 @@ fn there_is_no_plan_during_a_transaction() {
     let selected: BTreeSet<NoteId> = ids(&[1]);
     let plans = |session: &Session| {
         (
-            session.plan_correction(1.0, TEMPO).is_some(),
+            session
+                .plan_correction(PitchStrength::Amount(1.0), TEMPO)
+                .is_some(),
             session
                 .plan_correction_of_notes(VOCAL, &selected, 1.0, TEMPO)
                 .is_some(),
@@ -1664,7 +1692,12 @@ fn there_is_no_plan_during_a_transaction() {
 fn the_session_has_no_tempo_without_the_karaoke_source() {
     let mut fixture = Fixture::new("cp-session-karaoke");
     fixture.install(hash(9));
-    let plan = some(fixture.session.plan_correction(1.0, TEMPO), "全体の計画");
+    let plan = some(
+        fixture
+            .session
+            .plan_correction(PitchStrength::Amount(1.0), TEMPO),
+        "全体の計画",
+    );
     assert_eq!(plan.tracks, [result(VOCAL, NoTempo, 0, 0)]);
 }
 
@@ -1783,7 +1816,13 @@ fn measure_correction_plan() {
                     for _ in 0..MEASURE_RUNS {
                         let start = Instant::now();
                         let plan = if kind == "all" {
-                            plan_correction(&doc, &reg.registry, &store, 1.0, timing)
+                            plan_correction(
+                                &doc,
+                                &reg.registry,
+                                &store,
+                                PitchStrength::Amount(1.0),
+                                timing,
+                            )
                         } else {
                             plan_correction_of_notes(
                                 &doc,
@@ -1813,5 +1852,126 @@ fn measure_correction_plan() {
                 }
             }
         }
+    }
+}
+
+// ---- f211: 音の高さを補正しない (`PitchStrength::Off`) ----
+
+#[test]
+fn off_clears_pitch_values_and_holds_and_writes_timing() {
+    // 1 つ目の音符は手で直してあるので、補正すると保留の印が付く
+    let notes = |held: usize| {
+        let mut notes = apart_notes();
+        notes[held].modulation_scale.manual = Some(0.5);
+        notes
+    };
+    let mut fixture = Fixture::new("cp-off-session");
+    let doc = fixture.install_notes(fixture.source, notes(0));
+    let mut second = some(analysis_in(&doc, VOCAL), "解析結果").clone();
+    second.phrases = analysis_of(vec![notes(1)]).phrases;
+    let doc = doc.with_track_added(TrackRole::CoverVocal, fixture.source, "v2".to_string());
+    let doc = some(doc.with_track_analysis(OTHER, Some(second)), "解析結果");
+    fixture.session.reset_for_test(doc.clone());
+    let session = &mut fixture.session;
+    let timing = TimingSettings {
+        strength: 0.5,
+        resolution: Sixteenth,
+    };
+    let quantizes = |doc: &Document, track| -> Vec<Option<OutputSpan>> {
+        let notes = track_notes(doc, track);
+        notes.iter().map(|note| note.timing.quantize).collect()
+    };
+    let expected = [8084, 16492, 24336, 33008].map(|start| Some(span(start, 1600)));
+    let holds = |doc: &Document, track| -> Vec<bool> {
+        let notes = track_notes(doc, track);
+        notes
+            .iter()
+            .map(|note| note.pitch_correction_held)
+            .collect()
+    };
+
+    // 前の補正がなくても、タイミングの値を書く
+    let plan = some(
+        session.plan_correction(PitchStrength::Off, timing),
+        "全体の計画",
+    );
+    assert!(session.apply(plan.command));
+    for track in [VOCAL, OTHER] {
+        assert_eq!(quantizes(session.document(), track), expected);
+        for note in track_notes(session.document(), track) {
+            assert_eq!(note.center.auto, None);
+        }
+    }
+    assert!(session.undo());
+
+    let plan = some(
+        session.plan_correction(PitchStrength::Amount(0.8), timing),
+        "全体の計画",
+    );
+    assert!(session.apply(plan.command));
+    let before = (**session.document()).clone();
+    assert_eq!(holds(&before, VOCAL), [true, false, false, false]);
+    assert_eq!(holds(&before, OTHER), [false, true, false, false]);
+    assert_eq!(note_of(&before, VOCAL, 2).center.auto, Some(Cents(6008.0)));
+
+    let plan = some(
+        session.plan_correction(PitchStrength::Off, timing),
+        "全体の計画",
+    );
+    assert_eq!(
+        plan.tracks,
+        [
+            result(VOCAL, Corrected, 4, 0),
+            result(OTHER, Corrected, 4, 0)
+        ]
+    );
+    assert!(session.apply(plan.command));
+    assert_eq!(session.history_len(), 2);
+    for track in [VOCAL, OTHER] {
+        assert_eq!(holds(session.document(), track), [false; 4]);
+        assert_eq!(quantizes(session.document(), track), expected);
+        for note in track_notes(session.document(), track) {
+            assert_eq!(note.center.auto, None);
+        }
+    }
+    assert!(session.undo());
+    assert_eq!(**session.document(), before, "1 回の Undo で補正の前に戻る");
+}
+
+#[test]
+fn off_drops_the_record_when_no_value_is_left() {
+    // 動く音符がない (すべて 16 分の線の上)
+    let on_lines = vec![note(1, 8192, 9792), note(2, 16384, 17984)];
+    let mut song = Song::new("cp-off-still", vec![on_lines]);
+    song.correct(1.0, Sixteenth);
+    assert!(song.doc.auto_pitch().is_some());
+    let plan = song.correct_off(1.0, Sixteenth);
+    assert_eq!(plan.tracks, [result(VOCAL, Corrected, 0, 0)]);
+    assert_eq!(song.values(VOCAL), [None; 2]);
+    assert_eq!(song.pitches(VOCAL), [None; 2]);
+    assert_eq!(song.doc.auto_pitch(), None);
+
+    // タイミングの値を持つ音符が 1 つ残れば、記録はある
+    let one_off = vec![note(1, 7975, 9575), note(2, 16384, 17984)];
+    let mut song = Song::new("cp-off-one", vec![one_off]);
+    song.correct(1.0, Sixteenth);
+    song.correct_off(1.0, Sixteenth);
+    assert_eq!(song.values(VOCAL), [Some((8192, 1600)), None]);
+    assert_eq!(song.pitches(VOCAL), [None; 2]);
+    assert_eq!(song.record(VOCAL), Some(timing_record(0.0, Sixteenth)));
+
+    // テンポがない、推定できない
+    let cases = [
+        ("テンポなし", Sixteenth, None, NoTempo),
+        ("推定できない", Auto, Some(0.0), CannotEstimate),
+    ];
+    for (name, resolution, tempo, status) in cases {
+        let mut song = corrected_song("cp-off-lost");
+        song.set_tempo(tempo);
+        let plan = song.correct_off(1.0, resolution);
+        assert_eq!(plan.tracks, [result(VOCAL, status, 0, 1)], "{name}");
+        assert_eq!(song.values(VOCAL), [None; 3], "{name}");
+        assert_eq!(song.pitches(VOCAL), [None; 3], "{name}");
+        assert_eq!(song.doc.auto_pitch(), None, "{name}");
     }
 }

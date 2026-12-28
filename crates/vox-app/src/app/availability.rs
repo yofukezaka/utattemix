@@ -8,8 +8,8 @@ use vox_core::{Document, NoteId, SourceFrame, Track, TrackId, TrackRole, overwri
 
 use super::{VoxApp, has_notes};
 use crate::availability::{
-    ANALYSIS_NOT_LOADED, ANALYZING, Availability, KARAOKE_SOURCE_MISSING, NO_KARAOKE, NO_NOTES,
-    NO_SELECTION, NO_VOCAL, NOT_ANALYZED, SOURCE_MISSING,
+    ANALYSIS_NOT_LOADED, ANALYZING, Availability, BOTH_STRENGTHS_OFF, KARAOKE_SOURCE_MISSING,
+    NO_KARAOKE, NO_NOTES, NO_SELECTION, NO_VOCAL, NOT_ANALYZED, SOURCE_MISSING,
 };
 use crate::vocal_editor::vocal_editor_target;
 
@@ -307,9 +307,17 @@ impl VoxApp {
         Some(NO_NOTES)
     }
 
-    /// 「ボーカルを自動補正」と ①-3 の `補正する`。
+    /// 「ボーカルを自動補正」と ①-3 の `補正する`。 補正するものがないときの理由を、両方の強さが `しない` のときの理由より
+    /// 先に出す。
     pub(super) fn apply_correction_availability(&self) -> Availability {
-        Availability::when(self.correction_enabled().0, || self.all_vocals_reason())
+        let has_notes = self.correction_enabled().0;
+        Availability::when(has_notes && !self.all_strengths_off(), || {
+            if has_notes {
+                Some(BOTH_STRENGTHS_OFF)
+            } else {
+                self.all_vocals_reason()
+            }
+        })
     }
 
     /// 「手で直した音符も補正する…」。 ドラッグの間は、理由を出さずに無効にする。

@@ -4,6 +4,7 @@
 //! `cargo test -p vox-core --release history_growth -- --ignored --nocapture --test-threads=1`
 //! CI で走るのは、数え方・筋書きの単体のテストだけである。
 
+use crate::PitchStrength;
 use std::collections::{BTreeSet, HashSet};
 use std::mem::{size_of, size_of_val};
 use std::path::Path;
@@ -456,7 +457,7 @@ impl GrowthRun {
         self.counts.correction += 1;
         self.push(if apply {
             Command::ApplyPitchCorrection {
-                amount: 1.0,
+                pitch: PitchStrength::Amount(1.0),
                 timings: Vec::new(),
             }
         } else {
@@ -481,7 +482,7 @@ impl GrowthRun {
             })
             .collect();
         self.push(Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings,
         });
     }

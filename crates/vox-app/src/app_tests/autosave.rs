@@ -257,7 +257,7 @@ type Prepare = Box<dyn FnOnce(&TempDir, &Path)>;
 type Prepared = Arc<Mutex<Vec<(PathBuf, BTreeMap<String, Vec<u8>>)>>>;
 
 /// 起動の設定。
-struct Opts {
+pub(super) struct Opts {
     wall_ns: i128,
     offset: i32,
     /// 自動保存のフォルダ (絶対パス)。 なければ一時フォルダの下の `sub`。
@@ -272,7 +272,7 @@ struct Opts {
 }
 
 impl Opts {
-    fn new() -> Opts {
+    pub(super) fn new() -> Opts {
         Opts {
             wall_ns: 0,
             offset: 0,
@@ -1691,7 +1691,7 @@ pub(super) fn aligned_recovery_scene(label: &str) -> AutoFixture {
 }
 
 /// A8: `song.voxproj` に結び付いた、トラック 2 つと音量の変更 2 回の残ったセッションで起動する。
-fn a8_start(label: &str, opts: Opts) -> (AutoFixture, PathBuf) {
+pub(super) fn a8_start(label: &str, opts: Opts) -> (AutoFixture, PathBuf) {
     let leftover: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let recorded = Arc::clone(&leftover);
     let mut fixture = AutoFixture::start(
@@ -1941,8 +1941,10 @@ fn gc8_result_row_is_cleared_by_recovering() {
         .harness
         .state_mut()
         .set_correction_result_for_test(Some(crate::auto_correction::CorrectionResult::Applied {
-            notes: 2,
-            hand_edited: 0,
+            pitch: Some(crate::auto_correction::PitchCounts {
+                notes: 2,
+                hand_edited: 0,
+            }),
             timing: Default::default(),
         }));
     fixture.harness.run();

@@ -179,7 +179,8 @@ impl VoxApp {
             Some(ManualOverwriteChoice::Cancel)
         } else {
             let counts = self.manual_overwrite_counts();
-            confirm_dialog::manual_overwrite(env.ctx, &mut target, counts)
+            let off = self.all_strengths_off();
+            confirm_dialog::manual_overwrite(env.ctx, &mut target, counts, off)
         };
         let Some(choice) = choice else {
             self.flow.manual_overwrite = Some(target);

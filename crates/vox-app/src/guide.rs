@@ -4,7 +4,7 @@
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」と、④ の手順 1 「MIX 音源を書き出す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (未判定なら `テンポとキーを判定する`。 カラオケ音源がなければ何も出さない) を、手順 2 は題の下に読み込みのボタンと、
 //! `音符数` か解析の進み具合 (未解析で解析も動いていなければ `音符に分ける`) と、歌い出しの自動補正の行 (進み具合か直し方か名前、候補、
-//! `歌い出しを合わせる`・`もう一度試す`。 出すものがなければ行ごと出さない) を、手順 3 は題の下にキーの選択・補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の短い文・直し方の文・知らせを、手順 4 は
+//! `歌い出しを合わせる`・`もう一度試す`。 出すものがなければ行ごと出さない) を、手順 3 は題の下に補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の短い文・直し方の文・知らせを、手順 4 は
 //! 題の下に操作の説明と「半音に合わせる」と「拍に合わせる」と合わせる単位の行と「揺れ」のスライダーを出す。
 //! ④ の手順 1 は題の下に `MIX 音源を書き出す…` を、書き出しの途中は進み具合を、終わったら結果と `フォルダを開く` を
 //! 出し、番号はいつも番号のままにする。
@@ -18,7 +18,7 @@ use eframe::egui::{
 
 use vox_core::{
     AlignmentOutcome, Document, FrameOffset, KaraokeAnalysisRun, MusicalKey, NoteScaleKind,
-    Session, SnapUnit, SongKey, TrackId, TrackRole, VocalPosition, VocalPositionKind,
+    Session, SnapUnit, TrackId, TrackRole, VocalPosition, VocalPositionKind,
 };
 
 use crate::auto_correction::{
@@ -31,7 +31,7 @@ use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row, visi
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
-use crate::toolbar::{self, NO_KEY, SongKeyChoice, format_bpm_value};
+use crate::toolbar::{NO_KEY, format_bpm_value};
 use crate::vocal_editor::vocal_editor_target;
 
 /// 段階の見出しの行の高さ (px)。
@@ -52,9 +52,11 @@ const CIRCLE_TITLE_GAP: f32 = 8.0;
 const MANUAL_ITEM_GAP: f32 = 6.0;
 /// ① の手順 4 のスライダーと、手順 3 の中身と、手順 1・2 の状態の文とボタンの、下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
+/// ① の手順 3 の、補正の強さの欄の名前。
+const CORRECTION_STRENGTH_LABEL: &str = "補正の強さ";
 /// ① の手順 3 の、タイミングの強さの欄の名前。
 const TIMING_STRENGTH_LABEL: &str = "タイミングの強さ";
-/// ① の手順 3 の、補正の強さの欄の名前と 3 つの項目のホバー。
+/// ① の手順 3 の、補正の強さの欄の名前と 4 つの項目のホバー。
 const CORRECTION_STRENGTH_HINT: &str = "正しい音階にどれだけ近づけるかを指定します";
 /// ① の手順 4 の説明の文と、そのホバー。
 const MANUAL_DESCRIPTION: &str = "音符をドラッグするか矢印キーで移動できます";
@@ -65,7 +67,8 @@ const KARAOKE_LOAD_HINT: &str = "カラオケ音源がなくても、次の手�
 const TEMPO_UNDETECTABLE: &str =
     "テンポを判定できませんでした。ツールバーの BPM を押して入力してください";
 /// ① の手順 1 の、キーに有効な値がないときの文。
-const KEY_UNDETECTABLE: &str = "キーを判定できませんでした。キーの一覧から選んでください";
+const KEY_UNDETECTABLE: &str =
+    "キーを判定できませんでした。ツールバーのキーの一覧から選んでください";
 /// ① の手順 2 の歌い出しの行の、候補の左に置く名前。
 const ALIGNMENT_NAME: &str = "歌い出し";
 /// ① の手順 2 の歌い出しの行の文。
@@ -255,8 +258,9 @@ pub fn karaoke_step_done(document: &Document) -> bool {
         .any(|track| track.role == TrackRole::Karaoke)
 }
 
-/// ① の手順 3 「ボーカルを自動補正」が済みか。 補正の記録があり、かつ、解析結果を持つ歌ってみたボーカルのどれかに、補正の値
-/// (`center.auto`) を持つ音符が 1 つ以上あれば真。 手で直した音符も数え、表示対象には依らない。 補正を取り消すと偽に戻る。
+/// ① の手順 3 「ボーカルを自動補正」が済みか。 補正の記録があり、かつ、解析結果を持つ歌ってみたボーカルのどれかに、音の高さか
+/// タイミングの補正の値 (`center.auto` か `timing.quantize`) を持つ音符が 1 つ以上あれば真。 手で直した音符も数え、表示対象には
+/// 依らない。 補正を取り消すと偽に戻る。
 pub fn correction_step_done(document: &Document) -> bool {
     document.auto_pitch().is_some()
         && document
@@ -266,7 +270,7 @@ pub fn correction_step_done(document: &Document) -> bool {
             .filter_map(|track| track.analysis.as_ref())
             .flat_map(|analysis| analysis.phrases.iter())
             .flat_map(|phrase| phrase.notes())
-            .any(|note| note.center.auto.is_some())
+            .any(|note| note.center.auto.is_some() || note.timing.quantize.is_some())
 }
 
 /// ① の手順 1 の状態。
@@ -505,8 +509,6 @@ pub struct GuideOutput {
     pub position_choice: Option<FrameOffset>,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
-    /// ① の手順 3 のキーの選択で選ばれたもの。
-    pub key_choice: Option<SongKeyChoice>,
     /// ① の手順 3 で押された `補正する` か `補正を取り消す`。
     pub correction: Option<CorrectionRequest>,
     /// ④-1 の `MIX 音源を書き出す…` が押された。
@@ -549,8 +551,6 @@ pub struct GuideView<'a> {
 
 /// ① の手順 3 「ボーカルを自動補正」に出す値。
 pub struct CorrectionView<'a> {
-    /// 曲のキーの判定値と手の値。 ツールバーのキーの選択と同じ値。
-    pub key: SongKey,
     /// 補正の強さ。 読み書きする。
     pub strength: &'a mut CorrectionStrength,
     /// タイミングの強さ。 読み書きする。
@@ -581,7 +581,7 @@ pub struct CorrectionView<'a> {
 /// 「半音に合わせる」を `view.snap_to_semitone` に、「拍に合わせる」を `view.snap_to_beat` に、合わせる単位を `view.snap_unit` に
 /// 読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
-/// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたものを `key_choice`、押されたボタンを
+/// `None`)。 ① の手順 3 は `view.correction` の値を出し、押されたボタンを
 /// `correction` に返す (強さは `view.correction.strength` に読み書きする)。 ④ の手順 1 は `view.export` の値を出し、
 /// `MIX 音源を書き出す…` が押されたら `export_requested`、`フォルダを開く` が押されたら `open_export_folder` が真になる。
 pub fn show(
@@ -607,7 +607,6 @@ pub fn show(
         export,
     } = view;
     let mut correction = Some(correction);
-    let mut key_choice = None;
     let mut correction_request = None;
     let mut karaoke_pressed = false;
     let mut analyze_pressed = false;
@@ -671,7 +670,7 @@ pub fn show(
                             }
                             GuideStepKind::Correct => match correction.take() {
                                 Some(view) => {
-                                    (key_choice, correction_request) =
+                                    correction_request =
                                         show_correction_step(ui, step, correction_done, view);
                                 }
                                 None => show_step(ui, step),
@@ -707,7 +706,6 @@ pub fn show(
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
         modulation_slider: slider
             .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
-        key_choice,
         correction: correction_request,
         export_requested: export_pressed,
         open_export_folder: folder_pressed,
@@ -1095,23 +1093,20 @@ fn button_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
 /// ① の手順 3 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (補正が済み) のときは、番号の
 /// 代わりに済みの印を同じ中心に描く (中身は済みでも同じで、説明の文は足さない)。 中身は、①-4 (`show_manual_step`) と
 /// 同じ左右の余白・項目の間の子の `Ui` に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
-/// - 文字 `キー` とキーの選択 (ツールバーと同じ部品 `toolbar::key_select`)
-/// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景。 名前と項目にホバー)
-/// - 文字 `タイミングの強さ` の行と、その下の行の `しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (見た目は
-///   `補正の強さ` と同じ。 読み上げの名前は `タイミングの強さ: 弱い` の形。 名前と項目にホバー)
+/// - `補正の強さ` の欄 (`show_strength_row`)
+/// - `タイミングの強さ` の欄 (`show_strength_row`)
 /// - ボタン `補正する` と `補正を取り消す` (`apply`・`clear` が使えなければ無効で、重ねると理由を出す)
 /// - 結果の短い文 (あれば。 手で直したまま残した値があればホバー)、直し方の文、知らせ。 どれも小さい文字で、折り返して
 ///   全文を出す
 ///
-/// キーの選択で選ばれたものと、押されたボタンを返す。
+/// 押されたボタンを返す。
 fn show_correction_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
     done: bool,
     view: CorrectionView<'_>,
-) -> (Option<SongKeyChoice>, Option<CorrectionRequest>) {
+) -> Option<CorrectionRequest> {
     let CorrectionView {
-        key,
         strength,
         timing_strength,
         apply,
@@ -1138,40 +1133,22 @@ fn show_correction_step(
     );
     body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
 
-    let mut key_choice = None;
-    // 右ペインが狭くて横に入らないときは、選択を次の行に置く
-    body.horizontal_wrapped(|ui| {
-        ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
-        key_choice = toolbar::key_select(ui, &key);
-    });
-    body.horizontal_wrapped(|ui| {
-        let label = ui.add(
-            egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false),
-        );
-        theme::hover_text(label, CORRECTION_STRENGTH_HINT);
-        for choice in CorrectionStrength::ALL {
-            let response = ui.selectable_value(strength, choice, choice.label());
-            theme::hover_text(response, CORRECTION_STRENGTH_HINT);
-        }
-    });
-    // 名前を上の行、項目を次の行に置く (項目が 1 行に入らなければ折り返す)
-    let label = body.add(
-        egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT)).selectable(false),
+    show_strength_row(
+        &mut body,
+        CORRECTION_STRENGTH_LABEL,
+        CORRECTION_STRENGTH_HINT,
+        strength,
+        CorrectionStrength::ALL,
+        CorrectionStrength::label,
     );
-    theme::hover_text(label, TIMING_STRENGTH_HINT);
-    body.horizontal_wrapped(|ui| {
-        for choice in TimingStrength::ALL {
-            let response = ui.selectable_value(timing_strength, choice, choice.label());
-            // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
-            // `selectable_value` の分と合わせて `widget_info` は 2 件出て、後の方がノードの名前になる
-            let name = format!("{TIMING_STRENGTH_LABEL}: {}", choice.label());
-            let enabled = response.enabled();
-            response.widget_info(|| {
-                WidgetInfo::selected(Role::Button, enabled, *timing_strength == choice, &name)
-            });
-            theme::hover_text(response, TIMING_STRENGTH_HINT);
-        }
-    });
+    show_strength_row(
+        &mut body,
+        TIMING_STRENGTH_LABEL,
+        TIMING_STRENGTH_HINT,
+        timing_strength,
+        TimingStrength::ALL,
+        TimingStrength::label,
+    );
     let mut request = None;
     body.horizontal_wrapped(|ui| {
         let apply_button = theme::primary_button(ui, "補正する", apply.enabled());
@@ -1185,9 +1162,11 @@ fn show_correction_step(
     });
     let mut fixes: &[String] = &[];
     if let Some(result) = result {
-        let summary = add_small_sentence(&mut body, &result.summary());
-        if let Some(hint) = result.kept_hint() {
-            theme::hover_text(summary, &hint);
+        if let Some(text) = result.summary() {
+            let summary = add_small_sentence(&mut body, &text);
+            if let Some(hint) = result.kept_hint() {
+                theme::hover_text(summary, &hint);
+            }
         }
         fixes = result.fixes();
     }
@@ -1203,7 +1182,35 @@ fn show_correction_step(
         ),
         Sense::hover(),
     );
-    (key_choice, request)
+    request
+}
+
+/// ① の手順 3 の強さの欄を描く。 名前 `name` を上の行に、`choices` のトグルのボタンを次の行に置き、1 行に入らなければ
+/// 折り返す。 選んでいるもの (`current`) は選択の背景で描き、名前と項目にホバー `hint` を出す。 2 つの欄には同じ文言の
+/// 項目があるので、項目の読み上げの名前は `<name>: <label>` の形にする (描く文字は `label` だけ)。
+fn show_strength_row<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    name: &str,
+    hint: &str,
+    current: &mut T,
+    choices: [T; 4],
+    label: fn(T) -> &'static str,
+) {
+    let name_response =
+        ui.add(egui::Label::new(RichText::new(name).color(theme::TEXT)).selectable(false));
+    theme::hover_text(name_response, hint);
+    ui.horizontal_wrapped(|ui| {
+        for choice in choices {
+            let response = ui.selectable_value(current, choice, label(choice));
+            // `selectable_value` の分と合わせて `widget_info` は 2 件出て、後の方がノードの名前になる
+            let spoken = format!("{name}: {}", label(choice));
+            let enabled = response.enabled();
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Button, enabled, *current == choice, &spoken)
+            });
+            theme::hover_text(response, hint);
+        }
+    });
 }
 
 /// ① の手順 4 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、ガイドの内容の左端
@@ -1278,8 +1285,9 @@ mod tests {
     use std::sync::Arc;
 
     use vox_core::{
-        AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Layered, Note, NoteId,
-        Phrase, SourceFrame, SourceHash, SourceRange, TrackCorrection, VocalAnalysis,
+        AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, FrameCount, Layered, Note,
+        NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TrackCorrection,
+        TrackFrame, VocalAnalysis,
     };
 
     use super::*;
@@ -1441,6 +1449,27 @@ mod tests {
         let one_auto =
             with_notes(&cover, 1, vec![note(6000.0, Some(6005.0))]).with_auto_pitch(record());
         assert!(correction_step_done(&one_auto), "auto が 1 個");
+    }
+
+    #[test]
+    fn correction_step_done_counts_a_timing_value_alone() {
+        let cover = document(&[TrackRole::CoverVocal]);
+        let mut timed = note(6000.0, None);
+        timed.timing.quantize = Some(OutputSpan {
+            start: TrackFrame(4800),
+            len: FrameCount(4800),
+        });
+        let one = with_notes(&cover, 1, vec![timed]);
+        assert!(
+            correction_step_done(&one.with_auto_pitch(record())),
+            "記録あり・quantize だけが 1 個"
+        );
+        assert!(!correction_step_done(&one), "記録なし・quantize が 1 個");
+        let none = with_notes(&cover, 1, vec![note(6000.0, None)]);
+        assert!(
+            !correction_step_done(&none.with_auto_pitch(record())),
+            "記録あり・値を持つ音符が 0 個"
+        );
     }
 
     #[test]

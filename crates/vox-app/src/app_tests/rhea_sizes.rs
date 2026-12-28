@@ -114,7 +114,7 @@ fn r1_the_parts_of_the_side_pane_are_32_high_with_12_px_margins_and_18_corners()
         for (role, name) in [
             (Role::Button, "読み込む…"),
             (Role::Button, "補正する"),
-            (Role::ComboBox, "キーなし"),
+            (Role::ComboBox, "16分"),
         ] {
             assert_named_part(&fixture.harness, side, role, name, &what("ガイド"));
         }

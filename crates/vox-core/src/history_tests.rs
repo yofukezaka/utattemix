@@ -1,6 +1,7 @@
 //! 編集履歴とトランザクションのテスト (feature doc の `### Undo/Redo (vox-core)` の H1、H2、H3、H7、H12、H13)。
 //! 期待値は feature doc の表の literal。 H3 は proptest で、そのほかは表の入力をそのまま与える。
 
+use crate::PitchStrength;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -396,7 +397,7 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
         // (履歴を積まないことの確認)。 解析を持つ場合の Undo は、`pitch_correction_tests.rs` の Session のテストで確かめる
         2 => (0.0f64..=1.0)
             .prop_map(|amount| Command::ApplyPitchCorrection {
-                amount,
+                pitch: PitchStrength::Amount(amount),
                 timings: Vec::new(),
             })
             .boxed(),
@@ -426,7 +427,7 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
         // 上書きの 2 つのコマンドも、解析がないので常に `None` を返す
         2 => (0.0f64..=1.0)
             .prop_map(|amount| Command::OverwriteManualEdits {
-                amount,
+                pitch: PitchStrength::Amount(amount),
                 timings: Vec::new(),
             })
             .boxed(),

@@ -194,10 +194,10 @@ fn a2_each_track_shows_its_key_after_reopening() {
     assert_eq!(fixture.track_key_text().as_deref(), Some(NO_KEY));
 }
 
-// ---- A6: ツールバーとガイドは曲のキーだけを変える ----
+// ---- A6: ツールバーは曲のキーだけを変える ----
 
 #[test]
-fn a6_the_toolbar_and_the_guide_change_only_the_song_key() {
+fn a6_the_toolbar_changes_only_the_song_key() {
     let mut fixture =
         Fixture::correction_fixture("tk-a6", &[plain(&[Kind::Plain]), plain(&[Kind::Plain])]);
     fixture.show_detail();
@@ -207,22 +207,13 @@ fn a6_the_toolbar_and_the_guide_change_only_the_song_key() {
     let expected = [TrackKey::SameAsSong, own(1, KeyMode::Major)];
     assert_eq!(keys(&fixture), expected);
 
-    fixture.choose_key("C major");
+    fixture.choose_key("D major");
     assert_eq!(
         fixture.session().document().key(),
-        Some(key(0, KeyMode::Major)),
-        "ツールバー"
+        Some(key(2, KeyMode::Major))
     );
-    assert_eq!(keys(&fixture), expected, "ツールバー");
-
+    assert_eq!(keys(&fixture), expected);
     fixture.click_button("ガイド");
-    fixture.choose_key_in_guide("D major");
-    assert_eq!(
-        fixture.session().document().key(),
-        Some(key(2, KeyMode::Major)),
-        "ガイド"
-    );
-    assert_eq!(keys(&fixture), expected, "ガイド");
 
     // 全体の補正の記録のキーが、それぞれのトラックの有効なキー
     fixture.press_step(APPLY);

@@ -161,20 +161,23 @@ fn b1_guide_buttons_use_the_common_padding() {
     use egui::accesskit::Role;
     let mut fixture = Fixture::new("f076-b1-guide");
     let ctx = fixture.harness.ctx.clone();
-    // 歌ってみたボーカルがない: ①-1 の `読み込む…`、①-2 の `読み込む…`、①-3 の 5 つのボタン
+    // 歌ってみたボーカルがない: ①-1 の `読み込む…`、①-2 の `読み込む…`、①-3 の 6 つのボタン
     for (step, label) in [
         (0, "読み込む…"),
         (1, "読み込む…"),
         (2, "補正する"),
         (2, "補正を取り消す"),
-        (2, "弱い"),
-        (2, "ふつう"),
-        (2, "強い"),
+        (2, "補正の強さ: しない"),
+        (2, "補正の強さ: 弱い"),
+        (2, "補正の強さ: ふつう"),
+        (2, "補正の強さ: 強い"),
     ] {
         let rect = must_part(fixture.guide_step_part(step, Role::Button, label)).0;
+        // 読み上げの名前は欄の名前を付けた形で、描く文字は項目の名前だけ
+        let text = label.trim_start_matches("補正の強さ: ");
         assert_common_button(
             rect,
-            button_text_size(&ctx, label),
+            button_text_size(&ctx, text),
             &format!("①-{} の {label}", step + 1),
         );
     }
@@ -262,22 +265,6 @@ fn b2_other_widgets_keep_their_sizes() {
         widest + f64::from(spacing.icon_width) + f64::from(spacing.icon_spacing) + 2.0 * 12.0,
         "ツールバーのキーの選択の幅",
     );
-    // ①-3 のキーの選択は、ツールバーのキーの選択と同じ大きさ
-    let guide_key = must(
-        fixture.guide_key_node().map(|node| node.rect()),
-        "guide key select",
-    );
-    assert_close(
-        f64::from(guide_key.width()),
-        f64::from(toolbar_key.width()),
-        "キーの選択の幅",
-    );
-    assert_close(
-        f64::from(guide_key.height()),
-        f64::from(toolbar_key.height()),
-        "キーの選択の高さ",
-    );
-
     // ツールバーの再生のボタンは 32 × 32 px
     let play = fixture.button_rect("再生");
     assert_close(f64::from(play.width()), 32.0, "再生のボタンの幅");

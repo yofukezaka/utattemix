@@ -517,7 +517,7 @@ fn dialogs() -> Vec<(&'static str, Harness<'static, ()>, Vec<&'static str>)> {
                     all: 3,
                     selected: 1,
                 };
-                confirm_dialog::manual_overwrite(ctx, &mut target, counts);
+                confirm_dialog::manual_overwrite(ctx, &mut target, counts, false);
             }),
             vec!["消して補正する", "キャンセル"],
         ),

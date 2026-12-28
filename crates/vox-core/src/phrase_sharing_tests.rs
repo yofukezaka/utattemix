@@ -5,6 +5,7 @@
 //! `set_phrase_sharing_for_test(false)` にした別のセッションで行った結果とする。 期待値は literal で、中身が同じか
 //! 1 つだけ違うかの両側を確かめる。
 
+use crate::PitchStrength;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -300,7 +301,7 @@ fn s1_apply_now_shares_the_phrases_of_an_equal_earlier_version() {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -314,7 +315,7 @@ fn s1_apply_now_shares_the_phrases_of_an_equal_earlier_version() {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -325,7 +326,7 @@ fn s1_apply_now_shares_the_phrases_of_an_equal_earlier_version() {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 0.5,
+            pitch: PitchStrength::Amount(0.5),
             timings: Vec::new(),
         },
     );
@@ -343,7 +344,7 @@ fn apply_now_notifies_playback_of_the_shared_version() {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -355,7 +356,7 @@ fn apply_now_notifies_playback_of_the_shared_version() {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -436,7 +437,7 @@ fn s2_apply_now_hashes_only_the_phrases_it_created() {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -495,7 +496,7 @@ fn s6_shares_with_the_phrases_of_the_reopened_history(how: Rebuild) {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -519,7 +520,7 @@ fn s6_shares_with_the_phrases_of_the_reopened_history(how: Rebuild) {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -533,7 +534,7 @@ fn s6_shares_with_the_phrases_of_the_reopened_history(how: Rebuild) {
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 0.5,
+            pitch: PitchStrength::Amount(0.5),
             timings: Vec::new(),
         },
     );
@@ -628,7 +629,7 @@ fn switching_sharing_off_keeps_every_phrase_apart_even_after_the_history_is_rebu
     apply(
         &mut rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -754,7 +755,7 @@ fn run_sequence(rig: &mut Rig, sharing: bool) -> Vec<Step> {
     apply(
         rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );
@@ -766,7 +767,7 @@ fn run_sequence(rig: &mut Rig, sharing: bool) -> Vec<Step> {
     apply(
         rig,
         Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
     );

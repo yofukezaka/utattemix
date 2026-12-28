@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use vox_core::{
     Cents, Document, MusicalKey, Note, NoteId, TrackId, VocalAnalysis, correction_target,
-    pitch_target_centers,
+    has_pitch_correction, pitch_target_centers,
 };
 
 /// 音符が持つ有効な中心音高。 この関数だけが `Note` から読む。
@@ -137,14 +137,7 @@ pub fn correction_applied(document: &Document, track: TrackId) -> bool {
         .tracks()
         .iter()
         .find(|candidate| candidate.id == track)
-        .and_then(|found| found.analysis.as_ref())
-        .is_some_and(|analysis| {
-            analysis
-                .phrases
-                .iter()
-                .flat_map(|phrase| phrase.notes())
-                .any(|note| note.center.auto.is_some())
-        })
+        .is_some_and(|found| has_pitch_correction(found))
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use vox_model::{
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
-use crate::pitch_correction::{self, ManualEdits};
+use crate::pitch_correction::{self, ManualEdits, PitchStrength};
 use crate::registry::SourceRegistry;
 use crate::tempo_edit;
 
@@ -255,14 +255,17 @@ pub enum Command {
         key: Option<MusicalKey>,
     },
     /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、範囲のすべての音符の `center.auto` を、
-    /// 目標の高さ (そのトラックの全音符と有効なキー `TrackKey::effective` から `pitch_target_centers` が求める) と `amount` で
-    /// 求めた値にする。 音源が登録簿にないトラックは音高を変えない (`timings` で渡されたタイミングの値は書き、補正の記録の
+    /// 目標の高さ (そのトラックの全音符と有効なキー `TrackKey::effective` から `pitch_target_centers` が求める) と `pitch` の
+    /// 補正率で求めた値にする。 音源が登録簿にないトラックは音高を変えない (`timings` で渡されたタイミングの値は書き、補正の記録の
     /// 対象にも入れる)。 手で直した音符
     /// (`Note::is_hand_edited`) は、補正の保留の印 (`Note::pitch_correction_held`) か `center.manual` で画面と音を保つ。
     /// `center.manual` も印も持たず `center.auto` を持つ手で直した音符 (前の補正の後に手を入れた音符) は、書き換える直前の
     /// 有効な中心音高を `center.manual` に固定してから書く。
     /// 補正の記録を、対象のトラック (解析結果を持つ歌ってみたボーカル) のそれぞれに今の有効なキーを持たせ、`reanalyzed` を偽にした
-    /// ものに置き換える。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// ものに置き換える。 補正率は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// `pitch` が `PitchStrength::Off` のときは、`center.auto` を書かず、対象のすべての音符の `center.auto` と補正の保留の印を
+    /// 消す (音源が登録簿にないトラックも消す。 `center.manual` は書かない)。 書いた後に、解析結果を持つ歌ってみたボーカルの
+    /// どこにも `center.auto` と `timing.quantize` がなければ、補正の記録を `None` にする。
     /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
     ///
     /// `timings` は、トラックごとに書くタイミングの自動の値 (`timing.quantize`) と記録 (`TimingCorrection`)。 値は限界の判定を
@@ -270,7 +273,7 @@ pub enum Command {
     /// タイミングの記録は `Keep` と渡さないトラックでは前のものを引き継ぐ。 長さ 0 の値、ドキュメントにない音符、対象でない
     /// トラック、トラックか音符の重複が 1 つでもあれば、何も変えない。
     ApplyPitchCorrection {
-        amount: f64,
+        pitch: PitchStrength,
         timings: Vec<(TrackId, TimingCorrection)>,
     },
     /// すべての歌ってみたボーカルのトラックの、すべての音符 (描いたカーブを持つ音符を含む) の `center.auto` と `timing.quantize` を
@@ -278,8 +281,10 @@ pub enum Command {
     ClearPitchCorrection,
     /// トラック `track` の `notes` の `center.auto` を、`ApplyPitchCorrection` と同じ目標の高さと `amount` で求めた値にする
     /// (目標の高さは選んでいない音符も見て求める。 印と `center.manual` の決め方も同じ)。
-    /// 補正の記録に `track` がなければ今の有効なキーで足し、あるトラックのキーと `reanalyzed` は変えない (記録が `None` なら、
-    /// `track` だけを持ち `reanalyzed` が偽の記録を作る)。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// 補正の記録に `track` がなければ今の有効なキーで足し (記録が `None` なら、`track` だけを持ち `reanalyzed` が偽の記録を
+    /// 作る)、`reanalyzed` は変えない。 あるトラックのキーは、かける直前 (上書きでは手の値を消す前) の `track` の音符に
+    /// `center.auto` を持つものがあれば変えず、1 つもなければ今の有効なキーに改める。 `amount` は 0.0 以上 1.0 以下に寄せ、
+    /// 有限でなければ何も変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がない、音源が登録簿にないときは、
     /// 何も変えない。
     ///
@@ -307,8 +312,10 @@ pub enum Command {
     /// 除く)、`src`、境界の印、音量は残す。 消した後の版で書くので、無音でない音符に印は付かない。
     /// 音源が登録簿にないトラックは補正できないので、手の値も消さない。 `timings` は、呼び出し元が手の値を消した後の版で
     /// 求めた値を渡す (`Session::plan_overwrite`)。 拒む条件は `ApplyPitchCorrection` と同じで、拒むときは手の値も消さない。
+    /// `PitchStrength::Off` では、音源が登録簿にないトラックは何も変えず (渡されたタイミングの値も書かない)、記録の項目も
+    /// 前のものを残す。 対象のトラックの音源がどれも登録簿になければ、何も変えない。
     OverwriteManualEdits {
-        amount: f64,
+        pitch: PitchStrength,
         timings: Vec<(TrackId, TimingCorrection)>,
     },
     /// 手で直した値の上書き (選んだ音符)。 `ApplyPitchCorrectionToNotes` と同じことを、`notes` の音符の手の値を
@@ -659,8 +666,8 @@ impl Command {
                 }
                 Some(doc.with_key(*key))
             }
-            Command::ApplyPitchCorrection { amount, timings } => {
-                pitch_correction::apply_to_all(doc, registry, *amount, timings, ManualEdits::Keep)
+            Command::ApplyPitchCorrection { pitch, timings } => {
+                pitch_correction::apply_to_all(doc, registry, *pitch, timings, ManualEdits::Keep)
             }
             Command::ClearPitchCorrection => pitch_correction::clear_all(doc),
             Command::ApplyPitchCorrectionToNotes {
@@ -682,8 +689,8 @@ impl Command {
                 notes,
                 quantizes,
             } => pitch_correction::clear_notes(doc, *track, notes, quantizes),
-            Command::OverwriteManualEdits { amount, timings } => {
-                pitch_correction::apply_to_all(doc, registry, *amount, timings, ManualEdits::Clear)
+            Command::OverwriteManualEdits { pitch, timings } => {
+                pitch_correction::apply_to_all(doc, registry, *pitch, timings, ManualEdits::Clear)
             }
             Command::OverwriteManualEditsOfNotes {
                 track,

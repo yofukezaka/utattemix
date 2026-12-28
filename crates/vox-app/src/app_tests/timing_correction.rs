@@ -125,12 +125,14 @@ fn z1_timing_strength_sits_directly_below_the_pitch_strength_and_starts_at_norma
         .iter()
         .position(|row| row.first() == Some(&(Role::Label, "補正の強さ".to_string())));
     assert!(pitch.is_some(), "補正の強さの行がある: {rows:?}");
-    // `補正の強さ` の行の下から、`補正する` の行の上まで。 右ペインの幅では 4 つの項目が折り返すので、行をつないで読む
+    // `補正の強さ` の行の下の `タイミングの強さ` の行から、`補正する` の行の上まで。 右ペインの幅では、どちらの 4 つの
+    // 項目も折り返すので、行をつないで読む
     let below: Vec<(Role, String)> = rows
         .iter()
         .skip(pitch.map_or(0, |index| index + 1))
         .take_while(|row| row.first() != Some(&(Role::Button, APPLY.to_string())))
         .flatten()
+        .skip_while(|part| **part != (Role::Label, TIMING_LABEL.to_string()))
         .cloned()
         .collect();
     assert_eq!(
@@ -204,7 +206,7 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
         assert_eq!(fixture.app().correction_percent(), 50);
     }
     // 逆に、補正の強さを変えても、タイミングの強さは変わらない
-    fixture.press_step("弱い");
+    fixture.press_step("補正の強さ: 弱い");
     assert_eq!(
         fixture.app().correction_strength(),
         CorrectionStrength::Weak
@@ -261,7 +263,7 @@ fn z2_the_same_item_names_keep_their_own_ratios() {
         ("強い", 6000.0, (48_960, 14_400)),
     ] {
         let mut fixture = off_line_scene("z2-same-name");
-        fixture.press_step(item);
+        fixture.press_step(&format!("補正の強さ: {item}"));
         fixture.choose_timing(item);
         fixture.press_step(APPLY);
         assert_eq!(auto_of(&fixture, 1), Some(center), "{item}");

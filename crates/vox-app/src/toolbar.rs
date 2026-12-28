@@ -149,7 +149,7 @@ pub enum SongKeyChoice {
     Reset,
 }
 
-/// ツールバーとガイドの選択は、同じコマンドの経路で実行する。
+/// 一覧で選ばれたものを、ツールバーのコマンドにする。
 impl From<SongKeyChoice> for ToolbarCommand {
     fn from(choice: SongKeyChoice) -> Self {
         match choice {

@@ -7,9 +7,9 @@ use std::time::Duration;
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, NUM_POINTER_BUTTONS, PointerButton, Pos2, Rect};
 use vox_core::{
-    BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId, Seconds,
-    Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track, TrackId, TrackRole,
-    TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId,
+    PitchStrength, Seconds, Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track,
+    TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod availability;
@@ -29,7 +29,8 @@ use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{
-    self, CorrectionRequest, CorrectionResult, CorrectionStrength, TimingOffMemo, TimingStrength,
+    self, CorrectionRequest, CorrectionResult, CorrectionStrength, PitchCounts, TimingOffMemo,
+    TimingStrength,
 };
 use crate::auto_correction_section;
 use crate::availability::Availability;
@@ -818,8 +819,8 @@ impl VoxApp {
     /// トランザクション (ドラッグ) の最中は何もしない。 最中に押されると、数える版 (最後に commit した版) と適用される版
     /// (ドラッグの仮の版) がずれるため。 `set_selected_notes_muted` などの音符の操作と同じである。 処理の順は次のとおり。
     /// 1. 入力中の欄があれば確定する
-    /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数で決める。 押せない状態なら何もしない)
-    /// 3. 全体の補正の計画 (`Session::plan_correction`。 選んでいる `補正の強さ` の補正率と、`タイミングの強さ`・細かさ) の
+    /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数と、2 つの強さで決める。 押せない状態なら何もしない)
+    /// 3. 全体の補正の計画 (`Session::plan_correction`。 選んでいる `補正の強さ` と、`タイミングの強さ`・細かさ) の
     ///    コマンドか、`ClearPitchCorrection` を適用する。 タイミングの結果の文は、適用する前の版から作る
     /// 4. 結果の文を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)。 ステータス表示の文は、版が
     ///    変わらないときも残らないように消す
@@ -831,18 +832,17 @@ impl VoxApp {
         let counts = pitch_correction_counts(self.session.committed_document());
         let (result, command) = match request {
             CorrectionRequest::Apply => {
-                if !auto_correction::can_apply(counts) {
+                if !auto_correction::can_apply(counts) || self.all_strengths_off() {
                     return;
                 }
-                let (amount, timing) = self.whole_correction_settings();
-                let Some(plan) = self.session.plan_correction(amount, timing) else {
+                let (pitch, timing) = self.whole_correction_settings();
+                let Some(plan) = self.session.plan_correction(pitch, timing) else {
                     return;
                 };
                 let document = self.session.committed_document();
                 (
                     CorrectionResult::Applied {
-                        notes: counts.notes,
-                        hand_edited: counts.hand_edited,
+                        pitch: PitchCounts::of(pitch, counts),
                         timing: auto_correction::timing_outcome(document, &plan.tracks),
                     },
                     plan.command,
@@ -866,30 +866,40 @@ impl VoxApp {
         self.set_operation_notice(None);
     }
 
-    /// 全体の補正に使う (音高の補正率, タイミングのかけ方)。 ①-3 で選んでいる 2 つの強さと、共通の細かさ。
-    fn whole_correction_settings(&self) -> (f64, TimingSettings) {
+    /// 補正の強さとタイミングの強さが、両方とも `しない` か。 このときは、全体の補正も上書きもしない。
+    fn all_strengths_off(&self) -> bool {
+        self.correction_strength == CorrectionStrength::Off
+            && self.timing_strength == TimingStrength::Off
+    }
+
+    /// 全体の補正に使う (音の高さの扱い, タイミングのかけ方)。 ①-3 で選んでいる 2 つの強さと、共通の細かさ。
+    fn whole_correction_settings(&self) -> (PitchStrength, TimingSettings) {
         let timing = TimingSettings {
             strength: self.timing_strength.amount(),
             resolution: self.correction_resolution,
         };
-        (self.correction_strength.amount(), timing)
+        let pitch = self.correction_strength.pitch();
+        (pitch, timing)
     }
 
     /// 手で直した値を消して、`target` の音符を補正し直す。 消すことと補正は 1 つの履歴になる。 結果はふつうの補正と同じ所に
     /// 出し、数と文は手の値を消した後の版 (`OverwritePlan::cleared`) から作る。 `すべての音符` は ①-3 の強さで補正して
     /// 結果の文を置き (ステータス表示の文は消す)、`選んだ音符` は「詳細」の値で補正してステータス表示に出す (結果の文は
-    /// 変えない)。 計画を作れないとき (トランザクションの最中、選んだ音符がない) は何もしない。
+    /// 変えない)。 計画を作れないとき (トランザクションの最中、選んだ音符がない) と、`すべての音符` で両方の強さが `しない` の
+    /// ときは何もしない。
     fn overwrite_manual_edits(&mut self, target: ManualOverwriteTarget) {
         match target {
             ManualOverwriteTarget::AllNotes => {
-                let (amount, timing) = self.whole_correction_settings();
-                let Some(plan) = self.session.plan_overwrite(amount, timing) else {
+                if self.all_strengths_off() {
+                    return;
+                }
+                let (pitch, timing) = self.whole_correction_settings();
+                let Some(plan) = self.session.plan_overwrite(pitch, timing) else {
                     return;
                 };
                 let counts = pitch_correction_counts(&plan.cleared);
                 let result = CorrectionResult::Applied {
-                    notes: counts.notes,
-                    hand_edited: counts.hand_edited,
+                    pitch: PitchCounts::of(pitch, counts),
                     timing: auto_correction::timing_outcome(&plan.cleared, &plan.correction.tracks),
                 };
                 self.session.apply(plan.correction.command);
@@ -916,7 +926,8 @@ impl VoxApp {
         }
     }
 
-    /// (`補正する` を押せるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。
+    /// (補正するものがあるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。 `補正する` と「補正」メニューの
+    /// `ボーカルを自動補正` は、これに加えて 2 つの強さも見る (`apply_correction_availability`。 両方が `しない` なら無効)。
     pub(crate) fn correction_enabled(&self) -> (bool, bool) {
         let document = self.session.committed_document();
         let counts = pitch_correction_counts(document);
@@ -1350,7 +1361,6 @@ impl VoxApp {
                         scale: &scales,
                         export,
                         correction: guide::CorrectionView {
-                            key: *self.session.document().song_key(),
                             strength: &mut self.correction_strength,
                             apply,
                             clear,
@@ -1374,9 +1384,6 @@ impl VoxApp {
                         vocal_editor_target(self.selection.track, self.session.committed_document())
                 {
                     self.session.start_analysis(track);
-                }
-                if let Some(choice) = output.key_choice {
-                    self.run_toolbar_command(choice.into());
                 }
                 if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
                     self.run_correction(request);
@@ -2368,6 +2375,18 @@ impl VoxApp {
         self.timing_percent = percent;
     }
 
+    /// ①-3 の補正の強さを、画面の部品を通さずに置く (復旧の提案のダイアログの表示中は部品を操作できないため)。
+    #[cfg(test)]
+    pub fn set_correction_strength_for_test(&mut self, strength: CorrectionStrength) {
+        self.correction_strength = strength;
+    }
+
+    /// `すべての音符` の上書きを、確認の画面を通さずに実行する (両方の強さが `しない` のときは、画面からは押せないため)。
+    #[cfg(test)]
+    pub fn overwrite_all_notes_for_test(&mut self) {
+        self.overwrite_manual_edits(ManualOverwriteTarget::AllNotes);
+    }
+
     /// 線とずれたかを判定した回数。
     #[cfg(test)]
     pub fn timing_off_checks(&self) -> usize {
@@ -2402,7 +2421,9 @@ impl VoxApp {
     #[cfg(test)]
     pub fn correction_result_text(&self) -> Option<String> {
         self.correction_result.as_ref().map(|result| {
-            std::iter::once(result.summary())
+            result
+                .summary()
+                .into_iter()
                 .chain(result.fixes().iter().cloned())
                 .collect::<Vec<_>>()
                 .join("\n")
