@@ -53,15 +53,6 @@ impl Fixture {
             .and_then(|node| node.accesskit_node().description());
         (rect.center(), description)
     }
-
-    /// アプリと同じ書体にして描き直す。 標準の書体には日本語の字がなく、文の幅が実際と違う。
-    fn use_app_fonts(&mut self) {
-        let fonts = crate::fonts::read_system_fonts(&crate::fonts::default_font_dir());
-        self.harness
-            .ctx
-            .set_fonts(crate::fonts::font_definitions(fonts));
-        self.harness.run_steps(3);
-    }
 }
 
 // ---- J12・J25: 結果、直し方、知らせの順と大きさ ----
@@ -185,13 +176,13 @@ fn j12_the_long_small_result_wraps_in_the_narrowest_side_pane() {
 /// ① の手順 4 の題。
 const NEXT_STEP_TITLE: &str = "気になるところを手で直す";
 
-/// ①-3 の `wrapped` の文が、2 行以上に折り返して省かれず、右ペインの中にあり、結果の文 `result` から ①-4 の題まで
-/// 上から順に重ならずに並ぶことを確かめる。
+/// ①-3 の `sentences` (文と、2 行以上に折り返すことを求めるか) が、省かれずに全文を描き、右ペインの中にあり、上から順に
+/// 重ならずに ①-4 の題より上に並ぶことを確かめる。 短い文は、書体 (Yu Gothic UI など) によっては 1 行に入る。
 #[track_caller]
-fn assert_wrapped_without_overlap(fixture: &Fixture, result: &str, wrapped: &[&str]) {
+fn assert_in_full_without_overlap(fixture: &Fixture, sentences: &[(&str, bool)]) {
     let side = must(fixture.app().layout().side_pane, "side_pane");
     let mut bottom = f32::NEG_INFINITY;
-    for (index, sentence) in [result].iter().chain(wrapped).enumerate() {
+    for (sentence, wraps) in sentences {
         let painted: Vec<_> = fixture
             .shapes()
             .into_iter()
@@ -202,11 +193,12 @@ fn assert_wrapped_without_overlap(fixture: &Fixture, result: &str, wrapped: &[&s
             .collect();
         assert_eq!(painted.len(), 1, "「{sentence}」を描いた文字が 1 つ");
         let galley = &painted[0].galley;
-        // 短い結果の文は 1 行に入る
-        if index > 0 {
+        if *wraps {
             assert!(galley.rows.len() >= 2, "折り返す: {sentence}");
         }
         assert!(!galley.elided, "省略しない: {sentence}");
+        let drawn: String = galley.rows.iter().map(|row| row.text()).collect();
+        assert_eq!(drawn, *sentence, "全文を描く");
         let rect = painted[0].visual_bounding_rect();
         assert!(
             rect.right() <= side.right() + 1e-3,
@@ -226,9 +218,9 @@ fn assert_wrapped_without_overlap(fixture: &Fixture, result: &str, wrapped: &[&s
 }
 
 #[test]
-fn g5_the_fix_of_a_track_and_the_notices_wrap_without_overlap_when_narrow() {
+fn g5_the_fix_of_a_track_and_the_notices_fit_without_overlap_when_narrow() {
     report_missing_app_fonts(
-        "g5_the_fix_of_a_track_and_the_notices_wrap_without_overlap_when_narrow",
+        "g5_the_fix_of_a_track_and_the_notices_fit_without_overlap_when_narrow",
     );
     let mut fixture = two_vocal_scene("gc-g5-notices", vec![timed(1, 1100, 1400)]);
     fixture.press_step(APPLY);
@@ -246,14 +238,19 @@ fn g5_the_fix_of_a_track_and_the_notices_wrap_without_overlap_when_narrow() {
     fixture.harness.run();
     let result = "音の高さ 21 個、タイミング 1 個を補正しました";
     let named = format!("「cover1」は、{CANNOT_ESTIMATE}");
-    let wrapped = [named.as_str(), KEY_CHANGED, TIMING_OFF, REANALYZED];
+    let sentences = [
+        (result, false),
+        (named.as_str(), true),
+        (KEY_CHANGED, false),
+        (TIMING_OFF, true),
+        (REANALYZED, false),
+    ];
     assert_eq!(
         fixture.step_sentences(),
-        [result, wrapped[0], wrapped[1], wrapped[2], wrapped[3]],
+        sentences.map(|(sentence, _)| sentence),
         "前提"
     );
     // 広い幅では 1 行に入る
-    fixture.use_app_fonts();
     let rows: Vec<usize> = fixture
         .shapes()
         .into_iter()
@@ -266,7 +263,7 @@ fn g5_the_fix_of_a_track_and_the_notices_wrap_without_overlap_when_narrow() {
 
     fixture.narrow_side_pane();
     fixture.raise_window(300.0);
-    assert_wrapped_without_overlap(&fixture, result, &wrapped);
+    assert_in_full_without_overlap(&fixture, &sentences);
 }
 
 #[test]
@@ -286,10 +283,9 @@ fn g5_the_other_fix_sentences_wrap_without_overlap_when_narrow() {
         fixture.press_step(APPLY);
         let result = "音の高さ 1 個を補正しました";
         assert_eq!(fixture.step_sentences(), [result, sentence], "前提");
-        fixture.use_app_fonts();
         fixture.narrow_side_pane();
         fixture.raise_window(300.0);
-        assert_wrapped_without_overlap(&fixture, result, &[sentence]);
+        assert_in_full_without_overlap(&fixture, &[(result, false), (sentence, true)]);
     }
 }
 
