@@ -1817,7 +1817,7 @@ fn guide_alone(
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
                             clear: crate::availability::Availability::when(false, || None),
-                            result: Vec::new(),
+                            result: None,
                             notices: Vec::new(),
                         },
                     },

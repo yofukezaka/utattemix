@@ -34,7 +34,10 @@ const TIMING_LABEL: &str = "タイミングの強さ";
 const TIMING_ITEMS: [&str; 4] = ["しない", "弱い", "ふつう", "強い"];
 const NO_TEMPO: &str = "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください";
 const CANNOT_ESTIMATE: &str = "音符が少なく、どの拍に合わせるかを自動で決められないため、タイミングは補正していません。「詳細」の「細かさ」を選んでから、かけ直してください";
-const ONE_PITCH: &str = "1 個の音符の音の高さを補正しました";
+/// ①-3 の結果の文 (音の高さだけと、タイミングも)。
+const STEP_PITCH: &str = "音の高さ 1 個を補正しました";
+const STEP_BOTH: &str = "音の高さ 1 個、タイミング 1 個を補正しました";
+/// ステータス表示に出す文。
 const ONE_TIMING: &str = "1 個の音符のタイミングを補正しました";
 
 /// 共通の場面にカラオケ音源を足したもの (テンポはなし)。 歌ってみたボーカルはトラック 0。
@@ -278,7 +281,7 @@ fn z2_applying_again_without_timing_removes_only_the_timing_and_clear_removes_bo
     assert_eq!(quantize_of(&fixture, 1), None);
     assert_eq!(auto_of(&fixture, 1), Some(6008.0));
     assert_eq!(fixture.history(), history + 1);
-    assert_eq!(fixture.step_sentences(), [ONE_PITCH]);
+    assert_eq!(fixture.step_sentences(), [STEP_PITCH]);
 
     fixture.choose_timing("ふつう");
     fixture.press_step(APPLY);
@@ -288,10 +291,7 @@ fn z2_applying_again_without_timing_removes_only_the_timing_and_clear_removes_bo
     assert_eq!(quantize_of(&fixture, 1), None);
     assert_eq!(auto_of(&fixture, 1), None);
     assert_eq!(fixture.history(), history + 1);
-    assert_eq!(
-        fixture.step_sentences(),
-        ["1 個の音符の補正を取り消しました"]
-    );
+    assert_eq!(fixture.step_sentences(), ["1 個の補正を取り消しました"]);
     fixture.ctrl_z();
     assert!(**fixture.session().document() == *applied, "両方が戻る");
 }
@@ -312,7 +312,7 @@ fn z2_the_menu_applies_the_timing_strength_of_step_3() {
     fixture.choose_timing("強い");
     fixture.choose_correction_item(APPLY_ITEM);
     assert_eq!(quantize_of(&fixture, 1), Some((48_960, 14_400)));
-    assert_eq!(fixture.step_sentences(), [ONE_PITCH, ONE_TIMING]);
+    assert_eq!(fixture.step_sentences(), [STEP_BOTH]);
 }
 
 // ---- Z5: 結果の行 ----
@@ -344,10 +344,11 @@ fn z5_the_count_in_the_result_matches_the_notes_that_moved_on_screen() {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        [
-            "4 個の音符の音の高さを補正しました",
-            "2 個の音符のタイミングを補正しました。手で動かした 1 個はそのままです",
-        ]
+        ["音の高さ 4 個、タイミング 2 個を補正しました"]
+    );
+    assert_eq!(
+        fixture.app().correction_result_hint().as_deref(),
+        Some("手で動かした 1 個の位置は、そのままです")
     );
     // 画面で動いたのは 2 個
     assert_bodies(
@@ -376,7 +377,7 @@ fn z5_long_sentences_wrap_in_the_narrowest_pane() {
             _ => None,
         })
         .collect();
-    for sentence in [ONE_PITCH, NO_TEMPO] {
+    for sentence in [STEP_PITCH, NO_TEMPO] {
         let found: Vec<_> = painted
             .iter()
             .filter(|text| text.galley.text() == sentence)
@@ -401,12 +402,12 @@ fn z6_without_a_tempo_the_sentence_asks_for_it_and_applying_again_corrects() {
     let mut fixture = without_tempo("z6-tempo", vec![timed(1, 1100, 1400)], &[(1100, 1400)]);
     fixture.set_resolution(BeatResolution::Eighth);
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), [ONE_PITCH, NO_TEMPO]);
+    assert_eq!(fixture.step_sentences(), [STEP_PITCH, NO_TEMPO]);
     assert_eq!(quantize_of(&fixture, 1), None);
 
     fixture.set_tempo_120();
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), [ONE_PITCH, ONE_TIMING]);
+    assert_eq!(fixture.step_sentences(), [STEP_BOTH]);
     assert_eq!(quantize_of(&fixture, 1), Some((50_400, 14_400)));
 }
 
@@ -414,18 +415,18 @@ fn z6_without_a_tempo_the_sentence_asks_for_it_and_applying_again_corrects() {
 fn z6_auto_with_few_notes_asks_for_a_resolution_and_applying_again_corrects() {
     let mut fixture = with_tempo("z6-few", vec![timed(1, 1100, 1400)], &[(1100, 1400)]);
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), [ONE_PITCH, CANNOT_ESTIMATE]);
+    assert_eq!(fixture.step_sentences(), [STEP_PITCH, CANNOT_ESTIMATE]);
     assert_eq!(quantize_of(&fixture, 1), None);
 
     fixture.set_resolution(BeatResolution::Sixteenth);
     fixture.press_step(APPLY);
-    assert_eq!(fixture.step_sentences(), [ONE_PITCH, ONE_TIMING]);
+    assert_eq!(fixture.step_sentences(), [STEP_BOTH]);
     assert_eq!(quantize_of(&fixture, 1), Some((53_400, 14_400)));
 }
 
 /// トラック 0 は 8 分の線の上に並ぶ 20 個の音符 (11 個目だけ 30 ms 後ろ) で、`自動` で推定できる。 トラック 1 は
 /// `second` の音符で、推定できない。
-fn two_vocal_scene(label: &str, second: Vec<Note>) -> Fixture {
+pub(super) fn two_vocal_scene(label: &str, second: Vec<Note>) -> Fixture {
     let mut fixture = Fixture::new(label);
     for name in ["cover0.wav", "cover1.wav"] {
         fixture.load_wav(name, RATE, RATE as usize * 10);
@@ -456,8 +457,7 @@ fn z6_only_the_track_that_cannot_be_estimated_is_named() {
     assert_eq!(
         fixture.step_sentences(),
         [
-            "21 個の音符の音の高さを補正しました",
-            ONE_TIMING,
+            "音の高さ 21 個、タイミング 1 個を補正しました",
             named.as_str(),
         ]
     );
@@ -469,7 +469,7 @@ fn z6_a_track_without_notes_is_not_named() {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        ["20 個の音符の音の高さを補正しました", ONE_TIMING]
+        ["音の高さ 20 個、タイミング 1 個を補正しました"]
     );
 }
 
@@ -505,7 +505,7 @@ fn z8_the_two_clear_controls_work_with_only_a_timing_value() {
         assert_eq!(quantize_of(&fixture, 1), None, "{item:?}");
         assert_eq!(
             fixture.step_sentences(),
-            ["1 個の音符の補正を取り消しました"],
+            ["1 個の補正を取り消しました"],
             "{item:?}"
         );
         fixture.ctrl_z();
@@ -1266,8 +1266,7 @@ fn z9_a_note_pushed_by_its_neighbor_has_no_timing_line() {
 
 // ---- Z10: 線とずれた知らせ ----
 
-const TIMING_OFF: &str =
-    "テンポか開始位置が変わり、補正したタイミングが拍とずれています。かけ直してください";
+const TIMING_OFF: &str = "テンポか開始位置が変わりました。かけ直してください";
 
 /// `off_line_scene` を ①-3 で補正して、結果の行だけが出ている状態。
 fn corrected_scene(label: &str) -> Fixture {
@@ -1275,7 +1274,7 @@ fn corrected_scene(label: &str) -> Fixture {
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        [ONE_PITCH, ONE_TIMING],
+        [STEP_BOTH],
         "補正の直後は知らせがない"
     );
     fixture
@@ -1344,11 +1343,7 @@ fn z10_the_notice_appears_when_the_lines_move_and_disappears_when_applied_cleare
             let mut fixture = corrected_scene("z10-notice");
             let values = (quantize_of(&fixture, 1), auto_of(&fixture, 1));
             fixture.change_lines(change);
-            assert_eq!(
-                fixture.step_sentences(),
-                [ONE_PITCH, ONE_TIMING, TIMING_OFF],
-                "{case}"
-            );
+            assert_eq!(fixture.step_sentences(), [STEP_BOTH, TIMING_OFF], "{case}");
             assert_eq!(
                 (quantize_of(&fixture, 1), auto_of(&fixture, 1)),
                 values,
@@ -1357,11 +1352,11 @@ fn z10_the_notice_appears_when_the_lines_move_and_disappears_when_applied_cleare
             let expected: &[&str] = match dismissal {
                 NoticeDismissal::ApplyAgain => {
                     fixture.press_step(APPLY);
-                    &[ONE_PITCH, ONE_TIMING]
+                    &[STEP_BOTH]
                 }
                 NoticeDismissal::Clear => {
                     fixture.press_step(CLEAR);
-                    &["1 個の音符の補正を取り消しました"]
+                    &["1 個の補正を取り消しました"]
                 }
                 NoticeDismissal::Undo => {
                     fixture.ctrl_z();
@@ -1385,13 +1380,7 @@ fn z10_the_notice_sits_between_the_key_and_the_reanalysis_notices() {
     fixture.change_lines(LineChange::Tempo);
     assert_eq!(
         fixture.step_sentences(),
-        [
-            ONE_PITCH,
-            ONE_TIMING,
-            KEY_CHANGED_NOTICE,
-            TIMING_OFF,
-            REANALYZED_NOTICE,
-        ]
+        [STEP_BOTH, KEY_CHANGED_NOTICE, TIMING_OFF, REANALYZED_NOTICE,]
     );
 }
 
@@ -1403,14 +1392,14 @@ fn z10_the_notice_does_not_change_until_the_transaction_is_committed() {
     let command = fixture.offset_command(0, 2400);
     fixture.session_mut().update_transaction(command);
     fixture.harness.run();
-    assert_eq!(fixture.step_sentences(), [ONE_PITCH, ONE_TIMING], "途中");
+    assert_eq!(fixture.step_sentences(), [STEP_BOTH], "途中");
     assert_eq!(fixture.app().timing_off_checks(), checks);
 
     assert!(fixture.session_mut().commit_transaction());
     fixture.harness.run();
     assert_eq!(
         fixture.step_sentences(),
-        [ONE_PITCH, ONE_TIMING, TIMING_OFF],
+        [STEP_BOTH, TIMING_OFF],
         "確定した後"
     );
     assert_eq!(fixture.app().timing_off_checks(), checks + 1);
@@ -1426,10 +1415,7 @@ fn z10_the_lines_are_compared_once_for_each_committed_version() {
     fixture.change_lines(LineChange::Tempo);
     fixture.harness.run_steps(5);
     assert_eq!(fixture.app().timing_off_checks(), checks + 1);
-    assert_eq!(
-        fixture.step_sentences(),
-        [ONE_PITCH, ONE_TIMING, TIMING_OFF]
-    );
+    assert_eq!(fixture.step_sentences(), [STEP_BOTH, TIMING_OFF]);
 }
 
 /// まとまりの後ろの短い音符だけを別の細かさで補正しても、タイミングは変わらないので、記録の細かさも変えない (#385)。
@@ -1438,10 +1424,7 @@ fn z10_correcting_only_a_short_tail_note_with_another_resolution_raises_no_notic
     let mut fixture = cluster_scene("z10-tail");
     fixture.set_resolution(BeatResolution::Sixteenth);
     fixture.press_step(APPLY);
-    let rows = [
-        "3 個の音符の音の高さを補正しました",
-        "3 個の音符のタイミングを補正しました",
-    ];
+    let rows = ["音の高さ 3 個、タイミング 3 個を補正しました"];
     assert_eq!(fixture.step_sentences(), rows, "前提");
     fixture.show_detail();
     fixture.select_notes_of(0, &[2]);
@@ -1462,7 +1445,7 @@ fn z10_correcting_only_a_short_tail_note_with_another_resolution_raises_no_notic
     fixture.harness.run();
     assert_eq!(
         fixture.step_sentences(),
-        [rows[0], rows[1], TIMING_OFF],
+        [rows[0], TIMING_OFF],
         "ずれる動かし方"
     );
 }

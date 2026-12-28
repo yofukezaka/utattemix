@@ -590,7 +590,7 @@ fn f4_a_close_request_is_cancelled_and_the_dialog_stays() {
 
 /// 120 BPM、16 分の線 (6000 フレームおき) の場面。 音符は 4 つで、どれも中心 6040 セント、線の 25 ms 手前から始まる。
 /// 1 は音高を手で直し (6200)、2 は無音で音高も手で直し、3 は開始位置を手で直し (3150 ms)、4 は手の値がない。
-fn run_scene(label: &str) -> Fixture {
+pub(super) fn run_scene(label: &str) -> Fixture {
     let mut by_hand = note(1, 52_800, 14_400, 6040.0, 1.0);
     by_hand.center.manual = Some(vox_core::Cents(6200.0));
     let mut muted = note(2, 100_800, 14_400, 6040.0, 1.0);
@@ -676,10 +676,11 @@ fn f8_all_notes_use_the_step_3_strengths_and_show_in_the_result_line() {
     // 手で直した音符の数は、消した後の版の無音の音符の 1 個だけ
     assert_eq!(
         fixture.step_sentences(),
-        [
-            "4 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです",
-            "3 個の音符のタイミングを補正しました",
-        ]
+        ["音の高さ 4 個、タイミング 3 個を補正しました"]
+    );
+    assert_eq!(
+        fixture.app().correction_result_hint().as_deref(),
+        Some("手で直した 1 個の高さは、そのままです")
     );
     assert_eq!(rows_below_name(&fixture), [""; 0], "前の文は消える");
     assert_one_history_entry(&mut fixture, &before, history);
@@ -751,7 +752,7 @@ type TimingOffCase = (
 
 #[test]
 fn f9_without_a_timing_correction_only_the_pitch_is_corrected() {
-    const ONE_PITCH: &str = "1 個の音符の音の高さを補正しました";
+    const ONE_PITCH: &str = "音の高さ 1 個を補正しました";
     let cases: [TimingOffCase; 4] = [
         ("しない・全体", false, true, &[ONE_PITCH], &[]),
         ("0%・選んだ音符", true, true, &[], &[]),

@@ -1943,7 +1943,7 @@ fn gc8_result_row_is_cleared_by_recovering() {
         .set_correction_result_for_test(Some(crate::auto_correction::CorrectionResult::Applied {
             notes: 2,
             hand_edited: 0,
-            timing: Vec::new(),
+            timing: Default::default(),
         }));
     fixture.harness.run();
     assert!(fixture.app().correction_result_text().is_some());

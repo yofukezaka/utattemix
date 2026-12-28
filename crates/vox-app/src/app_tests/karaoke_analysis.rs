@@ -295,7 +295,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
                             clear: crate::availability::Availability::when(false, || None),
-                            result: Vec::new(),
+                            result: None,
                             notices: Vec::new(),
                         },
                     },

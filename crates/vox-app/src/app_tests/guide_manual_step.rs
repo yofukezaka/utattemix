@@ -16,7 +16,7 @@ use super::*;
 use crate::slider::SliderLayout;
 use crate::theme;
 
-const DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
+const DESCRIPTION: &str = "音符をドラッグするか矢印キーで移動できます";
 const STEP_4_TITLE: &str = "気になるところを手で直す";
 const SNAP: &str = "半音に合わせる";
 const MODULATION: &str = "揺れ";
@@ -266,7 +266,11 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
         }
         _ => None,
     });
-    assert_eq!(color, Some(theme::TEXT), "説明の文の色");
+    assert_eq!(
+        color,
+        Some(egui::Color32::from_rgb(0x9A, 0xA1, 0xB2)),
+        "説明の文の色"
+    );
 
     // 「ふらつき」は置かない
     assert!(!fixture.has_label(DRIFT));
@@ -654,7 +658,7 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
             row.text()
         );
     }
-    let one_line = fixture.guide_rect_must(Role::Label, STEP_4_TITLE).height();
+    let one_line = galley.rows[0].rect().height();
     assert!(
         description.height() >= 2.0 * one_line - 1e-3,
         "高さ {} は 1 行 {one_line} の 2 倍以上",

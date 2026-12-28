@@ -717,7 +717,10 @@ pub(super) fn guide_screen(
                         timing_strength: &mut timing_strength,
                         apply: crate::availability::Availability::ENABLED,
                         clear: crate::availability::Availability::ENABLED,
-                        result: vec!["123456 個の音符を補正しました".to_string()],
+                        result: Some(&crate::auto_correction::CorrectionResult::Cleared {
+                            cleared: 123456,
+                            kept: 0,
+                        }),
                         notices: Vec::new(),
                     },
                 },

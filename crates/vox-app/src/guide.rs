@@ -4,7 +4,7 @@
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」と、④ の手順 1 「MIX 音源を書き出す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (未判定なら `テンポとキーを判定する`。 カラオケ音源がなければ何も出さない) を、手順 2 は題の下に読み込みのボタンと、
 //! `音符数` か解析の進み具合 (未解析で解析も動いていなければ `音符に分ける`) と、歌い出しの自動補正の行 (進み具合か直し方か名前、候補、
-//! `歌い出しを合わせる`・`もう一度試す`。 出すものがなければ行ごと出さない) を、手順 3 は題の下にキーの選択・補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
+//! `歌い出しを合わせる`・`もう一度試す`。 出すものがなければ行ごと出さない) を、手順 3 は題の下にキーの選択・補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の短い文・直し方の文・知らせを、手順 4 は
 //! 題の下に操作の説明と「半音に合わせる」と「拍に合わせる」と合わせる単位の行と「揺れ」のスライダーを出す。
 //! ④ の手順 1 は題の下に説明の文と `MIX 音源を書き出す…` を、書き出しの途中は進み具合を、終わったら結果と `フォルダを開く` を
 //! 出し、番号はいつも番号のままにする。
@@ -21,7 +21,9 @@ use vox_core::{
     Session, SnapUnit, SongKey, TrackId, TrackRole, VocalPosition, VocalPositionKind,
 };
 
-use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
+use crate::auto_correction::{
+    CorrectionRequest, CorrectionResult, CorrectionStrength, TimingStrength,
+};
 use crate::auto_correction_section::TIMING_STRENGTH_HINT;
 use crate::availability::{Availability, NOT_YET};
 use crate::messages::shift_text;
@@ -52,8 +54,11 @@ const MANUAL_ITEM_GAP: f32 = 6.0;
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
 /// ① の手順 3 の、タイミングの強さの欄の名前。
 const TIMING_STRENGTH_LABEL: &str = "タイミングの強さ";
-/// ① の手順 4 の説明の文。
-const MANUAL_DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
+/// ① の手順 3 の、補正の強さの欄の名前と 3 つの項目のホバー。
+const CORRECTION_STRENGTH_HINT: &str = "正しい音階にどれだけ近づけるかを指定します";
+/// ① の手順 4 の説明の文と、そのホバー。
+const MANUAL_DESCRIPTION: &str = "音符をドラッグするか矢印キーで移動できます";
+const MANUAL_DESCRIPTION_HINT: &str = "上下にドラッグすると音の高さ、左右にドラッグすると開始位置、右端を左右にドラッグすると長さが変わります。 右クリックで分割・結合・無音にできます";
 /// ① の手順 1 の `読み込む…` のホバー。
 const KARAOKE_LOAD_HINT: &str = "カラオケ音源がなくても、次の手順へ進めます。 あると、テンポとキーを判定し、歌い出しを自動で合わせます";
 /// ① の手順 1 の、テンポに有効な値がないときの文。
@@ -563,9 +568,9 @@ pub struct CorrectionView<'a> {
     pub apply: Availability,
     /// `補正を取り消す` を押せるかと、押せない理由。
     pub clear: Availability,
-    /// 結果の行の文。 なければ空。
-    pub result: Vec<String>,
-    /// 結果の行の下に並べる知らせの文 (上から順)。
+    /// 補正か取り消しの結果。 出していなければ `None`。
+    pub result: Option<&'a CorrectionResult>,
+    /// 結果の文と直し方の文の下に並べる知らせの文 (上から順)。
     pub notices: Vec<&'static str>,
 }
 
@@ -1119,11 +1124,12 @@ fn button_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
 /// 代わりに済みの印を同じ中心に描く (中身は済みでも同じで、説明の文は足さない)。 中身は、①-4 (`show_manual_step`) と
 /// 同じ左右の余白・項目の間の子の `Ui` に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
 /// - 文字 `キー` とキーの選択 (ツールバーと同じ部品 `toolbar::key_select`)
-/// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景)
-/// - 文字 `タイミングの強さ` と、`しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (見た目は `補正の強さ` と同じ。
-///   読み上げの名前は `タイミングの強さ: 弱い` の形)
+/// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景。 名前と項目にホバー)
+/// - 文字 `タイミングの強さ` の行と、その下の行の `しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (見た目は
+///   `補正の強さ` と同じ。 読み上げの名前は `タイミングの強さ: 弱い` の形。 名前と項目にホバー)
 /// - ボタン `補正する` と `補正を取り消す` (`apply`・`clear` が使えなければ無効で、重ねると理由を出す)
-/// - 結果の行 (あれば) と知らせ。 どれも折り返して全文を出す
+/// - 結果の短い文 (あれば。 小さい文字で、手で直したまま残した値があればホバー)、直し方の文、知らせ。 どれも折り返して
+///   全文を出す
 ///
 /// キーの選択で選ばれたものと、押されたボタンを返す。
 fn show_correction_step(
@@ -1167,17 +1173,21 @@ fn show_correction_step(
         key_choice = toolbar::key_select(ui, &key);
     });
     body.horizontal_wrapped(|ui| {
-        ui.add(egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false));
+        let label = ui.add(
+            egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false),
+        );
+        theme::hover_text(label, CORRECTION_STRENGTH_HINT);
         for choice in CorrectionStrength::ALL {
-            ui.selectable_value(strength, choice, choice.label());
+            let response = ui.selectable_value(strength, choice, choice.label());
+            theme::hover_text(response, CORRECTION_STRENGTH_HINT);
         }
     });
+    // 名前を上の行、項目を次の行に置く (項目が 1 行に入らなければ折り返す)
+    let label = body.add(
+        egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT)).selectable(false),
+    );
+    theme::hover_text(label, TIMING_STRENGTH_HINT);
     body.horizontal_wrapped(|ui| {
-        let label = ui.add(
-            egui::Label::new(RichText::new(TIMING_STRENGTH_LABEL).color(theme::TEXT))
-                .selectable(false),
-        );
-        theme::hover_text(label, TIMING_STRENGTH_HINT);
         for choice in TimingStrength::ALL {
             let response = ui.selectable_value(timing_strength, choice, choice.label());
             // `補正の強さ` と同じ文言の項目があるので、読み上げの名前に欄の名前を付ける。
@@ -1201,12 +1211,16 @@ fn show_correction_step(
             request = Some(CorrectionRequest::Clear);
         }
     });
-    for sentence in result.iter().map(String::as_str).chain(notices) {
-        body.add(
-            egui::Label::new(RichText::new(sentence).color(theme::TEXT))
-                .selectable(false)
-                .wrap(),
-        );
+    let mut fixes: &[String] = &[];
+    if let Some(result) = result {
+        let summary = add_small_sentence(&mut body, &result.summary());
+        if let Some(hint) = result.kept_hint() {
+            theme::hover_text(summary, &hint);
+        }
+        fixes = result.fixes();
+    }
+    for sentence in fixes.iter().map(String::as_str).chain(notices) {
+        add_wrapped_sentence(&mut body, sentence);
     }
     // 中身の高さと、下の余白を、スクロールの領域の高さに入れる
     let used = body.min_rect();
@@ -1250,11 +1264,8 @@ fn show_manual_step(
             .layout(Layout::top_down(Align::Min)),
     );
     body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
-    body.add(
-        egui::Label::new(RichText::new(MANUAL_DESCRIPTION).color(theme::TEXT))
-            .selectable(false)
-            .wrap(),
-    );
+    let description = add_small_sentence(&mut body, MANUAL_DESCRIPTION);
+    theme::hover_text(description, MANUAL_DESCRIPTION_HINT);
     theme::checkbox(&mut body, snap_to_semitone, "半音に合わせる", true);
     let beat_response = theme::checkbox(&mut body, snap_to_beat, "拍に合わせる", true);
     theme::hover_text(beat_response, SNAP_TO_BEAT_HINT);

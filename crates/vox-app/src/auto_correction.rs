@@ -1,7 +1,8 @@
 //! ガイドの ①-3 と「補正」メニューが使う、お手本なしのピッチ補正の純粋な値と関数 (feature doc f062) と、一緒にかける
-//! タイミングの補正の強さと結果の文 (feature doc f141)。 結果の文は「詳細」の選んだ音符の補正も使う。
+//! タイミングの補正の強さと結果の文 (feature doc f141、f203)。 タイミングの結果の文 (`timing_sentences`) は「詳細」の選んだ
+//! 音符の補正のステータス表示に出し、ガイドは同じ数 (`timing_outcome`) から短い文を作る。
 //!
-//! 強さ (弱い・ふつう・強い) と補正率、タイミングの強さ、結果の行の文、知らせの文、補正・取り消しの有効の条件を持つ。 画面にも
+//! 強さ (弱い・ふつう・強い) と補正率、タイミングの強さ、結果の文、知らせの文、補正・取り消しの有効の条件を持つ。 画面にも
 //! セッションにも触れない。 強さと結果の行は UI 状態で、プロジェクトにもアプリの設定にも保存しない。
 
 use std::sync::Arc;
@@ -10,12 +11,11 @@ use vox_core::{Document, PitchCorrectionCounts, TimingStatus, TrackTimingResult}
 
 /// `キーが変わりました。かけ直してください` (補正の記録のキーが今の有効なキーと違うときの知らせ)。
 pub const KEY_CHANGED_NOTICE: &str = "キーが変わりました。かけ直してください";
-/// `テンポか開始位置が変わり、…` (補正したタイミングが、今の拍の線とずれたときの知らせ)。
-pub const TIMING_OFF_NOTICE: &str =
-    "テンポか開始位置が変わり、補正したタイミングが拍とずれています。かけ直してください";
-/// `解析し直しました。補正をかけ直してください` (再解析で自動の値が消えたときの知らせ。 補正の値 (`center.auto`) が
+/// `テンポか開始位置が変わりました。…` (補正したタイミングが、今の拍の線とずれたときの知らせ)。
+pub const TIMING_OFF_NOTICE: &str = "テンポか開始位置が変わりました。かけ直してください";
+/// `解析し直しました。かけ直してください` (再解析で自動の値が消えたときの知らせ。 補正の値 (`center.auto`) が
 /// 残り、タイミングの自動の値 (`timing.quantize`) だけが消えたときも出る)。
-pub const REANALYZED_NOTICE: &str = "解析し直しました。補正をかけ直してください";
+pub const REANALYZED_NOTICE: &str = "解析し直しました。かけ直してください";
 
 /// ①-3 の補正の強さ。 起動時は `Normal` (ふつう)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -90,16 +90,36 @@ impl TimingStrength {
     }
 }
 
-/// タイミングの結果の文 (2 行目と、推定できないトラックの行)。 補正と全体の上書きの結果の行と、選んだ音符の補正と上書きの
-/// ステータス表示で使う。 `doc` は適用する前の版 (上書きでは、手の値を消した版。 トラックの名前と音符の有無を読む)。
-/// 強さが 0 なら空。 推定できないかは、音符がないトラックと、解析のフレームの値か計画がないトラックを除いて判定する。
-pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<String> {
+/// タイミングの結果の数。 K (始まりが動いた音符) と T (開始位置か長さを手で変えた音符) の、トラックを合わせた値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingCounts {
+    pub moved: usize,
+    pub hand_placed: usize,
+}
+
+/// タイミングの補正の結果。 ガイドの短い文と、ステータス表示の文 (`timing_sentences`) を、同じ値から作る。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimingOutcome {
+    /// タイミングの数を出さない状態では `None`。
+    pub corrected: Option<TimingCounts>,
+    /// 直し方の文 (上から順)。
+    pub fixes: Vec<String>,
+}
+
+/// タイミングの結果。 `doc` は適用する前の版 (上書きでは、手の値を消した版。 トラックの名前と音符の有無を読む)。
+/// 強さが 0 なら、数も直し方の文もない。 テンポがないときと、判定に含めるトラックがすべて推定できないときは、数がなく直し方の
+/// 文だけになる。 推定できないかは、音符がないトラックと、解析のフレームの値か計画がないトラックを除いて判定する。
+pub fn timing_outcome(doc: &Document, results: &[TrackTimingResult]) -> TimingOutcome {
+    let without_counts = |fixes: Vec<String>| TimingOutcome {
+        corrected: None,
+        fixes,
+    };
     let any = |status| results.iter().any(|result| result.status == status);
     if any(TimingStatus::ZeroStrength) {
-        return Vec::new();
+        return without_counts(Vec::new());
     }
     if any(TimingStatus::NoTempo) {
-        return vec![NO_TEMPO_SENTENCE.to_string()];
+        return without_counts(vec![NO_TEMPO_SENTENCE.to_string()]);
     }
     // 判定に含めるトラックを、ドキュメントの順で (名前, 推定できないか) にする
     let judged: Vec<(&str, bool)> = doc
@@ -122,11 +142,29 @@ pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<St
         })
         .collect();
     if !judged.is_empty() && judged.iter().all(|&(_, cannot)| cannot) {
-        return vec![CANNOT_ESTIMATE_SENTENCE.to_string()];
+        return without_counts(vec![CANNOT_ESTIMATE_SENTENCE.to_string()]);
     }
-    let moved: usize = results.iter().map(|result| result.moved).sum();
-    let hand_placed: usize = results.iter().map(|result| result.hand_placed).sum();
-    let mut sentences = vec![if moved == 0 {
+    TimingOutcome {
+        corrected: Some(TimingCounts {
+            moved: results.iter().map(|result| result.moved).sum(),
+            hand_placed: results.iter().map(|result| result.hand_placed).sum(),
+        }),
+        fixes: judged
+            .iter()
+            .filter(|&&(_, cannot)| cannot)
+            .map(|(name, _)| format!("「{name}」は、{CANNOT_ESTIMATE_SENTENCE}"))
+            .collect(),
+    }
+}
+
+/// ステータス表示に出すタイミングの結果の文 (数の行と、直し方の文)。 選んだ音符の補正と上書きで使う。 `doc` と `results` は
+/// `timing_outcome` と同じ。 強さが 0 なら空。
+pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<String> {
+    let TimingOutcome { corrected, fixes } = timing_outcome(doc, results);
+    let Some(TimingCounts { moved, hand_placed }) = corrected else {
+        return fixes;
+    };
+    let sentence = if moved == 0 {
         "タイミングを動かした音符はありません".to_string()
     } else if hand_placed == 0 {
         format!("{moved} 個の音符のタイミングを補正しました")
@@ -134,14 +172,8 @@ pub fn timing_sentences(doc: &Document, results: &[TrackTimingResult]) -> Vec<St
         format!(
             "{moved} 個の音符のタイミングを補正しました。手で動かした {hand_placed} 個はそのままです"
         )
-    }];
-    sentences.extend(
-        judged
-            .iter()
-            .filter(|&&(_, cannot)| cannot)
-            .map(|(name, _)| format!("「{name}」は、{CANNOT_ESTIMATE_SENTENCE}")),
-    );
-    sentences
+    };
+    std::iter::once(sentence).chain(fixes).collect()
 }
 
 /// 補正・取り消し・全体の上書きを押した後に出す結果。 数は、コマンドを適用する前の版で数えたもの (上書きでは、手の値を
@@ -153,8 +185,8 @@ pub enum CorrectionResult {
     Applied {
         notes: usize,
         hand_edited: usize,
-        /// タイミングの結果の文 (`timing_sentences`)。
-        timing: Vec<String>,
+        /// タイミングの結果 (`timing_outcome`)。
+        timing: TimingOutcome,
     },
     /// 取り消した。 `cleared` は `center.auto` か `timing.quantize` を消した音符の数 (N)、`kept` はそのうち適用する前の版で補正の保留の印か
     /// `center.manual` を持っていた音符の数 (M。 取り消しで音の高さが変わらない音符)。
@@ -162,33 +194,49 @@ pub enum CorrectionResult {
 }
 
 impl CorrectionResult {
-    /// 結果の行の文 (上から順)。 1 行目は音の高さの結果で、M (手で直した音符として音の高さを保った音符) が 0 個なら
-    /// 1 文目だけ。 補正したときは、その下にタイミングの結果の文が続く。
-    pub fn lines(&self) -> Vec<String> {
-        let (sentence, kept, timing) = match self {
+    /// ①-3 に出す結果の短い文。 タイミングの数がある補正だけ、タイミングの数も言う。
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Applied { notes, timing, .. } => match timing.corrected {
+                Some(TimingCounts { moved, .. }) => {
+                    format!("音の高さ {notes} 個、タイミング {moved} 個を補正しました")
+                }
+                None => format!("音の高さ {notes} 個を補正しました"),
+            },
+            Self::Cleared { cleared, .. } => format!("{cleared} 個の補正を取り消しました"),
+        }
+    }
+
+    /// 結果の文のホバー。 手で直した高さと、手で動かした位置が、そのままであること。 どちらもなければ `None`。 取り消しと、
+    /// タイミングの数を出さない補正では、位置は言わない。
+    pub fn kept_hint(&self) -> Option<String> {
+        let (pitches, positions) = match self {
             Self::Applied {
-                notes,
                 hand_edited,
                 timing,
+                ..
             } => (
-                format!("{notes} 個の音符の音の高さを補正しました"),
                 *hand_edited,
-                timing.as_slice(),
+                timing.corrected.map_or(0, |counts| counts.hand_placed),
             ),
-            Self::Cleared { cleared, kept } => (
-                format!("{cleared} 個の音符の補正を取り消しました"),
-                *kept,
-                [].as_slice(),
-            ),
+            Self::Cleared { kept, .. } => (*kept, 0),
         };
-        let first = if kept == 0 {
-            sentence
-        } else {
-            format!("{sentence}。手で直した {kept} 個の高さはそのままです")
-        };
-        std::iter::once(first)
-            .chain(timing.iter().cloned())
-            .collect()
+        match (pitches, positions) {
+            (0, 0) => None,
+            (_, 0) => Some(format!("手で直した {pitches} 個の高さは、そのままです")),
+            (0, _) => Some(format!("手で動かした {positions} 個の位置は、そのままです")),
+            _ => Some(format!(
+                "手で直した {pitches} 個の高さと、手で動かした {positions} 個の位置は、そのままです"
+            )),
+        }
+    }
+
+    /// 結果の文の下に出す直し方の文 (上から順)。 取り消しにはない。
+    pub fn fixes(&self) -> &[String] {
+        match self {
+            Self::Applied { timing, .. } => &timing.fixes,
+            Self::Cleared { .. } => &[],
+        }
     }
 }
 
@@ -385,44 +433,114 @@ mod tests {
         assert_eq!(TimingStrength::default(), TimingStrength::Normal);
     }
 
-    #[test]
-    fn applied_lines_with_and_without_hand_edited_notes() {
-        let lines = |notes, hand_edited| {
-            CorrectionResult::Applied {
-                notes,
-                hand_edited,
-                timing: Vec::new(),
-            }
-            .lines()
-        };
-        assert_eq!(
-            lines(5, 1),
-            ["5 個の音符の音の高さを補正しました。手で直した 1 個の高さはそのままです"]
-        );
-        assert_eq!(lines(5, 0), ["5 個の音符の音の高さを補正しました"]);
+    /// 補正の結果。 `counts` は (K, T)。 `None` はタイミングの数を出さない状態。
+    fn applied(
+        notes: usize,
+        hand_edited: usize,
+        counts: Option<(usize, usize)>,
+        fixes: &[&str],
+    ) -> CorrectionResult {
+        CorrectionResult::Applied {
+            notes,
+            hand_edited,
+            timing: TimingOutcome {
+                corrected: counts.map(|(moved, hand_placed)| TimingCounts { moved, hand_placed }),
+                fixes: fixes.iter().map(|fix| fix.to_string()).collect(),
+            },
+        }
     }
 
     #[test]
-    fn applied_lines_put_the_timing_sentences_after_the_pitch_sentence() {
-        let result = CorrectionResult::Applied {
-            notes: 2,
-            hand_edited: 0,
-            timing: vec!["a".to_string(), "b".to_string()],
-        };
+    fn the_applied_summary_names_the_timing_only_when_it_was_corrected() {
+        let summary = |notes, counts| applied(notes, 0, counts, &[]).summary();
+        assert_eq!(summary(0, None), "音の高さ 0 個を補正しました");
+        assert_eq!(summary(1, None), "音の高さ 1 個を補正しました");
+        assert_eq!(summary(128, None), "音の高さ 128 個を補正しました");
         assert_eq!(
-            result.lines(),
-            ["2 個の音符の音の高さを補正しました", "a", "b"]
+            summary(0, Some((0, 0))),
+            "音の高さ 0 個、タイミング 0 個を補正しました"
+        );
+        assert_eq!(
+            summary(1, Some((0, 0))),
+            "音の高さ 1 個、タイミング 0 個を補正しました"
+        );
+        assert_eq!(
+            summary(1, Some((1, 0))),
+            "音の高さ 1 個、タイミング 1 個を補正しました"
+        );
+        assert_eq!(
+            summary(128, Some((96, 2))),
+            "音の高さ 128 個、タイミング 96 個を補正しました"
         );
     }
 
     #[test]
-    fn cleared_lines_with_and_without_hand_edited_notes() {
-        let lines = |cleared, kept| CorrectionResult::Cleared { cleared, kept }.lines();
+    fn the_cleared_summary_counts_the_notes() {
+        let summary = |cleared| CorrectionResult::Cleared { cleared, kept: 0 }.summary();
+        assert_eq!(summary(0), "0 個の補正を取り消しました");
+        assert_eq!(summary(1), "1 個の補正を取り消しました");
+        assert_eq!(summary(128), "128 個の補正を取り消しました");
+    }
+
+    #[test]
+    fn the_applied_hint_names_the_kept_pitches_and_positions() {
+        let hint = |hand_edited, counts| applied(128, hand_edited, counts, &[]).kept_hint();
+        assert_eq!(hint(0, Some((96, 0))), None);
         assert_eq!(
-            lines(4, 1),
-            ["4 個の音符の補正を取り消しました。手で直した 1 個の高さはそのままです"]
+            hint(1, Some((96, 0))).as_deref(),
+            Some("手で直した 1 個の高さは、そのままです")
         );
-        assert_eq!(lines(4, 0), ["4 個の音符の補正を取り消しました"]);
+        assert_eq!(
+            hint(0, Some((96, 1))).as_deref(),
+            Some("手で動かした 1 個の位置は、そのままです")
+        );
+        assert_eq!(
+            hint(1, Some((96, 1))).as_deref(),
+            Some("手で直した 1 個の高さと、手で動かした 1 個の位置は、そのままです")
+        );
+        assert_eq!(
+            hint(3, Some((96, 2))).as_deref(),
+            Some("手で直した 3 個の高さと、手で動かした 2 個の位置は、そのままです")
+        );
+        // K が 0 でも、T が 1 以上なら出す
+        assert_eq!(
+            hint(0, Some((0, 1))).as_deref(),
+            Some("手で動かした 1 個の位置は、そのままです")
+        );
+        // タイミングの数を出さない状態では、T は 0
+        assert_eq!(hint(0, None), None);
+        assert_eq!(
+            hint(3, None).as_deref(),
+            Some("手で直した 3 個の高さは、そのままです")
+        );
+    }
+
+    #[test]
+    fn the_cleared_hint_names_only_the_kept_pitches() {
+        let hint = |kept| CorrectionResult::Cleared { cleared: 128, kept }.kept_hint();
+        assert_eq!(hint(0), None);
+        assert_eq!(
+            hint(1).as_deref(),
+            Some("手で直した 1 個の高さは、そのままです")
+        );
+        assert_eq!(
+            hint(3).as_deref(),
+            Some("手で直した 3 個の高さは、そのままです")
+        );
+    }
+
+    #[test]
+    fn only_an_applied_result_has_fix_sentences() {
+        assert_eq!(applied(2, 0, None, &["a", "b"]).fixes(), ["a", "b"]);
+        assert_eq!(
+            applied(2, 0, Some((1, 0)), &[]).fixes(),
+            Vec::<String>::new()
+        );
+        let cleared = CorrectionResult::Cleared {
+            cleared: 2,
+            kept: 1,
+        };
+        assert_eq!(cleared.fixes(), Vec::<String>::new());
     }
 
     const NO_TEMPO: &str = "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください";
@@ -474,6 +592,85 @@ mod tests {
                 hand_placed,
             })
             .collect()
+    }
+
+    /// `timing_outcome` の期待値。 `counts` は (K, T)。
+    fn outcome(counts: Option<(usize, usize)>, fixes: &[&str]) -> TimingOutcome {
+        TimingOutcome {
+            corrected: counts.map(|(moved, hand_placed)| TimingCounts { moved, hand_placed }),
+            fixes: fixes.iter().map(|fix| fix.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn timing_outcome_has_no_counts_at_zero_strength_without_tempo_and_when_none_can_be_estimated()
+    {
+        let doc = singing(&[("a", 1), ("b", 1)]);
+        let zero = results(&[
+            (1, TimingStatus::ZeroStrength, 0, 1),
+            (2, TimingStatus::ZeroStrength, 0, 0),
+        ]);
+        assert_eq!(timing_outcome(&doc, &zero), outcome(None, &[]));
+        let no_tempo = results(&[
+            (1, TimingStatus::NoTempo, 0, 1),
+            (2, TimingStatus::NoTempo, 0, 0),
+        ]);
+        assert_eq!(timing_outcome(&doc, &no_tempo), outcome(None, &[NO_TEMPO]));
+        let cannot = results(&[
+            (1, TimingStatus::CannotEstimate, 0, 1),
+            (2, TimingStatus::CannotEstimate, 0, 0),
+        ]);
+        assert_eq!(
+            timing_outcome(&doc, &cannot),
+            outcome(None, &[CANNOT_ESTIMATE])
+        );
+    }
+
+    #[test]
+    fn timing_outcome_counts_the_moved_and_hand_placed_notes() {
+        let doc = singing(&[("a", 1), ("b", 1)]);
+        let of = |moved, hand_placed| {
+            timing_outcome(
+                &doc,
+                &results(&[(1, TimingStatus::Corrected, moved, hand_placed)]),
+            )
+        };
+        assert_eq!(of(0, 0), outcome(Some((0, 0)), &[]));
+        assert_eq!(of(0, 1), outcome(Some((0, 1)), &[]));
+        assert_eq!(of(1, 0), outcome(Some((1, 0)), &[]));
+        assert_eq!(of(1, 1), outcome(Some((1, 1)), &[]));
+        let both = results(&[
+            (1, TimingStatus::Corrected, 32, 1),
+            (2, TimingStatus::Corrected, 64, 2),
+        ]);
+        assert_eq!(timing_outcome(&doc, &both), outcome(Some((96, 3)), &[]));
+    }
+
+    #[test]
+    fn timing_outcome_keeps_the_counts_when_only_some_tracks_cannot_be_estimated() {
+        let doc = singing(&[("一", 1), ("二", 1)]);
+        let mixed = results(&[
+            (1, TimingStatus::CannotEstimate, 0, 0),
+            (2, TimingStatus::Corrected, 1, 0),
+        ]);
+        let named = cannot_estimate_of("一");
+        assert_eq!(
+            timing_outcome(&doc, &mixed),
+            outcome(Some((1, 0)), &[&named])
+        );
+    }
+
+    #[test]
+    fn timing_outcome_counts_zero_without_any_track_to_judge() {
+        let empty = singing(&[("空", 0)]);
+        let found = results(&[(1, TimingStatus::CannotEstimate, 0, 0)]);
+        assert_eq!(timing_outcome(&empty, &found), outcome(Some((0, 0)), &[]));
+        let doc = singing(&[("a", 1)]);
+        let without_frames = results(&[(1, TimingStatus::NoFrames, 0, 0)]);
+        assert_eq!(
+            timing_outcome(&doc, &without_frames),
+            outcome(Some((0, 0)), &[])
+        );
     }
 
     #[test]
@@ -606,10 +803,7 @@ mod tests {
     #[test]
     fn notice_texts_are_literal() {
         assert_eq!(KEY_CHANGED_NOTICE, "キーが変わりました。かけ直してください");
-        assert_eq!(
-            REANALYZED_NOTICE,
-            "解析し直しました。補正をかけ直してください"
-        );
+        assert_eq!(REANALYZED_NOTICE, "解析し直しました。かけ直してください");
     }
 
     #[test]
@@ -742,8 +936,7 @@ mod tests {
 
     #[test]
     fn the_timing_notice_sits_between_the_key_and_the_reanalysis_notices() {
-        const OFF: &str =
-            "テンポか開始位置が変わり、補正したタイミングが拍とずれています。かけ直してください";
+        const OFF: &str = "テンポか開始位置が変わりました。かけ直してください";
         assert_eq!(TIMING_OFF_NOTICE, OFF);
         let c = key(0, KeyMode::Major);
         let d = key(2, KeyMode::Major);

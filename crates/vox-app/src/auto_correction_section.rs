@@ -24,7 +24,7 @@ const RESOLUTION_NAME: &str = "細かさ";
 /// タイミングの強さの欄の名前。
 const TIMING_STRENGTH_NAME: &str = "タイミングの強さ";
 /// タイミングの強さの説明。 「詳細」とガイドの ①-3 で出す。
-pub(crate) const TIMING_STRENGTH_HINT: &str = "歌うタイミングを、どれだけ拍に近づけるかです。";
+pub(crate) const TIMING_STRENGTH_HINT: &str = "音符をどれだけ拍に近づけるかを指定します";
 /// 細かさの選択の説明の吹き出し。
 const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください";
 

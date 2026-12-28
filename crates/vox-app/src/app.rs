@@ -827,7 +827,7 @@ impl VoxApp {
                     CorrectionResult::Applied {
                         notes: counts.notes,
                         hand_edited: counts.hand_edited,
-                        timing: auto_correction::timing_sentences(document, &plan.tracks),
+                        timing: auto_correction::timing_outcome(document, &plan.tracks),
                     },
                     plan.command,
                 )
@@ -874,10 +874,7 @@ impl VoxApp {
                 let result = CorrectionResult::Applied {
                     notes: counts.notes,
                     hand_edited: counts.hand_edited,
-                    timing: auto_correction::timing_sentences(
-                        &plan.cleared,
-                        &plan.correction.tracks,
-                    ),
+                    timing: auto_correction::timing_outcome(&plan.cleared, &plan.correction.tracks),
                 };
                 self.session.apply(plan.correction.command);
                 self.correction_result = Some(result);
@@ -1334,11 +1331,7 @@ impl VoxApp {
                             apply,
                             clear,
                             timing_strength: &mut self.timing_strength,
-                            result: self
-                                .correction_result
-                                .as_ref()
-                                .map(CorrectionResult::lines)
-                                .unwrap_or_default(),
+                            result: self.correction_result.as_ref(),
                             notices,
                         },
                     },
@@ -2338,9 +2331,20 @@ impl VoxApp {
     /// 結果の行の文 (複数の行は改行でつなぐ)。 出していなければ `None`。
     #[cfg(test)]
     pub fn correction_result_text(&self) -> Option<String> {
+        self.correction_result.as_ref().map(|result| {
+            std::iter::once(result.summary())
+                .chain(result.fixes().iter().cloned())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+
+    /// 結果の文のホバー。 出していないか、ホバーがなければ `None`。
+    #[cfg(test)]
+    pub fn correction_result_hint(&self) -> Option<String> {
         self.correction_result
             .as_ref()
-            .map(|result| result.lines().join("\n"))
+            .and_then(CorrectionResult::kept_hint)
     }
 
     /// ガイドで開いている段階。

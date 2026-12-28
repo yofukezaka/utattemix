@@ -99,7 +99,7 @@ fn is_manual_step_text(text: &str) -> bool {
             && digits.chars().all(|c| c.is_ascii_digit())
             && digits.parse::<u32>().is_ok_and(|value| value <= 200)
     });
-    text == "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。"
+    text == "音符をドラッグするか矢印キーで移動できます"
         || text == "合わせる単位"
         || text == "揺れ"
         || is_percent
@@ -393,24 +393,38 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
 
 #[test]
 fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
-    let fixture = Fixture::new("p8b");
+    let mut fixture = Fixture::new("p8b");
+    // タイミングの強さの 4 つの項目が 1 行に入るかは書体の幅で変わるので、右ペインを広げて測る (折り返しは f203 の J15 が確かめる)
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle - vec2(100.0, 0.0));
     let circles = fixture.guide_circle_centers();
     assert_eq!(circles.len(), 4);
     let ctx = &fixture.harness.ctx;
     let button = button_height(ctx);
     // キーのコンボの高さは、ツールバーのキーの選択と同じ 32 px (#417)
     let key = 32.0;
+    let timing_name = must_part(fixture.guide_step_part(2, Role::Label, "タイミングの強さ")).0;
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順の題の行は 28 px。 手順 1 と手順 2 の下には、高さ 32 px のボタンの行が 1 つずつある (J12、f062、#417)。
         // カラオケ音源とボーカルがないときは、手順 1 と手順 2 の下にはボタンの行だけがある (f203)
         // 手順 3 の下には、キー・補正の強さ・タイミングの強さ・ボタンの行と 8 px の余白がある (f062、f141)。 どのボタンも
-        // 共通の Style の余白を使うので、ボタンの高さは文字の行と上下の余白 12 px で、32 px 以上 (#417)。 タイミングの強さは右ペインの
-        // 既定の幅で 2 行に折り返し、行の間は 6 px
+        // 共通の Style の余白を使うので、ボタンの高さは文字の行と上下の余白 12 px で、32 px 以上 (#417)。 タイミングの強さは名前の行と
+        // 項目の行に分かれる (f203)
         let expected = match index {
             0 | 1 => f64::from(28.0_f32 + 32.0),
-            // 手順の行 28 px、キーの行、間 6 px、補正の強さ、間 6 px、タイミングの強さの 2 行、間 6 px、ボタン、余白 8 px
+            // 手順の行 28 px、キーの行、間 6 px、補正の強さ、間 6 px、タイミングの強さの名前、間 6 px、項目の行、間 6 px、
+            // ボタン、余白 8 px
             2 => f64::from(
-                28.0 + key + 6.0 + button + 6.0 + (2.0 * button + 6.0) + 6.0 + button + 8.0,
+                28.0 + key
+                    + 6.0
+                    + button
+                    + 6.0
+                    + timing_name.height()
+                    + 6.0
+                    + button
+                    + 6.0
+                    + button
+                    + 8.0,
             ),
             _ => 28.0,
         };
@@ -1202,7 +1216,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
                             clear: crate::availability::Availability::when(false, || None),
-                            result: Vec::new(),
+                            result: None,
                             notices: Vec::new(),
                         },
                     },
@@ -1463,7 +1477,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                             timing_strength: &mut timing_strength,
                             apply: crate::availability::Availability::when(false, || None),
                             clear: crate::availability::Availability::when(false, || None),
-                            result: Vec::new(),
+                            result: None,
                             notices: Vec::new(),
                         },
                     },
@@ -1646,14 +1660,14 @@ impl Fixture {
             .count()
     }
 
-    /// ガイドの ① の手順 `step` (0 から) の行と下の行のノードのうち、結果の行 (`N 個の音符の…` と、テンポがないときの 2 行目) を
+    /// ガイドの ① の手順 `step` (0 から) の行と下の行のノードのうち、結果の行 (`音の高さ N 個…` と、テンポがないときの 2 行目) を
     /// 除いたもの。
     fn parts_without_result(&self, step: usize) -> Vec<(Role, String, bool, egui::Rect)> {
         self.guide_step_nodes(step)
             .into_iter()
             .filter(|(role, text, _, _)| {
                 !(*role == Role::Label
-                    && (text.contains("個の音符") || text.starts_with("テンポがないため")))
+                    && (text.starts_with("音の高さ ") || text.starts_with("テンポがないため")))
             })
             .collect()
     }
@@ -2057,7 +2071,7 @@ fn g4_no_description_is_added_to_step_3() {
             .into_iter()
             .filter(|(role, text, _, _)| {
                 *role == Role::Label
-                    && !text.contains("個の音符")
+                    && !text.starts_with("音の高さ ")
                     && !text.starts_with("テンポがないため")
             })
             .map(|(_, text, _, _)| text)
@@ -2080,7 +2094,7 @@ fn g4_no_description_is_added_to_step_3() {
     assert_eq!(
         fixture.step_sentences(),
         vec![
-            "2 個の音符の音の高さを補正しました".to_string(),
+            "音の高さ 2 個を補正しました".to_string(),
             "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください".to_string(),
         ],
         "増えるのは結果の行だけ"

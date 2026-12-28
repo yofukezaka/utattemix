@@ -16,7 +16,7 @@ use crate::test_shapes::small_texts;
 const SNAP_TO_BEAT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします";
 const SNAP_UNIT: &str = "音符を手で動かすときに吸い付く線の細かさです。 自動補正には使いません";
 const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します";
-const TIMING_STRENGTH: &str = "歌うタイミングを、どれだけ拍に近づけるかです。";
+const TIMING_STRENGTH: &str = "音符をどれだけ拍に近づけるかを指定します";
 const BPM: &str = "曲の速さです。 押すと「テンポと拍子」の画面が開きます";
 const SPLIT_COMPARE: &str =
     "左から比較する音、右から補正後の音を流します。 「比較なし」のときは変わりません";

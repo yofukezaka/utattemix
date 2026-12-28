@@ -122,7 +122,7 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
                     timing_strength: &mut timing_strength,
                     apply: crate::availability::Availability::ENABLED,
                     clear: crate::availability::Availability::ENABLED,
-                    result: Vec::new(),
+                    result: None,
                     notices: Vec::new(),
                 },
             },
