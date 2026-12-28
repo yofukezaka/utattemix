@@ -365,7 +365,8 @@ impl InspectorState {
         );
     }
 
-    /// スライダーの上で押した。 `targets` のうち、押したスライダーがあればその識別子 (フォーカスを渡す先) を返す。
+    /// スライダーの上で押した。 `targets` のうち、押したスライダーがあればその識別子を返す。 フォーカスはここでは渡さず、
+    /// アプリの入力処理の `focus_slider_by_press` が渡す。
     /// 対象のトラックは、押した時点で決まる。 残っている前の押しは、新しい押しで置き換える (その時点の値で確定する)。
     pub fn press(
         &mut self,
@@ -442,7 +443,7 @@ pub fn show(
     painter.rect_filled(rect, 0.0, BACKGROUND);
     let mut child = ui.new_child(
         UiBuilder::new()
-            .id_salt("inspector")
+            .scope_id(Id::unique("inspector"))
             .max_rect(rect)
             .layout(Layout::top_down(Align::Min)),
     );

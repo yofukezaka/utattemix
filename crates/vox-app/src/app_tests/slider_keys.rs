@@ -5,7 +5,7 @@
 
 use egui::accesskit::Role;
 use egui::{Key, PointerButton, Rect, pos2};
-use vox_core::{Command, NoteId, NoteScaleKind};
+use vox_core::{Command, NoteId, NoteScaleKind, TrackRole};
 
 use super::playback_paging::button_event;
 use super::slider_focus::{ALL, LEFT, NONE, RIGHT, Which, key_event, scene, scrolling_scene};
@@ -921,4 +921,84 @@ fn a_deferred_arrow_is_dropped_when_its_slider_is_not_shown() {
     ]);
     fixture.press_button_without_pointer("詳細");
     assert_eq!(fixture.slider_value(Which::Rate), 0.0);
+}
+
+// ---- K7: 右ペインと関係のない画面の変化では、枠が残る ----
+
+/// 右ペインの 7 本 (トラック一覧の音量を除く)。
+const SIDE_PANE: [Which; 7] = [
+    Which::Volume,
+    Which::Pan,
+    Which::Modulation,
+    Which::Drift,
+    Which::Rate,
+    Which::Timing,
+    Which::GuideModulation,
+];
+
+impl Fixture {
+    /// 枠が `which` に残り、→ で値が 1 つ増え、選んだ音符は動かない。 値は `up` になる。
+    #[track_caller]
+    fn assert_framed_slider_steps(&mut self, which: Which, up: f64, what: &str) {
+        self.assert_frame_on(which, what);
+        self.send_key(NONE, RIGHT);
+        assert_eq!(self.slider_value(which), up, "{which:?} {what}: →");
+        assert_eq!(timing_of(self, 1), None, "{which:?} {what}: 音符は動かない");
+    }
+}
+
+#[test]
+fn k7_scrolling_the_track_list_keeps_the_side_pane_frames() {
+    for which in SIDE_PANE {
+        let mut fixture = scene("f212-keys-k7-list", which);
+        // 一覧の行がはみ出す数にする
+        let path = fixture.tmp.write("other.wav", &silent_wav(1, &[]));
+        for _ in 0..11 {
+            fixture.load(&path);
+        }
+        fixture.click_row(0);
+        fixture.select_notes_of(0, &[1]);
+        fixture.click_knob(which);
+        let (start, ..) = middle_steps(which);
+        fixture.set_slider(which, start);
+        let list = must(fixture.app().layout().track_list, "track_list");
+        fixture.hover(list.center());
+        // ホイール 1 段ずつ、末尾の近くまで回す。 途中で、見えている行の数が変わる
+        let rows = fixture.app().layout().track_volume_sliders.len();
+        let mut rows_changed = false;
+        for turn in 1..=14 {
+            let before = fixture.app().vertical_scroll();
+            fixture.lines(1.0, NONE);
+            assert!(fixture.app().vertical_scroll() > before, "前提: 動く");
+            rows_changed |= fixture.app().layout().track_volume_sliders.len() != rows;
+            fixture.assert_frame_on(which, &format!("{turn} 回目のホイール"));
+        }
+        assert!(rows_changed, "前提: {which:?} 見えている行の数が変わる");
+        let (_, up, _) = middle_steps(which);
+        fixture.assert_framed_slider_steps(which, up, "ホイールの後");
+    }
+}
+
+#[test]
+fn k7_a_track_added_while_framed_keeps_the_side_pane_frames() {
+    for which in SIDE_PANE {
+        let mut fixture = scene("f212-keys-k7-added", which);
+        fixture.click_knob(which);
+        let (start, up, _) = middle_steps(which);
+        fixture.set_slider(which, start);
+        // 押さずに読み込みを始めて、終わるのを待つ
+        let path = fixture.tmp.write("other.wav", &silent_wav(1, &[]));
+        fixture
+            .session_mut()
+            .start_load(TrackRole::CoverVocal, path);
+        fixture.wait_jobs();
+        fixture.harness.run_steps(3);
+        assert_eq!(fixture.track_count(), 2, "前提: トラックが増える");
+        assert_eq!(
+            fixture.selected_note_ids().len(),
+            1,
+            "前提: 音符は選んだまま"
+        );
+        fixture.assert_framed_slider_steps(which, up, "トラックが増えた後");
+    }
 }

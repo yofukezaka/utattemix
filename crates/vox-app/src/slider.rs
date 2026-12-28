@@ -5,7 +5,7 @@
 //! ドラッグと読み上げを egui に任せて、ポインターの吸い付きを当ててから、見た目を上から描く。 溝は部品の
 //! 矩形の幅いっぱいで、値が動くのはつまみの中心の範囲 (部品の両端から `KNOB_RADIUS` 内側) である。
 //!
-//! どちらも、キーボードのフォーカスがある間は外周に枠を付け、矢印キーでフォーカスを隣へ移さない
+//! どちらも、キーボードのフォーカスがある間は内側に枠を付け、矢印キーでフォーカスを隣へ移さない
 //! (`show_focus`)。 フォーカスの受け渡しと ← / → はアプリの入力処理 (`app/slider_focus.rs`) が扱う。
 
 use eframe::egui::epaint::{CircleShape, Shadow};
@@ -35,7 +35,7 @@ const KNOB_SHADOW: Shadow = Shadow {
 };
 /// `egui::Slider` がつまみの半径とする値 (px。 部品の高さから決まる)。
 const EGUI_HANDLE_RADIUS: f32 = SLIDER_HEIGHT / 2.5;
-/// フォーカスのあるスライダーの外周の枠と、その角 (両端が丸い形)。
+/// フォーカスのあるスライダーの内側の枠と、その角 (両端が丸い形)。
 const FOCUS_FRAME: Stroke = Stroke {
     width: 1.0,
     color: Color32::WHITE,
@@ -147,7 +147,7 @@ fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
     );
 }
 
-/// 0〜100 % の整数を選ぶスライダーを、幅 `width` で描く。 `name` は読み上げの名前。 フォーカスがある間は外周に白い枠を
+/// 0〜100 % の整数を選ぶスライダーを、幅 `width` で描く。 `name` は読み上げの名前。 フォーカスがある間は内側に白い枠を
 /// 付ける (左右の矢印キーは、アプリの入力処理が 1 ずつ動かす)。 ポインターでは 50% に吸い付く (`snaps`)。
 pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &str) -> Response {
     // egui は、直接当たる部品のない位置を、`interact_radius` までの近くの部品の上とみなす。 スライダーのすぐ外の

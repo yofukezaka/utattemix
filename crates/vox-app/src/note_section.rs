@@ -2,7 +2,7 @@
 //! 量のスライダー (f054)、ピッチカーブの描き直しの切り替え「カーブを描く」(f055)、発音位置の修正の切り替え
 //! 「発音位置を直す」(f123) を置く。
 
-use eframe::egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
+use eframe::egui::{Align, Id, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use vox_core::{NoteScaleKind, SnapUnit};
 
 use crate::availability::Availability;
@@ -112,7 +112,7 @@ pub fn show(
     );
     let mut child = ui.new_child(
         UiBuilder::new()
-            .id_salt("note_section")
+            .scope_id(Id::unique("note_section"))
             .max_rect(rect.shrink(PADDING))
             .layout(Layout::top_down(Align::Min)),
     );

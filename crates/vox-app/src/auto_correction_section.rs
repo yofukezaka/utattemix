@@ -6,7 +6,7 @@
 //! f054 の揺れ・ふらつきのスライダー (`scale_slider`) は 0〜200% 固定で `NoteScaleKind` の文言が決まっているため使わない。
 
 use eframe::egui::{
-    Align, Button, Layout, Rect, RichText, Stroke, TextStyle, TextWrapMode, Ui, UiBuilder,
+    Align, Button, Id, Layout, Rect, RichText, Stroke, TextStyle, TextWrapMode, Ui, UiBuilder,
     WidgetText, vec2,
 };
 use vox_core::BeatResolution;
@@ -109,7 +109,7 @@ pub fn show(
     );
     let mut child = ui.new_child(
         UiBuilder::new()
-            .id_salt("auto_correction_section")
+            .scope_id(Id::unique("auto_correction_section"))
             .max_rect(rect.shrink(PADDING))
             .layout(Layout::top_down(Align::Min)),
     );

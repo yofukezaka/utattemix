@@ -12,7 +12,7 @@
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
-    self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, UiBuilder,
+    self, Align, Align2, FontId, Id, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, UiBuilder,
     WidgetInfo, vec2,
 };
 
@@ -626,7 +626,7 @@ pub fn show(
     );
     let mut child = ui.new_child(
         UiBuilder::new()
-            .id_salt("guide")
+            .scope_id(Id::unique("guide"))
             .max_rect(scroll_rect)
             .layout(Layout::top_down(Align::Min)),
     );
@@ -1239,7 +1239,7 @@ fn show_manual_step(
     let right = (row.right() - SIDE_PADDING).max(left);
     let mut body = ui.new_child(
         UiBuilder::new()
-            .id_salt("guide_manual_step")
+            .scope_id(Id::unique("guide_manual_step"))
             .max_rect(Rect::from_min_max(
                 Pos2::new(left, row.bottom()),
                 Pos2::new(right, f32::INFINITY),
