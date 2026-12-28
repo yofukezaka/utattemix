@@ -54,7 +54,7 @@ const MANUAL_ITEM_GAP: f32 = 6.0;
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
 /// ① の手順 3 の、タイミングの強さの欄の名前。
 const TIMING_STRENGTH_LABEL: &str = "タイミングの強さ";
-/// ① の手順 3 の、補正の強さの欄の名前と 3 つの項目のホバー。
+/// ① の手順 3 の、補正の強さの欄の名前と 4 つの項目のホバー。
 const CORRECTION_STRENGTH_HINT: &str = "正しい音階にどれだけ近づけるかを指定します";
 /// ① の手順 4 の説明の文と、そのホバー。
 const MANUAL_DESCRIPTION: &str = "音符をドラッグするか矢印キーで移動できます";
@@ -255,8 +255,9 @@ pub fn karaoke_step_done(document: &Document) -> bool {
         .any(|track| track.role == TrackRole::Karaoke)
 }
 
-/// ① の手順 3 「ボーカルを自動補正」が済みか。 補正の記録があり、かつ、解析結果を持つ歌ってみたボーカルのどれかに、補正の値
-/// (`center.auto`) を持つ音符が 1 つ以上あれば真。 手で直した音符も数え、表示対象には依らない。 補正を取り消すと偽に戻る。
+/// ① の手順 3 「ボーカルを自動補正」が済みか。 補正の記録があり、かつ、解析結果を持つ歌ってみたボーカルのどれかに、音の高さか
+/// タイミングの補正の値 (`center.auto` か `timing.quantize`) を持つ音符が 1 つ以上あれば真。 手で直した音符も数え、表示対象には
+/// 依らない。 補正を取り消すと偽に戻る。
 pub fn correction_step_done(document: &Document) -> bool {
     document.auto_pitch().is_some()
         && document
@@ -266,7 +267,7 @@ pub fn correction_step_done(document: &Document) -> bool {
             .filter_map(|track| track.analysis.as_ref())
             .flat_map(|analysis| analysis.phrases.iter())
             .flat_map(|phrase| phrase.notes())
-            .any(|note| note.center.auto.is_some())
+            .any(|note| note.center.auto.is_some() || note.timing.quantize.is_some())
 }
 
 /// ① の手順 1 の状態。
@@ -1096,7 +1097,7 @@ fn button_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
 /// 代わりに済みの印を同じ中心に描く (中身は済みでも同じで、説明の文は足さない)。 中身は、①-4 (`show_manual_step`) と
 /// 同じ左右の余白・項目の間の子の `Ui` に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
 /// - 文字 `キー` とキーの選択 (ツールバーと同じ部品 `toolbar::key_select`)
-/// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景。 名前と項目にホバー)
+/// - 文字 `補正の強さ` と、`しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景。 名前と項目にホバー)
 /// - 文字 `タイミングの強さ` の行と、その下の行の `しない`・`弱い`・`ふつう`・`強い` のトグルのボタン (見た目は
 ///   `補正の強さ` と同じ。 読み上げの名前は `タイミングの強さ: 弱い` の形。 名前と項目にホバー)
 /// - ボタン `補正する` と `補正を取り消す` (`apply`・`clear` が使えなければ無効で、重ねると理由を出す)
@@ -1185,9 +1186,11 @@ fn show_correction_step(
     });
     let mut fixes: &[String] = &[];
     if let Some(result) = result {
-        let summary = add_small_sentence(&mut body, &result.summary());
-        if let Some(hint) = result.kept_hint() {
-            theme::hover_text(summary, &hint);
+        if let Some(text) = result.summary() {
+            let summary = add_small_sentence(&mut body, &text);
+            if let Some(hint) = result.kept_hint() {
+                theme::hover_text(summary, &hint);
+            }
         }
         fixes = result.fixes();
     }
@@ -1278,8 +1281,9 @@ mod tests {
     use std::sync::Arc;
 
     use vox_core::{
-        AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Layered, Note, NoteId,
-        Phrase, SourceFrame, SourceHash, SourceRange, TrackCorrection, VocalAnalysis,
+        AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, FrameCount, Layered, Note,
+        NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TrackCorrection,
+        TrackFrame, VocalAnalysis,
     };
 
     use super::*;
@@ -1441,6 +1445,27 @@ mod tests {
         let one_auto =
             with_notes(&cover, 1, vec![note(6000.0, Some(6005.0))]).with_auto_pitch(record());
         assert!(correction_step_done(&one_auto), "auto が 1 個");
+    }
+
+    #[test]
+    fn correction_step_done_counts_a_timing_value_alone() {
+        let cover = document(&[TrackRole::CoverVocal]);
+        let mut timed = note(6000.0, None);
+        timed.timing.quantize = Some(OutputSpan {
+            start: TrackFrame(4800),
+            len: FrameCount(4800),
+        });
+        let one = with_notes(&cover, 1, vec![timed]);
+        assert!(
+            correction_step_done(&one.with_auto_pitch(record())),
+            "記録あり・quantize だけが 1 個"
+        );
+        assert!(!correction_step_done(&one), "記録なし・quantize が 1 個");
+        let none = with_notes(&cover, 1, vec![note(6000.0, None)]);
+        assert!(
+            !correction_step_done(&none.with_auto_pitch(record())),
+            "記録あり・値を持つ音符が 0 個"
+        );
     }
 
     #[test]

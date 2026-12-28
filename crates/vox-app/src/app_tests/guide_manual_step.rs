@@ -285,6 +285,7 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
             "読み込む…".to_string(),
             "読み込む…".to_string(),
             "キー".to_string(),
+            "しない".to_string(),
             "弱い".to_string(),
             "ふつう".to_string(),
             "強い".to_string(),

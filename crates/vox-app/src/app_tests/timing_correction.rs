@@ -125,12 +125,14 @@ fn z1_timing_strength_sits_directly_below_the_pitch_strength_and_starts_at_norma
         .iter()
         .position(|row| row.first() == Some(&(Role::Label, "補正の強さ".to_string())));
     assert!(pitch.is_some(), "補正の強さの行がある: {rows:?}");
-    // `補正の強さ` の行の下から、`補正する` の行の上まで。 右ペインの幅では 4 つの項目が折り返すので、行をつないで読む
+    // `補正の強さ` の行の下の `タイミングの強さ` の行から、`補正する` の行の上まで。 右ペインの幅では、どちらの 4 つの
+    // 項目も折り返すので、行をつないで読む
     let below: Vec<(Role, String)> = rows
         .iter()
         .skip(pitch.map_or(0, |index| index + 1))
         .take_while(|row| row.first() != Some(&(Role::Button, APPLY.to_string())))
         .flatten()
+        .skip_while(|part| **part != (Role::Label, TIMING_LABEL.to_string()))
         .cloned()
         .collect();
     assert_eq!(

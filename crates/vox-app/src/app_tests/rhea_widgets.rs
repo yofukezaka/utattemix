@@ -160,7 +160,7 @@ fn manual_overwrite_scene(selected: usize) -> Harness<'static, ()> {
     };
     scene(move |ui| {
         let counts = ManualOverwriteCounts { all: 3, selected };
-        confirm_dialog::manual_overwrite(ui.ctx(), &mut target, counts);
+        confirm_dialog::manual_overwrite(ui.ctx(), &mut target, counts, false);
     })
 }
 

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Key, Modifiers};
 
-use crate::availability::Availability;
+use crate::availability::{Availability, BOTH_STRENGTHS_OFF};
 use crate::export_messages::export_overwrite_question;
 use crate::messages::{
     DISCARD_UNSAVED_HINT, MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION,
@@ -171,12 +171,14 @@ pub fn missing_recent_project(ctx: &egui::Context, path: &Path) -> Option<Missin
 }
 
 /// 題、説明、2 つの対象 (ラジオボタン) と「消して補正する」「キャンセル」のダイアログ。 対象のラジオボタンは `target` を
-/// 書き換える。 数が 0 個の対象は選べない。 選ばれている対象が 0 個のときは、対象を移さず「消して補正する」を押せなくする
+/// 書き換える。 数が 0 個の対象は選べない。 `all_strengths_off` (ガイドの 2 つの強さが両方とも `しない`) のときは、その強さで
+/// 補正する `すべての音符` も選べない。 選ばれている対象が選べないときは、対象を移さず「消して補正する」を押せなくする
 /// (黙って移すと、消す範囲が広がる)。
 pub fn manual_overwrite(
     ctx: &egui::Context,
     target: &mut ManualOverwriteTarget,
     counts: ManualOverwriteCounts,
+    all_strengths_off: bool,
 ) -> Option<ManualOverwriteChoice> {
     let mut choice = None;
     theme::show_modal(ctx, egui::Id::unique("manual_overwrite_dialog"), |ui| {
@@ -185,6 +187,17 @@ pub fn manual_overwrite(
         ui.add_space(8.0);
         ui.label(MANUAL_OVERWRITE_EXPLANATION);
         ui.add_space(8.0);
+        // 対象 `value` (手で直した音符が `count` 個) を使えるか。 対象がないときの理由を先に出す
+        let target_availability = |value: ManualOverwriteTarget, count: usize| {
+            let blocked = all_strengths_off && value == ManualOverwriteTarget::AllNotes;
+            Availability::when(count > 0 && !blocked, || {
+                Some(if count == 0 {
+                    NO_TARGET_NOTES
+                } else {
+                    BOTH_STRENGTHS_OFF
+                })
+            })
+        };
         for (value, count, label) in [
             (
                 ManualOverwriteTarget::AllNotes,
@@ -197,7 +210,7 @@ pub fn manual_overwrite(
                 manual_overwrite_selected_label(counts.selected),
             ),
         ] {
-            let availability = Availability::when(count > 0, || Some(NO_TARGET_NOTES));
+            let availability = target_availability(value, count);
             let response = theme::radio(ui, *target == value, &label, availability.enabled());
             if theme::hints(response, None, availability.reason()).clicked() {
                 *target = value;
@@ -209,7 +222,7 @@ pub fn manual_overwrite(
             ManualOverwriteTarget::SelectedNotes => counts.selected,
         };
         ui.horizontal(|ui| {
-            let availability = Availability::when(chosen_count > 0, || Some(NO_TARGET_NOTES));
+            let availability = target_availability(*target, chosen_count);
             let response = theme::primary_button(ui, "消して補正する", availability.enabled());
             if theme::hints(response, None, availability.reason()).clicked() {
                 choice = Some(ManualOverwriteChoice::Overwrite);

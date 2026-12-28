@@ -81,7 +81,7 @@ fn manual_scene() -> Harness<'static, ()> {
             all: 3,
             selected: 1,
         };
-        confirm_dialog::manual_overwrite(ui.ctx(), &mut target, counts);
+        confirm_dialog::manual_overwrite(ui.ctx(), &mut target, counts, false);
     })
 }
 

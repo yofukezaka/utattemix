@@ -14,6 +14,8 @@ pub const ANALYZING: &str = "音符に分け終わると使えます";
 pub const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます";
 pub const NO_NOTES: &str = "このトラックには音符がありません";
 pub const NO_SELECTION: &str = "音符を選ぶと使えます";
+/// 補正の強さとタイミングの強さが、両方とも `しない` のときの理由。
+pub const BOTH_STRENGTHS_OFF: &str = "補正の強さかタイミングの強さを選ぶと使えます";
 pub const SAVING: &str = "保存が終わると使えます";
 pub const OPENING: &str = "プロジェクトを開き終わると使えます";
 pub const ANALYSIS_NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください";

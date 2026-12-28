@@ -583,7 +583,7 @@ fn r13_the_error_window_and_the_dialogs_with_long_paths_fit_the_screen() {
                         all: 123_456,
                         selected: 123_456,
                     };
-                    let _ = confirm_dialog::manual_overwrite(ctx, &mut target, counts);
+                    let _ = confirm_dialog::manual_overwrite(ctx, &mut target, counts, false);
                 }),
             ),
             (

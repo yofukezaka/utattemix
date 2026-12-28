@@ -198,9 +198,9 @@ impl Fixture {
             .find(|node| area.contains(node.rect().center()))
     }
 
-    /// 強さの 3 つの部品の、`selected` の状態 (弱い・ふつう・強いの順)。
+    /// 強さの 4 つの部品の、`selected` の状態 (しない・弱い・ふつう・強いの順)。
     fn strength_toggles(&self) -> Vec<Option<Toggled>> {
-        ["弱い", "ふつう", "強い"]
+        ["しない", "弱い", "ふつう", "強い"]
             .into_iter()
             .map(|label| {
                 let node = self.step_node_by_label(label);
@@ -389,6 +389,7 @@ fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
             ],
             vec![
                 (Role::Label, STRENGTH.to_string()),
+                (Role::Button, "しない".to_string()),
                 (Role::Button, "弱い".to_string()),
                 (Role::Button, "ふつう".to_string()),
                 (Role::Button, "強い".to_string()),
@@ -414,6 +415,7 @@ fn gc3_step_3_lists_key_strength_and_buttons_in_order() {
         fixture.strength_toggles(),
         vec![
             Some(Toggled::False),
+            Some(Toggled::False),
             Some(Toggled::True),
             Some(Toggled::False)
         ]
@@ -434,19 +436,24 @@ fn gc3_choosing_a_strength_selects_only_it() {
     let mut fixture = Fixture::new("gc3-strength");
     for (label, expected, toggles) in [
         (
+            "しない",
+            CorrectionStrength::Off,
+            [true, false, false, false],
+        ),
+        (
             "弱い",
             CorrectionStrength::Weak,
-            [Toggled::True, Toggled::False, Toggled::False],
+            [false, true, false, false],
         ),
         (
             "強い",
             CorrectionStrength::Strong,
-            [Toggled::False, Toggled::False, Toggled::True],
+            [false, false, false, true],
         ),
         (
             "ふつう",
             CorrectionStrength::Normal,
-            [Toggled::False, Toggled::True, Toggled::False],
+            [false, false, true, false],
         ),
     ] {
         let (rect, _) = must_part(fixture.step_part(Role::Button, label));
@@ -454,7 +461,7 @@ fn gc3_choosing_a_strength_selects_only_it() {
         assert_eq!(fixture.app().correction_strength(), expected, "{label}");
         assert_eq!(
             fixture.strength_toggles(),
-            toggles.map(Some).to_vec(),
+            toggles.map(|on| Some(Toggled::from(on))).to_vec(),
             "{label} を選んだ後"
         );
     }
@@ -1301,6 +1308,7 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
     assert_eq!(
         fixture.strength_toggles(),
         vec![
+            Some(Toggled::False),
             Some(Toggled::True),
             Some(Toggled::False),
             Some(Toggled::False)
@@ -1793,6 +1801,7 @@ fn s8_the_guide_strength_still_starts_at_normal_80_percent() {
     assert_eq!(
         fixture.strength_toggles(),
         vec![
+            Some(Toggled::False),
             Some(Toggled::False),
             Some(Toggled::True),
             Some(Toggled::False)
