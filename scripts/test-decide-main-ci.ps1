@@ -288,6 +288,10 @@ try {
         $scenario = New-Scenario
         $scenario.Pulls = @((New-Pull -Base 'develop'), (New-Pull), (New-Pull -MergedAt $null))
         Assert-Skip (Invoke-Decide $scenario) 'true' '条件に合わない PR が混じる'
+        # 一覧が切れているとみなすのは 100 件から (T11)
+        $scenario = New-Scenario
+        $scenario.Pulls = @(@(New-Pull) + @(1..98 | ForEach-Object { New-Pull -Base 'develop' }))
+        Assert-Skip (Invoke-Decide $scenario) 'true' 'PR が 99 件'
     }
 
     Invoke-Case 'T3' {
@@ -399,11 +403,13 @@ try {
             Assert-Verdict $result '中身' '満たさない' $label
             Assert-Contains $result.Summary $changes[$label].Path "$($label): 違うファイル"
         }
-        # 違うファイルは、最初の 5 個までと残りの数を出す
-        $scenario = New-Scenario
-        foreach ($number in 1..7) { $scenario.HeadFiles["src/f$number.rs"] = '100644 changed' }
-        $result = Invoke-Decide $scenario
-        Assert-Contains $result.Summary 'src/f1.rs、src/f2.rs、src/f3.rs、src/f4.rs、src/f5.rs、ほか 2 個' '違うファイルの一覧'
+        # 違うファイルは、最初の 5 個までと残りの数を出す。 行の終わりまで比べて、残りの数の有無を確かめる
+        foreach ($case in @(@{ Count = 5; Rest = '' }, @{ Count = 6; Rest = '、ほか 1 個' })) {
+            $scenario = New-Scenario
+            foreach ($number in 1..$case.Count) { $scenario.HeadFiles["src/f$number.rs"] = '100644 changed' }
+            $result = Invoke-Decide $scenario
+            Assert-Contains $result.Summary "src/f1.rs、src/f2.rs、src/f3.rs、src/f4.rs、src/f5.rs$($case.Rest)`n" "違うファイルが $($case.Count) 個"
+        }
     }
 
     Invoke-Case 'T9' {
