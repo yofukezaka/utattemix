@@ -1,5 +1,6 @@
-//! トラック一覧の音量の吹き出し。 音量スライダーを押している間だけ、今の音量をつまみの下 (ウィンドウの下に入らなければ
-//! 部品の上) に、ツールチップの見た目で最前面に描く。 押す操作は受けない。
+//! トラック一覧の音量の吹き出し。 音量スライダーを押している間と、枠のあるスライダーで ← / → を押してから
+//! `KEY_SHOW_SEC` 秒の間、今の音量をつまみの下 (ウィンドウの下に入らなければ部品の上) に、ツールチップの見た目で
+//! 最前面に描く。 押す操作は受けない。
 
 use eframe::egui::{self, FontId, Frame, Id, LayerId, Order, Pos2, Rect, Vec2, pos2};
 
@@ -8,6 +9,8 @@ use crate::number_input::format_volume;
 use crate::slider::{SliderLayout, knob_x};
 use crate::theme;
 
+/// ← / → を押してから、吹き出しを出している時間 (秒)。
+pub(crate) const KEY_SHOW_SEC: f64 = 1.0;
 /// 吹き出しと、スライダーの部品の間 (px)。
 const GAP: f32 = 2.0;
 

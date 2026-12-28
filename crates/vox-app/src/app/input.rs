@@ -359,6 +359,8 @@ impl VoxApp {
                     self.cancel_tools(CancelKind::Commit);
                 }
                 InputEvent::SliderEscape => {
+                    // 同じ描画で枠を付け直しても、Esc の前の吹き出しは出さない
+                    self.track_volume_key = None;
                     if let Some(slider) = self.focused_slider(ctx) {
                         ctx.memory_mut(|memory| memory.surrender_focus(slider.id));
                     }
@@ -483,7 +485,10 @@ impl VoxApp {
                 } => match key {
                     Key::Tab if !modifiers.any() => tab = Some(FocusDirection::Next),
                     Key::Tab if modifiers.shift_only() => tab = Some(FocusDirection::Previous),
-                    Key::Escape if !modifiers.any() && on_slider => {
+                    // egui は描画の始めに Esc で枠を外すので、枠で出した吹き出しがあるときも知らせる
+                    Key::Escape
+                        if !modifiers.any() && (on_slider || self.track_volume_key.is_some()) =>
+                    {
                         on_slider = false;
                         events.push(InputEvent::SliderEscape);
                     }

@@ -13,6 +13,7 @@ use crate::panels;
 use crate::scale_slider::PERCENT_MAX as SCALE_PERCENT_MAX;
 use crate::slider::SliderLayout;
 use crate::slider_step::{step_pan, step_percent, step_volume};
+use crate::volume_text;
 
 /// 補正率・タイミングの強さ (0〜100 %) を 1% 動かした値。
 fn step_strength(percent: u8, increase: bool) -> u8 {
@@ -107,10 +108,20 @@ impl VoxApp {
         pos: Pos2,
         button: PointerButton,
     ) {
-        match self
+        let pressed = self
             .slider_at(ctx, pos)
-            .filter(|_| button == PointerButton::Primary)
-        {
+            .filter(|_| button == PointerButton::Primary);
+        // 吹き出しを出しているスライダーの外を押すと、枠が外れるか移る。 同じ描画で付け直しても、吹き出しは出さない
+        if let Some((track, _)) = self.track_volume_key {
+            let framed = KeyedSlider::Volume {
+                track,
+                place: SliderPlace::TrackList,
+            };
+            if pressed.is_none_or(|slider| slider.target != framed) {
+                self.track_volume_key = None;
+            }
+        }
+        match pressed {
             Some(slider) => {
                 ctx.memory_mut(|memory| memory.request_focus(slider.id));
                 self.slider_focus = Some(SliderFocus {
@@ -163,13 +174,18 @@ impl VoxApp {
         };
         self.commit_pending_input();
         match slider.target {
-            KeyedSlider::Volume { track, .. } => {
+            KeyedSlider::Volume { track, place } => {
                 let Some(db) = self.track_value(track, |track| track.volume_db) else {
                     return;
                 };
                 let next = step_volume(db, increase);
                 if next != db {
                     self.session.apply(Command::SetVolume { track, db: next });
+                }
+                // トラック一覧では、値が変わらない押下 (端) でも、吹き出しを出し直す
+                if place == SliderPlace::TrackList {
+                    let until = ctx.input(|input| input.time) + volume_text::KEY_SHOW_SEC;
+                    self.track_volume_key = Some((track, until));
                 }
             }
             KeyedSlider::Pan { track } => {

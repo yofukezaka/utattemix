@@ -4,10 +4,11 @@
 
 use egui::accesskit::{Role, Toggled};
 use egui::epaint::TextShape;
-use egui::{CornerRadius, Rect, Stroke, pos2};
+use egui::{CornerRadius, Key, Rect, Stroke, pos2};
 use vox_core::{Command, FakeOutput};
 
 use super::audio::{read_left, speakers};
+use super::slider_focus::key_event;
 use super::*;
 use crate::test_shapes::{near, small_texts, text_style};
 use crate::vocal_editor::vocal_editor_target;
@@ -1645,6 +1646,249 @@ fn t8_the_balloon_goes_away_when_the_list_is_hidden_or_the_track_is_gone() {
     fixture.release_with(moved, NONE);
     fixture.harness.run();
     assert!(!fixture.session().in_transaction());
+}
+
+// ---- f212 K12・K13: ← / → で出る吹き出し ----
+
+impl Fixture {
+    /// 描画の時刻を `time` 秒にして、1 回描く (以後の描画も、変えるまで同じ時刻)。
+    fn frame_at(&mut self, time: f64) {
+        self.harness.input_mut().time = Some(time);
+        self.harness.step();
+    }
+
+    /// `index` 行目の音量スライダーをクリックして枠を付け、値を `db` にする。
+    fn frame_list_volume(&mut self, index: usize, db: f64) {
+        let pos = self.slider_pos(index, 101.0);
+        self.click_slider(pos);
+        self.set_volume_of(index, db);
+    }
+
+    /// 1 回の描画に、`key` の押下だけを入れる。
+    fn key_frame(&mut self, key: Key) {
+        self.frame_with(vec![key_event(Modifiers::NONE, key)]);
+    }
+
+    /// 次の描画の要求が `limit` ミリ秒以下で出ている。
+    #[track_caller]
+    fn assert_repaint_within(&self, limit: u64) {
+        let requested = self.app().requested_repaint_after();
+        assert!(
+            requested.is_some_and(|after| after <= Duration::from_millis(limit)),
+            "{limit} ms 以内に次の描画を要求する: {requested:?}"
+        );
+    }
+}
+
+fn no_balloon() -> Vec<String> {
+    Vec::new()
+}
+
+#[test]
+fn k12_an_arrow_shows_the_balloon_for_one_second_and_each_press_restarts_it() {
+    let mut fixture = two_vocals("f212-k12-second");
+    fixture.frame_list_volume(0, -3.0);
+    fixture.frame_at(1000.0);
+    assert_eq!(fixture.balloon_texts(), no_balloon(), "押す前");
+
+    fixture.key_frame(Key::ArrowRight);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "押した描画");
+    fixture.harness.run_steps(3);
+    fixture.frame_at(1000.875);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"]);
+    // 入力がなくても消えるように、残り時間 (125 ms) 以内に次の描画を要求する
+    fixture.assert_repaint_within(125);
+    fixture.frame_at(1000.99);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "0.99 秒後");
+    fixture.assert_repaint_within(11);
+    fixture.frame_at(1001.0);
+    assert_eq!(fixture.balloon_texts(), no_balloon(), "1.0 秒後");
+    let requested = fixture.app().requested_repaint_after();
+    assert!(
+        requested.is_some_and(|after| after > Duration::from_millis(100)),
+        "消えた後は、描き続けない: {requested:?}"
+    );
+
+    fixture.frame_at(2000.0);
+    fixture.key_frame(Key::ArrowRight);
+    fixture.frame_at(2000.9);
+    fixture.key_frame(Key::ArrowRight);
+    assert_eq!(fixture.balloon_texts(), ["-1.5 dB"]);
+    for (time, shown) in [(2001.0, true), (2001.89, true), (2001.91, false)] {
+        fixture.frame_at(time);
+        assert_eq!(!fixture.balloons().is_empty(), shown, "時刻 {time}");
+    }
+}
+
+#[test]
+fn k12_a_press_at_the_end_shows_the_balloon_without_changing_the_value() {
+    let mut fixture = two_vocals("f212-k12-end");
+    fixture.frame_list_volume(0, 6.0);
+    let history = fixture.history();
+    fixture.frame_at(1000.0);
+    fixture.key_frame(Key::ArrowRight);
+    assert_eq!(fixture.balloon_texts(), ["6.0 dB"]);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn k12_there_is_no_balloon_for_the_arrows_on_the_detail_slider() {
+    let mut fixture = two_vocals("f212-k12-detail");
+    fixture.click_row(0);
+    fixture.show_detail();
+    let pos = fixture.volume_slider_at(0.5);
+    fixture.click_slider(pos);
+    let db = fixture.row_volume(0);
+    fixture.frame_at(1000.0);
+    fixture.key_frame(Key::ArrowRight);
+    assert!(fixture.row_volume(0) > db, "前提: 値は変わる");
+    assert_eq!(fixture.balloon_texts(), no_balloon());
+    // 一覧のスライダーで出した後に「詳細」で押すと、前の分も消える
+    fixture.frame_list_volume(0, -3.0);
+    fixture.frame_at(2000.0);
+    fixture.key_frame(Key::ArrowRight);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "前提");
+    let pos = fixture.volume_slider_at(0.5);
+    fixture.press_with(pos, NONE);
+    fixture.release_with(pos, NONE);
+    fixture.key_frame(Key::ArrowRight);
+    assert_eq!(fixture.balloon_texts(), no_balloon());
+}
+
+#[test]
+fn k13_the_balloon_goes_away_with_the_frame_and_does_not_come_back() {
+    for removal in [
+        "外の押し",
+        "同じ描画で外を押して押し直す",
+        "Esc",
+        "同じ描画で Esc の後に押し直す",
+        "Tab",
+        "押さずに別の行のスライダーへ移る",
+    ] {
+        let mut fixture = two_vocals("f212-k13-frame");
+        fixture.frame_list_volume(0, -3.0);
+        let slider = fixture.slider_pos(0, 101.0);
+        let blank = fixture.blank_pos();
+        fixture.frame_at(1000.0);
+        fixture.key_frame(Key::ArrowRight);
+        assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "{removal}: 前提");
+        match removal {
+            "外の押し" => {
+                fixture.press_with(blank, NONE);
+                assert_eq!(fixture.balloon_texts(), no_balloon(), "{removal}");
+                fixture.release_with(blank, NONE);
+            }
+            "同じ描画で外を押して押し直す" => {
+                fixture.frame_with(vec![
+                    Event::PointerMoved(blank),
+                    primary_button(blank, true),
+                    primary_button(blank, false),
+                    Event::PointerMoved(slider),
+                    primary_button(slider, true),
+                    primary_button(slider, false),
+                ]);
+            }
+            "Esc" => fixture.key_frame(Key::Escape),
+            "同じ描画で Esc の後に押し直す" => {
+                fixture.frame_with(vec![
+                    key_event(Modifiers::NONE, Key::Escape),
+                    Event::PointerMoved(slider),
+                    primary_button(slider, true),
+                    primary_button(slider, false),
+                ]);
+            }
+            "Tab" => fixture.key_frame(Key::Tab),
+            // 読み上げの機能でのフォーカスの移動のように、押さずに枠だけが移る
+            _ => {
+                let id = fixture.app().layout().track_volume_sliders[1].slider.id;
+                fixture
+                    .harness
+                    .ctx
+                    .memory_mut(|memory| memory.request_focus(id));
+            }
+        }
+        fixture.harness.run_steps(3);
+        assert_eq!(fixture.balloon_texts(), no_balloon(), "{removal}");
+        // 同じスライダーに枠を付け直しても、前の分は出さない
+        fixture.press_with(slider, NONE);
+        fixture.release_with(slider, NONE);
+        fixture.harness.run_steps(3);
+        assert_eq!(fixture.balloon_texts(), no_balloon(), "{removal}: 付け直し");
+    }
+}
+
+#[test]
+fn k13_the_balloon_goes_away_when_the_row_is_collapsed_hidden_or_gone() {
+    for change in ["行の縮小", "一覧を隠す", "トラックの削除"] {
+        let mut fixture = two_vocals("f212-k13-row");
+        fixture.frame_list_volume(0, -3.0);
+        let track = fixture.row_track(0).id;
+        fixture.frame_at(1000.0);
+        fixture.key_frame(Key::ArrowRight);
+        assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "{change}: 前提");
+        match change {
+            "行の縮小" => fixture.toggle_collapsed_row(0),
+            "一覧を隠す" => fixture.toggle_panel("トラック一覧"),
+            // キーでの操作と同じく、押さずに行がなくなる
+            _ => {
+                assert!(fixture.session_mut().apply(Command::RemoveTrack { track }));
+                fixture.harness.step();
+            }
+        }
+        assert_eq!(fixture.balloon_texts(), no_balloon(), "{change}");
+        match change {
+            "行の縮小" => fixture.toggle_collapsed_row(0),
+            "一覧を隠す" => fixture.toggle_panel("トラック一覧"),
+            _ => fixture.ctrl_z(),
+        }
+        assert_eq!(fixture.track_count(), 2, "{change}: 前提");
+        fixture.harness.run_steps(3);
+        assert_eq!(fixture.balloon_texts(), no_balloon(), "{change}: 戻した後");
+    }
+}
+
+#[test]
+fn k13_pressing_a_slider_with_the_mouse_shows_only_the_pressed_balloon() {
+    let mut fixture = two_vocals("f212-k13-mouse");
+    fixture.set_volume_of(1, -12.0);
+    fixture.frame_list_volume(0, -3.0);
+    fixture.frame_at(1000.0);
+    fixture.key_frame(Key::ArrowRight);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "前提");
+    // 同じ行を押している間は、吹き出しは 1 つ
+    let same = fixture.slider_pos(0, 101.0);
+    fixture.press_with(same, NONE);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"]);
+    fixture.release_with(same, NONE);
+    // 別の行を押すと、前の行の分はすぐ消える
+    let other = fixture.slider_pos(1, 101.0);
+    fixture.press_with(other, NONE);
+    assert_eq!(fixture.balloon_texts(), ["-12.0 dB"]);
+    fixture.release_with(other, NONE);
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.balloon_texts(), no_balloon());
+}
+
+#[test]
+fn k13_the_key_balloon_is_shown_while_any_of_the_knob_is_in_the_list() {
+    let mut fixture = Fixture::row_scene("f212-k13-scroll", &["歌ってみたボーカル"; 8]);
+    let bottom = fixture.list().bottom();
+    // つまみは行の上端から 71〜87 px。 部品の上の 4 px は一覧に残るので、枠は付く
+    for (knob_top, shown, time) in [(bottom - 1.0, true, 1000.0), (bottom, false, 2000.0)] {
+        let scroll = fixture.scroll_to_put(4, 71.0, knob_top);
+        fixture.set_scroll(scroll);
+        let pos = pos2(fixture.list().left() + 101.0, knob_top - 2.0);
+        fixture.click_slider(pos);
+        fixture.set_volume_of(4, -3.0);
+        fixture.frame_at(time);
+        fixture.key_frame(Key::ArrowRight);
+        assert_db(fixture.row_volume(4), -2.5);
+        assert_eq!(
+            !fixture.balloons().is_empty(),
+            shown,
+            "つまみの上端 {knob_top}"
+        );
+    }
 }
 
 // ---- T14: 音量の読み上げ ----

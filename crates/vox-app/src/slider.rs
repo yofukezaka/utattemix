@@ -202,9 +202,9 @@ pub(crate) fn percent_layout(response: &Response) -> SliderLayout {
 /// `percent_slider` をポインターで押している描画で、ポインターが 50% の位置に吸い付くなら、値と読み上げの値を 50 にする。
 /// 見た目を描く前に呼ぶ (同じ描画の中で、値、つまみ、読み上げの値がそろう)。
 ///
-/// `egui::Slider` は、ポインター、矢印キー、読み上げの指定を同じ値に入れる。 矢印キーと読み上げの指定だけの描画では
-/// `interact_pointer_pos` が `None` なので、それらは吸い付かない。 離した描画でも `Some` になり、egui がその位置の値を
-/// 入れるので、離した描画にも当てる (当てないと、離したときに吸い付く前の値へ戻る)。
+/// `egui::Slider` は、ポインターと読み上げの指定を同じ値に入れる (← / → はアプリの入力処理が抜き取り、値を変える)。
+/// 読み上げの指定だけの描画では `interact_pointer_pos` が `None` なので、吸い付かない。 離した描画でも `Some` になり、
+/// egui がその位置の値を入れるので、離した描画にも当てる (当てないと、離したときに吸い付く前の値へ戻る)。
 fn snap_to_half(ui: &Ui, response: &Response, percent: &mut u8) {
     let Some(pos) = response.interact_pointer_pos() else {
         return;

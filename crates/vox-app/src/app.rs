@@ -301,6 +301,9 @@ pub struct VoxApp {
     slider_focus: Option<SliderFocus>,
     /// この描画の、スライダーを置いた後に当てる ← / → の押下 (対象と向き。 真は →)。 `apply_deferred_slider_arrows`。
     deferred_slider_arrows: Vec<(KeyedSlider, bool)>,
+    /// ← / → で出したトラック一覧の音量の吹き出し (トラックと、消す時刻。 `InputState::time` の秒)。 出していなければ
+    /// `None`。
+    track_volume_key: Option<(TrackId, f64)>,
     /// 「音符」の欄の揺れ・ふらつきのスライダーを押す操作 (f054)。
     scale_slider: ToolMachine<NoteScaleTool>,
     errors: ErrorWindow,
@@ -439,6 +442,7 @@ impl VoxApp {
             inspector: InspectorState::default(),
             slider_focus: None,
             deferred_slider_arrows: Vec::new(),
+            track_volume_key: None,
             scale_slider: ToolMachine::new(NoteScaleTool::new()),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -560,12 +564,12 @@ impl VoxApp {
 
     /// 次の描画を要求する間隔を決める。 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を
     /// 更新し続ける。 ジョブ・保存・自動保存の書き込み・復旧・終了の待ちの間は短い間隔、それ以外は長い間隔で要求し、
-    /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。
+    /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。 ← / → で出した吹き出しがあれば、消す時刻までに
+    /// 描くように、間隔を残りの時間以下にする。
     fn schedule_repaint(&mut self, ctx: &egui::Context) {
         let session = &self.session;
-        self.repaint_after = if session.is_playing() {
-            ctx.request_repaint_after(Duration::ZERO);
-            Some(Duration::ZERO)
+        let mut interval = if session.is_playing() {
+            Duration::ZERO
         } else if session.has_running_jobs()
             || session.is_saving()
             || session.autosave_in_flight()
@@ -573,12 +577,16 @@ impl VoxApp {
             || session.leftover_cleanup_running()
             || self.shutting_down()
         {
-            ctx.request_repaint_after(JOB_REPAINT_INTERVAL);
-            Some(JOB_REPAINT_INTERVAL)
+            JOB_REPAINT_INTERVAL
         } else {
-            ctx.request_repaint_after(IDLE_REPAINT_INTERVAL);
-            Some(IDLE_REPAINT_INTERVAL)
+            IDLE_REPAINT_INTERVAL
         };
+        if let Some((_, until)) = self.track_volume_key {
+            let left = (until - ctx.input(|input| input.time)).max(0.0);
+            interval = interval.min(Duration::from_secs_f64(left));
+        }
+        ctx.request_repaint_after(interval);
+        self.repaint_after = Some(interval);
     }
 
     /// プロジェクトの長さ (秒)。 各トラックの終端の出力時刻 (フレーム数 + 開始位置補正) ÷ サンプルレートの最大
@@ -2007,10 +2015,27 @@ impl VoxApp {
         self.session.apply(command);
     }
 
-    /// トラック一覧の音量を押している間の吹き出し。 そのトラックの行がない (一覧を隠した、トラックが消えた) ときと、
-    /// つまみの全部が一覧の表示の外にあるときは出さない。
-    fn show_track_volume_text(&self, ctx: &egui::Context) {
-        let Some(id) = self.inspector.pressed_track_volume() else {
+    /// トラック一覧の音量の吹き出し。 押している間と、← / → を押してから 1 秒の間に出す。 そのトラックの行がない
+    /// (一覧を隠した、トラックが消えた) ときと、つまみの全部が一覧の表示の外にあるときは出さない。
+    ///
+    /// ← / → で出した分は、時間が過ぎるか、そのスライダーの枠がなくなったら (行の縮小を含む) 捨てる。 押している間は、
+    /// 押しているスライダーの分だけを出す。
+    fn show_track_volume_text(&mut self, ctx: &egui::Context) {
+        if let Some((track, until)) = self.track_volume_key {
+            let framed = KeyedSlider::Volume {
+                track,
+                place: SliderPlace::TrackList,
+            };
+            if ctx.input(|input| input.time) >= until
+                || self
+                    .focused_slider(ctx)
+                    .is_none_or(|slider| slider.target != framed)
+            {
+                self.track_volume_key = None;
+            }
+        }
+        let by_key = self.track_volume_key.map(|(track, _)| track);
+        let Some(id) = self.inspector.pressed_track_volume().or(by_key) else {
             return;
         };
         let shown = self
