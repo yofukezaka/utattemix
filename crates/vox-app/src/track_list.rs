@@ -1,5 +1,6 @@
 //! トラック一覧。 1 トラック 1 行 (展開 96 px、縮小 44 px)。 行はタイムラインのレーンと同じ y に並ぶ。
-//! 行は、最上段 (縮小と展開の切り替えと、種類の表記)、トラック名、`MUTE` と `SOLO` の段からなる (縮小した行は上の 2 つ)。
+//! 行は、最上段 (縮小と展開の切り替えと、種類の表記)、トラック名、`MUTE` と `SOLO`、音量スライダーの段からなる
+//! (縮小した行は上の 2 つ)。 音量スライダーは描くだけで、押す・動かすは入力処理が扱う。
 //! 行の全体のクリックの範囲を先に置き、部品をその上に重ねるので、部品のすき間のクリックは行に届く。
 
 use std::sync::Arc;
@@ -11,8 +12,10 @@ use eframe::egui::{
 use vox_core::{Track, TrackId, TrackRole};
 
 use crate::availability::SOURCE_MISSING;
+use crate::inspector::ratio_of_volume;
 use crate::lane_axis::{COLLAPSED_LANE_HEIGHT, LaneAxis};
 use crate::panels::HANDLE_WIDTH;
+use crate::slider::{KNOB_RADIUS, SLIDER_HEIGHT, SliderLayout, draw_slider, knob_x};
 use crate::theme;
 use crate::time_axis::RULER_HEIGHT;
 
@@ -83,6 +86,8 @@ const MISSING_GAP: f32 = 8.0;
 const BUTTONS_TOP: f32 = 44.0;
 const BUTTONS_HEIGHT: f32 = 20.0;
 const BUTTONS_GAP: f32 = 8.0;
+/// 音量スライダーの段の上端。 高さはスライダーの高さ (`SLIDER_HEIGHT`)。
+const VOLUME_TOP: f32 = 67.0;
 
 /// 一覧の行の最上段に出す種類の表記を、`tracks` と同じ順に返す。 `tracks` は表示の順 (`display_order`)。
 /// 歌ってみたボーカルは `VOCAL nn` で、非表示のトラックも数える (2 桁になるまで先頭に 0 を補う)。
@@ -139,6 +144,18 @@ pub enum TrackListAction {
     SetSolo(TrackId, bool),
 }
 
+/// 一覧に置いた音量スライダー 1 本。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackVolumeSlider {
+    pub track: TrackId,
+    /// 押せる場所と値が動く範囲。 `rect` は一覧に見えている部分。
+    pub slider: SliderLayout,
+    /// 部品の全体 (一覧の表示の外にはみ出した部分を含む)。
+    pub part: Rect,
+    /// つまみが一覧に一部でも見えているか。
+    pub knob_visible: bool,
+}
+
 /// 描いた行の位置と、利用者の操作。
 #[derive(Default)]
 pub struct TrackListOutput {
@@ -148,6 +165,8 @@ pub struct TrackListOutput {
     pub rows: Vec<(TrackId, bool)>,
     /// 各行の左端の役割の色の帯。
     pub strips: Vec<(TrackId, Color32)>,
+    /// 展開した行の音量スライダー (表示の外の行は含まない)。
+    pub volume_sliders: Vec<TrackVolumeSlider>,
     pub action: Option<TrackListAction>,
 }
 
@@ -215,8 +234,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, view: &TrackListView<'_>) -> TrackLis
             track,
             missing.get(index).copied().unwrap_or(false),
         );
-        if expanded && let Some(action) = show_buttons(ui, body, row, track) {
-            output.action = Some(action);
+        if expanded {
+            if let Some(action) = show_buttons(ui, body, row, track) {
+                output.action = Some(action);
+            }
+            output
+                .volume_sliders
+                .push(show_volume(ui, body, row, track));
         }
     }
     output
@@ -377,6 +401,45 @@ fn show_buttons(
         action = Some(TrackListAction::SetSolo(track.id, !track.solo));
     }
     action
+}
+
+/// 音量の段。 中身の幅いっぱいのスライダーを描き、押せる場所 (一覧に見えている部分) を返す。
+fn show_volume(ui: &mut egui::Ui, body: Rect, row: Rect, track: &Track) -> TrackVolumeSlider {
+    let (left, right) = content_x(row);
+    let area = Rect::from_min_size(
+        pos2(left, row.top() + VOLUME_TOP),
+        vec2(right - left, SLIDER_HEIGHT),
+    );
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            // 上の行の部品の数が変わっても、スライダーの識別子 (押したときにフォーカスを渡す先) を変えない
+            .scope_id(egui::Id::unique(("track_volume", track.id.0)))
+            .max_rect(area),
+    );
+    child.set_clip_rect(body.intersect(row));
+    let ratio = ratio_of_volume(track.volume_db);
+    let label = format!("「{}」の音量", track.name);
+    let (_, mut slider) = draw_slider(
+        &mut child,
+        area.width(),
+        ratio,
+        track.volume_db,
+        &label,
+        false,
+    );
+    let part = slider.rect;
+    slider.rect = part.intersect(body);
+    let knob = Rect::from_center_size(
+        pos2(knob_x(slider.x0, slider.x1, ratio), part.center().y),
+        vec2(2.0 * KNOB_RADIUS, 2.0 * KNOB_RADIUS),
+    );
+    TrackVolumeSlider {
+        track: track.id,
+        slider,
+        part,
+        // 縁に接するだけなら、見えていない
+        knob_visible: body.intersect(knob).is_positive(),
+    }
 }
 
 #[cfg(test)]

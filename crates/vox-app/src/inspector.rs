@@ -147,7 +147,7 @@ const NUMBER_FIELD_WIDTH: f32 = 72.0;
 
 /// 数値のスライダーの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SliderKind {
+pub enum SliderKind {
     Volume,
     Pan,
 }
@@ -176,6 +176,24 @@ impl SliderKind {
     }
 }
 
+/// スライダーを置いている場所。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliderPlace {
+    /// 右ペインの「詳細」。 対象は、選んでいるトラック。
+    Detail,
+    /// トラック一覧の行。 対象は、行のトラック。
+    TrackList,
+}
+
+/// 押せるスライダー 1 本。
+#[derive(Debug, Clone, Copy)]
+pub struct SliderTarget {
+    pub kind: SliderKind,
+    pub track: TrackId,
+    pub slider: SliderLayout,
+    pub place: SliderPlace,
+}
+
 /// 入力中の欄。 フォーカスを得たときの表示と、そのときに選んでいたトラックを覚える。
 #[derive(Debug, Clone)]
 struct FieldEdit {
@@ -198,6 +216,7 @@ pub struct SliderEnv {
 pub struct SliderTool {
     kind: SliderKind,
     track: TrackId,
+    place: SliderPlace,
     x0: f32,
     x1: f32,
     /// ドラッグを始めようとしたか (始められなかったときに、動くたびに始め直さない)。
@@ -212,6 +231,7 @@ impl SliderTool {
         Self {
             kind: SliderKind::Volume,
             track: TrackId(0),
+            place: SliderPlace::Detail,
             x0: 0.0,
             x1: 0.0,
             tried: false,
@@ -221,11 +241,12 @@ impl SliderTool {
     }
 
     /// 次に押すスライダーを渡す (`Press` を渡す前に呼ぶ)。
-    fn arm(&mut self, kind: SliderKind, track: TrackId, x0: f32, x1: f32) {
-        self.kind = kind;
-        self.track = track;
-        self.x0 = x0;
-        self.x1 = x1;
+    fn arm(&mut self, target: &SliderTarget) {
+        self.kind = target.kind;
+        self.track = target.track;
+        self.place = target.place;
+        self.x0 = target.slider.x0;
+        self.x1 = target.slider.x1;
         self.tried = false;
     }
 
@@ -278,7 +299,7 @@ impl EditTool for SliderTool {
     }
 }
 
-/// インスペクターの UI 状態 (ドキュメントに入れない)。
+/// インスペクターの UI 状態 (ドキュメントに入れない)。 スライダーの操作は、トラック一覧の音量の分もここが持つ。
 pub struct InspectorState {
     edit: Option<FieldEdit>,
     slider: ToolMachine<SliderTool>,
@@ -344,38 +365,33 @@ impl InspectorState {
         );
     }
 
-    /// スライダーの上で押した。 押したスライダーがあればその識別子 (フォーカスを渡す先) を返す。
-    /// 残っている前の押しは、新しい押しで置き換える (その時点の値で確定する)。
+    /// スライダーの上で押した。 `targets` のうち、押したスライダーがあればその識別子 (フォーカスを渡す先) を返す。
+    /// 対象のトラックは、押した時点で決まる。 残っている前の押しは、新しい押しで置き換える (その時点の値で確定する)。
     pub fn press(
         &mut self,
         pos: Pos2,
-        sliders: &SliderLayouts,
-        selected: Option<TrackId>,
+        targets: &[SliderTarget],
         session: &mut Session,
     ) -> Option<Id> {
-        let track = selected?;
-        let hit = [
-            (SliderKind::Volume, sliders.volume),
-            (SliderKind::Pan, sliders.pan),
-        ]
-        .into_iter()
-        .find_map(|(kind, slider)| {
-            slider
-                .filter(|slider| slider.rect.contains(pos))
-                .map(|slider| (kind, slider))
-        });
-        let (kind, slider) = hit?;
+        let target = targets
+            .iter()
+            .find(|target| target.slider.rect.contains(pos))?;
         self.commit_pending(session);
         self.cancel_slider(session, CancelKind::Commit);
-        self.slider
-            .tool_mut()
-            .arm(kind, track, slider.x0, slider.x1);
+        self.slider.tool_mut().arm(target);
         self.slider.handle(
             session,
             &mut SliderEnv { alt: false },
             ToolEvent::Press(pos),
         );
-        Some(slider.id)
+        Some(target.slider.id)
+    }
+
+    /// トラック一覧の音量を押している間の、対象のトラック。
+    pub fn pressed_track_volume(&self) -> Option<TrackId> {
+        let tool = self.slider.tool();
+        (tool.place == SliderPlace::TrackList && !matches!(self.slider.state(), ToolState::Idle))
+            .then_some(tool.track)
     }
 
     /// 押したまま動いた。 4 px 以上動いたらドラッグとして、トランザクションを始めて値を仮の版に反映する。
@@ -665,8 +681,14 @@ impl Panel<'_> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
 
-    use vox_core::{FrameCount, SourceHash, TrackId, TrackKey, TrackRole};
+    use eframe::egui::{pos2, vec2};
+    use vox_core::{
+        FakeOutput, FrameCount, SessionConfig, SourceHash, TrackId, TrackKey, TrackRole,
+        fake_device,
+    };
+    use vox_testkit::TempDir;
 
     use super::*;
 
@@ -713,6 +735,53 @@ mod tests {
             track: T1,
             on: false,
         })
+    }
+
+    // ---- 押せるスライダー (f209) ----
+
+    #[test]
+    fn only_a_press_on_a_list_volume_slider_is_a_pressed_track_volume() {
+        let tmp = TempDir::new("f209-pressed-volume");
+        let mut session = Session::new(SessionConfig {
+            cache_dir: tmp.path().join("cache"),
+            output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
+            settings_dir: tmp.path().join("settings"),
+            ..SessionConfig::default()
+        });
+        // 上下に重ならない 2 本。 上が「詳細」、下がトラック一覧
+        let target = |top: f32, track: u64, place: SliderPlace| SliderTarget {
+            kind: SliderKind::Volume,
+            track: TrackId(track),
+            slider: SliderLayout {
+                rect: Rect::from_min_size(pos2(0.0, top), vec2(100.0, 24.0)),
+                x0: 8.0,
+                x1: 92.0,
+                id: Id::unique(("slider", track)),
+            },
+            place,
+        };
+        let targets = [
+            target(0.0, 1, SliderPlace::Detail),
+            target(100.0, 2, SliderPlace::TrackList),
+        ];
+        let mut state = InspectorState::default();
+        assert_eq!(state.pressed_track_volume(), None);
+
+        for (y, id, pressed) in [
+            (12.0, Some(1), None),
+            (112.0, Some(2), Some(TrackId(2))),
+            (60.0, None, None),
+        ] {
+            let pos = pos2(50.0, y);
+            assert_eq!(
+                state.press(pos, &targets, &mut session),
+                id.map(|track: u64| Id::unique(("slider", track))),
+                "y = {y}"
+            );
+            assert_eq!(state.pressed_track_volume(), pressed, "y = {y}");
+            state.release(pos, false, &mut session);
+            assert_eq!(state.pressed_track_volume(), None, "y = {y}: 離した後");
+        }
     }
 
     // ---- スライダーの値 (U11) ----

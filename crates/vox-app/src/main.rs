@@ -84,6 +84,7 @@ mod usage_window;
 mod version_window;
 mod vocal_editor;
 mod vocal_editor_view;
+mod volume_text;
 mod wheel;
 mod widgets;
 mod window_placement;

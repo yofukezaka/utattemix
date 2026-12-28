@@ -1,4 +1,4 @@
-//! トラック一覧の行 (feature doc f209 の `## 検証項目`) の、最上段、トラック名、`MUTE`、`SOLO`。
+//! トラック一覧の行 (feature doc f209 の `## 検証項目`) の、最上段、トラック名、`MUTE`、`SOLO`、音量。
 //!
 //! 期待値は design doc の literal。 一覧の幅は、指定がなければ既定の 200 px。
 
@@ -984,6 +984,7 @@ fn t14_nothing_changes_while_a_confirm_dialog_is_shown() {
     let header = fixture.row_pos(0, 100.0, 11.0);
     let mute = fixture.row_pos(0, 54.0, 54.0);
     let solo = fixture.row_pos(0, 147.0, 54.0);
+    let volume = fixture.row_pos(0, 101.0, 79.0);
     fixture.file_item("新規プロジェクト");
     assert!(
         fixture
@@ -993,11 +994,12 @@ fn t14_nothing_changes_while_a_confirm_dialog_is_shown() {
         "確認のダイアログが出ている"
     );
     let history = fixture.history();
-    for pos in [header, mute, solo] {
+    for pos in [header, mute, solo, volume] {
         fixture.click_at(pos);
     }
     assert_eq!(fixture.collapsed_rows(), Vec::<usize>::new());
     assert!(!fixture.track_at(0).mute && !fixture.track_at(0).solo);
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
     assert_eq!(fixture.history(), history);
 }
 
@@ -1009,18 +1011,648 @@ fn t14_nothing_changes_while_the_shutdown_waits() {
     let header = fixture.row_pos(0, 100.0, 11.0);
     let mute = fixture.row_pos(0, 54.0, 54.0);
     let solo = fixture.row_pos(0, 147.0, 54.0);
+    let volume = fixture.row_pos(0, 101.0, 79.0);
+    let db = fixture.track_at(0).volume_db;
     for name in ["「a」をミュート", "「a」をソロ"] {
         assert!(
             fixture.list_button(name).accesskit_node().is_disabled(),
             "{name}"
         );
     }
-    for pos in [header, mute, solo] {
+    for pos in [header, mute, solo, volume] {
         fixture.click_in_one_frame(pos);
         fixture.harness.run_steps(2);
     }
     assert_eq!(fixture.collapsed_rows(), Vec::<usize>::new());
     assert!(!fixture.track_at(0).mute && !fixture.track_at(0).solo);
+    assert_eq!(fixture.track_at(0).volume_db, db);
     assert_eq!(fixture.history(), history);
     stop.release();
+}
+
+// ---- 音量スライダーの補助 ----
+
+/// スライダーの部品の中心の、行の上端からの位置 (部品は 67〜91 px)。
+const SLIDER_Y: f32 = 79.0;
+/// 一覧の幅が 200 px のときの、0 dB の位置の x (つまみの中心は 20〜182 px で、0 dB は左端から 60/66)。
+const ZERO_X: f32 = 167.272_73;
+
+impl Fixture {
+    fn row_volume(&self, index: usize) -> f64 {
+        self.row_track(index).volume_db
+    }
+
+    fn set_volume_of(&mut self, index: usize, db: f64) {
+        let track = self.row_track(index).id;
+        self.session_mut().apply(Command::SetVolume { track, db });
+        self.harness.run();
+    }
+
+    fn slider_pos(&self, index: usize, x: f32) -> Pos2 {
+        self.row_pos(index, x, SLIDER_Y)
+    }
+
+    /// 読み上げの名前が `name` のスライダーの値。
+    fn slider_number(&self, name: &str) -> Option<f64> {
+        self.harness
+            .query_by_role_and_label(Role::Slider, name)
+            .and_then(|node| node.accesskit_node().numeric_value())
+    }
+
+    /// 出ている吹き出しの (枠, 文)。 吹き出しの文は ` dB` で終わり、「詳細」の欄は数値と `dB` を分けて描く。
+    fn balloons(&self) -> Vec<(Rect, String)> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text().ends_with(" dB") => {
+                    assert_eq!(text_style(&text), (12.0, TEXT), "吹き出しの文字");
+                    // 枠は、文の周りに左右 12 px・上下 6 px の余白と 1 px の線
+                    let rect = text_rect(&text).expand2(egui::vec2(13.0, 7.0));
+                    Some((rect, text.galley.text().to_string()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn balloon_texts(&self) -> Vec<String> {
+        self.balloons().into_iter().map(|(_, text)| text).collect()
+    }
+
+    #[track_caller]
+    fn balloon(&self) -> (Rect, String) {
+        let found = self.balloons();
+        assert_eq!(found.len(), 1, "吹き出しが 1 つある: {found:?}");
+        found[0].clone()
+    }
+
+    fn set_scroll(&mut self, scroll: f32) {
+        self.harness
+            .state_mut()
+            .set_vertical_scroll_for_test(f64::from(scroll));
+        self.harness.run();
+        assert_eq!(
+            self.app().vertical_scroll(),
+            f64::from(scroll),
+            "スクロール"
+        );
+    }
+
+    /// `index` 行目の部品の上端が `y` になるスクロール量 (行はすべて展開)。
+    fn scroll_to_put(&self, index: usize, offset_in_row: f32, y: f32) -> f32 {
+        let ruler_bottom = must(self.app().layout().lanes, "lanes").top();
+        ruler_bottom + 96.0 * index as f32 + offset_in_row - y
+    }
+
+    /// 押して、離す (それぞれ 1 回の描画)。
+    fn click_slider(&mut self, pos: Pos2) {
+        self.press_with(pos, NONE);
+        self.release_with(pos, NONE);
+        self.harness.run();
+    }
+}
+
+#[track_caller]
+fn assert_db(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-3,
+        "音量 {actual} は {expected} のはず"
+    );
+}
+
+fn two_vocals(label: &str) -> Fixture {
+    Fixture::row_scene(label, &["歌ってみたボーカル", "歌ってみたボーカル"])
+}
+
+// ---- T6: 「詳細」と同じ値と操作 ----
+
+#[test]
+fn t6_a_click_on_the_list_slider_sets_the_value_at_the_position() {
+    let mut fixture = two_vocals("f209-volume-click");
+    for (x, db) in [
+        (20.0, -60.0),
+        (12.0, -60.0),
+        (60.5, -43.5),
+        (101.0, -27.0),
+        (182.0, 6.0),
+        (190.0, 6.0),
+    ] {
+        fixture.set_volume_of(0, -12.0);
+        let history = fixture.history();
+        let pos = fixture.slider_pos(0, x);
+        fixture.click_slider(pos);
+        assert_db(fixture.row_volume(0), db);
+        assert_eq!(fixture.history(), history + 1, "x = {x}");
+        assert_eq!(fixture.row_volume(1), 0.0, "x = {x}: ほかの行");
+        fixture.ctrl_z();
+        assert_db(fixture.row_volume(0), -12.0);
+    }
+}
+
+#[test]
+fn t6_a_move_under_4px_is_a_click_and_4px_is_a_drag_with_one_undo() {
+    let mut fixture = two_vocals("f209-volume-drag");
+    let start = fixture.slider_pos(0, 101.0);
+    let history = fixture.history();
+
+    // 3 px: 押した位置の値のクリック
+    fixture.press_with(start, NONE);
+    fixture.move_to(start + egui::vec2(3.0, 0.0));
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.row_volume(0), 0.0, "離すまで変わらない");
+    fixture.release_with(start + egui::vec2(3.0, 0.0), NONE);
+    assert_db(fixture.row_volume(0), -27.0);
+    assert_eq!(fixture.history(), history + 1);
+    fixture.ctrl_z();
+
+    // 4 px: ドラッグ。 途中は履歴を積まず、離した位置の値の 1 回になる
+    fixture.press_with(start, NONE);
+    fixture.move_to(start + egui::vec2(4.0, 0.0));
+    assert!(fixture.session().in_transaction());
+    assert_db(fixture.row_volume(0), -27.0 + 4.0 * 66.0 / 162.0);
+    let end = fixture.slider_pos(0, 60.5);
+    fixture.move_to(end);
+    assert_db(fixture.row_volume(0), -43.5);
+    assert_eq!(fixture.history(), history, "ドラッグの間は積まない");
+    fixture.release_with(end, NONE);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+    fixture.ctrl_z();
+    assert_eq!(fixture.row_volume(0), 0.0);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn t6_the_list_slider_works_whatever_is_selected_or_shown() {
+    let mut fixture = two_vocals("f209-volume-anywhere");
+    let target = |fixture: &Fixture| {
+        vocal_editor_target(fixture.app().selected_track(), fixture.session().document())
+    };
+    let press = |fixture: &mut Fixture, what: &str| {
+        fixture.set_volume_of(0, 0.0);
+        let before = (fixture.app().selected_track(), target(fixture));
+        let pos = fixture.slider_pos(0, 101.0);
+        fixture.click_slider(pos);
+        assert_db(fixture.row_volume(0), -27.0);
+        assert_eq!(fixture.row_volume(1), 0.0, "{what}: 押していない行");
+        assert_eq!(
+            (fixture.app().selected_track(), target(fixture)),
+            before,
+            "{what}: 選択と表示対象"
+        );
+        // ドラッグも同じ
+        let end = fixture.slider_pos(0, 60.5);
+        fixture.press_with(pos, NONE);
+        fixture.move_to(end);
+        fixture.release_with(end, NONE);
+        fixture.harness.run();
+        assert_db(fixture.row_volume(0), -43.5);
+        assert_eq!(fixture.row_volume(1), 0.0, "{what}: 押していない行");
+    };
+
+    assert_eq!(fixture.app().selected_track(), None);
+    press(&mut fixture, "未選択");
+    fixture.click_row(1);
+    press(&mut fixture, "別のトラックを選択");
+    fixture.show_guide();
+    assert!(fixture.app().layout().guide.is_some(), "ガイド");
+    press(&mut fixture, "ガイド");
+    fixture.toggle_panel("右ペイン");
+    assert_eq!(fixture.app().layout().side_pane, None, "右ペインを隠した");
+    press(&mut fixture, "右ペインを隠している");
+    let id = fixture.row_track(0).id;
+    fixture.session_mut().apply(Command::SetVisible {
+        track: id,
+        visible: false,
+    });
+    fixture.harness.run();
+    press(&mut fixture, "非表示");
+}
+
+#[test]
+fn t6_the_list_slider_works_on_a_missing_track() {
+    let (mut fixture, _, _) = super::project::s14("f209-missing-volume", None);
+    let pos = fixture.slider_pos(0, 101.0);
+    fixture.click_slider(pos);
+    assert_db(fixture.row_volume(0), -27.0);
+    assert_eq!(fixture.row_volume(1), 0.0);
+}
+
+#[test]
+fn t6_an_input_in_the_detail_pane_is_committed_before_the_list_slider_changes() {
+    let mut fixture = two_vocals("f209-volume-commit");
+    fixture.click_row(1);
+    fixture.show_detail();
+    let history = fixture.history();
+    fixture.replace_text("名前", "renamed");
+    assert_eq!(fixture.row_track(1).name, "t1", "まだ確定していない");
+
+    let pos = fixture.slider_pos(0, 101.0);
+    fixture.click_slider(pos);
+    assert_eq!(fixture.row_track(1).name, "renamed");
+    assert_db(fixture.row_volume(0), -27.0);
+    assert_eq!(fixture.history(), history + 2);
+    fixture.ctrl_z();
+    assert_eq!(fixture.row_volume(0), 0.0);
+    assert_eq!(fixture.row_track(1).name, "renamed");
+}
+
+#[test]
+fn t6_the_detail_slider_and_the_list_slider_change_only_their_own_track() {
+    let mut fixture = two_vocals("f209-volume-both");
+    fixture.click_row(1);
+    fixture.show_detail();
+    let history = fixture.history();
+
+    // 「詳細」のドラッグの最中に、離す出来事なしで一覧を押す。 「詳細」のドラッグはその時点の値で確定する
+    let detail = fixture.volume_slider_at(0.5);
+    let moved = fixture.volume_slider_at(0.25);
+    fixture.press_with(detail, NONE);
+    fixture.move_to(moved);
+    assert_db(fixture.row_volume(1), -43.5);
+    let list = fixture.slider_pos(0, 101.0);
+    fixture.frame_with(vec![primary_button(list, true)]);
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+    fixture.release_with(list, NONE);
+    fixture.harness.run();
+    assert_db(fixture.row_volume(0), -27.0);
+    assert_db(fixture.row_volume(1), -43.5);
+
+    let detail = fixture.volume_slider_at(0.5);
+    fixture.click_slider(detail);
+    assert_db(fixture.row_volume(1), -27.0);
+    assert_db(fixture.row_volume(0), -27.0);
+    assert_eq!(fixture.history(), history + 3);
+}
+
+#[test]
+fn t6_losing_the_focus_commits_the_drag_and_replacing_the_project_discards_it() {
+    let mut fixture = two_vocals("f209-volume-focus");
+    let history = fixture.history();
+    let start = fixture.slider_pos(0, 101.0);
+    let moved = fixture.slider_pos(0, 60.5);
+    fixture.press_with(start, NONE);
+    fixture.move_to(moved);
+    fixture.frame_with(vec![Event::WindowFocused(false)]);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+    assert_db(fixture.row_volume(0), -43.5);
+    assert_eq!(fixture.balloon_texts(), Vec::<String>::new());
+
+    let mut fixture = Fixture::row_scene("f209-volume-replace", &["歌ってみたボーカル"]);
+    let start = fixture.slider_pos(0, 101.0);
+    let moved = fixture.slider_pos(0, 60.5);
+    fixture.press_with(start, NONE);
+    fixture.move_to(moved);
+    assert!(fixture.session().in_transaction());
+    fixture.replace_by_opening_a_project("t0.wav");
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.row_volume(0), 0.0, "新しいドキュメントの値");
+    let history = fixture.history();
+    let later = fixture.slider_pos(0, 182.0);
+    fixture.move_to(later);
+    fixture.release_with(later, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.row_volume(0), 0.0);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn t6_replacing_the_project_forgets_the_places_of_the_list_sliders() {
+    let mut fixture = two_vocals("f209-volume-forget");
+    assert_eq!(fixture.app().layout().track_volume_sliders.len(), 2);
+    let ctx = fixture.harness.ctx.clone();
+    fixture.harness.state_mut().handle_event_for_test(
+        &ctx,
+        vox_core::SessionEvent::ProjectOpened {
+            path: PathBuf::from("replaced.voxproj"),
+            view: vox_core::ViewSettings::default(),
+        },
+    );
+    // 次の描画の入力処理は、描き直す前の位置を使うので、差し替えで空にする
+    assert!(fixture.app().layout().track_volume_sliders.is_empty());
+}
+
+#[test]
+fn t6_only_the_shown_part_of_the_slider_can_be_pressed() {
+    let mut fixture = two_vocals("f209-volume-edges");
+    // (x, y, 値が変わるか)。 部品は横 12〜190 px、縦 67〜91 px
+    for (x, y, changes) in [
+        (101.0, 66.5, false),
+        (101.0, 67.5, true),
+        (101.0, 90.5, true),
+        (101.0, 91.5, false),
+        (11.5, 79.0, false),
+        (12.5, 79.0, true),
+        (189.5, 79.0, true),
+        (190.5, 79.0, false),
+    ] {
+        fixture.click_row(1);
+        fixture.set_volume_of(0, -12.0);
+        let pos = fixture.row_pos(0, x, y);
+        fixture.click_slider(pos);
+        assert_eq!(fixture.row_volume(0) != -12.0, changes, "({x}, {y})");
+        // 部品のすき間のクリックは行を選び、部品のクリックは選択を変えない
+        let selected = if changes { 1 } else { 0 };
+        assert_eq!(
+            fixture.app().selected_track(),
+            Some(fixture.row_track(selected).id),
+            "({x}, {y}): 選択"
+        );
+    }
+}
+
+#[test]
+fn t6_the_part_of_the_slider_outside_the_list_is_not_pressed() {
+    let mut fixture = Fixture::row_scene("f209-volume-clipped", &["歌ってみたボーカル"; 8]);
+    let top = must(fixture.app().layout().lanes, "lanes").top();
+    // 1 行目の部品を、時間ルーラーの横の空きに半分出す
+    let scroll = fixture.scroll_to_put(0, 67.0, top - 12.0);
+    fixture.set_scroll(scroll);
+    let outside = fixture.row_pos(0, 101.0, 67.0 + 6.0);
+    assert!(outside.y < top);
+    fixture.click_slider(outside);
+    assert_eq!(fixture.row_volume(0), 0.0, "表示の外");
+    let inside = fixture.row_pos(0, 101.0, 67.0 + 18.0);
+    assert!(inside.y > top);
+    fixture.click_slider(inside);
+    assert_db(fixture.row_volume(0), -27.0);
+}
+
+#[test]
+fn t6_the_slider_is_not_pressed_on_the_border_of_the_lower_pane() {
+    let mut fixture = Fixture::row_scene("f209-volume-border", &["歌ってみたボーカル"; 8]);
+    let bottom = fixture.list().bottom();
+    // 5 行目の部品が、一覧の下端をまたぐ
+    let scroll = fixture.scroll_to_put(4, 67.0, bottom - 10.0);
+    fixture.set_scroll(scroll);
+    let x = fixture.list().left() + 101.0;
+    assert!(
+        must(fixture.app().layout().lower_handle, "lower_handle").contains(pos2(x, bottom)),
+        "一覧の下端は、下段の境界"
+    );
+    fixture.click_slider(pos2(x, bottom));
+    assert_eq!(fixture.row_volume(4), 0.0, "境界の上");
+    fixture.click_slider(pos2(x, bottom - 1.0));
+    assert_db(fixture.row_volume(4), -27.0);
+}
+
+// ---- T7: 吸い付き ----
+
+#[test]
+fn t7_the_list_volume_snaps_to_0_db_within_4px_unless_alt_is_held() {
+    let mut fixture = two_vocals("f209-volume-snap");
+    for (offset, snapped) in [(-5.0, false), (-4.0, true), (4.0, true), (5.0, false)] {
+        fixture.set_volume_of(0, -12.0);
+        let pos = fixture.slider_pos(0, ZERO_X + offset);
+        fixture.click_slider(pos);
+        let value = fixture.row_volume(0);
+        assert_eq!(value == 0.0, snapped, "{offset} px: {value}");
+        assert!(value.abs() < 2.5, "{offset} px: {value}");
+    }
+    for offset in [-4.0, 4.0] {
+        fixture.set_volume_of(0, -12.0);
+        let pos = fixture.slider_pos(0, ZERO_X + offset);
+        fixture.hold(ALT);
+        fixture.click_with(pos, ALT);
+        fixture.hold(NONE);
+        let value = fixture.row_volume(0);
+        assert!(
+            value != 0.0 && value.abs() < 2.0,
+            "Alt のクリック {offset} px: {value}"
+        );
+    }
+}
+
+#[test]
+fn t7_pressing_and_releasing_alt_during_a_list_drag_changes_the_value() {
+    let mut fixture = two_vocals("f209-volume-alt-drag");
+    let start = fixture.slider_pos(0, 101.0);
+    let near = fixture.slider_pos(0, ZERO_X + 3.0);
+    fixture.press_with(start, NONE);
+    fixture.move_to(near);
+    assert_eq!(fixture.row_volume(0), 0.0);
+    // ポインターは動かさない
+    fixture.hold(ALT);
+    assert_db(fixture.row_volume(0), 3.0 * 66.0 / 162.0);
+    fixture.hold(NONE);
+    assert_eq!(fixture.row_volume(0), 0.0);
+    fixture.release_with(near, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.row_volume(0), 0.0);
+}
+
+#[test]
+fn t7_a_narrow_list_reaches_the_maximum_volume() {
+    let mut fixture = two_vocals("f209-volume-narrow");
+    fixture.set_list_width(120.0);
+    // 幅 120 px のとき、部品は 12〜110 px、つまみの中心は 20〜102 px
+    for x in [102.0, 103.0, 110.0] {
+        fixture.set_volume_of(0, -12.0);
+        let pos = fixture.slider_pos(0, x);
+        fixture.click_slider(pos);
+        assert_eq!(fixture.row_volume(0), 6.0, "x = {x}");
+    }
+}
+
+#[test]
+fn t7_a_value_typed_in_the_detail_pane_is_shown_in_the_list_as_it_is() {
+    let mut fixture = two_vocals("f209-volume-typed");
+    fixture.click_row(0);
+    fixture.show_detail();
+    fixture.replace_text("音量", "0.1");
+    fixture.press_enter();
+    assert_eq!(fixture.row_volume(0), 0.1);
+    assert_eq!(fixture.slider_number("「t0」の音量"), Some(0.1));
+}
+
+// ---- T8: 吹き出し ----
+
+#[test]
+fn t8_the_balloon_is_shown_from_the_press_to_the_release() {
+    let mut fixture = two_vocals("f209-balloon");
+    fixture.set_volume_of(0, -6.0);
+    assert_eq!(fixture.balloon_texts(), Vec::<String>::new());
+    // 溝を押して動かさない間は、変わる前の値
+    let start = fixture.slider_pos(0, 20.0);
+    fixture.press_with(start, NONE);
+    assert_eq!(fixture.balloon_texts(), ["-6.0 dB"]);
+    assert_db(fixture.row_volume(0), -6.0);
+    let zero = fixture.slider_pos(0, ZERO_X);
+    fixture.move_to(zero);
+    assert_eq!(fixture.balloon_texts(), ["0.0 dB"]);
+    let end = fixture.slider_pos(0, 182.0);
+    fixture.move_to(end);
+    assert_eq!(fixture.balloon_texts(), ["6.0 dB"]);
+    fixture.release_with(end, NONE);
+    assert_eq!(fixture.balloon_texts(), Vec::<String>::new());
+    assert_eq!(fixture.row_volume(0), 6.0);
+}
+
+#[test]
+fn t8_the_balloon_is_under_the_knob_and_looks_like_a_tooltip() {
+    let mut fixture = two_vocals("f209-balloon-place");
+    for db in [-6.0, -27.0] {
+        fixture.set_volume_of(1, db);
+        // つまみの中心は 20〜182 px
+        let knob_x = 20.0 + 162.0 * (db as f32 + 60.0) / 66.0;
+        let pos = fixture.slider_pos(1, knob_x);
+        fixture.press_with(pos, NONE);
+        let (frame, _) = fixture.balloon();
+        let list_left = fixture.list().left();
+        assert_near(frame.center().x, list_left + knob_x, 0.5, "横の中央");
+        // 部品の下端 (91 px) から 2 px
+        assert_near(frame.top(), fixture.row_top(1) + 93.0, 0.5, "上端");
+        let frames: Vec<(Color32, Stroke, CornerRadius)> = fixture
+            .shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(shape) if (shape.rect.center() - frame.center()).length() < 1.0 => {
+                    (shape.blur_width == 0.0).then_some((
+                        shape.fill,
+                        shape.stroke,
+                        shape.corner_radius,
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [(
+                Color32::from_rgb(0x1C, 0x1F, 0x26),
+                Stroke::new(1.0, Color32::from_rgb(0x2A, 0x2F, 0x3A)),
+                CornerRadius::same(14),
+            )],
+            "枠"
+        );
+        // メニューと同じ下への影 (ずらし 8、ぼかし 16)
+        let shadow = fixture.shapes().into_iter().any(|shape| {
+            matches!(shape, Shape::Rect(shape)
+                if shape.blur_width == 16.0
+                    && shape.fill == Color32::from_black_alpha(90)
+                    && (shape.rect.center() - frame.center() - egui::vec2(0.0, 8.0)).length() < 1.0)
+        });
+        assert!(shadow, "影");
+        fixture.release_with(pos, NONE);
+    }
+}
+
+#[test]
+fn t8_the_balloon_stays_within_the_left_edge_of_the_window() {
+    let mut fixture = two_vocals("f209-balloon-left");
+    fixture.set_volume_of(0, -60.0);
+    let pos = fixture.slider_pos(0, 20.0);
+    fixture.press_with(pos, NONE);
+    let (frame, text) = fixture.balloon();
+    assert_eq!(text, "-60.0 dB");
+    assert!(frame.width() > 40.0, "つまみの中央に置くと左に出る幅");
+    assert_near(frame.left(), 0.0, 0.5, "左端");
+    fixture.release_with(pos, NONE);
+}
+
+#[test]
+fn t8_the_balloon_is_not_shown_once_the_knob_leaves_the_top_of_the_list() {
+    let mut fixture = Fixture::row_scene("f209-balloon-top", &["歌ってみたボーカル"; 8]);
+    let top = must(fixture.app().layout().lanes, "lanes").top();
+    // つまみは行の上端から 71〜87 px
+    for (scroll, shown) in [(86.0, true), (87.0, false)] {
+        fixture.set_scroll(scroll);
+        let pos = pos2(fixture.list().left() + 101.0, top + 2.0);
+        fixture.press_with(pos, NONE);
+        assert_eq!(!fixture.balloons().is_empty(), shown, "スクロール {scroll}");
+        fixture.release_with(pos, NONE);
+    }
+    // 押している間のスクロールで、出たり消えたりする
+    fixture.set_scroll(0.0);
+    let pos = fixture.slider_pos(0, 101.0);
+    fixture.press_with(pos, NONE);
+    fixture.balloon();
+    for (scroll, shown) in [(87.0, false), (86.0, true)] {
+        fixture.set_scroll(scroll);
+        assert_eq!(!fixture.balloons().is_empty(), shown, "押したまま {scroll}");
+    }
+    // 行が全部外に出ても出さない
+    fixture.set_scroll(200.0);
+    assert_eq!(fixture.balloon_texts(), Vec::<String>::new());
+    fixture.release_with(pos, NONE);
+}
+
+#[test]
+fn t8_the_balloon_is_shown_while_any_of_the_knob_is_above_the_bottom_of_the_list() {
+    let mut fixture = Fixture::row_scene("f209-balloon-bottom", &["歌ってみたボーカル"; 8]);
+    let bottom = fixture.list().bottom();
+    for (knob_top, shown) in [(bottom - 1.0, true), (bottom, false)] {
+        let scroll = fixture.scroll_to_put(4, 71.0, knob_top);
+        fixture.set_scroll(scroll);
+        // 部品の上の 4 px は一覧に残る
+        let pos = pos2(fixture.list().left() + 101.0, knob_top - 2.0);
+        fixture.press_with(pos, NONE);
+        assert_eq!(
+            !fixture.balloons().is_empty(),
+            shown,
+            "つまみの上端 {knob_top}"
+        );
+        if shown {
+            // 一覧の下にはみ出しても、ウィンドウに入るので下に出す
+            let (frame, _) = fixture.balloon();
+            assert_near(frame.top(), fixture.row_top(4) + 93.0, 0.5, "上端");
+        }
+        fixture.release_with(pos, NONE);
+    }
+}
+
+#[test]
+fn t8_there_is_no_balloon_for_the_detail_slider() {
+    let mut fixture = two_vocals("f209-balloon-detail");
+    fixture.click_row(0);
+    fixture.show_detail();
+    let pos = fixture.volume_slider_at(0.5);
+    fixture.press_with(pos, NONE);
+    assert_eq!(fixture.balloon_texts(), Vec::<String>::new());
+    fixture.release_with(pos, NONE);
+}
+
+#[test]
+fn t8_the_balloon_goes_away_when_the_list_is_hidden_or_the_track_is_gone() {
+    let mut fixture = two_vocals("f209-balloon-hidden");
+    let pos = fixture.slider_pos(0, 101.0);
+    fixture.press_with(pos, NONE);
+    fixture.balloon();
+    fixture.toggle_panel("トラック一覧");
+    assert_eq!(fixture.app().layout().track_list, None);
+    assert!(fixture.app().layout().track_volume_sliders.is_empty());
+    assert_eq!(fixture.balloon_texts(), Vec::<String>::new());
+    fixture.release_with(pos, NONE);
+
+    let mut fixture = Fixture::row_scene("f209-balloon-gone", &["歌ってみたボーカル"]);
+    let pos = fixture.slider_pos(0, 101.0);
+    fixture.press_with(pos, NONE);
+    fixture.balloon();
+    fixture.ctrl_z();
+    assert_eq!(fixture.track_count(), 0);
+    assert_eq!(fixture.balloon_texts(), Vec::<String>::new());
+    let moved = pos + egui::vec2(8.0, 0.0);
+    fixture.move_to(moved);
+    fixture.release_with(moved, NONE);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+}
+
+// ---- T14: 音量の読み上げ ----
+
+#[test]
+fn t14_the_volume_slider_is_named_after_the_track_and_tells_its_value() {
+    let mut fixture = two_vocals("f209-volume-name");
+    assert_eq!(fixture.slider_number("「t0」の音量"), Some(0.0));
+    fixture.set_volume_of(0, -6.0);
+    assert_eq!(fixture.slider_number("「t0」の音量"), Some(-6.0));
+    assert_eq!(fixture.slider_number("「t1」の音量"), Some(0.0));
+    fixture.toggle_collapsed_row(0);
+    assert_eq!(fixture.slider_number("「t0」の音量"), None, "縮小した行");
+    assert_eq!(fixture.slider_number("「t1」の音量"), Some(0.0));
+    assert_eq!(fixture.app().layout().track_volume_sliders.len(), 1);
 }

@@ -299,15 +299,15 @@ fn h3_the_quoted_names_are_the_expected_ones() {
             "揺れ",
             "音符を解析値に戻す",
             "MIX 音源を書き出す…",
-            "詳細",
-            "ミュート",
-            "ソロ",
+            "MUTE",
+            "SOLO",
             "ファイル",
             "保存",
             "最近使ったプロジェクト",
             "設定",
             "オーディオ設定…",
             "音源が見つかりません",
+            "詳細",
             "再リンク",
         ]
     );
@@ -403,10 +403,16 @@ fn h3_every_quoted_name_is_in_a_menu_or_on_the_screen() {
     let (mut fixture, _a, _project) = s14("uw-h3-missing", None);
     fixture.click_row(0);
     fixture.click_button("詳細");
-    for name in ["ミュート", "ソロ"] {
-        fixture.find_part(Role::CheckBox, name, &mut found);
-    }
     fixture.find_part(Role::Button, "再リンク", &mut found);
+    let list = must(fixture.app().layout().track_list, "track_list");
+    let list_texts = fixture.painted_texts_in(list);
+    for name in ["MUTE", "SOLO"] {
+        assert!(
+            list_texts.iter().any(|text| text == name),
+            "トラック一覧に「{name}」がある: {list_texts:?}"
+        );
+        found.push(name);
+    }
     let texts = fixture.painted_texts();
     assert!(
         texts

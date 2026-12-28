@@ -16,7 +16,7 @@ use vox_core::{Cents, Command, NoteId, NoteScaleKind, Seconds, TimingEdit, Track
 use super::menu::EditAction;
 use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
-use crate::inspector::SliderLayouts;
+use crate::inspector::{SliderKind, SliderPlace, SliderTarget};
 use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::loop_band::loop_edge_at;
 use crate::lower_pane::LowerBorderEnv;
@@ -192,16 +192,9 @@ impl VoxApp {
                         self.timeline_tools
                             .finish_lane_drag(&mut self.session, &mut env);
                     }
-                    let sliders = SliderLayouts {
-                        volume: self.layout.volume_slider,
-                        pan: self.layout.pan_slider,
-                        relink: None,
-                    };
+                    let targets = self.slider_targets(on_border);
                     // 押したスライダーにフォーカスを渡す (キー操作では値を変えない)
-                    if let Some(id) =
-                        self.inspector
-                            .press(pos, &sliders, self.selection.track, &mut self.session)
-                    {
+                    if let Some(id) = self.inspector.press(pos, &targets, &mut self.session) {
                         ctx.memory_mut(|memory| memory.request_focus(id));
                     }
                     // 「音符」の欄のスライダー。 ほかの操作のトランザクションの最中は、押しを受けない
@@ -798,6 +791,36 @@ impl VoxApp {
             column_height: column_height(&self.layout),
         };
         self.lower_border.handle(&mut self.session, &mut env, event);
+    }
+
+    /// 前の描画で置いた、音量とパンのスライダー。 「詳細」の 2 本は選んでいるトラックのもので、一覧の分は行の
+    /// トラックのもの。 パネルの境界を押した (`on_border`) ときは、一覧の分を含めない。
+    fn slider_targets(&self, on_border: bool) -> Vec<SliderTarget> {
+        let mut targets = Vec::new();
+        if let Some(track) = self.selection.track {
+            let detail = [
+                (SliderKind::Volume, self.layout.volume_slider),
+                (SliderKind::Pan, self.layout.pan_slider),
+            ];
+            targets.extend(detail.into_iter().filter_map(|(kind, slider)| {
+                slider.map(|slider| SliderTarget {
+                    kind,
+                    track,
+                    slider,
+                    place: SliderPlace::Detail,
+                })
+            }));
+        }
+        if !on_border {
+            let list = &self.layout.track_volume_sliders;
+            targets.extend(list.iter().map(|shown| SliderTarget {
+                kind: SliderKind::Volume,
+                track: shown.track,
+                slider: shown.slider,
+                place: SliderPlace::TrackList,
+            }));
+        }
+        targets
     }
 
     /// 揺れ・ふらつきのスライダーの押しを取り消す (押していなければ何も起こらない)。 `Commit` はドラッグをその時点の値で

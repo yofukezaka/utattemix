@@ -306,6 +306,7 @@
 | 行の縮小・展開 | `TimelineState::is_collapsed`・`toggle_collapsed`、`track_list::toggled_track`、`LANE_HEIGHT`・`COLLAPSED_LANE_HEIGHT` | トラック一覧の行と波形のレーンを、高さ 96 px (展開) と 44 px (縮小) で切り替えること (f209)。 行の最上段を押して切り替える。 時間の軸の拡大・縮小 (`ホイールの拡大・縮小` など) とは別のもの。 UI の状態で、保存せず、「元に戻す」の対象にしない |
 | 種類の表記 | `track_list::kind_labels` | トラック一覧の行の最上段に出す英字の表記。 `KARAOKE`、`VOCAL nn` (歌ってみたボーカルだけを表示の順に数えた番号)、`ORIGINAL`、`ORIGINAL VOCAL`。 メニューの日本語の役割名 (`ROLE_LABELS`) とは別 |
 | `MUTE`・`SOLO` | `theme::toggle_button` (`widgets.rs`)、`TrackListAction::SetMute`・`SetSolo` | トラック一覧の行の、ミュートとソロを切り替えるボタン。 「詳細」のチェックボックス「ミュート」「ソロ」と同じ値を変える |
+| 音量の吹き出し | `volume_text`、`InspectorState::pressed_track_volume`、`TrackVolumeSlider`、`Layout::track_volume_sliders` | トラック一覧の音量スライダーを押している間だけ、今の音量を `-6.0 dB` の形で最前面に出す吹き出し (f209)。 見た目はツールチップと同じで、押す操作は受けない。 「詳細」の音量には出さない |
 | 下段のタブ | `LowerTab` | 下段で表示するもの。 ボーカル編集 (`VocalEditor`) とミキサー (`MixerTab`) |
 | ボーカル編集 | `VocalEditor` | 下段のタブの 1 つ。 音符とピッチカーブを表示・編集する。 横軸をタイムラインと共有する。 対象は選んだ歌ってみたボーカルのトラック |
 | ミキサー (タブ) | `MixerTab` | 下段のタブの 1 つ。 トラックの出力を足し合わせる処理の `Mixer` とは別のもの |
