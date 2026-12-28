@@ -19,7 +19,7 @@ use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider, snaps};
 use crate::theme;
 
 /// スライダーの最大の値 (%)。 vox-core の `NOTE_SCALE_MAX` (2.0) の 100 倍。
-const PERCENT_MAX: u32 = 200;
+pub(crate) const PERCENT_MAX: u32 = 200;
 /// 名前の列の幅 (px)。
 const NAME_COLUMN_WIDTH: f32 = 64.0;
 /// 値の列の幅 (px)。

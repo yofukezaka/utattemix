@@ -20,7 +20,7 @@ use crate::toolbar::ToolbarCommand;
 
 /// 対象のスライダー。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Which {
+pub(super) enum Which {
     Volume,
     Pan,
     Modulation,
@@ -31,7 +31,7 @@ enum Which {
     GuideModulation,
 }
 
-const ALL: [Which; 8] = [
+pub(super) const ALL: [Which; 8] = [
     Which::Volume,
     Which::Pan,
     Which::Modulation,
@@ -44,7 +44,7 @@ const ALL: [Which; 8] = [
 
 impl Which {
     /// 読み上げの名前。
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Which::Volume => "音量スライダー",
             Which::Pan => "パンスライダー",
@@ -57,7 +57,7 @@ impl Which {
     }
 
     /// 値が動く範囲。
-    fn range(self) -> (f64, f64) {
+    pub(super) fn range(self) -> (f64, f64) {
         match self {
             Which::Volume | Which::ListVolume => (-60.0, 6.0),
             Which::Pan => (-1.0, 1.0),
@@ -66,7 +66,7 @@ impl Which {
         }
     }
 
-    fn is_percent(self) -> bool {
+    pub(super) fn is_percent(self) -> bool {
         matches!(self, Which::Rate | Which::Timing)
     }
 }
@@ -114,7 +114,7 @@ impl Fixture {
 
     /// スライダー `which` の部品の矩形 (読み上げのノードの矩形)。
     #[track_caller]
-    fn slider_rect(&self, which: Which) -> Rect {
+    pub(super) fn slider_rect(&self, which: Which) -> Rect {
         let nodes: Vec<_> = self
             .harness
             .query_all_by_role_and_label(Role::Slider, which.label())
@@ -126,7 +126,7 @@ impl Fixture {
 
     /// スライダー `which` の読み上げの値。
     #[track_caller]
-    fn slider_value(&self, which: Which) -> f64 {
+    pub(super) fn slider_value(&self, which: Which) -> f64 {
         let value = self
             .harness
             .get_by_role_and_label(Role::Slider, which.label())
@@ -137,7 +137,7 @@ impl Fixture {
     }
 
     /// つまみの中心の位置。
-    fn knob_pos(&self, which: Which) -> Pos2 {
+    pub(super) fn knob_pos(&self, which: Which) -> Pos2 {
         let rect = self.slider_rect(which);
         let (min, max) = which.range();
         let ratio = ((self.slider_value(which) - min) / (max - min)) as f32;
@@ -149,7 +149,7 @@ impl Fixture {
 
     /// 枠が `which` のスライダーの部品の上にちょうど 1 つ描かれている。
     #[track_caller]
-    fn assert_frame_on(&self, which: Which, what: &str) {
+    pub(super) fn assert_frame_on(&self, which: Which, what: &str) {
         let frames = self.slider_frames();
         assert_eq!(frames.len(), 1, "{which:?} {what}: 枠の数 {frames:?}");
         let rect = self.slider_rect(which);
@@ -161,13 +161,13 @@ impl Fixture {
     }
 
     #[track_caller]
-    fn assert_no_frame(&self, what: &str) {
+    pub(super) fn assert_no_frame(&self, what: &str) {
         let frames = self.slider_frames();
         assert!(frames.is_empty(), "{what}: 枠がない {frames:?}");
     }
 
     /// 1 回の描画で、左ボタンを `pos` で押す。
-    fn press_frame(&mut self, pos: Pos2) {
+    pub(super) fn press_frame(&mut self, pos: Pos2) {
         self.frame_with(vec![
             Event::PointerMoved(pos),
             button_event(pos, PointerButton::Primary, true),
@@ -175,7 +175,7 @@ impl Fixture {
     }
 
     /// 1 回の描画で、左ボタンを `pos` で離す。
-    fn release_frame(&mut self, pos: Pos2) {
+    pub(super) fn release_frame(&mut self, pos: Pos2) {
         self.frame_with(vec![
             Event::PointerMoved(pos),
             button_event(pos, PointerButton::Primary, false),
@@ -190,13 +190,13 @@ impl Fixture {
     }
 
     /// スライダー `which` のつまみをクリックする (値は変えない)。
-    fn click_knob(&mut self, which: Which) {
+    pub(super) fn click_knob(&mut self, which: Which) {
         let pos = self.knob_pos(which);
         self.click_in_frames(pos);
     }
 
     /// 1 回の描画に `keys` の押下を入れ、落ち着くまで描く。
-    fn send_keys(&mut self, keys: &[(Modifiers, Key)]) {
+    pub(super) fn send_keys(&mut self, keys: &[(Modifiers, Key)]) {
         self.frame_with(
             keys.iter()
                 .map(|&(mods, key)| key_event(mods, key))
@@ -206,7 +206,7 @@ impl Fixture {
         self.harness.run_steps(3);
     }
 
-    fn send_key(&mut self, mods: Modifiers, key: Key) {
+    pub(super) fn send_key(&mut self, mods: Modifiers, key: Key) {
         self.send_keys(&[(mods, key)]);
     }
 
@@ -228,13 +228,13 @@ impl Fixture {
     }
 
     /// ステータス表示の中央 (押しても何も起こらない場所)。
-    fn blank_pos(&self) -> Pos2 {
+    pub(super) fn blank_pos(&self) -> Pos2 {
         let status = must(self.app().layout().status, "status");
         pos2(status.right() - 20.0, status.center().y)
     }
 }
 
-fn key_event(modifiers: Modifiers, key: Key) -> Event {
+pub(super) fn key_event(modifiers: Modifiers, key: Key) -> Event {
     Event::Key {
         key,
         physical_key: None,
@@ -244,12 +244,12 @@ fn key_event(modifiers: Modifiers, key: Key) -> Event {
     }
 }
 
-const NONE: Modifiers = Modifiers::NONE;
-const RIGHT: Key = Key::ArrowRight;
-const LEFT: Key = Key::ArrowLeft;
+pub(super) const NONE: Modifiers = Modifiers::NONE;
+pub(super) const RIGHT: Key = Key::ArrowRight;
+pub(super) const LEFT: Key = Key::ArrowLeft;
 
 /// 音符 1 つの場面で、`which` のスライダーが出る画面にする。 音符は選んでいない。
-fn scene_without_notes(label: &str, which: Which) -> Fixture {
+pub(super) fn scene_without_notes(label: &str, which: Which) -> Fixture {
     let mut fixture = lone(label);
     fixture.click_row(0);
     if which == Which::GuideModulation {
@@ -263,7 +263,7 @@ fn scene_without_notes(label: &str, which: Which) -> Fixture {
 }
 
 /// `scene_without_notes` の音符 1 を選んだ場面。
-fn scene(label: &str, which: Which) -> Fixture {
+pub(super) fn scene(label: &str, which: Which) -> Fixture {
     let mut fixture = scene_without_notes(label, which);
     fixture.select_notes_of(0, &[1]);
     fixture
@@ -875,7 +875,7 @@ fn k7_showing_another_track_in_the_detail_removes_the_volume_and_pan_frames() {
 }
 
 /// 「詳細」のインスペクターがスクロールする高さの場面。
-fn scrolling_scene(label: &str) -> Fixture {
+pub(super) fn scrolling_scene(label: &str) -> Fixture {
     let mut fixture = lone(label);
     fixture.click_row(0);
     fixture.show_detail();
@@ -885,7 +885,7 @@ fn scrolling_scene(label: &str) -> Fixture {
 
 impl Fixture {
     /// インスペクターを `points` px だけ下へスクロールする (負は上へ)。
-    fn scroll_inspector(&mut self, points: f32) {
+    pub(super) fn scroll_inspector(&mut self, points: f32) {
         let top = must(self.app().layout().inspector, "inspector").left_top();
         self.hover(top + vec2(100.0, 40.0));
         self.pixels(points, NONE);

@@ -299,6 +299,8 @@ pub struct VoxApp {
     inspector: InspectorState,
     /// 枠 (キーボードのフォーカス) のあるスライダー。 なければ `None`。
     slider_focus: Option<SliderFocus>,
+    /// この描画の、スライダーを置いた後に当てる ← / → の押下 (真は →)。 `apply_deferred_slider_arrows`。
+    deferred_slider_arrows: Vec<bool>,
     /// 「音符」の欄の揺れ・ふらつきのスライダーを押す操作 (f054)。
     scale_slider: ToolMachine<NoteScaleTool>,
     errors: ErrorWindow,
@@ -436,6 +438,7 @@ impl VoxApp {
             text_edit_was_focused: false,
             inspector: InspectorState::default(),
             slider_focus: None,
+            deferred_slider_arrows: Vec::new(),
             scale_slider: ToolMachine::new(NoteScaleTool::new()),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -699,6 +702,7 @@ impl VoxApp {
         // パネルをすべて描いた後に、最前面に描く
         self.show_track_volume_text(&ctx);
 
+        self.apply_deferred_slider_arrows(&ctx);
         // この描画で置いたスライダーを見て、枠を残すかを決める
         self.review_slider_focus(&ctx);
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す

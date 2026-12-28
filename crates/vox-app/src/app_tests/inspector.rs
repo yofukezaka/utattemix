@@ -651,7 +651,7 @@ fn u10_the_start_offset_is_shown_in_milliseconds_and_samples() {
 // ---- U11: スライダー ----
 
 #[test]
-fn u11_the_sliders_map_x_linearly_and_ignore_the_keyboard() {
+fn u11_the_sliders_map_x_linearly_and_take_only_the_horizontal_arrows() {
     let mut fixture = Fixture::new("i-u11");
     fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
@@ -685,8 +685,7 @@ fn u11_the_sliders_map_x_linearly_and_ignore_the_keyboard() {
     );
     assert_eq!(fixture.history(), 4);
 
-    // (c) フォーカスがスライダーにある状態の矢印キーは値を変えない
-    let before = volume(&fixture);
+    // (c) フォーカスがスライダーにある状態で、← / → は 0.5 dB ずつ動かし、↑ / ↓ は値を変えない
     let slider = must_slider(fixture.app().layout().volume_slider, "音量スライダー").id;
     assert!(
         fixture
@@ -695,11 +694,17 @@ fn u11_the_sliders_map_x_linearly_and_ignore_the_keyboard() {
             .memory(|memory| memory.has_focus(slider)),
         "押したスライダーにフォーカスがある"
     );
-    for key in [
-        Key::ArrowRight,
-        Key::ArrowLeft,
-        Key::ArrowUp,
-        Key::ArrowDown,
+    let track = fixture.track_id(0);
+    fixture
+        .session_mut()
+        .apply(Command::SetVolume { track, db: -20.0 });
+    fixture.harness.run();
+    for (key, expected, history) in [
+        (Key::ArrowRight, -19.5, 6),
+        (Key::ArrowLeft, -20.0, 7),
+        (Key::ArrowLeft, -20.5, 8),
+        (Key::ArrowUp, -20.5, 8),
+        (Key::ArrowDown, -20.5, 8),
     ] {
         fixture.harness.key_press(key);
         fixture.harness.run();
@@ -710,16 +715,16 @@ fn u11_the_sliders_map_x_linearly_and_ignore_the_keyboard() {
                 .memory(|memory| memory.has_focus(slider)),
             "{key:?} のあとも、フォーカスはスライダーにある (隣の欄へ移さない)"
         );
+        assert_eq!(volume(&fixture), expected, "{key:?}");
+        assert_eq!(fixture.history(), history, "{key:?}");
     }
-    assert_eq!(volume(&fixture), before);
-    assert_eq!(fixture.history(), 4);
 
     // (d) パン
     let pos = fixture.pan_slider_at(0.25);
     fixture.click_at(pos);
     let pan = fixture.track_at(0).pan;
     assert!((pan - -0.5).abs() <= 0.02, "{pan}");
-    assert_eq!(fixture.history(), 5);
+    assert_eq!(fixture.history(), 9);
 }
 
 // ---- G6: フェードのミリ秒の入力 ----

@@ -13,7 +13,8 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Event, FocusDirection, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect,
+    self, Event, FocusDirection, Key, Modifiers, MouseWheelUnit, NUM_POINTER_BUTTONS,
+    PointerButton, Pos2, Rect,
 };
 use vox_core::{Cents, Command, NoteId, NoteScaleKind, Seconds, TimingEdit, TrackId};
 
@@ -130,6 +131,9 @@ impl VoxApp {
         let timeline_rects = self.timeline_rects();
         let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
         let x_of = |pos: Pos2| timeline_left.map(|left| f64::from(pos.x - left));
+
+        // このループで、左ボタンを離す出来事を過ぎたか
+        let mut release_seen = false;
 
         for event in events {
             match event {
@@ -310,6 +314,7 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Release(pos, modifiers) => {
+                    release_seen = true;
                     self.primary_held = false;
                     self.return_button_guard
                         .release(PointerButton::Primary, time);
@@ -357,7 +362,7 @@ impl VoxApp {
                     }
                 }
                 InputEvent::SliderArrow { increase, plain } => {
-                    self.on_slider_arrow(ctx, increase, plain);
+                    self.on_slider_arrow(ctx, increase, plain, release_seen);
                 }
             }
         }
@@ -431,16 +436,25 @@ impl VoxApp {
 
     /// このフレームの出来事を `InputEvent` にする。 届いた順に見て、その時点でスライダーにフォーカスがある (左ボタンの押しで
     /// 移る分を含む) ときの ← / → の押下は、egui の入力から抜き取って `SliderArrow` にする (ショートカットにも部品にも届かない。
-    /// Tab より後のものは、移り先の部品がまだ分からないので、捨てる)。 もう 1 つの値は、egui のフォーカスの移動を
-    /// 差し替える向き。 Tab があればその向き、なければ、矢印キー (修飾キーなし) の移動を取り消す `None` の向きにする。
+    /// ポインターのボタンを押している間のものと、Tab より後のもの (移り先の部品がまだ分からない) は、捨てる)。
+    /// もう 1 つの値は、egui のフォーカスの移動を差し替える向き。 Tab があればその向き、なければ、矢印キー (修飾キーなし) の
+    /// 移動と、後の押しが打ち消した Tab の移動を取り消す `None` の向きにする。
     fn take_input_events(&self, ctx: &egui::Context) -> (Vec<InputEvent>, Option<FocusDirection>) {
         let received = ctx.input(|i| i.events.clone());
         let mut on_slider = self.focused_slider(ctx).is_some();
+        let mut held = buttons_held_before(ctx, &received);
         let mut events = Vec::new();
         let mut taken = Vec::new();
         let mut arrow = false;
         let mut tab = None;
+        let mut overridden_tab = false;
         for (index, event) in received.iter().enumerate() {
+            if let Event::PointerButton {
+                button, pressed, ..
+            } = event
+            {
+                held[*button as usize] = *pressed;
+            }
             match event {
                 Event::PointerButton {
                     pos,
@@ -454,7 +468,7 @@ impl VoxApp {
                     on_slider =
                         *button == PointerButton::Primary && self.slider_at(ctx, *pos).is_some();
                     // 後の押しは、先の Tab の移り先より優先する
-                    tab = None;
+                    overridden_tab |= tab.take().is_some();
                 }
                 Event::Key {
                     key,
@@ -471,7 +485,7 @@ impl VoxApp {
                     Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
                         arrow |= !modifiers.any();
                         if on_slider && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
-                            if tab.is_none() {
+                            if tab.is_none() && !held.contains(&true) {
                                 events.push(InputEvent::SliderArrow {
                                     increase: *key == Key::ArrowRight,
                                     plain: !modifiers.any(),
@@ -497,7 +511,8 @@ impl VoxApp {
                 });
             });
         }
-        (events, tab.or(arrow.then_some(FocusDirection::None)))
+        let cancel = (arrow || overridden_tab).then_some(FocusDirection::None);
+        (events, tab.or(cancel))
     }
 
     /// 左右と右端のドラッグの最中に、吸い付くか (「拍に合わせる」の設定と Alt) が最後に当てたものと違えば、ポインターが
@@ -953,17 +968,9 @@ impl VoxApp {
         }) else {
             return;
         };
-        let document = Arc::clone(self.session.document());
-        let Some(target) = vocal_editor_target(self.selection.track, &document) else {
+        let Some((target, notes)) = self.selected_scale_notes() else {
             return;
         };
-        let notes: Vec<NoteId> = selected_notes(&document, &self.selection.notes, target)
-            .iter()
-            .map(|note| note.id)
-            .collect();
-        if notes.is_empty() {
-            return;
-        }
         let mut env = NoteScaleEnv {
             kind,
             track: target,
@@ -975,6 +982,17 @@ impl VoxApp {
         };
         self.scale_slider
             .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+    }
+
+    /// 揺れ・ふらつきの値を当てる、表示対象のトラックと選んだ音符。 選んだ音符がなければ `None`。
+    pub(super) fn selected_scale_notes(&self) -> Option<(TrackId, Vec<NoteId>)> {
+        let document = self.session.document();
+        let target = vocal_editor_target(self.selection.track, document)?;
+        let notes: Vec<NoteId> = selected_notes(document, &self.selection.notes, target)
+            .iter()
+            .map(|note| note.id)
+            .collect();
+        (!notes.is_empty()).then_some((target, notes))
     }
 
     /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
@@ -1177,6 +1195,28 @@ impl VoxApp {
             ..TimelineRects::new(timeline)
         })
     }
+}
+
+/// このフレームの出来事 `events` より前に、押していたポインターのボタン (`button as usize` の位置が真)。
+/// 出来事があるボタンは最初の出来事の逆の状態、ないボタンは今の状態。
+fn buttons_held_before(ctx: &egui::Context, events: &[Event]) -> [bool; NUM_POINTER_BUTTONS] {
+    let buttons = [
+        PointerButton::Primary,
+        PointerButton::Secondary,
+        PointerButton::Middle,
+        PointerButton::Extra1,
+        PointerButton::Extra2,
+    ];
+    let mut held = ctx.input(|input| buttons.map(|button| input.pointer.button_down(button)));
+    for event in events.iter().rev() {
+        if let Event::PointerButton {
+            button, pressed, ..
+        } = event
+        {
+            held[*button as usize] = !*pressed;
+        }
+    }
+    held
 }
 
 /// 前のフレームで置いた、左の列の高さ (上段と下段の高さの和)。 まだ描いていなければ 0。

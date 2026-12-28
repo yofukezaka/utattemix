@@ -62,6 +62,7 @@ mod shortcut_table;
 mod shortcut_window;
 mod side_pane;
 mod slider;
+mod slider_step;
 mod split_point;
 mod startup;
 mod status;
