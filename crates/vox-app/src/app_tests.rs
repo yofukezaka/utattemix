@@ -26,6 +26,7 @@ use vox_testkit::wav_pcm16;
 use crate::app::VoxApp;
 use crate::file_dialog::FileDialog;
 use crate::fonts;
+use crate::os_features::{OsFeatures, WindowsVersion};
 use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR};
 
 mod analysis;
@@ -276,6 +277,85 @@ impl FileDialog for FakeDialog {
             .unwrap()
             .push(default_name.to_string());
         self.export_answers.lock().unwrap().pop_front().flatten()
+    }
+}
+
+// ---- 偽の OS の機能 ----
+
+/// 呼び出しを覚える偽の OS の機能。 `fail_folder`・`fail_link`・`fail_copy` が真なら、それぞれ、フォルダを開けない、
+/// リンクを開けない、コピーできないと答える。 Windows の版は `version` を返す (初めは 10.0.26100)。
+#[derive(Clone)]
+struct FakeOs {
+    opened: Arc<Mutex<Vec<PathBuf>>>,
+    links: Arc<Mutex<Vec<String>>>,
+    copied: Arc<Mutex<Vec<String>>>,
+    version: Arc<Mutex<Option<WindowsVersion>>>,
+    fail_folder: Arc<AtomicBool>,
+    fail_link: Arc<AtomicBool>,
+    fail_copy: Arc<AtomicBool>,
+}
+
+impl Default for FakeOs {
+    fn default() -> Self {
+        FakeOs {
+            opened: Arc::default(),
+            links: Arc::default(),
+            copied: Arc::default(),
+            version: Arc::new(Mutex::new(Some(WindowsVersion {
+                major: 10,
+                minor: 0,
+                build: 26100,
+            }))),
+            fail_folder: Arc::default(),
+            fail_link: Arc::default(),
+            fail_copy: Arc::default(),
+        }
+    }
+}
+
+impl FakeOs {
+    /// 開いたフォルダ (呼ばれた順)。
+    fn opened(&self) -> Vec<PathBuf> {
+        self.opened.lock().unwrap().clone()
+    }
+
+    /// 開いたリンク (呼ばれた順)。
+    #[allow(
+        dead_code,
+        reason = "「バージョン情報」の画面のテスト (#282 の Task 2) が使う"
+    )]
+    fn links(&self) -> Vec<String> {
+        self.links.lock().unwrap().clone()
+    }
+
+    /// コピーした文 (呼ばれた順)。
+    #[allow(
+        dead_code,
+        reason = "「バージョン情報」の画面のテスト (#282 の Task 2) が使う"
+    )]
+    fn copied(&self) -> Vec<String> {
+        self.copied.lock().unwrap().clone()
+    }
+}
+
+impl OsFeatures for FakeOs {
+    fn open_folder(&self, folder: &Path) -> bool {
+        self.opened.lock().unwrap().push(folder.to_path_buf());
+        !self.fail_folder.load(Ordering::SeqCst)
+    }
+
+    fn open_link(&self, url: &str) -> bool {
+        self.links.lock().unwrap().push(url.to_string());
+        !self.fail_link.load(Ordering::SeqCst)
+    }
+
+    fn copy_text(&self, text: &str) -> bool {
+        self.copied.lock().unwrap().push(text.to_string());
+        !self.fail_copy.load(Ordering::SeqCst)
+    }
+
+    fn windows_version(&self) -> Option<WindowsVersion> {
+        *self.version.lock().unwrap()
     }
 }
 

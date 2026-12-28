@@ -447,7 +447,7 @@ impl VoxApp {
         self
     }
 
-    /// OS の機能を差し替える (テストがフォルダを開く呼び出しを受ける)。
+    /// OS の機能を差し替える (テストが OS の呼び出しを偽の実装で受ける)。
     #[cfg(test)]
     pub fn with_os_features(mut self, os_features: Box<dyn OsFeatures>) -> Self {
         self.os_features = os_features;
