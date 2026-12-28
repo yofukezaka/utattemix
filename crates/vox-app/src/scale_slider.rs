@@ -1,7 +1,8 @@
 //! 揺れ・ふらつきの量のスライダー (f054)。 描画 (`show_scale_slider`) と、押す・動かす・離すの操作 (`NoteScaleTool`)。
 //!
 //! 見た目と値の動きは、インスペクターの音量・パンのスライダー (`slider::draw_slider`) とそろえる。 値は 0〜200% の
-//! 整数で、位置と値は線形に対応する (`percent_at`、`ratio_of_percent`。 100% の位置だけは物理画素に合わせる)。 キーボードでは値を変えない
+//! 整数で、位置と値は線形に対応する (`percent_at`、`ratio_of_percent`。 100% の位置だけは物理画素に合わせる)。 マウスでは
+//! 100% に吸い付く (`snapped_percent_at`。 Alt を押している間は吸い付かない)。 キーボードでは値を変えない
 //! (矢印キーはボーカル編集で音高と開始位置の移動に使う)。 ガイドの ①-4 (f056) からも同じ部品を使う。
 //!
 //! `NoteScaleTool` は、クリックなら押した位置の値を 1 つのコマンドで、水平に 4 px 以上動かしたドラッグなら
@@ -14,7 +15,7 @@ use vox_core::{Command, NoteId, NoteScaleKind, Session, TrackId};
 use crate::availability::Availability;
 use crate::edit_tool::EditTool;
 use crate::interaction::DRAG_THRESHOLD_PX;
-use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider};
+use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider, snaps};
 use crate::theme;
 
 /// スライダーの最大の値 (%)。 vox-core の `NOTE_SCALE_MAX` (2.0) の 100 倍。
@@ -29,12 +30,13 @@ const MIN_SLIDER_WIDTH: f32 = 40.0;
 /// 描いたスライダーの位置。 入力の当たり判定と、テストが読む値に使う。
 pub(crate) type ScaleSliderLayout = SliderLayout;
 
-/// スライダーの x に当たる値 (整数の %、0〜200)。 `x0`〜`x1` の外は端の値。
+/// スライダーの x に当たる、吸い付かないときの値 (整数の %、0〜200)。 `x0`〜`x1` の外は端の値。
+/// Alt を押している間の割り当てで、吸い付きは `snapped_percent_at` が当てる。
 ///
 /// 位置と値は線形だが、溝の中央 (100%) だけは物理画素の格子に合わせる。 ポインターは物理画素の位置にしか来ないので、
 /// 溝の幅が奇数の物理画素のときは、中央が画素の境に来て、どの画素も 100% に当たらなくなる。 そこで、中央の物理座標を
 /// 最も近い画素に丸めた位置を 100% とし、そこから両端へ (端の値は変えずに) 線形に値を割り当てる。 動かすのは 0.5 画素
-/// 以下で、吸着の帯は持たない (隣の画素の値は、線形の割り当てのまま)。 `pixels_per_point` は画面の拡大率 (論理 px あたりの
+/// 以下で、隣の画素の値は、線形の割り当てのまま。 `pixels_per_point` は画面の拡大率 (論理 px あたりの
 /// 物理画素の数)。 正の有限な値でなければ、画素に合わせない。
 pub(crate) fn percent_at(x: f32, x0: f32, x1: f32, pixels_per_point: f32) -> u32 {
     let (x, x0, x1) = (f64::from(x), f64::from(x0), f64::from(x1));
@@ -50,6 +52,23 @@ pub(crate) fn percent_at(x: f32, x0: f32, x1: f32, pixels_per_point: f32) -> u32
     let percent = (ratio * f64::from(PERCENT_MAX)).round();
     // 割合は 0.0〜1.0 に収まっているので、整数にしても 0〜200 に収まる
     (percent as u32).min(PERCENT_MAX)
+}
+
+/// スライダーの x に当たる値 (整数の %)。 100% の位置 (`percent_at` が 100% にする画素) には吸い付き (`slider::snaps`)、
+/// ほかは `percent_at` のまま。 Alt を押している (`alt`) 間は吸い付かない。
+pub(crate) fn snapped_percent_at(
+    x: f32,
+    x0: f32,
+    x1: f32,
+    pixels_per_point: f32,
+    alt: bool,
+) -> u32 {
+    let target = snapped_center(f64::from(x0), f64::from(x1), f64::from(pixels_per_point));
+    if snaps(x, x0, x1, target, alt) {
+        100
+    } else {
+        percent_at(x, x0, x1, pixels_per_point)
+    }
 }
 
 /// 溝 `x0`〜`x1` の中央を、物理画素の格子に合わせた位置。 `x0`〜`x1` の中に収める。
@@ -179,11 +198,13 @@ pub(crate) struct NoteScaleEnv<'a> {
     pub x1: f32,
     /// 画面の拡大率 (論理 px あたりの物理画素の数)。 100% の位置を物理画素に合わせるのに使う。
     pub pixels_per_point: f32,
+    /// Alt を押しているか (押している間は吸い付かない)。 値を決める出来事 (動く・離す) で読む。
+    pub alt: bool,
 }
 
 impl NoteScaleEnv<'static> {
-    /// 押す以外の出来事 (動く・離す・取り消し) に渡す、何も持たない env。
-    pub(crate) fn idle() -> Self {
+    /// 押す以外の出来事 (動く・離す・取り消し) に渡す、Alt のほかは何も持たない env。
+    pub(crate) fn idle(alt: bool) -> Self {
         Self {
             kind: NoteScaleKind::Modulation,
             track: TrackId(0),
@@ -191,6 +212,7 @@ impl NoteScaleEnv<'static> {
             x0: 0.0,
             x1: 0.0,
             pixels_per_point: 1.0,
+            alt,
         }
     }
 }
@@ -205,6 +227,9 @@ pub(crate) struct NoteScaleTool {
     pixels_per_point: f32,
     /// ドラッグを始めようとしたか (始められなかったときに、動くたびに始め直さない)。
     tried: bool,
+    /// ドラッグで最後に値を当てた、ポインターの位置と Alt。
+    applied_pointer: Pos2,
+    applied_alt: bool,
 }
 
 impl NoteScaleTool {
@@ -217,16 +242,29 @@ impl NoteScaleTool {
             x1: 0.0,
             pixels_per_point: 1.0,
             tried: false,
+            applied_pointer: Pos2::ZERO,
+            applied_alt: false,
         }
     }
 
+    /// ドラッグで最後に当てた Alt が `alt` と違えば、当て直すポインターの位置。 ドラッグの最中にだけ使う。
+    pub(crate) fn pointer_to_reapply(&self, alt: bool) -> Option<Pos2> {
+        (self.applied_alt != alt).then_some(self.applied_pointer)
+    }
+
     /// x の値を、持っている音符に当てるコマンド。
-    fn command_at(&self, x: f32) -> Command {
+    fn command_at(&self, x: f32, alt: bool) -> Command {
         Command::SetNoteScale {
             track: self.track,
             kind: self.kind,
             notes: self.notes.clone(),
-            scale: f64::from(percent_at(x, self.x0, self.x1, self.pixels_per_point)) / 100.0,
+            scale: f64::from(snapped_percent_at(
+                x,
+                self.x0,
+                self.x1,
+                self.pixels_per_point,
+                alt,
+            )) / 100.0,
         }
     }
 }
@@ -277,16 +315,19 @@ impl EditTool for NoteScaleTool {
     fn on_drag(
         &mut self,
         session: &mut Session,
-        _env: &mut NoteScaleEnv<'_>,
+        env: &mut NoteScaleEnv<'_>,
         _press: Pos2,
         now: Pos2,
     ) {
-        session.update_transaction_from_base(self.command_at(now.x));
+        self.applied_pointer = now;
+        self.applied_alt = env.alt;
+        session.update_transaction_from_base(self.command_at(now.x, env.alt));
     }
 
-    /// クリックは、押した x の値にする 1 つのコマンド。 値が変わらなければ履歴を積まない。
-    fn on_click(&mut self, session: &mut Session, _env: &mut NoteScaleEnv<'_>, press: Pos2) {
-        session.apply(self.command_at(press.x));
+    /// クリックは、押した x の値にする 1 つのコマンド。 値が変わらなければ履歴を積まない。 吸い付くかは、離した時点の
+    /// Alt で決める。
+    fn on_click(&mut self, session: &mut Session, env: &mut NoteScaleEnv<'_>, press: Pos2) {
+        session.apply(self.command_at(press.x, env.alt));
     }
 }
 
@@ -341,6 +382,41 @@ mod tests {
     }
 
     #[test]
+    fn snapped_percent_at_is_100_within_4_px_of_the_100_percent_pixel() {
+        // (x1, 拡大率, 100% になる物理画素の番号の最初と最後, そのすぐ外の画素の値)。 x0 は 0
+        let cases: [(f32, f32, i32, i32, u32, u32); 4] = [
+            (200.0, 1.0, 96, 104, 95, 105),
+            (201.0, 1.0, 97, 105, 95, 105),
+            (201.0, 1.25, 121, 131, 95, 105),
+            (201.0, 1.5, 145, 157, 95, 105),
+        ];
+        for (x1, ppp, first, last, before, after) in cases {
+            let at = |pixel: i32| snapped_percent_at(pixel as f32 / ppp, 0.0, x1, ppp, false);
+            // 物理画素の格子上のポインターの位置を、範囲の外も含めて調べる
+            let end = (x1 * ppp).ceil() as i32 + 3;
+            let hits: Vec<i32> = (-3..=end).filter(|&pixel| at(pixel) == 100).collect();
+            assert_eq!(
+                hits,
+                (first..=last).collect::<Vec<i32>>(),
+                "x1 = {x1}, ppp = {ppp}"
+            );
+            assert_eq!(at(first - 1), before, "x1 = {x1}, ppp = {ppp}: 手前");
+            assert_eq!(at(last + 1), after, "x1 = {x1}, ppp = {ppp}: 後ろ");
+        }
+    }
+
+    #[test]
+    fn snapped_percent_at_with_alt_uses_the_linear_mapping() {
+        for (x, expected) in [(96.0, 96), (99.0, 99), (100.0, 100), (104.0, 104)] {
+            assert_eq!(
+                snapped_percent_at(x, 0.0, 200.0, 1.0, true),
+                expected,
+                "x = {x}"
+            );
+        }
+    }
+
+    #[test]
     fn percent_at_is_zero_for_an_empty_rail() {
         assert_eq!(percent_at(5.0, 10.0, 10.0, 1.0), 0);
         assert_eq!(percent_at(50.0, 10.0, 10.0, 1.0), 0);
@@ -349,7 +425,8 @@ mod tests {
 
     #[test]
     fn percent_at_keeps_the_values_next_to_100() {
-        // 100% のすぐ隣の画素 (中央の画素の 1 つ左・右) は 99% と 101% (吸着の帯を入れない)。 レールは幅 201、拡大率 1.0
+        // Alt を押している間の割り当てでは、100% のすぐ隣の画素 (中央の画素の 1 つ左・右) は 99% と 101%。
+        // レールは幅 201、拡大率 1.0
         assert_eq!(percent_at(100.0, 0.0, 201.0, 1.0), 99);
         assert_eq!(percent_at(101.0, 0.0, 201.0, 1.0), 100);
         assert_eq!(percent_at(102.0, 0.0, 201.0, 1.0), 101);

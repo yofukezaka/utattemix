@@ -351,7 +351,8 @@ fn m1_scale_back_to_100_removes_the_line() {
         (100.0, None, false),
     ] {
         let pos = fixture.scale_slider_at(NoteScaleKind::Modulation, percent);
-        fixture.click_with(pos, NONE);
+        // 101% の位置は 100% の吸い付く範囲の中なので、Alt を押して確かめる
+        fixture.click_with(pos, ALT);
         assert_eq!(
             fixture.modulation_of(1),
             expected,

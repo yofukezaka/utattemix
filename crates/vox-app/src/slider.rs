@@ -38,6 +38,11 @@ const FOCUS_FRAME: Stroke = Stroke {
     color: Color32::WHITE,
 };
 const FOCUS_CORNER_RADIUS: u8 = 12;
+/// 基準の値に吸い付く距離 (px)。 時間軸の拍の線への吸い付き (`beat_snap.rs`、8 px) とは別の量。
+const SNAP_DISTANCE_PX: f64 = 4.0;
+/// `f32` の座標の丸めの誤差として許す距離 (px)。 4096 px 未満の `f32` の刻み (約 0.00024 px) より大きく、
+/// ポインターの刻み (物理画素、0.2 px 以上) より小さい。
+const ROUNDING_PX: f64 = 1e-3;
 
 /// 直近の描画で置いたスライダーの位置。 入力の当たり判定と、テストが読む値に使う。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,7 +59,8 @@ pub struct SliderLayout {
 
 /// 横向きのスライダーを描く。 左端が最小、右端が最大。 部品の応答 (ホバーの文を付ける呼び出し側が使う) と、
 /// 描いた位置を返す。
-/// 値の割り当ては呼び出し側が決める (音量・パンは x に対して線形。 「音符」の欄のスライダーは、100% の位置だけ物理画素に合わせる)。 クリックとドラッグは `InspectorState` が、押したイベントから扱う
+/// 値の割り当ては呼び出し側が決める (音量・パンは x に対して線形。 「音符」の欄のスライダーは、100% の位置だけ物理画素に合わせる。
+/// どちらも基準の値に吸い付く。 `snaps`)。 クリックとドラッグは `InspectorState` が、押したイベントから扱う
 /// (「音符」の欄のスライダーは `scale_slider::NoteScaleTool`)。
 pub(crate) fn draw_slider(
     ui: &mut Ui,
@@ -125,6 +131,17 @@ pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &s
         );
     }
     response
+}
+
+/// ポインターの x が、吸い付く位置 `target` (x) に吸い付くか。 すべてのスライダーの吸い付きの判定は、ここだけに置く。
+///
+/// `target` から左右 `SNAP_DISTANCE_PX` 以内 (ちょうどを含む) なら真。 ただし、つまみの中心が動く範囲の両端 `x0`・`x1`
+/// とその外側は、端の値を選べるように偽 (範囲が空でも偽)。 Alt を押している (`alt`) 間も偽。
+pub(crate) fn snaps(x: f32, x0: f32, x1: f32, target: f64, alt: bool) -> bool {
+    let (x, x0, x1) = (f64::from(x), f64::from(x0), f64::from(x1));
+    !alt && x > x0 + ROUNDING_PX
+        && x < x1 - ROUNDING_PX
+        && (x - target).abs() <= SNAP_DISTANCE_PX + ROUNDING_PX
 }
 
 /// 部品の矩形 `rect` の中で、つまみの中心が動く範囲の左端と右端の x。
@@ -251,6 +268,41 @@ mod tests {
             vec2(200.0, 24.0),
             "部品の大きさ"
         );
+    }
+
+    // ---- 吸い付き (f207) ----
+
+    #[test]
+    fn snaps_within_4_px_of_the_target_on_both_sides() {
+        for (x, expected) in [
+            (145.9, false),
+            (146.0, true),
+            (150.0, true),
+            (154.0, true),
+            (154.1, false),
+        ] {
+            assert_eq!(snaps(x, 100.0, 200.0, 150.0, false), expected, "x = {x}");
+            assert!(!snaps(x, 100.0, 200.0, 150.0, true), "Alt、x = {x}");
+        }
+    }
+
+    #[test]
+    fn snaps_absorbs_only_the_rounding_of_f32_positions() {
+        // 4004.1 は f32 で 4004.10009765… になり、4000.1 からの差が 4 px をわずかに超える
+        assert!(snaps(4004.1, 3900.0, 4100.0, 4000.1, false));
+        assert!(!snaps(4004.11, 3900.0, 4100.0, 4000.1, false));
+    }
+
+    #[test]
+    fn the_ends_win_over_the_snap() {
+        // 吸い付く位置 (130) と右端 (133) の間が 3 px
+        for (x, expected) in [(132.9, true), (133.0, false), (134.0, false)] {
+            assert_eq!(snaps(x, 100.0, 133.0, 130.0, false), expected, "x = {x}");
+        }
+        for (x, expected) in [(99.0, false), (100.0, false), (100.1, true)] {
+            assert_eq!(snaps(x, 100.0, 133.0, 103.0, false), expected, "x = {x}");
+        }
+        assert!(!snaps(100.0, 100.0, 100.0, 100.0, false), "範囲が空");
     }
 
     // ---- 見た目 (R5) ----

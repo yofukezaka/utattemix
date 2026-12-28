@@ -625,6 +625,39 @@ fn dg7_dragging_hands_the_provisional_scale_to_the_renderer() {
     assert_eq!(fixture.modulation_of(1), Some(1.8));
 }
 
+// ---- f207: ①-4 の揺れのスライダーの吸い付き ----
+
+#[test]
+fn s1_the_guide_modulation_slider_snaps_to_100_and_alt_turns_it_off() {
+    let mut fixture = Fixture::guide_scale_fixture("s1-guide");
+    fixture.select_notes_for_scale(&[1], Some(1));
+    let slider = fixture.guide_slider();
+    let center = ((slider.x0 + slider.x1) / 2.0).round();
+    let near = |offset: f32| Pos2::new(center + offset, slider.rect.center().y);
+    for (offset, is_100) in [(4.0, true), (-4.0, true), (5.0, false), (-5.0, false)] {
+        // 150% にしてから押す。 100% は手動値を持たない
+        fixture.click_with(fixture.guide_slider_at(150.0), NONE);
+        fixture.click_with(near(offset), NONE);
+        assert_eq!(
+            fixture.modulation_of(1).is_none(),
+            is_100,
+            "中央から {offset} px: {:?}",
+            fixture.modulation_of(1)
+        );
+    }
+    for offset in [4.0, -4.0] {
+        fixture.click_with(fixture.guide_slider_at(150.0), NONE);
+        fixture.hold(ALT);
+        fixture.click_with(near(offset), ALT);
+        assert!(
+            fixture.modulation_of(1).is_some_and(|scale| scale != 1.5),
+            "Alt、中央から {offset} px: {:?}",
+            fixture.modulation_of(1)
+        );
+        fixture.hold(NONE);
+    }
+}
+
 // ---- DG8: 説明の文の折り返しと、見えている部分だけの当たり判定 ----
 
 #[test]
