@@ -396,7 +396,7 @@ fn r3_the_slider_and_checkbox_rows_of_the_inspector_keep_their_heights() {
 
 /// トラック一覧の参照切れの行は、`参照切れ` と名前を 2 段目 (行の上端から 19〜40 px) に並べる。
 #[test]
-fn r3_the_missing_track_row_keeps_its_height() {
+fn r3_the_missing_mark_and_the_name_share_the_second_line() {
     for pixels_per_point in SCALES {
         let mut fixture = screen_fixture("rhea-missing", pixels_per_point);
         let source = fixture.write_a();

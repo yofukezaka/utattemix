@@ -819,7 +819,7 @@ const ALTERNATE_LANE_COLOR: Color32 = Color32::from_rgb(0x15, 0x17, 0x1D);
 
 impl Fixture {
     /// `index` 番目のトラックの縮小と展開を、画面の操作を通さずに切り替える。
-    pub(super) fn toggle_collapsed(&mut self, index: usize) {
+    fn toggle_collapsed(&mut self, index: usize) {
         let id = self.track_id(index);
         self.harness.state_mut().toggle_collapsed_for_test(id);
         self.harness.run();
@@ -848,7 +848,7 @@ impl Fixture {
     }
 
     /// 塗った矩形のうち、色が `color` のもの。
-    pub(super) fn filled_rects(&self, color: Color32) -> Vec<Rect> {
+    fn filled_rects(&self, color: Color32) -> Vec<Rect> {
         self.shapes()
             .into_iter()
             .filter_map(|shape| match shape {
@@ -870,7 +870,7 @@ impl Fixture {
     }
 
     /// 再生位置を変えずに、選んでいるトラックを `index` 番目にする。
-    pub(super) fn preselect(&mut self, index: usize) {
+    fn preselect(&mut self, index: usize) {
         let id = self.track_id(index);
         self.harness.state_mut().select_track_for_test(id);
         self.harness.run();

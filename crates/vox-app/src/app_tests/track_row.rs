@@ -95,7 +95,7 @@ impl Fixture {
         found[0].clone()
     }
 
-    /// `index` 行目の最上段に出ている種類の表記。
+    /// 各行の最上段に出ている種類の表記。
     fn row_kinds(&self) -> Vec<String> {
         let list = self.list();
         let tops = self.app().layout().track_list_row_tops.clone();
