@@ -1,6 +1,6 @@
 //! 小節と拍の線と小節番号の画面のテスト (feature doc `docs/superpowers/specs/2026-12-22-f131-bar-beat-grid.md` の
 //! 検証項目 B4・B6・B7・B10・B11 と、起点のカラオケが参照切れの場面)。
-//! 時間ルーラーの上の段・高さ・トラック一覧の見出し・操作 (feature doc f205 の K1・K3・K4・K6・K7) もここで確かめる。
+//! 時間ルーラーの上の段・高さ・トラック一覧の見出し・操作 (feature doc f206 の Q1・Q3・Q4・Q6・Q7) もここで確かめる。
 //!
 //! テンポは 120 BPM 4/4。 拡大率 100 px/秒、表示幅 1000 px では、拍が 50 px、小節が 200 px おき。 期待値の色は
 //! literal (拍は白の不透明度 18、小節の頭は 56)。
@@ -133,9 +133,9 @@ impl Fixture {
         texts
     }
 
-    /// 下の段 (上端から 19 px) の小節番号。
+    /// 下の段 (上端から 15 px) の小節番号。
     pub(super) fn bar_numbers(&self) -> Vec<(f32, String)> {
-        self.ruler_texts_at(19.0)
+        self.ruler_texts_at(15.0)
     }
 
     /// 「表示」>「小節と拍の線」のチェックの状態。 見た後にメニューを閉じる。
@@ -325,8 +325,8 @@ fn b6_no_tempo_no_lines_and_moving_a_note_keeps_the_lines() {
     );
     assert!(fixture.bar_numbers().is_empty(), "番号もない");
     assert!(
-        near(fixture.ruler().height(), 34.0),
-        "テンポがなくても 34 px"
+        near(fixture.ruler().height(), 30.0),
+        "テンポがなくても 30 px"
     );
 
     fixture.set_tempo_120();
@@ -357,20 +357,20 @@ fn b6_no_tempo_no_lines_and_moving_a_note_keeps_the_lines() {
 // ---- B7: 時間ルーラー ----
 
 #[test]
-fn b7_the_ruler_is_34_px_with_bar_numbers_in_the_lower_row() {
+fn b7_the_ruler_is_30_px_with_bar_numbers_in_the_lower_row() {
     let mut fixture = Fixture::vocal_fixture_without_analysis("grid-b7");
     fixture.set_tempo_120();
     let ruler = fixture.ruler();
-    assert!(near(ruler.height(), 34.0), "{}", ruler.height());
-    // トラック一覧の見出しも 34 px
+    assert!(near(ruler.height(), 30.0), "{}", ruler.height());
+    // トラック一覧の見出しも 30 px
     let list = must(fixture.app().layout().track_list, "track_list");
     let first_row = fixture.app().layout().track_list_row_tops[0];
     assert!(
-        near(first_row - list.top(), 34.0),
+        near(first_row - list.top(), 30.0),
         "{}",
         first_row - list.top()
     );
-    assert!(near(fixture.lanes().top(), ruler.top() + 34.0));
+    assert!(near(fixture.lanes().top(), ruler.top() + 30.0));
 
     assert_numbers(
         &fixture.bar_numbers(),
@@ -382,7 +382,7 @@ fn b7_the_ruler_is_34_px_with_bar_numbers_in_the_lower_row() {
             (803.0, "5"),
         ],
     );
-    // 上の段の時刻の文字は縦線の 3 px 右から始まり、文字の行の箱の中央が上の段の上下中央 (上端から 9 px) にある
+    // 上の段の時刻の文字は縦線の 3 px 右から始まり、文字の行の箱の上端が上の段の上端にある
     let mut times: Vec<TextShape> = fixture
         .text_shapes()
         .into_iter()
@@ -409,12 +409,11 @@ fn b7_the_ruler_is_34_px_with_bar_numbers_in_the_lower_row() {
         ],
     );
     for text in &times {
-        let center = text.pos.y + text.galley.size().y / 2.0;
         assert!(
-            (center - (ruler.top() + 9.0)).abs() <= 1.0,
-            "{} の行の中央: 上端から {} px",
+            near(text.pos.y, ruler.top()),
+            "{} の行の箱の上端: 段の上端から {} px",
             text.galley.text(),
-            center - ruler.top()
+            text.pos.y - ruler.top()
         );
     }
     // 番号と時刻のラベルは同じ大きさと色
@@ -446,7 +445,7 @@ fn b7_the_ruler_is_34_px_with_bar_numbers_in_the_lower_row() {
             near(points[0].x - ruler.left(), x)
                 && near(points[1].x - ruler.left(), x)
                 && near(points[0].y, ruler.top())
-                && near(points[1].y, ruler.top() + 18.0)
+                && near(points[1].y, ruler.top() + 14.0)
                 && stroke.width == 1.0,
             "x {x} の縦線: {points:?} {stroke:?}"
         );
@@ -458,7 +457,7 @@ fn b7_the_lower_row_takes_clicks_and_drags_like_the_upper_row() {
     let mut fixture = Fixture::vocal_fixture_without_analysis("grid-b7-input");
     fixture.set_tempo_120();
     let ruler = fixture.ruler();
-    let lower_row = |x: f32| Pos2::new(ruler.left() + x, ruler.top() + 32.0);
+    let lower_row = |x: f32| Pos2::new(ruler.left() + x, ruler.top() + 22.0);
     fixture.click_at(lower_row(300.0));
     assert_close(fixture.app().playhead().0, 3.0, "再生位置");
     fixture.drag(lower_row(100.0), lower_row(300.0));
@@ -468,12 +467,12 @@ fn b7_the_lower_row_takes_clicks_and_drags_like_the_upper_row() {
     );
 }
 
-// ---- f205 K6: 段の境と時間ルーラーの下端の操作 ----
+// ---- f206 Q6: 段の境と時間ルーラーの下端の操作 ----
 
 #[test]
-fn k6_both_sides_of_the_row_border_seek_and_select() {
-    for dy in [17.0, 19.0] {
-        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-k6-input");
+fn q6_both_sides_of_the_row_border_seek_and_select() {
+    for dy in [13.0, 15.0] {
+        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-q6-input");
         fixture.set_tempo_120();
         fixture.click_at(fixture.ruler_at(300.0, dy));
         assert_close(
@@ -492,16 +491,16 @@ fn k6_both_sides_of_the_row_border_seek_and_select() {
 }
 
 #[test]
-fn k6_both_sides_of_the_row_border_grab_the_range_edges() {
-    for dy in [17.0, 19.0] {
-        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-k6-loop");
+fn q6_both_sides_of_the_row_border_grab_the_range_edges() {
+    for dy in [13.0, 15.0] {
+        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-q6-loop");
         fixture.put_loop_range(1.0, 3.0);
         let (from, to) = (fixture.ruler_at(100.0, dy), fixture.ruler_at(200.0, dy));
         fixture.drag(from, to);
         fixture.assert_loop_range(2.0, 3.0);
 
         // ループ範囲の端は範囲選択の端より先につかむので、範囲選択は別の場面で確かめる
-        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-k6-selection");
+        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-q6-selection");
         fixture.put_selection(1.0, 3.0);
         let (from, to) = (fixture.ruler_at(100.0, dy), fixture.ruler_at(200.0, dy));
         fixture.drag(from, to);
@@ -510,17 +509,17 @@ fn k6_both_sides_of_the_row_border_grab_the_range_edges() {
 }
 
 #[test]
-fn k6_a_drag_just_below_the_ruler_moves_the_lane_instead_of_selecting() {
-    // 上端から 33 px は時間ルーラー: 範囲を選び、トラックは動かない
-    let mut fixture = Fixture::vocal_fixture_without_analysis("grid-k6-ruler");
-    let (from, to) = (fixture.ruler_at(100.0, 33.0), fixture.ruler_at(300.0, 33.0));
+fn q6_a_drag_just_below_the_ruler_moves_the_lane_instead_of_selecting() {
+    // 上端から 29 px は時間ルーラー: 範囲を選び、トラックは動かない
+    let mut fixture = Fixture::vocal_fixture_without_analysis("grid-q6-ruler");
+    let (from, to) = (fixture.ruler_at(100.0, 29.0), fixture.ruler_at(300.0, 29.0));
     fixture.drag(from, to);
     fixture.assert_selection(Some((1.0, 3.0)));
-    assert_eq!(fixture.track_at(0).offset, FrameOffset(0), "dy 33");
+    assert_eq!(fixture.track_at(0).offset, FrameOffset(0), "dy 29");
 
-    // 上端から 35 px と 39 px はレーン: 開始位置が 2 秒 (100 px/秒、48 kHz) 動き、範囲は選ばない
-    for dy in [35.0, 39.0] {
-        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-k6-lane");
+    // 上端から 31 px と 33 px はレーン: 開始位置が 2 秒 (100 px/秒、48 kHz) 動き、範囲は選ばない
+    for dy in [31.0, 33.0] {
+        let mut fixture = Fixture::vocal_fixture_without_analysis("grid-q6-lane");
         let (from, to) = (fixture.ruler_at(100.0, dy), fixture.ruler_at(300.0, dy));
         fixture.drag(from, to);
         assert_eq!(fixture.app().selection(), None, "dy {dy}");
@@ -549,8 +548,8 @@ fn b10_the_view_menu_hides_the_lines_and_the_numbers() {
     assert!(fixture.grid_segments().is_empty(), "2 か所の線が消える");
     assert!(fixture.bar_numbers().is_empty(), "番号が消える");
     assert!(
-        near(fixture.ruler().height(), 34.0),
-        "ルーラーは 34 px のまま"
+        near(fixture.ruler().height(), 30.0),
+        "ルーラーは 30 px のまま"
     );
     assert_eq!(fixture.history(), history, "履歴は増えない");
     assert_eq!(

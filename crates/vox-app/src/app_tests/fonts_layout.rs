@@ -271,8 +271,8 @@ fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
 const LOWER_TAB_ROW: f32 = 34.0;
 /// 右ペインの、切り替えの見出しの行の高さ (px)。
 const SIDE_TAB_ROW: f32 = 28.0;
-/// 時間ルーラーの高さ (px)。 下の段 (小節番号) の下端は、上端から 34 px。
-const RULER: f32 = 34.0;
+/// 時間ルーラーの高さ (px)。 下の段 (小節番号) の下端は、上端から 30 px。
+const RULER: f32 = 30.0;
 
 #[test]
 fn s10_the_tab_rows_and_the_ruler_keep_their_heights() {
@@ -382,42 +382,55 @@ fn s10_the_bar_numbers_stay_inside_the_ruler() {
 }
 
 #[test]
-fn k2_the_time_labels_stay_inside_the_upper_row() {
+fn q2_the_time_labels_fit_the_upper_row_and_do_not_overlap_the_bar_numbers() {
     for pixels_per_point in SCALES {
-        let fixture = loaded_fixture("f205-k2", pixels_per_point);
+        let mut fixture = loaded_fixture("f206-q2", pixels_per_point);
+        fixture.set_tempo_120();
         let ruler = must(fixture.app().layout().ruler, "ruler");
-        // 文字の形の矩形と、文字の行の箱の両方
-        let mut rects = glyph_rects(&fixture, ruler, |text| text.contains(':'));
+        // 時刻の数字の形は、上の段に収まる
+        let glyphs = glyph_rects(&fixture, ruler, |text| text.contains(':'));
         assert!(
-            !rects.is_empty(),
+            !glyphs.is_empty(),
             "表示倍率 {pixels_per_point}: 時間ルーラーに時刻がある"
         );
-        rects.extend(
-            fixture
-                .clipped_shapes()
-                .into_iter()
-                .filter_map(|(_, shape)| match shape {
-                    Shape::Text(text)
-                        if ruler.contains(text.pos) && text.galley.text().contains(':') =>
-                    {
-                        Some((
-                            text.galley.text().to_string(),
-                            egui::Rect::from_min_size(text.pos, text.galley.size()),
-                        ))
-                    }
-                    _ => None,
-                }),
-        );
-        let outside: Vec<_> = rects
+        let outside: Vec<_> = glyphs
             .iter()
             .filter(|(_, rect)| {
                 rect.top() < ruler.top() - OVERFLOW_TOLERANCE
-                    || rect.bottom() > ruler.top() + 18.0 + OVERFLOW_TOLERANCE
+                    || rect.bottom() > ruler.top() + 14.0 + OVERFLOW_TOLERANCE
             })
             .collect();
         assert!(
             outside.is_empty(),
-            "表示倍率 {pixels_per_point}: ルーラー {ruler:?} の上の段 (18 px) をはみ出す時刻 {outside:?}"
+            "表示倍率 {pixels_per_point}: ルーラー {ruler:?} の上の段 (14 px) をはみ出す時刻の数字の形 {outside:?}"
+        );
+        // 時刻の行の箱は、小節番号の行の箱に重ならない (ちょうど接するのはよい)
+        let row_boxes: Vec<(String, egui::Rect)> = fixture
+            .clipped_shapes()
+            .into_iter()
+            .filter_map(|(_, shape)| match shape {
+                Shape::Text(text) if ruler.contains(text.pos) => Some((
+                    text.galley.text().to_string(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect();
+        let time_bottom = row_boxes
+            .iter()
+            .filter(|(text, _)| text.contains(':'))
+            .map(|(_, rect)| rect.bottom())
+            .max_by(f32::total_cmp);
+        let number_top = row_boxes
+            .iter()
+            .filter(|(text, _)| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()))
+            .map(|(_, rect)| rect.top())
+            .min_by(f32::total_cmp);
+        let time_bottom = time_bottom.expect("時刻の行の箱がある");
+        let number_top = number_top.expect("小節番号の行の箱がある");
+        assert!(
+            time_bottom <= number_top + OVERFLOW_TOLERANCE,
+            "表示倍率 {pixels_per_point}: 時刻の行の箱の下端 {time_bottom} が小節番号の行の箱の上端 {number_top} に重なる"
         );
     }
 }

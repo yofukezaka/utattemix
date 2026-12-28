@@ -337,7 +337,7 @@ fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
 
 /// 時間ルーラーの上の段と下の段の、上端からの y。
 pub(super) const UPPER_ROW: f32 = 12.0;
-pub(super) const LOWER_ROW: f32 = 32.0;
+pub(super) const LOWER_ROW: f32 = 22.0;
 
 impl Fixture {
     /// 時間ルーラーの左端から `x`、上端から `dy` の位置。

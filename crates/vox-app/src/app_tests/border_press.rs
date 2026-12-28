@@ -2,7 +2,7 @@
 //! `docs/superpowers/specs/2026-12-25-f183-panel-border-press.md` の検証項目 B1〜B10)。
 //!
 //! 期待値は literal。 距離は、境界の線からパネルの内側へ測る。 場面は、既定のペインの大きさ (トラック一覧 200 px、
-//! 右ペイン 280 px、上段 450 px、下段 423 px)、20 秒のトラック 3 本、表示幅 1000 px、拡大率 100 px/秒、表示開始 2 秒。
+//! 右ペイン 280 px、上段 446 px、下段 423 px)、20 秒のトラック 3 本、表示幅 1000 px、拡大率 100 px/秒、表示開始 2 秒。
 
 use std::collections::BTreeSet;
 
@@ -186,7 +186,7 @@ impl Fixture {
     /// ペインを既定の大きさに戻す。
     fn reset_panes(&mut self) {
         let state = self.harness.state_mut();
-        state.set_preferred_upper_height(450.0);
+        state.set_preferred_upper_height(446.0);
         state.restore_panes(PaneSizes {
             upper_height: None,
             track_list_width: Some(200.0),
@@ -943,8 +943,8 @@ fn b7_a_border_at_its_width_limit_starts_nothing_else() {
 
 #[test]
 fn b7_a_lower_border_that_cannot_move_starts_nothing_else() {
-    // 列の高さは 873 px。 ウィンドウを 634 px 縮めると 239 px、633 px 縮めると 240 px
-    for (shrink, column) in [(634.0, 239.0), (633.0, 240.0)] {
+    // 列の高さは 869 px。 ウィンドウを 630 px 縮めると 239 px、629 px 縮めると 240 px
+    for (shrink, column) in [(630.0, 239.0), (629.0, 240.0)] {
         let mut fixture = border_scene("bp-b7c");
         fixture.change_window_height(-shrink);
         let upper = must(fixture.app().layout().upper, "upper").height();
