@@ -924,19 +924,19 @@ fn assert_wrapped_inside(fixture: &Fixture, texts: &[&str]) {
     );
 }
 
-/// `テンポとキーを判定する` が、ボタンの中で折り返して全文を出し、ガイドの内側にあること。
+/// `テンポとキーを判定する` が全文を省かずに出し、文字はボタンの内側、ボタンはガイドの内側にあること。 行の数は書体の幅で
+/// 変わるので確かめない (折り返しの境は `guide_status.rs` の J4 が、幅を測って確かめる)。
 #[track_caller]
-fn assert_analyze_button_wraps(fixture: &Fixture) {
+fn assert_analyze_button_in_full(fixture: &Fixture) {
     let area = fixture.guide_area().expand(1e-3);
     let (button, _) = must_part(fixture.analyze_button());
     assert!(area.contains_rect(button), "{button:?} は {area:?} の内側");
-    let painted: Vec<(egui::Rect, usize, String, bool)> = fixture
+    let painted: Vec<(egui::Rect, String, bool)> = fixture
         .shapes()
         .into_iter()
         .filter_map(|shape| match shape {
             Shape::Text(painted) if painted.galley.text() == ANALYZE => Some((
                 painted.visual_bounding_rect(),
-                painted.galley.rows.len(),
                 painted.galley.rows.iter().map(|row| row.text()).collect(),
                 painted.galley.elided,
             )),
@@ -944,8 +944,7 @@ fn assert_analyze_button_wraps(fixture: &Fixture) {
         })
         .collect();
     assert_eq!(painted.len(), 1, "ボタンの文字が 1 つ");
-    let (text, rows, joined, elided) = painted[0].clone();
-    assert!(rows >= 2, "折り返す: {rows} 行");
+    let (text, joined, elided) = painted[0].clone();
     assert_eq!(joined, ANALYZE, "全文");
     assert!(!elided, "省略しない");
     assert!(
@@ -977,7 +976,7 @@ fn the_longest_texts_wrap_inside_the_narrowest_side_pane() {
 
     fixture.add_karaoke("karaoke.wav", 100);
     assert_wrapped_inside(&fixture, &[]);
-    assert_analyze_button_wraps(&fixture);
+    assert_analyze_button_in_full(&fixture);
 
     gate.release();
     fixture.click_button(ANALYZE);
