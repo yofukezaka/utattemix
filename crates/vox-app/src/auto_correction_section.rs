@@ -88,8 +88,8 @@ pub fn section_height(ui: &Ui, section_width: f32) -> f32 {
 /// 「自動補正」の欄を `rect` に描く。 背景は `rect` の全体に塗り、上端に区切りの線を引く。 見出し「自動補正」の下に、補正率の行
 /// (文字、スライダー、値の `<整数>%`)、細かさの行 (文字と、一覧から 1 つを選ぶ部品)、タイミングの強さの行 (補正率の行と同じ
 /// 形) と、2 つのボタンを置く。 ボタンは `選択を補正`、`選択の補正を消す` の順で、`buttons_fit_in_one_row` なら左から
-/// 1 行に、そうでなければ上から 1 つずつ並べる。 スライダーは `percent`・`timing_percent` を 0〜100 の整数で、選択は `resolution` を読み
-/// 書きする。 ボタンは `apply_availability`・`clear_availability` が押せなければ無効で、押されたかを返す。
+/// 1 行に、そうでなければ上から 1 つずつ並べる。 スライダーは `percent`・`timing_percent` を 0〜100 の整数で、選択は
+/// `resolution` を読み書きする。 ボタンは `apply_availability`・`clear_availability` が押せなければ無効で、押されたかを返す。
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
