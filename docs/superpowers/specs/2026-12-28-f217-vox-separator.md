@@ -1,9 +1,9 @@
-# f212: vox-separator と配布物 (feature doc)
+# f217: vox-separator と配布物 (feature doc)
 
 - 日付: 2026-12-28
 - design doc: [2026-12-28-vocal-separation-design.md](2026-12-28-vocal-separation-design.md)
 - 対象: vox-separator (新しいクレート)、vox-model (モデルの一覧)、vox-core (起動する側)、vox-dsp、`scripts/`、`packaging/`、`docs/`
-- 依存: なし (f210、f211 と並行できる。 着手の条件は design doc の `## 着手の条件`)
+- 依存: なし (f215、f216 と並行できる。 着手の条件は design doc の `## 着手の条件`)
 
 ## 目的
 
@@ -44,7 +44,7 @@ AMD か Intel の GPU で試せるときは、結果と使ったメモリを ADR
 
 ### モデルの一覧
 
-vox-model に `SeparationModel` と `SEPARATION_MODELS` を作る。 値、置く場所の理由、使い方は design doc の `### 契約: モデルの一覧` を正本とする。 f213 はこの一覧を使い、別の一覧を作らない。 vox-separator の依存には、ort のほかに vox-model と vox-dsp を足す。
+vox-model に `SeparationModel` と `SEPARATION_MODELS` を作る。 値、置く場所の理由、使い方は design doc の `### 契約: モデルの一覧` を正本とする。 f218 はこの一覧を使い、別の一覧を作らない。 vox-separator の依存には、ort のほかに vox-model と vox-dsp を足す。
 
 ### 音の計算
 
@@ -101,7 +101,7 @@ ZIP は圧縮後で約 17 MB 増える見込みである。
 
 ### 文書
 
-design doc の `### 文書の更新` の f212 の欄のとおりとする。 ADR は [ADR の書き方](../../adr/README.md) に従い、段階 0 の結果、DirectML を選ばない理由、正式版のない ort を使うリスクと撤退の方法を含める。
+design doc の `### 文書の更新` の f217 の欄のとおりとする。 ADR は [ADR の書き方](../../adr/README.md) に従い、段階 0 の結果、DirectML を選ばない理由、正式版のない ort を使うリスクと撤退の方法を含める。
 
 ## 検証項目
 
@@ -143,4 +143,4 @@ T1〜T6、T8〜T10、T14 は、モデルと GPU の代わりに、決まった�
 
 ## 範囲外
 
-design doc の `## 範囲外` のとおりとする。 モデルの入手は f213、分離を始める操作と CPU でのやり直しは f214 で作る。
+design doc の `## 範囲外` のとおりとする。 モデルの入手は f218、分離を始める操作と CPU でのやり直しは f214 で作る。

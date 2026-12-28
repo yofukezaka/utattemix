@@ -1,9 +1,9 @@
-# f211: プロジェクトの中に置く音源 (feature doc)
+# f216: プロジェクトの中に置く音源 (feature doc)
 
 - 日付: 2026-12-28
 - design doc: [2026-12-28-vocal-separation-design.md](2026-12-28-vocal-separation-design.md)
 - 対象: vox-io、vox-core、`docs/`
-- 依存: [f210](2026-12-28-f210-original-tracks.md) (音源の印と保存形式の版 10)
+- 依存: [f215](2026-12-28-f215-original-tracks.md) (音源の印と保存形式の版 10)
 
 ## 目的
 
@@ -82,7 +82,7 @@ f214 は、作り終えた WAV と印 (`GeneratedFrom`) を渡し、`Source` を
 
 ### 文書
 
-design doc の `### 文書の更新` の f211 の欄のとおりとする。
+design doc の `### 文書の更新` の f216 の欄のとおりとする。
 
 - 新しい ADR で、プロジェクトのフォルダの中身に `sources\` を足す。 ADR 0019 は、`project.json`、`history.bin`、`analysis\` だけと決めている
 - `docs/spec.md` 813 行の「音源ファイルは埋め込まない」に、アプリが分離して作った音声は、プロジェクトのフォルダに保存することを足す

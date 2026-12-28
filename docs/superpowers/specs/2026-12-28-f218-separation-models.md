@@ -1,9 +1,9 @@
-# f213: 分離モデルの管理 (feature doc)
+# f218: 分離モデルの管理 (feature doc)
 
 - 日付: 2026-12-28
 - design doc: [2026-12-28-vocal-separation-design.md](2026-12-28-vocal-separation-design.md)
 - 対象: vox-core、vox-io、vox-app、`docs/`、`packaging/readme.txt`
-- 依存: [f212](2026-12-28-f212-vox-separator.md) (モデルの一覧、使える GPU の調べ)
+- 依存: [f217](2026-12-28-f217-vox-separator.md) (モデルの一覧、使える GPU の調べ)
 
 ## 目的
 
@@ -28,7 +28,7 @@
 
 ## 実装範囲
 
-モデルの値と使える GPU の定義は、design doc の契約を正本とする。 モデルの一覧は f212 が作った `SEPARATION_MODELS` を使い、別の一覧を作らない。
+モデルの値と使える GPU の定義は、design doc の契約を正本とする。 モデルの一覧は f217 が作った `SEPARATION_MODELS` を使い、別の一覧を作らない。
 
 ### 「ボーカル分離のモデル」のウィンドウ
 
@@ -113,7 +113,7 @@ vox-app では、f214 が「分離を待っている」としてウィンドウ�
 
 ### 文書
 
-design doc の `### 文書の更新` の f213 の欄のとおりとする。
+design doc の `### 文書の更新` の f218 の欄のとおりとする。
 
 - `docs/tech-stack.md` の学習済みモデルの扱いに、次を足す。 同梱するモデルは、重みのライセンスに加えて学習データの条件も含めて判断する。 同梱せず使う人がダウンロードするモデルは、重みのライセンスで判断し、学習データの条件は画面の文で知らせる
 - `packaging/readme.txt` に、通信するのはモデルをダウンロードするときだけであること、モデルの置き場所と、設定のウィンドウで消せることを足す
