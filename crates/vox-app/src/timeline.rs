@@ -1268,7 +1268,8 @@ pub fn paint(
     }
 
     // 時間ルーラーの目盛りと小節番号。 帯より上に描く。 目盛りの縦線は上の段の上端から下端まで引き、
-    // 時刻の文字はそのすぐ右に、行の箱の上端を上の段の上端に合わせて置く
+    // 時刻の文字は縦線の 4 px 右に、行の箱の上端を上の段の上端の 1 px 上に合わせて置く (はみ出して切れる 1 px は
+    // 書体の余白で、数字の形は切れない)
     let time_row_bottom = rects.ruler.top() + RULER_TIME_ROW_HEIGHT as f32;
     for (x, label) in visible_ticks(vp) {
         let x = left + x as f32;
@@ -1280,7 +1281,7 @@ pub fn paint(
             Stroke::new(1.0, TICK_COLOR),
         );
         ruler_painter.text(
-            Pos2::new(x + 3.0, rects.ruler.top()),
+            Pos2::new(x + 4.0, rects.ruler.top() - 1.0),
             egui::Align2::LEFT_TOP,
             label,
             egui::FontId::proportional(11.0),

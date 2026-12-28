@@ -273,12 +273,24 @@ fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
         },
         "目盛り",
     );
-    // 時刻の文字と小節番号
-    let ruler_texts = indices(
-        &|shape| matches!(shape, Shape::Text(text) if ruler.contains(text.pos)),
-        "時間ルーラーの文字",
+    // 時刻の文字と小節番号。 時刻を置く位置は時間ルーラーの上端の 1 px 上なので、上へ 1 px 広げた矩形で集める
+    let text_area =
+        egui::Rect::from_min_max(egui::pos2(ruler.left(), ruler.top() - 1.0), ruler.max);
+    let times = indices(
+        &|shape| {
+            matches!(shape, Shape::Text(text)
+                if text_area.contains(text.pos) && text.galley.text().contains(':'))
+        },
+        "時刻の文字",
     );
-    assert!(!fixture.bar_numbers().is_empty(), "小節番号が出ている");
+    let numbers = indices(
+        &|shape| {
+            matches!(shape, Shape::Text(text)
+                if text_area.contains(text.pos)
+                    && text.galley.text().chars().all(|c| c.is_ascii_digit()))
+        },
+        "小節番号",
+    );
     let playhead = indices(
         &|shape| matches!(shape, Shape::LineSegment { stroke, .. } if stroke.color == PLAYHEAD_COLOR),
         "再生位置の線",
@@ -307,9 +319,11 @@ fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
     assert!(band.1 < selection.0, "{band:?} {selection:?}");
     assert!(edges.1 < selection.0, "{edges:?} {selection:?}");
     assert!(selection.1 < ticks.0, "{selection:?} {ticks:?}");
-    assert!(selection.1 < ruler_texts.0, "{selection:?} {ruler_texts:?}");
+    assert!(selection.1 < times.0, "{selection:?} {times:?}");
+    assert!(selection.1 < numbers.0, "{selection:?} {numbers:?}");
     assert!(ticks.1 < playhead.0, "{ticks:?} {playhead:?}");
-    assert!(ruler_texts.1 < playhead.0, "{ruler_texts:?} {playhead:?}");
+    assert!(times.1 < playhead.0, "{times:?} {playhead:?}");
+    assert!(numbers.1 < playhead.0, "{numbers:?} {playhead:?}");
     // レーン: 背景 < ループの帯と線 < 小節と拍の線 < 波形 < 範囲選択の帯
     assert!(lane_background.1 < band.0, "{lane_background:?} {band:?}");
     assert!(edges.0 > lane_background.1, "{lane_background:?} {edges:?}");
