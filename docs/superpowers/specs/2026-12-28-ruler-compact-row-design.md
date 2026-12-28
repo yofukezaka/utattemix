@@ -107,4 +107,4 @@ f205 (#450) で、時間ルーラーを 34 px (上の段 18 px、時刻は上下
 
 ## 登録 Issue
 
-登録後に記録する。
+- f206: [#452](https://github.com/yofukezaka/utattemix/issues/452)
