@@ -2,14 +2,17 @@
 //! スライダー (`percent_slider`) を、同じ溝とつまみで描く。
 //!
 //! 自前のスライダーの押す・動かす・離すは呼び出し側が扱う。 `percent_slider` は `egui::Slider` を透明にして置き、
-//! ドラッグ、キーボード、読み上げを egui に任せて、ポインターの吸い付きを当ててから、見た目を上から描く。 溝は部品の
+//! ドラッグと読み上げを egui に任せて、ポインターの吸い付きを当ててから、見た目を上から描く。 溝は部品の
 //! 矩形の幅いっぱいで、値が動くのはつまみの中心の範囲 (部品の両端から `KNOB_RADIUS` 内側) である。
+//!
+//! どちらも、キーボードのフォーカスがある間は外周に枠を付け、矢印キーでフォーカスを隣へ移さない
+//! (`show_focus`)。 フォーカスの受け渡しと ← / → はアプリの入力処理 (`app/slider_focus.rs`) が扱う。
 
 use eframe::egui::epaint::{CircleShape, Shadow};
 use eframe::egui::style::HandleShape;
 use eframe::egui::{
-    Color32, CornerRadius, Event, EventFilter, Id, Painter, PointerButton, Pos2, Rect, Response,
-    Sense, Slider, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, Event, EventFilter, Id, Key, Painter, PointerButton, Pos2, Rect,
+    Response, Sense, Slider, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::theme;
@@ -32,7 +35,7 @@ const KNOB_SHADOW: Shadow = Shadow {
 };
 /// `egui::Slider` がつまみの半径とする値 (px。 部品の高さから決まる)。
 const EGUI_HANDLE_RADIUS: f32 = SLIDER_HEIGHT / 2.5;
-/// フォーカスのある `percent_slider` の外周の枠と、その角 (両端が丸い形)。
+/// フォーカスのあるスライダーの外周の枠と、その角 (両端が丸い形)。
 const FOCUS_FRAME: Stroke = Stroke {
     width: 1.0,
     color: Color32::WHITE,
@@ -55,6 +58,18 @@ pub struct SliderLayout {
     pub x1: f32,
     /// スライダーのウィジェットの識別子 (押したときにフォーカスを渡す先)。
     pub id: Id,
+    /// 有効か (無効のスライダーは押せず、フォーカスを持てない)。
+    pub enabled: bool,
+}
+
+impl SliderLayout {
+    /// 当たり判定を `visible` に切ったもの。 全部が隠れていれば、`rect` は正の面積を持たない。
+    pub(crate) fn clipped(self, visible: Rect) -> Self {
+        Self {
+            rect: self.rect.intersect(visible),
+            ..self
+        }
+    }
 }
 
 /// 横向きのスライダーを描く。 左端が最小、右端が最大。 部品の応答 (ホバーの文を付ける呼び出し側が使う) と、
@@ -74,32 +89,79 @@ pub(crate) fn draw_slider(
         ui.allocate_exact_size(vec2(width, SLIDER_HEIGHT), Sense::click_and_drag());
     let (x0, x1) = knob_range(rect);
     paint_slider(ui.painter(), rect, ratio, with_center_mark);
-    // キー操作では値を変えない。 読み上げのためだけにスライダーの情報を付ける
+    // 値はアプリの入力処理が変える。 読み上げのためだけにスライダーの情報を付ける
     response.widget_info(|| WidgetInfo::slider(true, value, accessible_label));
-    if response.has_focus() {
-        // 矢印キーでフォーカスを隣の欄へ移さない (スライダーは、キー操作では値を変えない)
-        ui.memory_mut(|memory| {
-            memory.set_focus_lock_filter(
-                response.id,
-                EventFilter {
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    ..EventFilter::default()
-                },
-            );
-        });
-    }
+    show_focus(ui, &response, rect);
     let layout = SliderLayout {
         rect,
         x0,
         x1,
         id: response.id,
+        enabled: response.enabled(),
     };
     (response, layout)
 }
 
-/// 0〜100 % の整数を選ぶスライダーを、幅 `width` で描く。 `name` は読み上げの名前。 左右の矢印キーで 1 ずつ動き、
-/// フォーカスがある間は外周に白い枠を付ける。 ポインターでは 50% に吸い付く (`snaps`)。
+/// フォーカスのあるスライダー `response` に、矢印キーでフォーカスを隣へ移さない設定をして、部品の矩形 `rect` の内側に
+/// 枠を描く。 部品を置いた直後に呼ぶ。
+fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
+    reclaim_focus_on_release(ui, response);
+    if !response.has_focus() {
+        return;
+    }
+    // egui のスライダーは横の矢印だけを守るので、縦も守る
+    ui.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            response.id,
+            EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..EventFilter::default()
+            },
+        );
+    });
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(FOCUS_CORNER_RADIUS),
+        FOCUS_FRAME,
+        StrokeKind::Inside,
+    );
+}
+
+/// 押したスライダーを外で離すと、egui はクリックとみなせる短い移動のときに、部品を置く時点でフォーカスを外す。
+/// 離した描画で外されたら取り戻す (枠を 1 描画も消さない)。 Esc で外れたときと、ほかの部品がフォーカスを得たときは
+/// 取り戻さない。
+fn reclaim_focus_on_release(ui: &Ui, response: &Response) {
+    if !(response.clicked() || response.drag_stopped()) || !response.lost_focus() {
+        return;
+    }
+    let released = ui.input(|input| {
+        let last_button = input.events.iter().rev().find_map(|event| match event {
+            Event::PointerButton {
+                button, pressed, ..
+            } => Some((*button, *pressed)),
+            _ => None,
+        });
+        // Esc は、ショートカットが `events` から取り除くので、届いたままの入力を見る
+        let escaped = input.raw.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        last_button == Some((PointerButton::Primary, false)) && !escaped
+    });
+    if released && ui.memory(|memory| memory.focused().is_none()) {
+        response.request_focus();
+    }
+}
+
+/// 0〜100 % の整数を選ぶスライダーを、幅 `width` で描く。 `name` は読み上げの名前。 フォーカスがある間は外周に白い枠を
+/// 付ける (左右の矢印キーは、アプリの入力処理が 1 ずつ動かす)。 ポインターでは 50% に吸い付く (`snaps`)。
 pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &str) -> Response {
     // 透明にした `egui::Slider` を置く。 つまみの形は、値が動く範囲を `knob_range` にそろえるために指定する
     let response = theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
@@ -123,15 +185,20 @@ pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &s
         f64::from(*percent) / 100.0,
         false,
     );
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            response.rect,
-            CornerRadius::same(FOCUS_CORNER_RADIUS),
-            FOCUS_FRAME,
-            StrokeKind::Inside,
-        );
-    }
+    show_focus(ui, &response, response.rect);
     response
+}
+
+/// `percent_slider` の応答 `response` の、部品の位置。
+pub(crate) fn percent_layout(response: &Response) -> SliderLayout {
+    let (x0, x1) = knob_range(response.rect);
+    SliderLayout {
+        rect: response.rect,
+        x0,
+        x1,
+        id: response.id,
+        enabled: response.enabled(),
+    }
 }
 
 /// `percent_slider` をポインターで押している描画で、ポインターが 50% の位置に吸い付くなら、値と読み上げの値を 50 にする。
@@ -425,7 +492,7 @@ mod tests {
     // ---- フォーカスの枠 (R9) ----
 
     #[test]
-    fn r9_only_the_focused_percent_slider_has_a_white_frame() {
+    fn r9_a_focused_slider_has_a_white_frame() {
         for percent in [true, false] {
             let mut harness = screen(
                 percent,
@@ -449,8 +516,7 @@ mod tests {
             assert_size(&harness);
             look(&harness, false);
             focus(&mut harness);
-            // 自前のスライダーは、キーボードで操作できないので、枠を付けない
-            look(&harness, percent);
+            look(&harness, true);
         }
     }
 

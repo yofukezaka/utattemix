@@ -2,6 +2,8 @@
 //! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y・Ctrl+Shift+Z・Space。 割り当ては `ShortcutTable`) を処理する。
 //! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
+//! スライダーの枠 (キーボードのフォーカス) は、マウスのボタンを押した時点で渡すか外し、枠がある間の ← / → は、ショートカットと
+//! egui の部品より先に抜き取る (`take_input_events`。 受け渡しと値は `slider_focus`)。
 //! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
 //! 中ボタンのクリック (押している間の動きが 4 px 未満) は、効く場所 (`middle_click_applies_at`) で押したときだけ、押した位置の時刻へ再生位置を移す。
 //! レーンの左クリックは、再生位置を移したあとに、押したトラックを選ぶ (`select_track_from_lane`)。
@@ -10,7 +12,9 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
+use eframe::egui::{
+    self, Event, FocusDirection, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect,
+};
 use vox_core::{Cents, Command, NoteId, NoteScaleKind, Seconds, TimingEdit, TrackId};
 
 use super::menu::EditAction;
@@ -60,6 +64,11 @@ enum InputEvent {
     Release(Pos2, Modifiers),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
     FocusLost,
+    /// スライダーに枠がある間の ← / → の押下。 `increase` は →、`plain` は修飾キーなし。
+    SliderArrow {
+        increase: bool,
+        plain: bool,
+    },
 }
 
 /// ホイールのイベントのときに押されていた修飾キー (Ctrl は Command を含む)。
@@ -97,11 +106,10 @@ impl VoxApp {
     /// イベントは届いた順に 1 つずつ処理する。 押した位置と、4 px の判定に使う動きは、
     /// 1 フレームにまとまっていても押したイベントと移動のイベントの位置による。
     pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
+        // ショートカットより先に、枠があるスライダーの ← / → を抜き取る
+        let (events, arrow_moves_focus) = self.take_input_events(ctx);
         self.handle_shortcuts(ctx);
-        let (events, pos, time) = ctx.input(|i| {
-            let events: Vec<InputEvent> = i.events.iter().flat_map(input_events).collect();
-            (events, i.pointer.latest_pos(), i.time)
-        });
+        let (pos, time) = ctx.input(|i| (i.pointer.latest_pos(), i.time));
         // 離す出来事が届かないまま、押している印が残らないようにする (描画しない間に離した場合)。 この描画に出来事が
         // あるボタンは、下のループで届いた順に処理する
         ctx.input(|i| {
@@ -156,6 +164,7 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Press(pos, modifiers) => {
+                    self.focus_slider_by_press(ctx, pos, PointerButton::Primary);
                     // 左ボタンの操作が挟まった中ボタンの押下は、中クリックにしない
                     self.primary_held = true;
                     self.middle_press = None;
@@ -193,13 +202,10 @@ impl VoxApp {
                             .finish_lane_drag(&mut self.session, &mut env);
                     }
                     let targets = self.slider_targets(on_border);
-                    // 押したスライダーにフォーカスを渡す (キー操作では値を変えない)
-                    if let Some(id) = self.inspector.press(pos, &targets, &mut self.session) {
-                        ctx.memory_mut(|memory| memory.request_focus(id));
-                    }
+                    self.inspector.press(pos, &targets, &mut self.session);
                     // 「音符」の欄のスライダー。 ほかの操作のトランザクションの最中は、押しを受けない
-                    if !other_transaction && let Some(id) = self.press_scale_slider(ctx, pos) {
-                        ctx.memory_mut(|memory| memory.request_focus(id));
+                    if !other_transaction {
+                        self.press_scale_slider(ctx, pos);
                     }
                     if !on_border
                         && !captured
@@ -229,8 +235,12 @@ impl VoxApp {
                         self.send_to_note_select(ToolEvent::Press(pos), modifiers);
                     }
                 }
-                InputEvent::SecondaryPress(pos) => self.on_secondary_press(ctx, pos),
+                InputEvent::SecondaryPress(pos) => {
+                    self.focus_slider_by_press(ctx, pos, PointerButton::Secondary);
+                    self.on_secondary_press(ctx, pos);
+                }
                 InputEvent::MiddlePress(pos) => {
+                    self.focus_slider_by_press(ctx, pos, PointerButton::Middle);
                     // 左ボタンを押している間も、受け止める押しには数えるので、先に知らせる
                     let captured = self.return_button_guard.press(&GuardPress {
                         button: PointerButton::Middle,
@@ -336,7 +346,15 @@ impl VoxApp {
                     // 離すイベントが来ないままドラッグが終わる。 トランザクションを開いたままにしない
                     self.cancel_tools(CancelKind::Commit);
                 }
+                InputEvent::SliderArrow { increase, plain } => {
+                    self.on_slider_arrow(ctx, increase, plain);
+                }
             }
+        }
+        // egui は、フォーカスを得た描画と次の描画に届いた矢印キーを、隣の部品への移動にする (移動を止める設定が効くのは
+        // その後)。 スライダーにフォーカスがあれば、その移動を取り消す
+        if arrow_moves_focus && self.focused_slider(ctx).is_some() {
+            ctx.memory_mut(|memory| memory.move_focus(FocusDirection::None));
         }
         self.reapply_timing_snap(ctx);
         self.reapply_slider_snap(ctx);
@@ -394,6 +412,71 @@ impl VoxApp {
         }
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(self.project_len_sec());
+    }
+
+    /// このフレームの出来事を `InputEvent` にする。 届いた順に見て、その時点でスライダーにフォーカスがある (左ボタンの押しで
+    /// 移る分を含む) ときの ← / → の押下は、egui の入力から抜き取って `SliderArrow` にする (ショートカットにも部品にも届かない)。
+    /// もう 1 つの値は、egui がフォーカスを動かすキーのうち、最後のものが矢印キー (修飾キーなし) か (後の Tab の移動は
+    /// 取り消さない)。
+    fn take_input_events(&self, ctx: &egui::Context) -> (Vec<InputEvent>, bool) {
+        let received = ctx.input(|i| i.events.clone());
+        let mut on_slider = self.focused_slider(ctx).is_some();
+        let mut events = Vec::new();
+        let mut taken = Vec::new();
+        let mut arrow_moves_focus = false;
+        for (index, event) in received.iter().enumerate() {
+            match event {
+                Event::PointerButton {
+                    pos,
+                    button:
+                        button @ (PointerButton::Primary
+                        | PointerButton::Secondary
+                        | PointerButton::Middle),
+                    pressed: true,
+                    ..
+                } => {
+                    on_slider =
+                        *button == PointerButton::Primary && self.slider_at(ctx, *pos).is_some();
+                }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    match key {
+                        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
+                            if !modifiers.any() =>
+                        {
+                            arrow_moves_focus = true;
+                        }
+                        Key::Tab => arrow_moves_focus = false,
+                        _ => {}
+                    }
+                    if on_slider && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
+                        events.push(InputEvent::SliderArrow {
+                            increase: *key == Key::ArrowRight,
+                            plain: !modifiers.any(),
+                        });
+                        taken.push(index);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            events.extend(input_events(event));
+        }
+        if !taken.is_empty() {
+            ctx.input_mut(|input| {
+                let mut index = 0;
+                input.events.retain(|_| {
+                    let keep = !taken.contains(&index);
+                    index += 1;
+                    keep
+                });
+            });
+        }
+        (events, arrow_moves_focus)
     }
 
     /// 左右と右端のドラッグの最中に、吸い付くか (「拍に合わせる」の設定と Alt) が最後に当てたものと違えば、ポインターが
@@ -726,7 +809,7 @@ impl VoxApp {
     }
 
     /// パネルの境界 (右ペイン、下段、トラック一覧) の上か。
-    fn over_panel_border(&self, pos: Pos2) -> bool {
+    pub(super) fn over_panel_border(&self, pos: Pos2) -> bool {
         [
             self.layout.side_pane_handle,
             self.layout.lower_handle,
@@ -834,10 +917,10 @@ impl VoxApp {
     }
 
     /// 「音符」の欄の揺れ・ふらつきのスライダーの上で押した。 押したスライダーがあり、選んだ音符があれば、その音符を
-    /// 対象にして押しを始め、スライダーの識別子 (フォーカスを渡す先) を返す。 当たり判定は、欄の見えている部分
-    /// (`Layout::modulation_slider`、`drift_slider`)。 選んだ音符がなければ (スライダーは無効)、何もしない。
-    fn press_scale_slider(&mut self, ctx: &egui::Context, pos: Pos2) -> Option<egui::Id> {
-        let (kind, slider) = [
+    /// 対象にして押しを始める。 当たり判定は、欄の見えている部分 (`Layout::modulation_slider`、`drift_slider`)。
+    /// 選んだ音符がなければ (スライダーは無効)、何もしない。
+    fn press_scale_slider(&mut self, ctx: &egui::Context, pos: Pos2) {
+        let Some((kind, slider)) = [
             (NoteScaleKind::Modulation, self.layout.modulation_slider),
             (NoteScaleKind::Drift, self.layout.drift_slider),
         ]
@@ -846,15 +929,19 @@ impl VoxApp {
             slider
                 .filter(|slider| slider.rect.contains(pos))
                 .map(|slider| (kind, slider))
-        })?;
+        }) else {
+            return;
+        };
         let document = Arc::clone(self.session.document());
-        let target = vocal_editor_target(self.selection.track, &document)?;
+        let Some(target) = vocal_editor_target(self.selection.track, &document) else {
+            return;
+        };
         let notes: Vec<NoteId> = selected_notes(&document, &self.selection.notes, target)
             .iter()
             .map(|note| note.id)
             .collect();
         if notes.is_empty() {
-            return None;
+            return;
         }
         let mut env = NoteScaleEnv {
             kind,
@@ -867,7 +954,6 @@ impl VoxApp {
         };
         self.scale_slider
             .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
-        Some(slider.id)
     }
 
     /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
@@ -894,10 +980,10 @@ impl VoxApp {
     /// トランザクションの最中は vox-core が何もしない。 矢印キーの操作 (↑ / ↓ の音高、← / → の開始位置) は、
     /// トランザクションの最中は実行する側で何もしない。
     ///
-    /// 部品を描く前に動くので、消費したキーはフォーカスのある部品に届かない (音符を選んでいる間の ← / → は、
-    /// 補正率などのスライダーを動かさない)。 ← / → の行が効く場面 (ボーカル編集のキーが効き、音符を選んでいて、
-    /// ポップアップが開いていない) では、そのフレームにどの操作が当たっても、残りの ← / → をすべて取り除く。
-    /// 場面は、操作を行う前の状態で決める。
+    /// 部品を描く前に動くので、消費したキーはフォーカスのある部品に届かない。 スライダーに枠がある間の ← / → は、
+    /// この前に抜き取ってあり (`take_input_events`)、ここには来ない。
+    /// ← / → の行が効く場面 (ボーカル編集のキーが効き、音符を選んでいて、ポップアップが開いていない) では、
+    /// そのフレームにどの操作が当たっても、残りの ← / → をすべて取り除く。 場面は、操作を行う前の状態で決める。
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // 確認のダイアログの表示中は、ショートカットを受け付けない
         if self.modal_open() {

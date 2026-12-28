@@ -484,7 +484,7 @@ pub fn show(
         .into_iter()
         .flatten()
     {
-        slider.rect = slider.rect.intersect(rect);
+        *slider = slider.clipped(rect);
     }
     // フォーカスが入力中の欄から外れていたら (Enter、ほかの場所のクリックなど) 確定する
     let editing_focused = panel
@@ -757,6 +757,7 @@ mod tests {
                 x0: 8.0,
                 x1: 92.0,
                 id: Id::unique(("slider", track)),
+                enabled: true,
             },
             place,
         };

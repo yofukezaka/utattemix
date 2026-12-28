@@ -8,8 +8,9 @@ use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, NUM_POINTER_BUTTONS, PointerButton, Pos2, Rect};
 use vox_core::{
     BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId,
-    PitchStrength, Seconds, Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track,
-    TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    NoteScaleKind, PitchStrength, Seconds, Session, SessionEvent, SourceFrame, TimeMap,
+    TimingSettings, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis,
+    pitch_correction_counts,
 };
 
 mod availability;
@@ -19,6 +20,7 @@ mod input;
 mod menu;
 mod note_ops;
 mod project_flow;
+mod slider_focus;
 mod timing_nudge;
 
 use export_flow::ExportFlow;
@@ -26,6 +28,7 @@ use export_flow::ExportFlow;
 pub(crate) use menu::AnalysisAction;
 use menu::EditAction;
 use project_flow::{Env, Flow};
+use slider_focus::{KeyedSlider, ShownSlider, SliderFocus};
 
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{
@@ -45,7 +48,7 @@ use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
 use crate::grid_lines::{GridLine, visible_bar_numbers, visible_grid_lines};
 use crate::guide::{self, GuideStage};
-use crate::inspector::{self, InspectorState};
+use crate::inspector::{self, InspectorState, SliderPlace};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::layout_memory::{self, PaneSizes, WindowMemory};
 use crate::license_window::LicenseWindow;
@@ -160,6 +163,8 @@ pub struct Layout {
     pub modulation_slider: Option<SliderLayout>,
     /// 「音符」の欄のふらつきのスライダー (揺れのスライダーと同じ)。
     pub drift_slider: Option<SliderLayout>,
+    /// 直近の描画で置いたすべてのスライダー (全部が隠れているものと無効のものも含む)。 枠と ← / → の対象。
+    pub(crate) sliders: Vec<ShownSlider>,
     /// トラック一覧の各行 (トラックの識別子と、背景を強調表示したか)。
     pub track_rows: Vec<(TrackId, bool)>,
     pub track_list_row_tops: Vec<f32>,
@@ -292,6 +297,8 @@ pub struct VoxApp {
     /// Esc は、前のフレームの終わりの状態も見る (入力欄の Esc で、音符の選択を解除しない)。
     text_edit_was_focused: bool,
     inspector: InspectorState,
+    /// 枠 (キーボードのフォーカス) のあるスライダー。 なければ `None`。
+    slider_focus: Option<SliderFocus>,
     /// 「音符」の欄の揺れ・ふらつきのスライダーを押す操作 (f054)。
     scale_slider: ToolMachine<NoteScaleTool>,
     errors: ErrorWindow,
@@ -428,6 +435,7 @@ impl VoxApp {
             note_selection_document: None,
             text_edit_was_focused: false,
             inspector: InspectorState::default(),
+            slider_focus: None,
             scale_slider: ToolMachine::new(NoteScaleTool::new()),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -691,6 +699,8 @@ impl VoxApp {
         // パネルをすべて描いた後に、最前面に描く
         self.show_track_volume_text(&ctx);
 
+        // この描画で置いたスライダーを見て、枠を残すかを決める
+        self.review_slider_focus(&ctx);
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
         self.text_edit_was_focused = ctx.text_edit_focused();
@@ -1028,6 +1038,7 @@ impl VoxApp {
                 self.layout.track_strips.clear();
                 self.layout.track_rows.clear();
                 self.layout.track_volume_sliders.clear();
+                self.layout.sliders.clear();
                 self.layout.lane_tops.clear();
                 self.layout.lane_tracks.clear();
                 self.layout.track_list = None;
@@ -1043,6 +1054,15 @@ impl VoxApp {
                     self.layout.track_list_row_tops = output.row_tops;
                     self.layout.track_rows = output.rows;
                     self.layout.track_strips = output.strips;
+                    self.layout
+                        .sliders
+                        .extend(output.volume_sliders.iter().map(|shown| {
+                            let target = KeyedSlider::Volume {
+                                track: shown.track,
+                                place: SliderPlace::TrackList,
+                            };
+                            ShownSlider::new(target, shown.slider)
+                        }));
                     self.layout.track_volume_sliders = output.volume_sliders;
                     if let Some(action) = output.action {
                         self.run_track_list_action(action);
@@ -1296,6 +1316,25 @@ impl VoxApp {
                 self.layout.auto_correction_section = Some(auto_rect);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;
+                if let Some(track) = self.selection.track {
+                    let volume = KeyedSlider::Volume {
+                        track,
+                        place: SliderPlace::Detail,
+                    };
+                    self.add_shown_slider(volume, sliders.volume);
+                    self.add_shown_slider(KeyedSlider::Pan { track }, sliders.pan);
+                }
+                if let Some([modulation, drift]) = scale_sliders.drawn {
+                    self.add_shown_slider(
+                        KeyedSlider::Scale(NoteScaleKind::Modulation),
+                        Some(modulation),
+                    );
+                    self.add_shown_slider(KeyedSlider::Scale(NoteScaleKind::Drift), Some(drift));
+                }
+                if let Some([percent, timing]) = correction.sliders {
+                    self.add_shown_slider(KeyedSlider::CorrectionPercent, Some(percent));
+                    self.add_shown_slider(KeyedSlider::TimingPercent, Some(timing));
+                }
                 self.layout.modulation_slider = scale_sliders.modulation;
                 self.layout.drift_slider = scale_sliders.drift;
                 if sliders.relink.is_some() {
@@ -1411,10 +1450,21 @@ impl VoxApp {
                     self.guide_load_requested = Some(TrackRole::CoverVocal);
                 }
                 self.layout.modulation_slider = output.modulation_slider;
+                self.add_shown_slider(
+                    KeyedSlider::Scale(NoteScaleKind::Modulation),
+                    output.drawn_modulation_slider,
+                );
                 self.layout.guide = Some(rects.content);
             }
         }
         side_pane::paint_left_separator(ui, side_pane_rect);
+    }
+
+    /// 描いたスライダー `slider` があれば、`Layout::sliders` に足す。
+    fn add_shown_slider(&mut self, target: KeyedSlider, slider: Option<SliderLayout>) {
+        self.layout
+            .sliders
+            .extend(slider.map(|slider| ShownSlider::new(target, slider)));
     }
 
     /// 「音符」の欄の揺れ・ふらつきのスライダーに出す値。 基準の音符 (起点が選ばれていれば起点、なければ選んだ音符のうち

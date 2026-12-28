@@ -102,6 +102,7 @@ mod scrollbar;
 mod selection_band;
 mod shortcut_window;
 mod shortcuts;
+mod slider_focus;
 mod snap_unit;
 mod split_merge_mute;
 mod tempo_window;

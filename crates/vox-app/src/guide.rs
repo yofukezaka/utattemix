@@ -509,6 +509,8 @@ pub struct GuideOutput {
     pub position_choice: Option<FrameOffset>,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
+    /// ① の手順 4 の「揺れ」スライダー (見えている部分に切ってあり、全部が隠れていても ① が開いていれば `Some`)。
+    pub drawn_modulation_slider: Option<ScaleSliderLayout>,
     /// ① の手順 3 で押された `補正する` か `補正を取り消す`。
     pub correction: Option<CorrectionRequest>,
     /// ④-1 の `MIX 音源を書き出す…` が押された。
@@ -706,6 +708,8 @@ pub fn show(
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
         modulation_slider: slider
             .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
+        drawn_modulation_slider: slider
+            .map(|slider| slider.clipped(scroll.inner_rect.intersect(scroll_rect))),
         correction: correction_request,
         export_requested: export_pressed,
         open_export_folder: folder_pressed,

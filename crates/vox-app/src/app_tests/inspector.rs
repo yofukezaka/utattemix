@@ -253,6 +253,7 @@ fn must_slider(
         x0: 0.0,
         x1: 0.0,
         id: egui::Id::NULL,
+        enabled: false,
     })
 }
 

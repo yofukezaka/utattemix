@@ -72,11 +72,15 @@ pub struct ScaleView {
     pub drift_percent: u32,
 }
 
-/// 描いた 2 つのスライダーの当たり判定。 欄の見えている部分に切ってあり、見えなければ `None`。
+/// 描いた 2 つのスライダー。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ScaleSliders {
+    /// 揺れの当たり判定。 欄の見えている部分に切ってあり、見えなければ `None`。
     pub modulation: Option<SliderLayout>,
+    /// ふらつきの当たり判定 (揺れと同じ)。
     pub drift: Option<SliderLayout>,
+    /// 描いた揺れとふらつきのスライダー (欄の見えている部分に切ってあり、全部が隠れていても含む)。
+    pub drawn: Option<[SliderLayout; 2]>,
 }
 
 /// 「音符」の欄を `rect` に描く。 上端に区切りの線を引き、見出し「音符」と、チェックボックス「半音に合わせる」
@@ -163,14 +167,12 @@ pub fn show(
     ScaleSliders {
         modulation: visible_part(modulation, rect),
         drift: visible_part(drift, rect),
+        drawn: Some([modulation.clipped(rect), drift.clipped(rect)]),
     }
 }
 
 /// `slider` の当たり判定を、見える範囲 `visible` に切る。 見える部分がなければ `None`。
 pub(crate) fn visible_part(slider: SliderLayout, visible: Rect) -> Option<SliderLayout> {
-    let clipped = slider.rect.intersect(visible);
-    (clipped.width() > 0.0 && clipped.height() > 0.0).then_some(SliderLayout {
-        rect: clipped,
-        ..slider
-    })
+    let clipped = slider.clipped(visible);
+    (clipped.rect.width() > 0.0 && clipped.rect.height() > 0.0).then_some(clipped)
 }
