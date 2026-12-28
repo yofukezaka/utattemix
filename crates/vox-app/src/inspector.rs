@@ -139,9 +139,9 @@ const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
 /// パネルの内側の余白 (px)。
 const PADDING: f32 = 8.0;
 /// 「再リンク」の説明。
-const RELINK_HINT: &str = "元の音源ファイルを選び直すと、また使えるようになります。";
+const RELINK_HINT: &str = "元の音源ファイルを選び直すと、また使えるようになります";
 /// 再リンクのファイルを確かめている間の、「再リンク」の理由。
-const RELINKING_REASON: &str = "ファイルを確かめ終わると使えます。";
+const RELINKING_REASON: &str = "ファイルを確かめ終わると使えます";
 /// 数値の入力欄の幅 (px)。
 const NUMBER_FIELD_WIDTH: f32 = 72.0;
 

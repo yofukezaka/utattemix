@@ -13,16 +13,16 @@ use super::vocal_editor::note;
 use super::*;
 use crate::test_shapes::small_texts;
 
-const SNAP_TO_BEAT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします。";
-const SNAP_UNIT: &str = "音符を手で動かすときに吸い付く線の細かさです。 自動補正には使いません。";
-const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します。";
+const SNAP_TO_BEAT: &str = "音符を左右に動かすとき、拍の線に吸い付くようにします";
+const SNAP_UNIT: &str = "音符を手で動かすときに吸い付く線の細かさです。 自動補正には使いません";
+const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します";
 const TIMING_STRENGTH: &str = "歌うタイミングを、どれだけ拍に近づけるかです。";
-const BPM: &str = "曲の速さです。 押すと「テンポと拍子」の画面が開きます。";
+const BPM: &str = "曲の速さです。 押すと「テンポと拍子」の画面が開きます";
 const SPLIT_COMPARE: &str =
-    "左から比較する音、右から補正後の音を流します。 「比較なし」のときは変わりません。";
-const SAME_AS_SONG: &str = "画面の上で選んだ曲のキーを、このトラックにも使います。";
-const RELINK: &str = "元の音源ファイルを選び直すと、また使えるようになります。";
-const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
+    "左から比較する音、右から補正後の音を流します。 「比較なし」のときは変わりません";
+const SAME_AS_SONG: &str = "画面の上で選んだ曲のキーを、このトラックにも使います";
+const RELINK: &str = "元の音源ファイルを選び直すと、また使えるようになります";
+const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
 /// 説明の表の 9 行。
 const DESCRIPTIONS: [&str; 9] = [
     SNAP_TO_BEAT,
@@ -36,7 +36,7 @@ const DESCRIPTIONS: [&str; 9] = [
     MISSING,
 ];
 /// 細かさの説明 (前からある文)。
-const RESOLUTION: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください。";
+const RESOLUTION: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください";
 
 impl Fixture {
     /// ウィンドウの高さを `height` にして描き直す (右ペインの下の方の部品を、隠れないようにする)。
@@ -266,7 +266,7 @@ fn h3_edit_onsets_shows_no_description_while_disabled() {
     // 説明ではなく、選べない理由 (まだ音符に分けていない) だけを出す
     assert_eq!(
         fixture.tooltip_of(Role::CheckBox, "発音位置を直す"),
-        ["「解析」→「音符を解析し直す」で音符に分けると使えます。"]
+        ["「解析」→「音符を解析し直す」で音符に分けると使えます"]
     );
 }
 
@@ -381,11 +381,11 @@ fn h14_a_disabled_undo_and_redo_show_the_key_and_the_reason_and_keep_their_names
     for (name, lines) in [
         (
             "元に戻す",
-            ["元に戻す (Ctrl+Z)", "元に戻せる操作がありません。"],
+            ["元に戻す (Ctrl+Z)", "元に戻せる操作がありません"],
         ),
         (
             "やり直す",
-            ["やり直す (Ctrl+Y)", "やり直せる操作がありません。"],
+            ["やり直す (Ctrl+Y)", "やり直せる操作がありません"],
         ),
     ] {
         assert_eq!(fixture.tooltip_of(Role::Button, name), lines, "{name}");

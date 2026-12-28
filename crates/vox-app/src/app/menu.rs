@@ -24,7 +24,7 @@ use crate::vocal_editor::vocal_editor_target;
 
 /// 「編集」の「音符を分割」の理由。 分割はポインターの位置が要るため、この項目はいつも押せない。
 const SPLIT_IN_MENU: &str =
-    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください。";
+    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください";
 
 /// 「編集」メニューの項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

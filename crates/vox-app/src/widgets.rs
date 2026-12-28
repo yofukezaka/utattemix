@@ -821,4 +821,45 @@ mod tests {
             );
         }
     }
+
+    /// 句点で終わる元の文。
+    const SENTENCE: &str = "Split into one hundred and twenty three notes。";
+
+    /// `SENTENCE` を幅 `width` のラベルで描く画面。 `reason` があれば、部品を無効にする。
+    /// egui の既定の書体には「。」がないので、足りない文字を許す (確かめるのは文字の形でなく、文の中身)。
+    fn sentence_screen(width: f32, reason: Option<&'static str>) -> Harness<'static, ()> {
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                if reason.is_some() {
+                    ui.disable();
+                }
+                let layout = Layout::left_to_right(Align::Center);
+                ui.allocate_ui_with_layout(vec2(width, 20.0), layout, |ui| {
+                    theme::truncated_label_with_reason(ui, RichText::new(SENTENCE), reason);
+                });
+                // 画面の地の塗りが、部品の領域と重ならないようにする
+                ui.allocate_space(vec2(300.0, 100.0));
+            });
+        theme::apply(&harness.ctx);
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn j24_the_hover_of_an_elided_label_keeps_the_period_of_the_source_text() {
+        for (reason, shown) in [
+            (None, SENTENCE.to_string()),
+            (Some("Reason"), format!("{SENTENCE}\nReason")),
+        ] {
+            let full = sentence_screen(600.0, reason)
+                .get_by_role(Role::Label)
+                .rect()
+                .width();
+            let mut harness = sentence_screen(full - 1.0, reason);
+            let pos = harness.get_by_role(Role::Label).rect().center();
+            hover_and_wait(&mut harness, pos);
+            assert_eq!(count_of_size(&harness, &shown, 12.0), 1, "{reason:?}");
+        }
+    }
 }

@@ -30,8 +30,8 @@ const DEPTH_DESCRIPTION: &str = "音の大きさを、どれだけ細かく記�
 const DITHER_DESCRIPTION: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です。";
 const DITHER_DESCRIPTION_FLOAT: &str = "32 bit float では必要ありません。";
 /// 範囲の一覧の、選べない項目の理由。
-const NO_SELECTION_IN_SONG: &str = "タイムラインで、曲の中の範囲を選ぶと使えます。";
-const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます。";
+const NO_SELECTION_IN_SONG: &str = "タイムラインで、曲の中の範囲を選ぶと使えます";
+const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます";
 
 /// 書き出す範囲の選択。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

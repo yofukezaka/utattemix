@@ -22,12 +22,12 @@ const FIELD_WIDTH: f32 = 80.0;
 const BAR_START: &str = "再生位置を小節の頭にする";
 const ADD_SECTION: &str = "再生位置からテンポを変える";
 /// 選べないボタンの理由 (feature doc f199 の `### 理由の表`)。
-const NO_TEMPO: &str = "BPM を入力すると使えます。";
-const BPM_OUT_OF_RANGE: &str = "BPM が 20〜400 の外になるため、使えません。";
-const SECTION_STARTS_HERE: &str = "この位置では、もうテンポが切り替わっています。";
-const FIRST_SECTION: &str = "最初のテンポは削除できません。";
-const NO_DETECTED_TEMPO: &str = "自動で判定した値がありません。";
-const TEMPO_AS_DETECTED: &str = "自動で判定した値のままです。";
+const NO_TEMPO: &str = "BPM を入力すると使えます";
+const BPM_OUT_OF_RANGE: &str = "BPM が 20〜400 の外になるため、使えません";
+const SECTION_STARTS_HERE: &str = "この位置では、もうテンポが切り替わっています";
+const FIRST_SECTION: &str = "最初のテンポは削除できません";
+const NO_DETECTED_TEMPO: &str = "自動で判定した値がありません";
+const TEMPO_AS_DETECTED: &str = "自動で判定した値のままです";
 
 /// ウィンドウの表示状態。 値 (テンポと拍子) はセッションのドキュメントが持つ。
 #[derive(Default)]

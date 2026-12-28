@@ -5,18 +5,18 @@
 
 /// まだない機能の部品の理由。
 pub const NOT_YET: &str = "今後のバージョンで使えるようになります";
-pub const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます。";
-pub const NO_KARAOKE: &str = "カラオケ音源を読み込むと使えます。";
+pub const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます";
+pub const NO_KARAOKE: &str = "カラオケ音源を読み込むと使えます";
 /// 参照切れのトラックの理由。 トラック一覧の `参照切れ` の説明も同じ文。
-pub const SOURCE_MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-pub const KARAOKE_SOURCE_MISSING: &str = "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-pub const ANALYZING: &str = "音符に分け終わると使えます。";
-pub const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます。";
-pub const NO_NOTES: &str = "このトラックには音符がありません。";
-pub const NO_SELECTION: &str = "音符を選ぶと使えます。";
-pub const SAVING: &str = "保存が終わると使えます。";
-pub const OPENING: &str = "プロジェクトを開き終わると使えます。";
-pub const ANALYSIS_NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください。";
+pub const SOURCE_MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
+pub const KARAOKE_SOURCE_MISSING: &str = "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
+pub const ANALYZING: &str = "音符に分け終わると使えます";
+pub const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます";
+pub const NO_NOTES: &str = "このトラックには音符がありません";
+pub const NO_SELECTION: &str = "音符を選ぶと使えます";
+pub const SAVING: &str = "保存が終わると使えます";
+pub const OPENING: &str = "プロジェクトを開き終わると使えます";
+pub const ANALYSIS_NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください";
 
 /// 押せるかどうかと、押せないときにホバーで出す理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,28 +119,28 @@ mod tests {
     fn the_shared_reasons_are_the_sentences_of_the_feature_doc() {
         for (actual, expected) in [
             (NOT_YET, "今後のバージョンで使えるようになります"),
-            (NO_VOCAL, "歌ってみたボーカルを読み込むと使えます。"),
-            (NO_KARAOKE, "カラオケ音源を読み込むと使えます。"),
+            (NO_VOCAL, "歌ってみたボーカルを読み込むと使えます"),
+            (NO_KARAOKE, "カラオケ音源を読み込むと使えます"),
             (
                 SOURCE_MISSING,
-                "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。",
+                "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください",
             ),
             (
                 KARAOKE_SOURCE_MISSING,
-                "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。",
+                "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください",
             ),
-            (ANALYZING, "音符に分け終わると使えます。"),
+            (ANALYZING, "音符に分け終わると使えます"),
             (
                 NOT_ANALYZED,
-                "「解析」→「音符を解析し直す」で音符に分けると使えます。",
+                "「解析」→「音符を解析し直す」で音符に分けると使えます",
             ),
-            (NO_NOTES, "このトラックには音符がありません。"),
-            (NO_SELECTION, "音符を選ぶと使えます。"),
-            (SAVING, "保存が終わると使えます。"),
-            (OPENING, "プロジェクトを開き終わると使えます。"),
+            (NO_NOTES, "このトラックには音符がありません"),
+            (NO_SELECTION, "音符を選ぶと使えます"),
+            (SAVING, "保存が終わると使えます"),
+            (OPENING, "プロジェクトを開き終わると使えます"),
             (
                 ANALYSIS_NOT_LOADED,
-                "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください。",
+                "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください",
             ),
         ] {
             assert_eq!(actual, expected);

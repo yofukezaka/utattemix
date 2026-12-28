@@ -58,9 +58,12 @@ fn pitch_text(cents: Cents) -> String {
 /// 手で直した音符 (本体の下端に白い線が付く音符) の、ホバーの文の行。
 const HAND_EDITED_TEXT: &str = "手で直した音符";
 
-/// `stretch_warning` のときの、ホバーの文の最後の行。 左右と右端のドラッグの文の警告の行にも使う。
+/// 左右と右端のドラッグの文の、伸び縮みの警告の行。
 pub(crate) const STRETCH_WARNING_TEXT: &str =
     "伸び縮みが大きいため、不自然に聞こえることがあります。";
+/// `stretch_warning` のときの、ホバーの文の最後の行。 `STRETCH_WARNING_TEXT` から最後の句点を外した形。
+pub(crate) const STRETCH_WARNING_HINT: &str =
+    "伸び縮みが大きいため、不自然に聞こえることがあります";
 
 /// ホバーの文の、タイミングの自動の値で開始が動いた量の行 (`タイミング +35 ms`)。 動く量 (自動の値の開始 − `src` の
 /// 開始) を整数のミリ秒に四捨五入し (ちょうど中間は 0 から遠い方)、後ろは `+`、前は `-` を付ける。 自動の値がない、
@@ -77,7 +80,7 @@ pub fn timing_shift_text(note: &Note, sample_rate: u32) -> Option<String> {
 /// ホバーの文。 1 行目は `元の高さ <音名> <ずれ>` で、`applied` (補正の済み) が真か、手で決めた高さ (`center.manual`)
 /// があれば、今の高さを `→` でつなぐ。 次の行は、順に、手で直した音符 (`Note::has_manual_edit`) なら
 /// `HAND_EDITED_TEXT`、タイミングが動いていれば `timing_shift_text`、`stretch_warning` (伸縮比が判定の範囲を外れた)
-/// が真なら `STRETCH_WARNING_TEXT`。 `sample_rate` はその音符のトラックの値。
+/// が真なら `STRETCH_WARNING_HINT`。 `sample_rate` はその音符のトラックの値。
 pub fn hover_text(note: &Note, applied: bool, sample_rate: u32, stretch_warning: bool) -> String {
     let mut text = format!("元の高さ {}", pitch_text(note.center.base));
     if applied || note.center.manual.is_some() {
@@ -94,7 +97,7 @@ pub fn hover_text(note: &Note, applied: bool, sample_rate: u32, stretch_warning:
     }
     if stretch_warning {
         text.push('\n');
-        text.push_str(STRETCH_WARNING_TEXT);
+        text.push_str(STRETCH_WARNING_HINT);
     }
     text
 }
@@ -489,7 +492,7 @@ mod tests {
         let made = with_manual(shifted(1680), 6200.0);
         assert_eq!(
             hover_text(&made, true, RATE, true),
-            "元の高さ C4 -0.3 → D4\n手で直した音符\nタイミング +35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります。"
+            "元の高さ C4 -0.3 → D4\n手で直した音符\nタイミング +35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります"
         );
     }
 
@@ -497,11 +500,11 @@ mod tests {
     fn hover_text_with_a_stretch_warning_adds_the_second_line() {
         assert_eq!(
             hover_text(&note(5970.0, None), false, RATE, true),
-            "元の高さ C4 -0.3\n伸び縮みが大きいため、不自然に聞こえることがあります。"
+            "元の高さ C4 -0.3\n伸び縮みが大きいため、不自然に聞こえることがあります"
         );
         assert_eq!(
             hover_text(&note(5970.0, Some(5900.0)), true, RATE, true),
-            "元の高さ C4 -0.3 → B3\n伸び縮みが大きいため、不自然に聞こえることがあります。"
+            "元の高さ C4 -0.3 → B3\n伸び縮みが大きいため、不自然に聞こえることがあります"
         );
     }
 
@@ -560,6 +563,18 @@ mod tests {
     }
 
     #[test]
+    fn the_stretch_warning_of_the_note_hover_drops_only_the_last_period() {
+        assert_eq!(
+            STRETCH_WARNING_HINT,
+            "伸び縮みが大きいため、不自然に聞こえることがあります"
+        );
+        assert_eq!(
+            STRETCH_WARNING_TEXT,
+            "伸び縮みが大きいため、不自然に聞こえることがあります。"
+        );
+    }
+
+    #[test]
     fn hover_text_puts_the_timing_line_before_the_stretch_warning() {
         assert_eq!(
             hover_text(&shifted(1680), false, RATE, false),
@@ -567,7 +582,7 @@ mod tests {
         );
         assert_eq!(
             hover_text(&shifted(-1680), true, RATE, true),
-            "元の高さ C4 -0.3 → C4 -0.3\nタイミング -35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります。"
+            "元の高さ C4 -0.3 → C4 -0.3\nタイミング -35 ms\n伸び縮みが大きいため、不自然に聞こえることがあります"
         );
     }
 

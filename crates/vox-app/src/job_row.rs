@@ -196,7 +196,13 @@ fn describe_hidden(ui: &mut egui::Ui, full: &str) {
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::Shape;
+    use eframe::egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
     use super::*;
+    use crate::test_shapes::painted_shapes;
 
     /// 幅を 1 `char` = 10 px とする。
     fn fit(name: &str, max_width: f32) -> JobRowText {
@@ -304,6 +310,25 @@ mod tests {
                 (169.0, shortened("書き出しています: … 42%")),
             ],
         );
+    }
+
+    #[test]
+    fn j24_the_hover_of_a_shortened_line_keeps_the_period_of_the_source_text() {
+        const SENTENCE: &str = "Exporting the song is still running。";
+        // egui の既定の書体には「。」がないので、足りない文字を許す (確かめるのは文字の形でなく、文の中身)
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_shortened(ui, "Exporting…".to_string(), SENTENCE.to_string());
+        });
+        let pos = harness.get_by_role(Role::Label).rect().center();
+        harness.hover_at(pos);
+        for _ in 0..30 {
+            harness.step();
+        }
+        let shown = painted_shapes(&harness)
+            .into_iter()
+            .filter(|shape| matches!(shape, Shape::Text(text) if text.galley.text() == SENTENCE))
+            .count();
+        assert_eq!(shown, 1);
     }
 
     #[test]

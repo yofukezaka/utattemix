@@ -19,10 +19,10 @@ use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget, 
 use crate::test_shapes::small_texts;
 use crate::{recovery_dialog, startup};
 
-const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません。";
-const DISCARD_RECOVERY_HINT: &str = "自動保存した作業は消えて、元に戻せません。";
-const OVERWRITE_PROJECT_HINT: &str = "前のプロジェクトは消えて、元に戻せません。";
-const OVERWRITE_EXPORT_HINT: &str = "前のファイルは消えて、元に戻せません。";
+const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません";
+const DISCARD_RECOVERY_HINT: &str = "自動保存した作業は消えて、元に戻せません";
+const OVERWRITE_PROJECT_HINT: &str = "前のプロジェクトは消えて、元に戻せません";
+const OVERWRITE_EXPORT_HINT: &str = "前のファイルは消えて、元に戻せません";
 /// 表のホバーの文のすべて。
 const HINTS: [&str; 4] = [
     DISCARD_UNSAVED_HINT,

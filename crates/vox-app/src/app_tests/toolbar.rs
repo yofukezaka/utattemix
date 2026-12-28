@@ -214,7 +214,7 @@ fn b1_the_button_name_is_shown_as_a_tooltip_on_hover() {
 fn a_disabled_button_also_shows_its_name_as_a_tooltip() {
     // 履歴がないため無効の `元に戻す`。 無効の部品でも、ホバーで名前とキー、理由の 2 行が出る (`named_button` の
     // 共通の経路)
-    const TOOLTIP: &str = "元に戻す (Ctrl+Z)\n元に戻せる操作がありません。";
+    const TOOLTIP: &str = "元に戻す (Ctrl+Z)\n元に戻せる操作がありません";
     let mut fixture = Fixture::new("tb-b1c");
     fixture.harness.run_steps(3);
     assert_eq!(fixture.painted_label_count(TOOLTIP), 0);

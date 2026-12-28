@@ -550,7 +550,7 @@ fn z8_nothing_runs_during_a_transaction_or_while_closing() {
 
 const RESOLUTION: &str = "細かさ";
 const RESOLUTION_ITEMS: [&str; 6] = ["自動", "4分", "8分", "8分3連", "16分", "16分3連"];
-const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください。";
+const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください";
 const APPLY_SELECTED: &str = "選択中の音符を補正";
 const RESET_TO_ANALYSIS: &str = "音符を解析値に戻す";
 const ONE_TIMING_AND_HAND: &str =

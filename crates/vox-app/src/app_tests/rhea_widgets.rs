@@ -468,10 +468,7 @@ fn r10_the_tooltips_use_12_px() {
     // アイコンのボタンの名前 (無効と有効)。 キーのある無効のボタンは、キーと理由を足した 2 行
     let mut fixture = Fixture::new("rhea-tips");
     for (name, tooltip) in [
-        (
-            "元に戻す",
-            "元に戻す (Ctrl+Z)\n元に戻せる操作がありません。",
-        ),
+        ("元に戻す", "元に戻す (Ctrl+Z)\n元に戻せる操作がありません"),
         ("先頭へ", "先頭へ"),
     ] {
         let pos = fixture.part(Role::Button, name).rect().center();
@@ -482,7 +479,7 @@ fn r10_the_tooltips_use_12_px() {
     assert_tooltip(
         &mut fixture.harness,
         bpm,
-        "曲の速さです。 押すと「テンポと拍子」の画面が開きます。",
+        "曲の速さです。 押すと「テンポと拍子」の画面が開きます",
     );
 
     // 項目の説明: 揺れとふらつきのラベル (スライダーが無効と有効)
@@ -506,7 +503,7 @@ fn r10_the_tooltips_use_12_px() {
         assert_tooltip(
             &mut fixture.harness,
             resolution.center(),
-            "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください。",
+            "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください",
         );
     }
 

@@ -78,7 +78,7 @@ const ALIGNMENT_UNREADABLE: &str = "カラオケ音源を読み込めないた�
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
 /// 開始位置補正の限度を超える候補の理由。
-const BEYOND_OFFSET_LIMIT: &str = "動かせる範囲を超えるため、選べません。";
+const BEYOND_OFFSET_LIMIT: &str = "動かせる範囲を超えるため、選べません";
 /// ④ の手順 1 の説明の文。
 const EXPORT_DESCRIPTION: &str = "カラオケと歌を合わせた、1 つの音源ファイルにします。";
 

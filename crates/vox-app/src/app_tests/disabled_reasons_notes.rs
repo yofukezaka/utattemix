@@ -23,40 +23,42 @@ use super::vocal_alignment::{Gates, not_found};
 use super::vocal_editor::{SCROLL_NOTCHES, note, note_a, note_b};
 use super::*;
 
-const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます。";
-const NO_KARAOKE: &str = "カラオケ音源を読み込むと使えます。";
-const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-const KARAOKE_MISSING: &str = "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください。";
-const ANALYZING: &str = "音符に分け終わると使えます。";
-const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます。";
-const NO_NOTES: &str = "このトラックには音符がありません。";
-const NO_SELECTION: &str = "音符を選ぶと使えます。";
-const NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください。";
+const NO_VOCAL: &str = "歌ってみたボーカルを読み込むと使えます";
+const NO_KARAOKE: &str = "カラオケ音源を読み込むと使えます";
+const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
+const KARAOKE_MISSING: &str = "カラオケ音源が見つからないか、読み込めません。 そのトラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
+const ANALYZING: &str = "音符に分け終わると使えます";
+const NOT_ANALYZED: &str = "「解析」→「音符を解析し直す」で音符に分けると使えます";
+const NO_NOTES: &str = "このトラックには音符がありません";
+const NO_SELECTION: &str = "音符を選ぶと使えます";
+const NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください";
 const SPLIT_IN_MENU: &str =
-    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください。";
-const MERGE_NO_RUN: &str = "すき間なくつながった音符を 2 つ以上選ぶと結合できます。";
-const MERGE_REFUSED: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
-const MERGE_OTHER: &str = "この音符は結合できません。";
-const SPLIT_HERE: &str = "この位置では分割できません。";
-const ALREADY_MUTED: &str = "選んだ音符は、もう無音です。";
-const NOTHING_MUTED: &str = "選んだ音符に、無音のものがありません。";
-const NOTHING_TO_RESET: &str = "選んだ音符に、解析した値へ戻せるものがありません。";
-const NOTHING_CONNECTED: &str = "後ろに、まだ選んでいない、すき間なくつながった音符がありません。";
-const NOTHING_PITCH: &str = "選んだ音符の音の高さは、手で変えていません。";
-const NOTHING_TIMING: &str = "選んだ音符の開始位置と長さは、手で変えていません。";
-const NOTHING_CURVE: &str = "選んだ音符に、描いたカーブがありません。";
-const JUDGING: &str = "テンポとキーの判定が終わると使えます。";
-const SEARCHING: &str = "歌い出しの位置を探し終わると使えます。";
-const BEYOND_LIMIT: &str = "動かせる範囲を超えるため、選べません。";
-const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません。";
-const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません。";
-const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません。";
+    "分けたい所にポインターを合わせて S を押すか、右クリックの「ここで分割」を使ってください";
+const MERGE_NO_RUN: &str = "すき間なくつながった音符を 2 つ以上選ぶと結合できます";
+const MERGE_REFUSED: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます";
+/// J を押したときのステータス表示の文 (ホバーと違い、最後の句点がある)。
+const MERGE_REFUSED_STATUS: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
+const MERGE_OTHER: &str = "この音符は結合できません";
+const SPLIT_HERE: &str = "この位置では分割できません";
+const ALREADY_MUTED: &str = "選んだ音符は、もう無音です";
+const NOTHING_MUTED: &str = "選んだ音符に、無音のものがありません";
+const NOTHING_TO_RESET: &str = "選んだ音符に、解析した値へ戻せるものがありません";
+const NOTHING_CONNECTED: &str = "後ろに、まだ選んでいない、すき間なくつながった音符がありません";
+const NOTHING_PITCH: &str = "選んだ音符の音の高さは、手で変えていません";
+const NOTHING_TIMING: &str = "選んだ音符の開始位置と長さは、手で変えていません";
+const NOTHING_CURVE: &str = "選んだ音符に、描いたカーブがありません";
+const JUDGING: &str = "テンポとキーの判定が終わると使えます";
+const SEARCHING: &str = "歌い出しの位置を探し終わると使えます";
+const BEYOND_LIMIT: &str = "動かせる範囲を超えるため、選べません";
+const NOTHING_MANUAL: &str = "消して補正できる、手で直した値がありません";
+const NOTHING_TO_CLEAR: &str = "取り消せる補正がありません";
+const NOTHING_TO_CLEAR_SELECTED: &str = "選んだ音符に、消せる補正がありません";
 
 const MODULATION_HINT: &str =
-    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります。";
+    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります";
 const DRIFT_HINT: &str =
-    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります。";
-const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します。";
+    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります";
+const EDIT_ONSETS: &str = "音符の始まりの位置がずれているとき、縦の線を動かして直します";
 
 /// (有効か, ホバーで出た行)。
 pub(super) type Shown = (bool, Vec<String>);
@@ -624,7 +626,7 @@ fn h9_a_note_moved_by_hand_behind_gives_the_same_sentence_as_j() {
     let history = fixture.history();
     fixture.press_key_in_one_frame(Modifiers::NONE, Key::J);
     fixture.harness.run();
-    assert!(rows_below_name(&fixture).contains(&MERGE_REFUSED.to_string()));
+    assert!(rows_below_name(&fixture).contains(&MERGE_REFUSED_STATUS.to_string()));
     assert_eq!(fixture.history(), history);
 }
 

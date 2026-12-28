@@ -21,7 +21,7 @@ use vox_core::{
 
 use super::VoxApp;
 use crate::auto_correction::timing_sentences;
-use crate::messages::MERGE_REFUSED_MESSAGE;
+use crate::messages::{MERGE_REFUSED_MESSAGE, MERGE_REFUSED_REASON};
 use crate::note_select_tool::DrawableNote;
 use crate::split_point::round_to_hop;
 use crate::track_time::TrackTime;
@@ -202,7 +202,7 @@ impl VoxApp {
             self.planned_merge(),
             Some((_, MergeDecision::MovesHandPlacedNote))
         )
-        .then_some(MERGE_REFUSED_MESSAGE)
+        .then_some(MERGE_REFUSED_REASON)
     }
 
     /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が音符の領域の中 (欄の上を除く) で、音符の本体の上にあり

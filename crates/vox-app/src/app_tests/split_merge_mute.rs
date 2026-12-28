@@ -1569,7 +1569,10 @@ fn a_plan_kept_for_one_track_is_not_used_for_another() {
 // 場面は、上の `unmergeable_scene` (遠ざかる音符は、選んでいない 3 つ目) と `apart_scene`。
 
 /// 結合できない理由の文 (feature doc `2026-12-22-f122-timing-keys-and-menu.md` の `### 結合できない理由の文`)。
+/// J を押したときのステータス表示の形。
 const REFUSED: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
+/// 同じ理由の、選べない結合の項目のホバーの形 (最後の句点がない)。
+const REFUSED_HINT: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます";
 
 /// 結合の項目を持つ 2 つのメニュー。 項目の名前で区別する。
 const MERGE_ITEMS: [&str; 2] = ["音符を結合", "結合"];
@@ -1581,11 +1584,11 @@ impl Fixture {
         self.release_plain(Key::J);
     }
 
-    /// 描いた文のうち、結合できない理由の文の数。
+    /// 描いた文のうち、ホバーの形の、結合できない理由の文の数。
     fn refusals_painted(&self) -> usize {
         self.painted_texts()
             .iter()
-            .filter(|text| *text == REFUSED)
+            .filter(|text| *text == REFUSED_HINT)
             .count()
     }
 
