@@ -75,7 +75,7 @@ pub struct TimelineRects {
 }
 
 impl TimelineRects {
-    /// タイムライン全体の領域を、上から時間ルーラー (34 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
+    /// タイムライン全体の領域を、上から時間ルーラー (30 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
     /// 行は左から、スクロールバー (幅 S = 幅 − 96 px)、拡大・縮小のボタンの領域 (幅 96 px) に分ける。
     pub fn new(timeline: Rect) -> Self {
         let ruler_bottom = (timeline.top() + RULER_HEIGHT as f32).min(timeline.bottom());
@@ -1268,7 +1268,7 @@ pub fn paint(
     }
 
     // 時間ルーラーの目盛りと小節番号。 帯より上に描く。 目盛りの縦線は上の段の上端から下端まで引き、
-    // 時刻の文字はそのすぐ右の、上の段の上下中央に置く
+    // 時刻の文字はそのすぐ右に、行の箱の上端を上の段の上端に合わせて置く
     let time_row_bottom = rects.ruler.top() + RULER_TIME_ROW_HEIGHT as f32;
     for (x, label) in visible_ticks(vp) {
         let x = left + x as f32;
@@ -1280,8 +1280,8 @@ pub fn paint(
             Stroke::new(1.0, TICK_COLOR),
         );
         ruler_painter.text(
-            Pos2::new(x + 3.0, (rects.ruler.top() + time_row_bottom) / 2.0),
-            egui::Align2::LEFT_CENTER,
+            Pos2::new(x + 3.0, rects.ruler.top()),
+            egui::Align2::LEFT_TOP,
             label,
             egui::FontId::proportional(11.0),
             TICK_LABEL_COLOR,
@@ -1366,7 +1366,7 @@ mod tests {
     fn sized(width: f32, lanes_height: f32) -> TimelineRects {
         TimelineRects::new(Rect::from_min_size(
             Pos2::new(200.0, 50.0),
-            vec2(width, 34.0 + lanes_height + 16.0),
+            vec2(width, 30.0 + lanes_height + 16.0),
         ))
     }
 
@@ -1387,23 +1387,23 @@ mod tests {
     }
 
     #[test]
-    fn the_ruler_ends_34px_below_the_top() {
+    fn the_ruler_ends_30px_below_the_top() {
         // 上端は 50
         let rects = rects();
         assert_eq!(
-            rects.region_at(Pos2::new(700.0, 83.5)),
+            rects.region_at(Pos2::new(700.0, 79.5)),
             Some(TimelineRegion::Ruler)
         );
         assert_eq!(
-            rects.region_at(Pos2::new(700.0, 84.5)),
+            rects.region_at(Pos2::new(700.0, 80.5)),
             Some(TimelineRegion::Lanes)
         );
-        assert_eq!((rects.lanes.top(), rects.lanes.bottom()), (84.0, 434.0));
+        assert_eq!((rects.lanes.top(), rects.lanes.bottom()), (80.0, 434.0));
     }
 
     #[test]
     fn the_return_button_sits_8px_above_the_bottom_center_of_the_lanes() {
-        // レーンの領域は x 200〜1200、y 84〜434
+        // レーンの領域は x 200〜1200、y 80〜434
         assert_eq!(
             rects().return_button_rect(vec2(120.0, 32.0)),
             Some(Rect::from_min_max(

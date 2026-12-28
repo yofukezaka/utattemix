@@ -2174,7 +2174,7 @@ fn u19_the_first_row_and_the_first_lane_start_at_the_same_y_below_the_ruler() {
     assert_eq!(layout.track_list_row_tops.len(), 1);
     assert_eq!(layout.lane_tops.len(), 1);
     assert_eq!(layout.track_list_row_tops[0], layout.lane_tops[0]);
-    assert_eq!(layout.lane_tops[0], ruler_top + 34.0);
+    assert_eq!(layout.lane_tops[0], ruler_top + 30.0);
 }
 
 #[test]
