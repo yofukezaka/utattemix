@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use egui::accesskit::Role;
 use egui::{CornerRadius, Key, PointerButton, Rect, Stroke, StrokeKind, pos2};
-use vox_core::{Cents, Command, NoteId};
+use vox_core::{Cents, Command, NoteId, SessionEvent, ViewSettings};
 
 use super::note_selection::{at, ids};
 use super::playback_paging::button_event;
@@ -208,6 +208,23 @@ impl Fixture {
 
     fn send_key(&mut self, mods: Modifiers, key: Key) {
         self.send_keys(&[(mods, key)]);
+    }
+
+    /// プロジェクトを開いた出来事を渡して、差し替えの後の画面の状態にする。
+    fn replace_project(&mut self) {
+        let ctx = self.harness.ctx.clone();
+        self.harness.state_mut().handle_event_for_test(
+            &ctx,
+            SessionEvent::ProjectOpened {
+                path: PathBuf::from("replaced.voxproj"),
+                view: ViewSettings::default(),
+            },
+        );
+    }
+
+    /// フォーカスのある部品。
+    fn focused(&self) -> Option<egui::Id> {
+        self.harness.ctx.memory(|memory| memory.focused())
     }
 
     /// ステータス表示の中央 (押しても何も起こらない場所)。
@@ -757,6 +774,7 @@ enum Removal {
     Detail,
     CloseGuideStage,
     RemoveTrack,
+    ReplaceProject,
 }
 
 #[test]
@@ -768,6 +786,9 @@ fn k7_a_slider_that_leaves_the_screen_loses_the_frame() {
         (Which::GuideModulation, Removal::Detail),
         (Which::GuideModulation, Removal::CloseGuideStage),
         (Which::Volume, Removal::RemoveTrack),
+        // 一覧のスライダーは、差し替えの後も同じ場所にある
+        (Which::ListVolume, Removal::ReplaceProject),
+        (Which::Volume, Removal::ReplaceProject),
     ] {
         let mut fixture = scene("f212-k7-removed", which);
         fixture.click_knob(which);
@@ -810,10 +831,25 @@ fn k7_a_slider_that_leaves_the_screen_loses_the_frame() {
                 fixture.session_mut().undo();
                 fixture.harness.state_mut().select_track_for_test(id);
             }
+            Removal::ReplaceProject => {
+                fixture.replace_project();
+                fixture.harness.run();
+                fixture.assert_no_frame(&what);
+                fixture.harness.state_mut().select_track_for_test(id);
+            }
         }
         fixture.harness.run();
         fixture.assert_no_frame(&format!("{what}: 戻した後"));
     }
+}
+
+#[test]
+fn k7_replacing_the_project_forgets_the_places_of_the_sliders() {
+    let mut fixture = scene("f212-k7-forget", Which::Rate);
+    assert!(!fixture.app().layout().sliders.is_empty(), "前提");
+    fixture.replace_project();
+    // 次の描画の入力処理は、描き直す前の位置を使うので、差し替えで空にする
+    assert!(fixture.app().layout().sliders.is_empty());
 }
 
 #[test]
@@ -1016,7 +1052,8 @@ fn inputs_piled_up_in_one_frame_work_in_their_order() {
         key_event(NONE, RIGHT),
     ]);
     fixture.harness.run_steps(3);
-    assert_eq!(fixture.slider_value(Which::Rate), value + 1.0);
+    assert_eq!(value, 50.0, "前提");
+    assert_eq!(fixture.slider_value(Which::Rate), 51.0);
     assert_eq!(timing_of(&fixture, 1), span(1010, 300));
     fixture.assert_no_frame("外を押した");
 
@@ -1031,7 +1068,8 @@ fn inputs_piled_up_in_one_frame_work_in_their_order() {
         key_event(NONE, RIGHT),
     ]);
     fixture.harness.run_steps(3);
-    assert_eq!(fixture.slider_value(Which::Rate), value + 2.0);
+    assert_eq!(value, 51.0, "前提");
+    assert_eq!(fixture.slider_value(Which::Rate), 53.0);
     assert_eq!(timing_of(&fixture, 1), span(1010, 300), "音符は動かない");
     fixture.assert_frame_on(Which::Rate, "たまった入力の後");
 
@@ -1048,4 +1086,179 @@ fn inputs_piled_up_in_one_frame_work_in_their_order() {
     fixture.harness.run_steps(3);
     assert_eq!(fixture.slider_value(Which::Rate), value);
     assert_eq!(timing_of(&fixture, 1), span(1020, 300));
+}
+
+// ---- 部品の縁の内側と外側 ----
+
+/// 部品 `rect` の 4 辺から `distance` px の位置 (正は外側、負は内側)。 左右の辺は縦の中央、上下の辺は左から 30% の位置。
+fn edge_points(rect: Rect, distance: f32) -> [(&'static str, Pos2); 4] {
+    let x = rect.left() + rect.width() * 0.3;
+    let y = rect.center().y;
+    [
+        ("左", pos2(rect.left() - distance, y)),
+        ("右", pos2(rect.right() + distance, y)),
+        ("上", pos2(x, rect.top() - distance)),
+        ("下", pos2(x, rect.bottom() + distance)),
+    ]
+}
+
+#[test]
+fn k4_a_press_just_outside_a_slider_neither_moves_the_value_nor_frames_it() {
+    for which in ALL {
+        let mut fixture = scene("f212-edge-outside", which);
+        let rect = fixture.slider_rect(which);
+        let value = fixture.slider_value(which);
+        for distance in [0.5, 1.0, 2.0, 4.0] {
+            for (side, pos) in edge_points(rect, distance) {
+                let what = format!("{which:?} {side}の {distance} px 外");
+                fixture.press_frame(pos);
+                assert_eq!(fixture.slider_value(which), value, "{what}: 押した描画");
+                fixture.assert_no_frame(&what);
+                fixture.release_frame(pos);
+                fixture.harness.run();
+                assert_eq!(fixture.slider_value(which), value, "{what}: 離した後");
+                fixture.assert_no_frame(&what);
+            }
+        }
+        // 外で押して、部品の上へ動かしても変わらない
+        let [_, _, _, (_, below)] = edge_points(rect, 2.0);
+        let inside = pos2(rect.left() + rect.width() * 0.8, rect.center().y);
+        fixture.press_frame(below);
+        fixture.frame_with(vec![Event::PointerMoved(inside)]);
+        fixture.release_frame(inside);
+        fixture.harness.run();
+        assert_eq!(
+            fixture.slider_value(which),
+            value,
+            "{which:?}: 外からのドラッグ"
+        );
+        fixture.assert_no_frame("外からのドラッグ");
+    }
+}
+
+#[test]
+fn k4_a_press_just_inside_a_slider_moves_the_value_and_frames_it() {
+    for which in ALL {
+        for index in 0..4 {
+            let mut fixture = scene("f212-edge-inside", which);
+            let (side, pos) = edge_points(fixture.slider_rect(which), -0.5)[index];
+            fixture.click_in_frames(pos);
+            fixture.assert_frame_on(which, side);
+            if which.is_percent() {
+                let value = fixture.slider_value(which);
+                match side {
+                    "左" => assert_eq!(value, 0.0, "{which:?} {side}"),
+                    "右" => assert_eq!(value, 100.0, "{which:?} {side}"),
+                    _ => assert_ne!(value, 50.0, "{which:?} {side}"),
+                }
+            }
+        }
+    }
+}
+
+// ---- 1 回の描画にたまった入力 (Tab、離す、Esc) ----
+
+#[test]
+fn k6_a_tab_before_an_arrow_in_the_same_frame_still_moves_the_focus() {
+    // `just_framed` は、押した次の描画 (矢印キーを止める設定が効く前)
+    let framed = |just_framed: bool| {
+        let mut fixture = scene("f212-tab-arrow", Which::Rate);
+        if just_framed {
+            let pos = fixture.knob_pos(Which::Rate);
+            fixture.press_frame(pos);
+        } else {
+            fixture.click_knob(Which::Rate);
+        }
+        fixture
+    };
+    for tab_mods in [NONE, Modifiers::SHIFT] {
+        for just_framed in [false, true] {
+            // Tab だけを送ったときの移り先
+            let mut only_tab = framed(just_framed);
+            let slider = only_tab.focused();
+            only_tab.send_key(tab_mods, Key::Tab);
+            let expected = only_tab.focused();
+            assert_ne!(expected, slider, "前提");
+            for arrow in [RIGHT, Key::ArrowUp] {
+                let what = format!("{tab_mods:?} Tab と {arrow:?}、押した直後: {just_framed}");
+                let mut fixture = framed(just_framed);
+                fixture.send_keys(&[(tab_mods, Key::Tab), (NONE, arrow)]);
+                assert_eq!(fixture.focused(), expected, "{what}");
+                assert_eq!(fixture.slider_value(Which::Rate), 50.0, "{what}");
+                assert_eq!(timing_of(&fixture, 1), None, "{what}");
+                let pitch = (arrow == Key::ArrowUp).then_some(Cents(6100.0));
+                assert_eq!(note_of(&fixture, 1).center.manual, pitch, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn k4_a_release_and_a_press_outside_in_one_frame_remove_the_frame() {
+    for which in [Which::Volume, Which::Rate] {
+        let mut fixture = scene("f212-release-press", which);
+        let pos = fixture.knob_pos(which);
+        fixture.press_frame(pos);
+        fixture.assert_frame_on(which, "前提");
+        let blank = fixture.blank_pos();
+        fixture.frame_with(vec![
+            button_event(pos, PointerButton::Primary, false),
+            Event::PointerMoved(blank),
+            button_event(blank, PointerButton::Primary, true),
+            button_event(blank, PointerButton::Primary, false),
+        ]);
+        fixture.assert_no_frame("同じ描画");
+        fixture.harness.run();
+        fixture.assert_no_frame("落ち着いた後");
+        fixture.send_key(NONE, RIGHT);
+        assert_eq!(timing_of(&fixture, 1), span(1010, 300), "{which:?}");
+    }
+}
+
+#[test]
+fn k5_a_press_and_a_release_just_outside_in_one_frame_frame_the_slider() {
+    for which in ALL {
+        let mut fixture = scene("f212-one-frame-drag", which);
+        let rect = fixture.slider_rect(which);
+        let x = fixture.knob_pos(which).x;
+        let inside = pos2(x, rect.bottom() - 0.2);
+        let outside = pos2(x, rect.bottom() + 5.4);
+        fixture.frame_with(vec![
+            Event::PointerMoved(inside),
+            button_event(inside, PointerButton::Primary, true),
+            Event::PointerMoved(outside),
+            button_event(outside, PointerButton::Primary, false),
+        ]);
+        fixture.assert_frame_on(which, "同じ描画");
+        fixture.harness.run();
+        fixture.assert_frame_on(which, "落ち着いた後");
+    }
+}
+
+#[test]
+fn k6_escape_in_the_frame_of_a_click_works_in_the_order_of_the_events() {
+    for which in [Which::Volume, Which::Rate] {
+        let mut fixture = scene("f212-click-escape", which);
+        let pos = fixture.knob_pos(which);
+        let value = fixture.slider_value(which);
+        let click = [
+            Event::PointerMoved(pos),
+            button_event(pos, PointerButton::Primary, true),
+            button_event(pos, PointerButton::Primary, false),
+        ];
+        // 押す、離す、Esc: 枠は外れる
+        let mut events = click.to_vec();
+        events.push(key_event(NONE, Key::Escape));
+        fixture.frame_with(events);
+        fixture.harness.run();
+        fixture.assert_no_frame("押す、離す、Esc");
+        fixture.send_key(NONE, RIGHT);
+        assert_eq!(fixture.slider_value(which), value, "{which:?}");
+        // Esc、押す、離す: 枠が付く
+        let mut events = vec![key_event(NONE, Key::Escape)];
+        events.extend(click);
+        fixture.frame_with(events);
+        fixture.harness.run();
+        fixture.assert_frame_on(which, "Esc、押す、離す");
+    }
 }

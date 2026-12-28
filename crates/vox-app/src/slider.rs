@@ -11,7 +11,7 @@
 use eframe::egui::epaint::{CircleShape, Shadow};
 use eframe::egui::style::HandleShape;
 use eframe::egui::{
-    Color32, CornerRadius, Event, EventFilter, Id, Key, Painter, PointerButton, Pos2, Rect,
+    Color32, Context, CornerRadius, Event, EventFilter, Id, Painter, PointerButton, Pos2, Rect,
     Response, Sense, Slider, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
@@ -102,10 +102,29 @@ pub(crate) fn draw_slider(
     (response, layout)
 }
 
+/// この描画で、フォーカスを保つスライダー `id` を指定する (`None` は指定なし)。 部品を描く前に呼ぶ。
+///
+/// egui は、押した部品の外で離すと、短い移動ならクリックとみなして、部品を置く時点でその部品のフォーカスを外す。
+/// 指定したスライダーは、置いた直後に取り戻す (枠を 1 描画も消さない)。
+pub(crate) fn keep_focus(ctx: &Context, id: Option<Id>) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(kept_focus_key(), (pass, id)));
+}
+
+/// `keep_focus` の指定を置く場所。
+fn kept_focus_key() -> Id {
+    Id::unique("slider_kept_focus")
+}
+
 /// フォーカスのあるスライダー `response` に、矢印キーでフォーカスを隣へ移さない設定をして、部品の矩形 `rect` の内側に
 /// 枠を描く。 部品を置いた直後に呼ぶ。
 fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
-    reclaim_focus_on_release(ui, response);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let kept = ui.data(|data| data.get_temp::<(u64, Option<Id>)>(kept_focus_key()))
+        == Some((pass, Some(response.id)));
+    if kept && response.enabled() && ui.memory(|memory| memory.focused().is_none()) {
+        response.request_focus();
+    }
     if !response.has_focus() {
         return;
     }
@@ -128,41 +147,14 @@ fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
     );
 }
 
-/// 押したスライダーを外で離すと、egui はクリックとみなせる短い移動のときに、部品を置く時点でフォーカスを外す。
-/// 離した描画で外されたら取り戻す (枠を 1 描画も消さない)。 Esc で外れたときと、ほかの部品がフォーカスを得たときは
-/// 取り戻さない。
-fn reclaim_focus_on_release(ui: &Ui, response: &Response) {
-    if !(response.clicked() || response.drag_stopped()) || !response.lost_focus() {
-        return;
-    }
-    let released = ui.input(|input| {
-        let last_button = input.events.iter().rev().find_map(|event| match event {
-            Event::PointerButton {
-                button, pressed, ..
-            } => Some((*button, *pressed)),
-            _ => None,
-        });
-        // Esc は、ショートカットが `events` から取り除くので、届いたままの入力を見る
-        let escaped = input.raw.events.iter().any(|event| {
-            matches!(
-                event,
-                Event::Key {
-                    key: Key::Escape,
-                    pressed: true,
-                    ..
-                }
-            )
-        });
-        last_button == Some((PointerButton::Primary, false)) && !escaped
-    });
-    if released && ui.memory(|memory| memory.focused().is_none()) {
-        response.request_focus();
-    }
-}
-
 /// 0〜100 % の整数を選ぶスライダーを、幅 `width` で描く。 `name` は読み上げの名前。 フォーカスがある間は外周に白い枠を
 /// 付ける (左右の矢印キーは、アプリの入力処理が 1 ずつ動かす)。 ポインターでは 50% に吸い付く (`snaps`)。
 pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &str) -> Response {
+    // egui は、直接当たる部品のない位置を、`interact_radius` までの近くの部品の上とみなす。 スライダーのすぐ外の
+    // 押しで値が動かないように、縁の外を受け止める部品を、スライダーより後ろ (先) に置く。 大きさはスライダーを
+    // 置いた後に決まるので、順番だけを先に取る
+    let margin_id = ui.next_auto_id().with("percent_slider_margin");
+    ui.interact(Rect::NOTHING, margin_id, Sense::hover());
     // 透明にした `egui::Slider` を置く。 つまみの形は、値が動く範囲を `knob_range` にそろえるために指定する
     let response = theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
         ui.set_opacity(0.0);
@@ -178,6 +170,12 @@ pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &s
         )
     })
     .accessible_name(name);
+    // クリックとドラッグを受け止める。 Tab の移り先にはしない
+    ui.interact(
+        response.rect.expand(ui.style().interaction.interact_radius),
+        margin_id,
+        Sense::CLICK | Sense::DRAG,
+    );
     snap_to_half(ui, &response, percent);
     paint_slider(
         ui.painter(),

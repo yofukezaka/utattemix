@@ -64,6 +64,8 @@ enum InputEvent {
     Release(Pos2, Modifiers),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
     FocusLost,
+    /// スライダーに枠がある間の Esc の押下 (修飾キーなし)。 枠を外す。
+    SliderEscape,
     /// スライダーに枠がある間の ← / → の押下。 `increase` は →、`plain` は修飾キーなし。
     SliderArrow {
         increase: bool,
@@ -107,9 +109,12 @@ impl VoxApp {
     /// 1 フレームにまとまっていても押したイベントと移動のイベントの位置による。
     pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
         // ショートカットより先に、枠があるスライダーの ← / → を抜き取る
-        let (events, arrow_moves_focus) = self.take_input_events(ctx);
+        let (events, focus_move) = self.take_input_events(ctx);
         self.handle_shortcuts(ctx);
         let (pos, time) = ctx.input(|i| (i.pointer.latest_pos(), i.time));
+        let released = events
+            .iter()
+            .any(|event| matches!(event, InputEvent::Release(..)));
         // 離す出来事が届かないまま、押している印が残らないようにする (描画しない間に離した場合)。 この描画に出来事が
         // あるボタンは、下のループで届いた順に処理する
         ctx.input(|i| {
@@ -346,16 +351,26 @@ impl VoxApp {
                     // 離すイベントが来ないままドラッグが終わる。 トランザクションを開いたままにしない
                     self.cancel_tools(CancelKind::Commit);
                 }
+                InputEvent::SliderEscape => {
+                    if let Some(slider) = self.focused_slider(ctx) {
+                        ctx.memory_mut(|memory| memory.surrender_focus(slider.id));
+                    }
+                }
                 InputEvent::SliderArrow { increase, plain } => {
                     self.on_slider_arrow(ctx, increase, plain);
                 }
             }
         }
+        let focused = self.focused_slider(ctx).map(|slider| slider.id);
         // egui は、フォーカスを得た描画と次の描画に届いた矢印キーを、隣の部品への移動にする (移動を止める設定が効くのは
-        // その後)。 スライダーにフォーカスがあれば、その移動を取り消す
-        if arrow_moves_focus && self.focused_slider(ctx).is_some() {
-            ctx.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+        // その後)。 スライダーにフォーカスがあれば、その移動を取り消すか、矢印キーが上書きした Tab の移動に戻す
+        if focused.is_some()
+            && let Some(direction) = focus_move
+        {
+            ctx.memory_mut(|memory| memory.move_focus(direction));
         }
+        // 離した描画で egui がスライダーのフォーカスを外しても、上の出来事の後にあるフォーカスは保つ
+        crate::slider::keep_focus(ctx, focused.filter(|_| released));
         self.reapply_timing_snap(ctx);
         self.reapply_slider_snap(ctx);
         // ポインターの形は、後に設定したものが勝つので、弱い順に設定する (つかめる形、左右の矢印、十字、パネルの境界、
@@ -415,15 +430,16 @@ impl VoxApp {
     }
 
     /// このフレームの出来事を `InputEvent` にする。 届いた順に見て、その時点でスライダーにフォーカスがある (左ボタンの押しで
-    /// 移る分を含む) ときの ← / → の押下は、egui の入力から抜き取って `SliderArrow` にする (ショートカットにも部品にも届かない)。
-    /// もう 1 つの値は、egui がフォーカスを動かすキーのうち、最後のものが矢印キー (修飾キーなし) か (後の Tab の移動は
-    /// 取り消さない)。
-    fn take_input_events(&self, ctx: &egui::Context) -> (Vec<InputEvent>, bool) {
+    /// 移る分を含む) ときの ← / → の押下は、egui の入力から抜き取って `SliderArrow` にする (ショートカットにも部品にも届かない。
+    /// Tab より後のものは、移り先の部品がまだ分からないので、捨てる)。 もう 1 つの値は、egui のフォーカスの移動を
+    /// 差し替える向き。 Tab があればその向き、なければ、矢印キー (修飾キーなし) の移動を取り消す `None` の向きにする。
+    fn take_input_events(&self, ctx: &egui::Context) -> (Vec<InputEvent>, Option<FocusDirection>) {
         let received = ctx.input(|i| i.events.clone());
         let mut on_slider = self.focused_slider(ctx).is_some();
         let mut events = Vec::new();
         let mut taken = Vec::new();
-        let mut arrow_moves_focus = false;
+        let mut arrow = false;
+        let mut tab = None;
         for (index, event) in received.iter().enumerate() {
             match event {
                 Event::PointerButton {
@@ -437,31 +453,36 @@ impl VoxApp {
                 } => {
                     on_slider =
                         *button == PointerButton::Primary && self.slider_at(ctx, *pos).is_some();
+                    // 後の押しは、先の Tab の移り先より優先する
+                    tab = None;
                 }
                 Event::Key {
                     key,
                     pressed: true,
                     modifiers,
                     ..
-                } => {
-                    match key {
-                        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
-                            if !modifiers.any() =>
-                        {
-                            arrow_moves_focus = true;
+                } => match key {
+                    Key::Tab if !modifiers.any() => tab = Some(FocusDirection::Next),
+                    Key::Tab if modifiers.shift_only() => tab = Some(FocusDirection::Previous),
+                    Key::Escape if !modifiers.any() && on_slider => {
+                        on_slider = false;
+                        events.push(InputEvent::SliderEscape);
+                    }
+                    Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+                        arrow |= !modifiers.any();
+                        if on_slider && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
+                            if tab.is_none() {
+                                events.push(InputEvent::SliderArrow {
+                                    increase: *key == Key::ArrowRight,
+                                    plain: !modifiers.any(),
+                                });
+                            }
+                            taken.push(index);
+                            continue;
                         }
-                        Key::Tab => arrow_moves_focus = false,
-                        _ => {}
                     }
-                    if on_slider && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
-                        events.push(InputEvent::SliderArrow {
-                            increase: *key == Key::ArrowRight,
-                            plain: !modifiers.any(),
-                        });
-                        taken.push(index);
-                        continue;
-                    }
-                }
+                    _ => {}
+                },
                 _ => {}
             }
             events.extend(input_events(event));
@@ -476,7 +497,7 @@ impl VoxApp {
                 });
             });
         }
-        (events, arrow_moves_focus)
+        (events, tab.or(arrow.then_some(FocusDirection::None)))
     }
 
     /// 左右と右端のドラッグの最中に、吸い付くか (「拍に合わせる」の設定と Alt) が最後に当てたものと違えば、ポインターが
