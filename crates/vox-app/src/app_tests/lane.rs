@@ -819,7 +819,7 @@ const ALTERNATE_LANE_COLOR: Color32 = Color32::from_rgb(0x15, 0x17, 0x1D);
 
 impl Fixture {
     /// `index` 番目のトラックの縮小と展開を、画面の操作を通さずに切り替える。
-    fn toggle_collapsed(&mut self, index: usize) {
+    pub(super) fn toggle_collapsed(&mut self, index: usize) {
         let id = self.track_id(index);
         self.harness.state_mut().toggle_collapsed_for_test(id);
         self.harness.run();
@@ -837,7 +837,7 @@ impl Fixture {
     }
 
     /// レーンの表示領域の上端から測った、各レーンの上端。 トラック一覧の行の上端と同じことも確かめる。
-    fn lane_offsets(&self) -> Vec<f32> {
+    pub(super) fn lane_offsets(&self) -> Vec<f32> {
         let layout = self.app().layout();
         assert_eq!(
             layout.track_list_row_tops, layout.lane_tops,
@@ -848,7 +848,7 @@ impl Fixture {
     }
 
     /// 塗った矩形のうち、色が `color` のもの。
-    fn filled_rects(&self, color: Color32) -> Vec<Rect> {
+    pub(super) fn filled_rects(&self, color: Color32) -> Vec<Rect> {
         self.shapes()
             .into_iter()
             .filter_map(|shape| match shape {
@@ -859,7 +859,7 @@ impl Fixture {
     }
 
     /// トラック一覧の各行の役割の色の帯 (幅 4 px) の高さ。 上の行から順。
-    fn strip_heights(&self) -> Vec<f32> {
+    pub(super) fn strip_heights(&self) -> Vec<f32> {
         let mut strips: Vec<Rect> = ROLE_COLORS
             .into_iter()
             .flat_map(|color| self.filled_rects(color))
@@ -870,7 +870,7 @@ impl Fixture {
     }
 
     /// 再生位置を変えずに、選んでいるトラックを `index` 番目にする。
-    fn preselect(&mut self, index: usize) {
+    pub(super) fn preselect(&mut self, index: usize) {
         let id = self.track_id(index);
         self.harness.state_mut().select_track_for_test(id);
         self.harness.run();

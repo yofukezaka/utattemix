@@ -394,7 +394,7 @@ fn r3_the_slider_and_checkbox_rows_of_the_inspector_keep_their_heights() {
     }
 }
 
-/// トラック一覧の参照切れの行は、名前と役割の間が変わらない。
+/// トラック一覧の参照切れの行は、`参照切れ` と名前を 2 段目 (行の上端から 19〜40 px) に並べる。
 #[test]
 fn r3_the_missing_track_row_keeps_its_height() {
     for pixels_per_point in SCALES {
@@ -404,14 +404,17 @@ fn r3_the_missing_track_row_keeps_its_height() {
         std::fs::remove_file(&source).unwrap();
         fixture.open_dir(&project);
 
-        let name = role_rect(&fixture, Role::Label, "参照切れ");
-        let role = role_rect(&fixture, Role::Label, "歌ってみたボーカル");
-        // 名前の行 (20 px) の中央に文があり、部品の間 4 px の下が役割の行
-        let offset = role.top() - name.center().y;
-        assert!(
-            (offset - 14.0).abs() <= 0.5,
-            "表示倍率 {pixels_per_point}: {offset}"
-        );
+        let what = format!("表示倍率 {pixels_per_point}");
+        let top = fixture.app().layout().track_list_row_tops[0];
+        let mark = role_rect(&fixture, Role::Label, "参照切れ");
+        let name = role_rect(&fixture, Role::Label, "a");
+        for rect in [mark, name] {
+            assert!(
+                (rect.center().y - (top + 29.5)).abs() <= 1.0,
+                "{what}: {rect:?}、行の上端 {top}"
+            );
+        }
+        assert_px(name.left() - mark.right(), 8.0, &format!("{what} の間"));
     }
 }
 

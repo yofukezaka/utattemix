@@ -113,6 +113,7 @@ mod timing_menu;
 mod timing_nudge;
 mod toolbar;
 mod track_key;
+mod track_row;
 mod ui_actions;
 mod usage_window;
 mod version_window;
@@ -1225,18 +1226,22 @@ fn u1_the_app_starts_and_shows_menus_and_toolbar() {
 #[test]
 fn u2_the_menu_loads_a_track_with_each_role() {
     let cases = [
-        ("カラオケ音源", TrackRole::Karaoke),
-        ("オリジナル音源", TrackRole::OriginalMix),
-        ("オリジナルボーカル", TrackRole::OriginalVocal),
-        ("歌ってみたボーカル", TrackRole::CoverVocal),
+        ("カラオケ音源", TrackRole::Karaoke, "KARAOKE"),
+        ("オリジナル音源", TrackRole::OriginalMix, "ORIGINAL"),
+        (
+            "オリジナルボーカル",
+            TrackRole::OriginalVocal,
+            "ORIGINAL VOCAL",
+        ),
+        ("歌ってみたボーカル", TrackRole::CoverVocal, "VOCAL 01"),
     ];
-    for (item, role) in cases {
+    for (item, role, kind) in cases {
         let mut fixture = Fixture::new("u2");
         let path = fixture.tmp.write("sine.wav", &l1_wav());
         fixture.start_load(item, &path);
         fixture.wait_jobs_and_reopen();
         assert_eq!(fixture.label_count("sine"), 1, "{item}: トラックの名前");
-        assert_eq!(fixture.label_count(item), 1, "{item}: 役割の表示");
+        assert_eq!(fixture.label_count(kind), 1, "{item}: 種類の表記");
         let tracks = fixture.session().document().tracks().to_vec();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].role, role, "{item}");

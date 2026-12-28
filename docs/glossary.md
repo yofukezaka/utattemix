@@ -303,6 +303,9 @@
 | 上段の元の高さ | `UpperPaneHeight` (`preferred`) | 上段が本来とる高さ (px)。 画面の上段の高さは、この値と中央の左の列の高さから毎回求める。 列が低くて上段が縮んでいる間も変わらない。 最初の 4:6 と境界のドラッグで決まる。 `UpperPaneHeight::planned` は、この値を決めず・書き換えずに、ある列の高さで出るはずの上段の高さを返す (縦の表示位置の置き直しが使う)。 プロジェクトには保存せず、配置の記憶が覚えて次の起動で与える (f173、#340) |
 | パネルの境界の押し | `border_press` (`Borders`、`BorderPressPlugin`、`show`) (vox-app) | 右ペイン・下段・トラック一覧の境界の範囲の左ボタンの押し。 境界の操作だけを始め、下や近くの部品と自前の操作は始めない (f183) |
 | 配置の記憶 | `layout_memory` (`PaneSizes`、`SavedLayout`、`load`、`save`、`WindowMemory`、`normal_geometry_or_place`、`file_path`、`warn_if_unreadable`)、`log_bridge::EframeStorageLog` (vox-app) | ウィンドウの位置・大きさ・最大化と、上段の元の高さ、トラック一覧と右ペインの幅を覚え、次の起動で戻すこと。 プロジェクトには保存せず、設定フォルダの `window_layout.ron` に置く。 `WindowMemory` は、最小化していない間のウィンドウの状態の写しを持つ (#340) |
+| 行の縮小・展開 | `TimelineState::is_collapsed`・`toggle_collapsed`、`track_list::toggled_track`、`LANE_HEIGHT`・`COLLAPSED_LANE_HEIGHT` | トラック一覧の行と波形のレーンを、高さ 96 px (展開) と 44 px (縮小) で切り替えること (f209)。 行の最上段を押して切り替える。 時間の軸の拡大・縮小 (`ホイールの拡大・縮小` など) とは別のもの。 UI の状態で、保存せず、「元に戻す」の対象にしない |
+| 種類の表記 | `track_list::kind_labels` | トラック一覧の行の最上段に出す英字の表記。 `KARAOKE`、`VOCAL nn` (歌ってみたボーカルだけを表示の順に数えた番号)、`ORIGINAL`、`ORIGINAL VOCAL`。 メニューの日本語の役割名 (`ROLE_LABELS`) とは別 |
+| `MUTE`・`SOLO` | `theme::toggle_button` (`widgets.rs`)、`TrackListAction::SetMute`・`SetSolo` | トラック一覧の行の、ミュートとソロを切り替えるボタン。 「詳細」のチェックボックス「ミュート」「ソロ」と同じ値を変える |
 | 下段のタブ | `LowerTab` | 下段で表示するもの。 ボーカル編集 (`VocalEditor`) とミキサー (`MixerTab`) |
 | ボーカル編集 | `VocalEditor` | 下段のタブの 1 つ。 音符とピッチカーブを表示・編集する。 横軸をタイムラインと共有する。 対象は選んだ歌ってみたボーカルのトラック |
 | ミキサー (タブ) | `MixerTab` | 下段のタブの 1 つ。 トラックの出力を足し合わせる処理の `Mixer` とは別のもの |

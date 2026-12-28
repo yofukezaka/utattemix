@@ -75,7 +75,7 @@ use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
 use crate::timing_drag::drag_text;
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
-use crate::track_list::{self, TrackListView};
+use crate::track_list::{self, TrackListAction, TrackListView};
 use crate::track_time::TrackTime;
 use crate::usage_window::UsageWindow;
 use crate::version_window::VersionWindow;
@@ -981,6 +981,10 @@ impl VoxApp {
                 let rects = TimelineRects::new(timeline_rect);
                 // 表示の順 (カラオケ音源、歌ってみたボーカル、オリジナルの順)。 行・レーン・参照切れの表示は、この順で作る
                 let tracks = track_list::display_order(self.session.document().tracks());
+                // 一覧の最上段が押されていれば、高さを決める前に切り替えて、行とレーンを同じ描画で変える
+                if track_list_visible && let Some(id) = track_list::toggled_track(ui, &tracks) {
+                    self.timeline.toggle_collapsed(id);
+                }
                 // 行とレーンの高さを表示の順に渡す。 なくなったトラックの縮小の状態は、ここで捨てる
                 self.timeline.set_lanes(&tracks);
                 self.timeline.set_geometry(
@@ -1018,16 +1022,12 @@ impl VoxApp {
                         selected: self.selection.track,
                         missing: &missing_flags,
                     };
-                    let clicked = track_list::show(
-                        ui,
-                        list_rect,
-                        &view,
-                        &mut self.layout.track_list_row_tops,
-                        &mut self.layout.track_rows,
-                        &mut self.layout.track_strips,
-                    );
-                    if let Some(id) = clicked {
-                        self.select_track(id);
+                    let output = track_list::show(ui, list_rect, &view);
+                    self.layout.track_list_row_tops = output.row_tops;
+                    self.layout.track_rows = output.rows;
+                    self.layout.track_strips = output.strips;
+                    if let Some(action) = output.action {
+                        self.run_track_list_action(action);
                     }
                     self.layout.track_list = Some(list_rect);
                     self.layout.resize_handle = Some(panels::handle_rect(list_rect, Edge::Right));
@@ -1924,6 +1924,18 @@ impl VoxApp {
         self.commit_pending_input();
         self.cancel_tools(CancelKind::Commit);
         edit_tool::commit_open_transaction(&mut self.session);
+    }
+
+    /// トラック一覧の操作を実行する。 `MUTE` と `SOLO` は、入力中の欄を先に確定してから 1 つのコマンドにする
+    /// (1 回のクリックが「元に戻す」の 1 回になる)。 選択と表示対象は変えない。
+    fn run_track_list_action(&mut self, action: TrackListAction) {
+        let command = match action {
+            TrackListAction::Select(id) => return self.select_track(id),
+            TrackListAction::SetMute(track, on) => Command::SetMute { track, on },
+            TrackListAction::SetSolo(track, on) => Command::SetSolo { track, on },
+        };
+        self.inspector.commit_pending(&mut self.session);
+        self.session.apply(command);
     }
 
     /// トラック `id` を選ぶ。 トラック一覧の行のクリックと、レーンのクリック (`select_track_from_lane`) の手順。

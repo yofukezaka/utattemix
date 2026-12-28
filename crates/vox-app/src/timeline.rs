@@ -179,19 +179,11 @@ impl TimelineState {
     }
 
     /// トラックの行とレーンを縮小しているか。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "画面の操作は f209 の次のタスクで足す")
-    )]
     pub fn is_collapsed(&self, track: TrackId) -> bool {
         self.collapsed.contains(&track)
     }
 
     /// トラックの行とレーンの、縮小と展開を切り替える。 高さは、次の `set_lanes` で反映する。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "画面の操作は f209 の次のタスクで足す")
-    )]
     pub fn toggle_collapsed(&mut self, track: TrackId) {
         if !self.collapsed.remove(&track) {
             self.collapsed.insert(track);
@@ -203,9 +195,11 @@ impl TimelineState {
     pub fn set_lanes(&mut self, tracks: &[Arc<Track>]) {
         self.collapsed
             .retain(|id| tracks.iter().any(|track| track.id == *id));
-        let collapsed = &self.collapsed;
-        self.lane_axis
-            .set_lanes(tracks.iter().map(|track| collapsed.contains(&track.id)));
+        let collapsed: Vec<bool> = tracks
+            .iter()
+            .map(|track| self.is_collapsed(track.id))
+            .collect();
+        self.lane_axis.set_lanes(collapsed);
     }
 
     /// ドキュメントの差し替えで、縮小の状態とレーンの並びを空にする。
