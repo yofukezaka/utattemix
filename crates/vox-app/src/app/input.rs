@@ -5,6 +5,7 @@
 //! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
 //! 中ボタンのクリック (押している間の動きが 4 px 未満) は、効く場所 (`middle_click_applies_at`) で押したときだけ、押した位置の時刻へ再生位置を移す。
 //! レーンの左クリックは、再生位置を移したあとに、押したトラックを選ぶ (`select_track_from_lane`)。
+//! `再生位置へ戻る` を押して離した直後に、ボタンがあった所で始めた左と中の押しは、レーンに渡さない (`ReturnButtonGuard`)。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use crate::note_select_tool::{
 use crate::onset_line::onset_line_at;
 use crate::panels::{self, PanelBorderEnv};
 use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
+use crate::return_button_guard::GuardPress;
 use crate::scale_slider::NoteScaleEnv;
 use crate::selection_band::selection_edge_at;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
@@ -95,9 +97,19 @@ impl VoxApp {
     /// 1 フレームにまとまっていても押したイベントと移動のイベントの位置による。
     pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
-        let (events, pos) = ctx.input(|i| {
+        let (events, pos, time) = ctx.input(|i| {
             let events: Vec<InputEvent> = i.events.iter().flat_map(input_events).collect();
-            (events, i.pointer.latest_pos())
+            (events, i.pointer.latest_pos(), i.time)
+        });
+        // 離す出来事が届かないまま、押している印が残らないようにする (描画しない間に離した場合)。 この描画に出来事が
+        // あるボタンは、下のループで届いた順に処理する
+        ctx.input(|i| {
+            self.return_button_guard.forget_missing_releases(|button| {
+                i.pointer.button_down(button)
+                    || i.events.iter().any(|event| {
+                        matches!(event, Event::PointerButton { button: of, .. } if *of == button)
+                    })
+            });
         });
 
         let tracks = self.session.document().tracks().len();
@@ -154,7 +166,16 @@ impl VoxApp {
                     let other_transaction = self.session.in_transaction();
                     // 押したままの音符の選択の操作は、どこを押しても (領域の外でも) 新しい押しの前に取り消す
                     self.cancel_note_select_press();
-                    if !panels::is_base_layer_at(ctx, pos) {
+                    // ほかの層の上の押しも知らせる (前の押しの「離す」が届いていなければ、ここで終える)
+                    let on_base_layer = panels::is_base_layer_at(ctx, pos);
+                    let captured = self.return_button_guard.press(&GuardPress {
+                        button: PointerButton::Primary,
+                        pos,
+                        time,
+                        shown: self.layout.return_button,
+                        on_base_layer,
+                    });
+                    if !on_base_layer {
                         continue;
                     }
                     let on_border = self.press_borders(pos);
@@ -189,6 +210,7 @@ impl VoxApp {
                         ctx.memory_mut(|memory| memory.request_focus(id));
                     }
                     if !on_border
+                        && !captured
                         && let Some(rects) = timeline_rects
                         && let Some(region) = rects.region_at(pos)
                     {
@@ -217,12 +239,22 @@ impl VoxApp {
                 }
                 InputEvent::SecondaryPress(pos) => self.on_secondary_press(ctx, pos),
                 InputEvent::MiddlePress(pos) => {
-                    // 左ボタンを押している間は無視する。 効かない場所で押したときも、押した位置を覚えない
-                    self.middle_press = (!self.primary_held
-                        && self.middle_click_applies_at(ctx, pos))
-                    .then_some(pos);
+                    // 左ボタンを押している間も、受け止める押しには数えるので、先に知らせる
+                    let captured = self.return_button_guard.press(&GuardPress {
+                        button: PointerButton::Middle,
+                        pos,
+                        time,
+                        shown: self.layout.return_button,
+                        on_base_layer: panels::is_base_layer_at(ctx, pos),
+                    });
+                    // 左ボタンを押している間は無視する。 受け止めた押しと、効かない場所で押したときは、押した位置を覚えない
+                    self.middle_press =
+                        (!captured && !self.primary_held && self.middle_click_applies_at(ctx, pos))
+                            .then_some(pos);
                 }
                 InputEvent::MiddleRelease(pos) => {
+                    self.return_button_guard
+                        .release(PointerButton::Middle, time);
                     // 押している間に押した位置から 4 px 以上離れなかった (`Move` が `middle_press` を消す) うえで、
                     // 離した位置も押した位置から 4 px 未満なら中クリック。 押した位置の x の時刻へ移す
                     let press = self.middle_press.take();
@@ -271,6 +303,8 @@ impl VoxApp {
                 }
                 InputEvent::Release(pos) => {
                     self.primary_held = false;
+                    self.return_button_guard
+                        .release(PointerButton::Primary, time);
                     self.send_to_borders(ToolEvent::Release(pos));
                     self.send_to_note_select(ToolEvent::Release(pos), ctx.input(|i| i.modifiers));
                     self.inspector.release(pos, &mut self.session);
@@ -303,6 +337,7 @@ impl VoxApp {
                 InputEvent::FocusLost => {
                     self.primary_held = false;
                     self.middle_press = None;
+                    self.return_button_guard.focus_lost(time);
                     // 離すイベントが来ないままドラッグが終わる。 トランザクションを開いたままにしない
                     self.cancel_tools(CancelKind::Commit);
                 }
