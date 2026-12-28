@@ -161,12 +161,13 @@ fn b1_guide_buttons_use_the_common_padding() {
     use egui::accesskit::Role;
     let mut fixture = Fixture::new("f076-b1-guide");
     let ctx = fixture.harness.ctx.clone();
-    // 歌ってみたボーカルがない: ①-1 の `読み込む…`、①-2 の `読み込む…`、①-3 の 5 つのボタン
+    // 歌ってみたボーカルがない: ①-1 の `読み込む…`、①-2 の `読み込む…`、①-3 の 6 つのボタン
     for (step, label) in [
         (0, "読み込む…"),
         (1, "読み込む…"),
         (2, "補正する"),
         (2, "補正を取り消す"),
+        (2, "補正の強さ: しない"),
         (2, "補正の強さ: 弱い"),
         (2, "補正の強さ: ふつう"),
         (2, "補正の強さ: 強い"),

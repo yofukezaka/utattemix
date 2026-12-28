@@ -592,7 +592,7 @@ impl Panel<'_> {
 
         // 歌ってみたボーカルには、トラックのキーの選択を出す
         if self.track.role == TrackRole::CoverVocal {
-            // 選択の識別子は、ツールバー・ガイドの選択と重ならず、トラックごとに分かれる
+            // 選択の識別子は、ツールバーの選択と重ならず、トラックごとに分かれる
             ui.push_id(id.0, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label("キー");
