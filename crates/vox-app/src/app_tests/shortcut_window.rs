@@ -111,14 +111,7 @@ impl Fixture {
     /// 開いているウィンドウがある前提で、本文の文と、その領域を返す (題は除く)。
     #[track_caller]
     fn shortcut_texts(&self) -> Vec<(String, egui::Rect)> {
-        assert_eq!(self.shortcut_window_count(), 1, "ウィンドウが開いている");
-        self.harness
-            .get_by_role_and_label(Role::Window, TITLE)
-            .children_recursive()
-            .filter(|node| node.accesskit_node().role() == Role::Label)
-            .filter_map(|node| node_text(&node).map(|text| (text, node.rect())))
-            .filter(|(text, _)| !text.is_empty() && text != TITLE)
-            .collect()
+        window_labels(&self.harness, TITLE)
     }
 
     /// 本文の文を、行ごとに分けたもの (上の行から順)。

@@ -305,14 +305,6 @@ fn h8_the_empty_recent_placeholder_is_silent_and_clear_says_there_is_nothing() {
     assert_eq!(fixture.submenu_shown(path, "一覧をすべて消す"), open());
 }
 
-// ---- H8: 「ヘルプ」 ----
-
-#[test]
-fn h8_the_unavailable_help_items_give_no_reason() {
-    let mut fixture = Fixture::new("dr-rest-help");
-    assert_eq!(fixture.menu_shown("ヘルプ", "使い方"), silent());
-}
-
 // ---- H5: 「トラック」「再生」 ----
 
 #[test]

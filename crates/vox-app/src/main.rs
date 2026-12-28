@@ -79,6 +79,8 @@ mod timing_drag;
 mod toolbar;
 mod track_list;
 mod track_time;
+mod usage_text;
+mod usage_window;
 mod version_window;
 mod vocal_editor;
 mod vocal_editor_view;

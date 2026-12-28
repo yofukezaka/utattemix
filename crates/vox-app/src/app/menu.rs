@@ -88,6 +88,7 @@ const LOAD_ITEMS: [(TrackRole, bool); 4] = [
 pub(super) struct MenuOutcome {
     open_audio_settings: bool,
     open_cache_settings: bool,
+    open_usage_window: bool,
     open_shortcut_window: bool,
     open_license_window: bool,
     open_version_window: bool,
@@ -165,7 +166,7 @@ impl VoxApp {
         outcome
     }
 
-    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、ショートカット一覧、
+    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、使い方、ショートカット一覧、
     /// ライセンス表記、バージョン情報を開く、テンポと拍子の画面を開く、編集、トラックの削除、ファイル、解析し直し、補正、
     /// 再生、表示) を、この順で実行する。
     /// 閉じる途中 (`closing`) のフレームでは、ファイルの操作と解析し直しと補正の操作を実行しない。
@@ -175,6 +176,9 @@ impl VoxApp {
         }
         if outcome.open_cache_settings {
             self.cache_settings.open(&mut self.session);
+        }
+        if outcome.open_usage_window {
+            self.usage_window.open(env.ctx);
         }
         if outcome.open_shortcut_window {
             self.shortcut_window.open(env.ctx);
@@ -577,11 +581,11 @@ impl VoxApp {
         outcome.open_cache_settings = menu_items::item(ui, "キャッシュ設定…", always, None);
     }
 
-    /// 「ヘルプ」メニューの項目を並べ、選ばれた項目 (「ショートカット一覧」「ライセンス表記」「バージョン情報」) を
-    /// `outcome` に入れる。 「使い方」は、機能がまだないため常に無効で、押しても何も起きない。
+    /// 「ヘルプ」メニューの項目を並べ、選ばれた項目 (「使い方」「ショートカット一覧」「ライセンス表記」「バージョン情報」) を
+    /// `outcome` に入れる。
     fn help_menu(ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         let always = Availability::ENABLED;
-        menu_items::disabled_item(ui, "使い方");
+        outcome.open_usage_window = menu_items::item(ui, "使い方", always, None);
         outcome.open_shortcut_window = menu_items::item(ui, "ショートカット一覧", always, None);
         menu_style::separator(ui);
         outcome.open_license_window = menu_items::item(ui, "ライセンス表記", always, None);

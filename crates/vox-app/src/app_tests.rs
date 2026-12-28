@@ -114,6 +114,7 @@ mod timing_nudge;
 mod toolbar;
 mod track_key;
 mod ui_actions;
+mod usage_window;
 mod version_window;
 mod vocal_alignment;
 mod vocal_editor;
@@ -1104,6 +1105,20 @@ fn in_window(node: &egui_kittest::Node<'_>) -> bool {
     std::iter::successors(Some(node.accesskit_node()), |current| current.parent()).any(|ancestor| {
         ancestor.role() == egui::accesskit::Role::Window && ancestor.parent().is_some()
     })
+}
+
+/// 題が `title` の別ウィンドウの中の文 (ラベル) と、その領域。 空の文と題は除く。 ウィンドウが 1 つ開いている前提。
+#[track_caller]
+fn window_labels<State>(harness: &Harness<'_, State>, title: &str) -> Vec<(String, egui::Rect)> {
+    let windows = harness.query_all_by_role_and_label(egui::accesskit::Role::Window, title);
+    assert_eq!(windows.count(), 1, "ウィンドウが開いている");
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Window, title)
+        .children_recursive()
+        .filter(|node| node.accesskit_node().role() == egui::accesskit::Role::Label)
+        .filter_map(|node| node_text(&node).map(|text| (text, node.rect())))
+        .filter(|(text, _)| !text.is_empty() && text != title)
+        .collect()
 }
 
 /// ノードの文言。 ラベルの役割のノードは文言を値に持つ。

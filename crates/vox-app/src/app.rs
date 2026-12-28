@@ -77,6 +77,7 @@ use crate::timing_drag::drag_text;
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::track_time::TrackTime;
+use crate::usage_window::UsageWindow;
 use crate::version_window::VersionWindow;
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
@@ -294,6 +295,7 @@ pub struct VoxApp {
     cache_settings: CacheSettingsWindow,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
+    usage_window: UsageWindow,
     shortcut_window: ShortcutWindow,
     version_window: VersionWindow,
     /// 書き出しの設定画面と、書き出しの流れの UI 状態。 ドキュメントの差し替えでは、結果だけを消す。 保存しない。
@@ -428,6 +430,7 @@ impl VoxApp {
             cache_settings: CacheSettingsWindow::default(),
             tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
+            usage_window: UsageWindow::default(),
             shortcut_window: ShortcutWindow::default(),
             version_window: VersionWindow::default(),
             export: ExportFlow::default(),

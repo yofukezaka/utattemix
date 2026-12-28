@@ -143,6 +143,10 @@ const LICENSE: Opener = ("ライセンス表記", |fixture| {
     fixture.click_menu("ヘルプ");
     fixture.press("ライセンス表記");
 });
+const USAGE: Opener = ("使い方", |fixture| {
+    fixture.click_menu("ヘルプ");
+    fixture.press("使い方");
+});
 const SHORTCUT: Opener = ("ショートカット一覧", |fixture| {
     fixture.click_menu("ヘルプ");
     fixture.press("ショートカット一覧");
@@ -165,8 +169,8 @@ const LONG_ERROR: Opener = ("エラー", |fixture| {
     fixture.wait_jobs();
 });
 
-const WINDOWS: [Opener; 8] = [
-    TEMPO, EXPORT, AUDIO, CACHE, LICENSE, SHORTCUT, VERSION, ERROR,
+const WINDOWS: [Opener; 9] = [
+    TEMPO, EXPORT, AUDIO, CACHE, LICENSE, USAGE, SHORTCUT, VERSION, ERROR,
 ];
 
 fn text_rect(text: &TextShape) -> Rect {
@@ -210,7 +214,7 @@ fn assert_no_title_band<State>(harness: &Harness<'_, State>, title: &str) {
 }
 
 #[test]
-fn r8_the_eight_windows_have_the_frame_and_the_shadow() {
+fn r8_the_nine_windows_have_the_frame_and_the_shadow() {
     for (title, open) in WINDOWS {
         let mut fixture = loaded_fixture("rw-frame", 1.0);
         open(&mut fixture);
@@ -285,6 +289,7 @@ fn r8_the_contents_start_16_px_below_the_title_inside_24_px_margins() {
         (EXPORT, 16.0, Some(530.0)),
         (AUDIO, 16.0, None),
         (LICENSE, 16.0, None),
+        (USAGE, 16.0, None),
         (SHORTCUT, 16.0, None),
         (LONG_ERROR, 16.0, None),
     ] {
@@ -299,7 +304,7 @@ fn r8_the_contents_start_16_px_below_the_title_inside_24_px_margins() {
             (content.top() - title_bottom - top).abs() <= 0.5,
             "{title}: 題と中身の間 {content:?} {title_bottom}"
         );
-        if title == LICENSE.0 || title == SHORTCUT.0 {
+        if [LICENSE.0, USAGE.0, SHORTCUT.0].contains(&title) {
             // 本文はスクロールするので、下の文は枠の外まで続く。 本文の高さ 480 px の下に、余白と線がある
             assert!(
                 (frame.bottom() - (content.top() + 480.0) - 25.0).abs() <= 0.5,
