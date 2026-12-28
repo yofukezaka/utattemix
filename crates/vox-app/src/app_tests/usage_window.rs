@@ -146,6 +146,8 @@ fn scroll_down(harness: &mut Harness<'_, UsageWindow>, distance: f32) {
 #[track_caller]
 fn whole_texts(harness: &Harness<'_, UsageWindow>) -> Vec<String> {
     let window = usage_rect(harness);
+    // 書体による丸めの差を許す。 1 物理画素
+    let tolerance = 1.0 / harness.ctx.pixels_per_point();
     let (left, right) = (
         window.left() + BODY_LEFT,
         window.left() + BODY_LEFT + WRAP_WIDTH,
@@ -165,14 +167,14 @@ fn whole_texts(harness: &Harness<'_, UsageWindow>) -> Vec<String> {
                     }
                     assert!(!text.galley.elided, "省かない: {content}");
                     assert!(
-                        rect.left() >= left - 0.5 && rect.right() <= right + 0.5,
+                        rect.left() >= left - tolerance && rect.right() <= right + tolerance,
                         "本文の左右に収まる: {content} {rect:?} {window:?}"
                     );
                     assert!(
                         rect.left() >= clip.left() && rect.right() <= clip.right(),
                         "左右が切れない: {content} {rect:?} {clip:?}"
                     );
-                    if clip.expand(0.5).contains_rect(rect) {
+                    if clip.expand(tolerance).contains_rect(rect) {
                         texts.push(content.to_string());
                     }
                 }
@@ -293,6 +295,7 @@ fn h3_the_quoted_names_are_the_expected_ones() {
             "補正を取り消す",
             "比較して聴く",
             "補正前",
+            "左右で比較",
             "揺れ",
             "音符を解析値に戻す",
             "MIX 音源を書き出す…",
@@ -356,6 +359,14 @@ fn h3_every_quoted_name_is_in_a_menu_or_on_the_screen() {
         "ツールバーに「比較して聴く」がある"
     );
     found.push("比較して聴く");
+    assert!(
+        fixture
+            .harness
+            .query_all_by_role_and_label(Role::CheckBox, "左右で比較")
+            .any(|node| toolbar.contains(node.rect().center())),
+        "ツールバーに「左右で比較」がある"
+    );
+    found.push("左右で比較");
     let choices = fixture.combo_choices("比較対象");
     assert!(
         choices.iter().any(|choice| choice == "補正前"),
