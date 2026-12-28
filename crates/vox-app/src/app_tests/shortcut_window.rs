@@ -87,7 +87,6 @@ fn heading_row(text: &str) -> Row {
     vec![(0, text.to_string())]
 }
 
-/// 開いているウィンドウがある前提で、その中の文と領域を返す (題は除く)。
 impl Fixture {
     #[track_caller]
     fn choose_shortcuts(&mut self) {
@@ -109,7 +108,7 @@ impl Fixture {
             .rect()
     }
 
-    /// 本文の文と、その領域。
+    /// 開いているウィンドウがある前提で、本文の文と、その領域を返す (題は除く)。
     #[track_caller]
     fn shortcut_texts(&self) -> Vec<(String, egui::Rect)> {
         assert_eq!(self.shortcut_window_count(), 1, "ウィンドウが開いている");

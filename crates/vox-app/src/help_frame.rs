@@ -14,14 +14,12 @@ pub const SCROLL_BODY_MAX_HEIGHT: f32 = 480.0;
 /// スクロールするウィンドウの高さ (題の行と余白を含む) の初めの値。 egui の既定 (420 px) のままだと、本文が
 /// `SCROLL_BODY_MAX_HEIGHT` に届かない。
 pub const SCROLL_WINDOW_DEFAULT_HEIGHT: f32 = SCROLL_BODY_MAX_HEIGHT + 100.0;
-/// 中身の見出しの文字の大きさ (px)。
-const HEADING_SIZE: f32 = 16.0;
 
-/// 中身のまとまりの見出し。
+/// 中身のまとまりの見出し。 文字の大きさは、別ウィンドウの題と同じ (`TextStyle::Heading`)。
 pub fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
-            .size(HEADING_SIZE)
+            .text_style(egui::TextStyle::Heading)
             .color(theme::TEXT),
     );
 }
