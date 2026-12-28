@@ -382,11 +382,13 @@ fn b7_the_ruler_is_30_px_with_bar_numbers_in_the_lower_row() {
             (803.0, "5"),
         ],
     );
-    // 上の段の時刻の文字は縦線の 3 px 右から始まり、文字の行の箱の上端が上の段の上端にある
+    // 上の段の時刻の文字は縦線の 4 px 右から始まり、文字の行の箱の上端が上の段の上端の 1 px 上にある。
+    // 時刻を置く位置は時間ルーラーの矩形の外なので、上へ 1 px 広げた矩形で集める
+    let text_area = Rect::from_min_max(Pos2::new(ruler.left(), ruler.top() - 1.0), ruler.max);
     let mut times: Vec<TextShape> = fixture
         .text_shapes()
         .into_iter()
-        .filter(|text| ruler.contains(text.pos) && text.galley.text().contains(':'))
+        .filter(|text| text_area.contains(text.pos) && text.galley.text().contains(':'))
         .collect();
     times.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
     let labels: Vec<(f32, String)> = times
@@ -396,21 +398,21 @@ fn b7_the_ruler_is_30_px_with_bar_numbers_in_the_lower_row() {
     assert_numbers(
         &labels,
         &[
-            (3.0, "0:00"),
-            (103.0, "0:01"),
-            (203.0, "0:02"),
-            (303.0, "0:03"),
-            (403.0, "0:04"),
-            (503.0, "0:05"),
-            (603.0, "0:06"),
-            (703.0, "0:07"),
-            (803.0, "0:08"),
-            (903.0, "0:09"),
+            (4.0, "0:00"),
+            (104.0, "0:01"),
+            (204.0, "0:02"),
+            (304.0, "0:03"),
+            (404.0, "0:04"),
+            (504.0, "0:05"),
+            (604.0, "0:06"),
+            (704.0, "0:07"),
+            (804.0, "0:08"),
+            (904.0, "0:09"),
         ],
     );
     for text in &times {
         assert!(
-            near(text.pos.y, ruler.top()),
+            near(text.pos.y, ruler.top() - 1.0),
             "{} の行の箱の上端: 段の上端から {} px",
             text.galley.text(),
             text.pos.y - ruler.top()
@@ -421,7 +423,7 @@ fn b7_the_ruler_is_30_px_with_bar_numbers_in_the_lower_row() {
         let found = fixture
             .text_shapes()
             .into_iter()
-            .find(|text| ruler.contains(text.pos) && text.galley.text() == content);
+            .find(|text| text_area.contains(text.pos) && text.galley.text() == content);
         let text = found.expect("文字がある");
         let format = text.galley.job.sections[0].format.clone();
         (format.font_id, format.color)

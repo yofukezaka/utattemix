@@ -404,12 +404,15 @@ fn q2_the_time_labels_fit_the_upper_row_and_do_not_overlap_the_bar_numbers() {
             outside.is_empty(),
             "表示倍率 {pixels_per_point}: ルーラー {ruler:?} の上の段 (14 px) をはみ出す時刻の数字の形 {outside:?}"
         );
-        // 時刻の行の箱は、小節番号の行の箱に重ならない (ちょうど接するのはよい)
+        // 時刻の行の箱は、小節番号の行の箱に重ならない (ちょうど接するのはよい)。 時刻を置く位置は時間ルーラーの
+        // 上端の 1 px 上なので、上へ 1 px 広げた矩形で集める
+        let text_area =
+            egui::Rect::from_min_max(egui::pos2(ruler.left(), ruler.top() - 1.0), ruler.max);
         let row_boxes: Vec<(String, egui::Rect)> = fixture
             .clipped_shapes()
             .into_iter()
             .filter_map(|(_, shape)| match shape {
-                Shape::Text(text) if ruler.contains(text.pos) => Some((
+                Shape::Text(text) if text_area.contains(text.pos) => Some((
                     text.galley.text().to_string(),
                     egui::Rect::from_min_size(text.pos, text.galley.size()),
                 )),

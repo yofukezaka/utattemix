@@ -899,11 +899,24 @@ fn u12_the_selection_lines_are_above_the_bands_and_under_the_ruler_texts_and_the
         },
         "目盛り",
     );
-    let texts = indices(
-        &|shape| matches!(shape, Shape::Text(text) if ruler.contains(text.pos)),
-        "時間ルーラーの文字",
+    // 時刻を置く位置は時間ルーラーの上端の 1 px 上なので、上へ 1 px 広げた矩形で集める
+    let text_area =
+        egui::Rect::from_min_max(egui::pos2(ruler.left(), ruler.top() - 1.0), ruler.max);
+    let times = indices(
+        &|shape| {
+            matches!(shape, Shape::Text(text)
+                if text_area.contains(text.pos) && text.galley.text().contains(':'))
+        },
+        "時刻の文字",
     );
-    assert!(!fixture.bar_numbers().is_empty(), "小節番号が出ている");
+    let numbers = indices(
+        &|shape| {
+            matches!(shape, Shape::Text(text)
+                if text_area.contains(text.pos)
+                    && text.galley.text().chars().all(|c| c.is_ascii_digit()))
+        },
+        "小節番号",
+    );
     let playhead = indices(
         &|shape| matches!(shape, Shape::LineSegment { stroke, .. } if stroke.color == PLAYHEAD_COLOR),
         "再生位置の線",
@@ -912,9 +925,11 @@ fn u12_the_selection_lines_are_above_the_bands_and_under_the_ruler_texts_and_the
     assert!(loop_range.1 < band.0, "{loop_range:?} {band:?}");
     assert!(band.1 < lines.0, "{band:?} {lines:?}");
     assert!(lines.1 < ticks.0, "{lines:?} {ticks:?}");
-    assert!(lines.1 < texts.0, "{lines:?} {texts:?}");
+    assert!(lines.1 < times.0, "{lines:?} {times:?}");
+    assert!(lines.1 < numbers.0, "{lines:?} {numbers:?}");
     assert!(ticks.1 < playhead.0, "{ticks:?} {playhead:?}");
-    assert!(texts.1 < playhead.0, "{texts:?} {playhead:?}");
+    assert!(times.1 < playhead.0, "{times:?} {playhead:?}");
+    assert!(numbers.1 < playhead.0, "{numbers:?} {playhead:?}");
 }
 
 // ---- 実装計画の Review Focus ----
