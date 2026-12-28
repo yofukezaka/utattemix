@@ -176,4 +176,4 @@ CI は 1 回に 20 分近くかかり、PR と、マージ後の main で、少�
 
 ## 登録 Issue
 
-登録した後に記録する。
+- [#446](https://github.com/yofukezaka/utattemix/issues/446): f204
