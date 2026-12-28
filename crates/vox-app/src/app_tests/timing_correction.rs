@@ -213,7 +213,7 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
 #[test]
 fn z1_timing_strength_survives_new_and_open_but_not_restart() {
     let mut fixture = Fixture::correction_fixture("z1-keep", &[plain(&[Kind::Plain])]);
-    // 保存の確認で探す語 (`weak`・`弱`) に合う値にする
+    // 保存の確認で探す語 (`weak`・`"弱"`) に合う値にする
     fixture.choose_timing("弱");
     let song = fixture.save_as("song");
     fixture.assert_correction_values_not_persisted(&song);

@@ -1197,6 +1197,7 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
 // ---- GC11: 強さと補正率は差し替えで変わらず、保存されず、起動し直すと戻る ----
 
 /// 強さ (`弱`) と補正率 (30%) の値が書かれる形跡の語。 大文字と小文字は区別しない。
+/// `弱` の 1 字だけではほかの語やバイナリの中身と偶然に一致しうるので、強さは引用符を含む `"弱"` で探す。
 const PERSISTED_NEEDLES: [&str; 4] = ["weak", "\"弱\"", "strength", "percent"];
 
 impl Fixture {

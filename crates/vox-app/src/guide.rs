@@ -50,7 +50,7 @@ const NUMBER_FONT_SIZE: f32 = 12.0;
 const SIDE_PADDING: f32 = 8.0;
 /// 手順の丸と題の間 (px)。
 const CIRCLE_TITLE_GAP: f32 = 8.0;
-/// ① の手順 4 の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
+/// ① の手順 1〜4 と ④ の手順 1 の中身の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
 const MANUAL_ITEM_GAP: f32 = 6.0;
 /// ① の手順 1〜4 と ④ の手順 1 の中身の、下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
