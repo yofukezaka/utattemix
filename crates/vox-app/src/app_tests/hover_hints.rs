@@ -189,9 +189,9 @@ fn h2_the_guide_parts_show_their_descriptions() {
         (Role::Label, "合わせる単位", SNAP_UNIT),
         (Role::Label, "タイミングの強さ", TIMING_STRENGTH),
         (Role::Button, "タイミングの強さ: しない", TIMING_STRENGTH),
-        (Role::Button, "タイミングの強さ: 弱い", TIMING_STRENGTH),
-        (Role::Button, "タイミングの強さ: ふつう", TIMING_STRENGTH),
-        (Role::Button, "タイミングの強さ: 強い", TIMING_STRENGTH),
+        (Role::Button, "タイミングの強さ: 弱", TIMING_STRENGTH),
+        (Role::Button, "タイミングの強さ: 中", TIMING_STRENGTH),
+        (Role::Button, "タイミングの強さ: 強", TIMING_STRENGTH),
     ] {
         assert_eq!(
             fixture.tooltip_of(role, name),

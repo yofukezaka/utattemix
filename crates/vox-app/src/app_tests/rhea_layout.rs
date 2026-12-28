@@ -19,7 +19,9 @@ use super::fonts_layout::{SCALES, report_missing_app_fonts, screen_fixture};
 use super::guide::must_part;
 use super::vocal_editor::{note_a, note_b};
 use super::*;
-use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
+use crate::auto_correction::{
+    CorrectionRequest, CorrectionResult, CorrectionStrength, TimingStrength,
+};
 use crate::availability::Availability;
 use crate::confirm_dialog::{self, ManualOverwriteCounts, ManualOverwriteTarget};
 use crate::error_window::ErrorWindow;
@@ -620,6 +622,9 @@ pub(super) struct GuideScene {
     pub(super) alignment: Option<AlignmentRow>,
     pub(super) alignment_availability: Availability,
     pub(super) export_result: Option<String>,
+    /// ①-3 に出す結果と知らせ。
+    pub(super) correction_result: CorrectionResult,
+    pub(super) notices: Vec<&'static str>,
 }
 
 impl Default for GuideScene {
@@ -631,6 +636,11 @@ impl Default for GuideScene {
             alignment: None,
             alignment_availability: Availability::ENABLED,
             export_result: None,
+            correction_result: CorrectionResult::Cleared {
+                cleared: 123456,
+                kept: 0,
+            },
+            notices: Vec::new(),
         }
     }
 }
@@ -722,11 +732,8 @@ pub(super) fn guide_screen(
                         timing_strength: &mut timing_strength,
                         apply: crate::availability::Availability::ENABLED,
                         clear: crate::availability::Availability::ENABLED,
-                        result: Some(&crate::auto_correction::CorrectionResult::Cleared {
-                            cleared: 123456,
-                            kept: 0,
-                        }),
-                        notices: Vec::new(),
+                        result: Some(&scene.correction_result),
+                        notices: scene.notices.clone(),
                     },
                 },
             );
@@ -958,9 +965,9 @@ fn assert_inside_the_narrowest_pane<State>(harness: &Harness<'_, State>, what: &
             "{what}: 「{content}」{rect:?} は右ペインの中"
         );
     }
-    // 段階の見出し (`▸`・`▾` で始まる) は、幅いっぱいの行で、丸のボタンではない
+    // 段階の見出し (`⏵`・`⏷` で始まる) は、幅いっぱいの行で、丸のボタンではない
     for (role, name, button) in &nodes {
-        if *role != Role::Button || name.starts_with(['▸', '▾']) {
+        if *role != Role::Button || name.starts_with(['⏵', '⏷']) {
             continue;
         }
         for (_, text) in clipped_texts(harness) {
@@ -1054,16 +1061,16 @@ fn r15_the_checks_and_selections_in_the_narrowest_side_pane_can_be_pressed() {
             );
         }
 
-        // 強さの選択肢: 押したものが選ばれる。 はじめから選ばれている `ふつう` は、ほかを選んだ後に押す
+        // 強さの選択肢: 押したものが選ばれる。 はじめから選ばれている `中` は、ほかを選んだ後に押す
         for label in [
             "補正の強さ: しない",
-            "補正の強さ: 弱い",
-            "補正の強さ: 強い",
-            "補正の強さ: ふつう",
+            "補正の強さ: 弱",
+            "補正の強さ: 強",
+            "補正の強さ: 中",
             "タイミングの強さ: しない",
-            "タイミングの強さ: 弱い",
-            "タイミングの強さ: 強い",
-            "タイミングの強さ: ふつう",
+            "タイミングの強さ: 弱",
+            "タイミングの強さ: 強",
+            "タイミングの強さ: 中",
         ] {
             assert_eq!(toggled(&harness, Role::Button, label), Some(false));
             press(&mut harness, Role::Button, label);
@@ -1083,9 +1090,9 @@ fn r15_the_checks_and_selections_in_the_narrowest_side_pane_can_be_pressed() {
             .value();
         assert_eq!(unit.as_deref(), Some("4分"), "{what}: 合わせる単位を選べる");
 
-        press(&mut harness, Role::Button, "▸ ② もっと補正");
+        press(&mut harness, Role::Button, "⏵ ② もっと補正");
         assert!(
-            harness.query_by_label("▾ ② もっと補正").is_some(),
+            harness.query_by_label("⏷ ② もっと補正").is_some(),
             "{what}: 段階の見出しを押せる"
         );
     }

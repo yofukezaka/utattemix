@@ -168,9 +168,9 @@ fn b1_guide_buttons_use_the_common_padding() {
         (2, "補正する"),
         (2, "補正を取り消す"),
         (2, "補正の強さ: しない"),
-        (2, "補正の強さ: 弱い"),
-        (2, "補正の強さ: ふつう"),
-        (2, "補正の強さ: 強い"),
+        (2, "補正の強さ: 弱"),
+        (2, "補正の強さ: 中"),
+        (2, "補正の強さ: 強"),
     ] {
         let rect = must_part(fixture.guide_step_part(step, Role::Button, label)).0;
         // 読み上げの名前は欄の名前を付けた形で、描く文字は項目の名前だけ
@@ -241,12 +241,16 @@ fn b2_other_widgets_keep_their_sizes() {
     // 次の 3 つ (見出し・再生のボタン・チェックボックス) は `button_padding` を使わないので、余白が変わっても
     // 値は動かない。 余白の変化は、あとの (a)・(b) と、インスペクターの 1 つ (別のテスト) で検出する
 
-    // ガイドの手順の題 (段階の見出しのボタン。 枠なしで、高さは 32 px): 幅は文字だけ
-    let heading = "▾ ① 基本補正";
+    // ガイドの手順の題 (段階の見出しのボタン。 枠なしで、高さは 32 px): 幅は 16 px の文字だけ
+    let heading = "⏷ ① 基本補正";
     let rect = fixture.button_rect(heading);
+    let heading_text = ctx.fonts_mut(|fonts| {
+        let font = egui::FontId::proportional(16.0);
+        fonts.layout_no_wrap(heading.to_string(), font, Color32::WHITE)
+    });
     assert_close(
         f64::from(rect.width()),
-        f64::from(button_text_size(&ctx, heading).x),
+        f64::from(heading_text.size().x),
         "見出しの幅 (文字だけ)",
     );
     assert_close(f64::from(rect.height()), 32.0, "見出しの高さ");

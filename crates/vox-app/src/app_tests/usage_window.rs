@@ -377,7 +377,7 @@ fn h3_every_quoted_name_is_in_a_menu_or_on_the_screen() {
     fixture.harness.run_steps(3);
 
     // ④ の段階のボタン
-    fixture.click_button("▸ ④ 書き出し");
+    fixture.click_button("⏵ ④ 書き出し");
     fixture.find_in_guide("MIX 音源を書き出す…", &mut found);
 
     // メニューバーとメニューの項目
@@ -436,7 +436,7 @@ fn h3_the_step_headings_are_the_titles_of_the_same_numbered_guide_steps() {
         (HEADINGS[2], None, "2", "歌ってみたボーカルを読み込む"),
         (HEADINGS[3], None, "3", "ボーカルを自動補正"),
         (HEADINGS[4], None, "4", "気になるところを手で直す"),
-        (HEADINGS[5], Some("▸ ④ 書き出し"), "1", "MIX 音源を書き出す"),
+        (HEADINGS[5], Some("⏵ ④ 書き出し"), "1", "MIX 音源を書き出す"),
     ];
     assert_eq!(
         heading_texts().get(1..6),

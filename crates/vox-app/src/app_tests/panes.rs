@@ -1200,7 +1200,7 @@ fn p10_ui_states_survive_new_and_open() {
     let mut fixture = Fixture::new("p10");
     fixture.load_wav("a.wav", 44100, 100);
     fixture.click_button("ミキサー");
-    fixture.click_button("▸ ③ MIX");
+    fixture.click_button("⏵ ③ MIX");
     fixture.show_detail();
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 50.0));

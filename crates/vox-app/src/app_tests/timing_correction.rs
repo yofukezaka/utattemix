@@ -31,7 +31,7 @@ use crate::auto_correction::{
 /// ガイドの ① の手順 3 (0 から)。
 const STEP: usize = 2;
 const TIMING_LABEL: &str = "タイミングの強さ";
-const TIMING_ITEMS: [&str; 4] = ["しない", "弱い", "ふつう", "強い"];
+const TIMING_ITEMS: [&str; 4] = ["しない", "弱", "中", "強"];
 const NO_TEMPO: &str = "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください";
 const CANNOT_ESTIMATE: &str = "音符が少なく、どの拍に合わせるかを自動で決められないため、タイミングは補正していません。「詳細」の「細かさ」を選んでから、かけ直してください";
 /// ①-3 の結果の文 (音の高さだけと、タイミングも)。
@@ -140,9 +140,9 @@ fn z1_timing_strength_sits_directly_below_the_pitch_strength_and_starts_at_norma
         [
             (Role::Label, TIMING_LABEL.to_string()),
             (Role::Button, "タイミングの強さ: しない".to_string()),
-            (Role::Button, "タイミングの強さ: 弱い".to_string()),
-            (Role::Button, "タイミングの強さ: ふつう".to_string()),
-            (Role::Button, "タイミングの強さ: 強い".to_string()),
+            (Role::Button, "タイミングの強さ: 弱".to_string()),
+            (Role::Button, "タイミングの強さ: 中".to_string()),
+            (Role::Button, "タイミングの強さ: 強".to_string()),
         ]
     );
     assert_eq!(
@@ -179,13 +179,9 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
     let history = fixture.history();
     for (item, expected, toggles) in [
         ("しない", TimingStrength::Off, [true, false, false, false]),
-        ("弱い", TimingStrength::Weak, [false, true, false, false]),
-        (
-            "ふつう",
-            TimingStrength::Normal,
-            [false, false, true, false],
-        ),
-        ("強い", TimingStrength::Strong, [false, false, false, true]),
+        ("弱", TimingStrength::Weak, [false, true, false, false]),
+        ("中", TimingStrength::Normal, [false, false, true, false]),
+        ("強", TimingStrength::Strong, [false, false, false, true]),
     ] {
         fixture.choose_timing(item);
         assert_eq!(fixture.app().timing_strength(), expected, "{item}");
@@ -206,7 +202,7 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
         assert_eq!(fixture.app().correction_percent(), 50);
     }
     // 逆に、補正の強さを変えても、タイミングの強さは変わらない
-    fixture.press_step("補正の強さ: 弱い");
+    fixture.press_step("補正の強さ: 弱");
     assert_eq!(
         fixture.app().correction_strength(),
         CorrectionStrength::Weak
@@ -217,8 +213,8 @@ fn z1_choosing_a_timing_strength_changes_nothing_else() {
 #[test]
 fn z1_timing_strength_survives_new_and_open_but_not_restart() {
     let mut fixture = Fixture::correction_fixture("z1-keep", &[plain(&[Kind::Plain])]);
-    // 保存の確認で探す語 (`weak`・`弱い`) に合う値にする
-    fixture.choose_timing("弱い");
+    // 保存の確認で探す語 (`weak`・`弱`) に合う値にする
+    fixture.choose_timing("弱");
     let song = fixture.save_as("song");
     fixture.assert_correction_values_not_persisted(&song);
     fixture.file_item("新規プロジェクト");
@@ -237,9 +233,9 @@ fn z1_timing_strength_survives_new_and_open_but_not_restart() {
 fn z2_each_timing_strength_moves_the_note_and_one_undo_returns_both_values() {
     for (item, timing) in [
         ("しない", None),
-        ("弱い", Some((51_360, 14_400))),
-        ("ふつう", Some((50_400, 14_400))),
-        ("強い", Some((48_960, 14_400))),
+        ("弱", Some((51_360, 14_400))),
+        ("中", Some((50_400, 14_400))),
+        ("強", Some((48_960, 14_400))),
     ] {
         let mut fixture = off_line_scene("z2-strength");
         fixture.choose_timing(item);
@@ -247,7 +243,7 @@ fn z2_each_timing_strength_moves_the_note_and_one_undo_returns_both_values() {
         let history = fixture.history();
         fixture.press_step(APPLY);
         assert_eq!(quantize_of(&fixture, 1), timing, "{item}");
-        // 音の高さは、`補正の強さ` (ふつう = 80%) のまま
+        // 音の高さは、`補正の強さ` (中 = 80%) のまま
         assert_eq!(auto_of(&fixture, 1), Some(6008.0), "{item}");
         assert_eq!(fixture.history(), history + 1, "{item}");
         fixture.ctrl_z();
@@ -257,10 +253,10 @@ fn z2_each_timing_strength_moves_the_note_and_one_undo_returns_both_values() {
 
 #[test]
 fn z2_the_same_item_names_keep_their_own_ratios() {
-    // 補正の強さ: 弱い 50% (6040 → 6020)、強い 100% (→ 6000)。 タイミングの強さ: 弱い 30%、強い 80%
+    // 補正の強さ: 弱 50% (6040 → 6020)、強 100% (→ 6000)。 タイミングの強さ: 弱 30%、強 80%
     for (item, center, timing) in [
-        ("弱い", 6020.0, (51_360, 14_400)),
-        ("強い", 6000.0, (48_960, 14_400)),
+        ("弱", 6020.0, (51_360, 14_400)),
+        ("強", 6000.0, (48_960, 14_400)),
     ] {
         let mut fixture = off_line_scene("z2-same-name");
         fixture.press_step(&format!("補正の強さ: {item}"));
@@ -285,7 +281,7 @@ fn z2_applying_again_without_timing_removes_only_the_timing_and_clear_removes_bo
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(fixture.step_sentences(), [STEP_PITCH]);
 
-    fixture.choose_timing("ふつう");
+    fixture.choose_timing("中");
     fixture.press_step(APPLY);
     let applied = Arc::clone(fixture.session().document());
     let history = fixture.history();
@@ -311,7 +307,7 @@ fn z2_the_resolution_chooses_the_line_to_aim_at() {
 #[test]
 fn z2_the_menu_applies_the_timing_strength_of_step_3() {
     let mut fixture = off_line_scene("z2-menu");
-    fixture.choose_timing("強い");
+    fixture.choose_timing("強");
     fixture.choose_correction_item(APPLY_ITEM);
     assert_eq!(quantize_of(&fixture, 1), Some((48_960, 14_400)));
     assert_eq!(fixture.step_sentences(), [STEP_BOTH]);
@@ -622,7 +618,7 @@ fn cluster_scene(label: &str) -> Fixture {
 }
 
 /// `off_line_scene` の音符 1 を選び、「詳細」を出して、細かさを 16 分にし、補正率を 80% にしたもの。 「詳細」の値
-/// (80%・起動時の 50%) は、①-3 の起動時の値 (ふつう) と同じ割合になる。
+/// (80%・起動時の 50%) は、①-3 の起動時の値 (中) と同じ割合になる。
 fn selected_one(label: &str) -> Fixture {
     let mut fixture = off_line_scene(label);
     fixture.set_resolution(BeatResolution::Sixteenth);
@@ -819,7 +815,7 @@ fn z4_applying_to_the_head_corrects_its_pitch_and_the_timing_of_its_cluster() {
             Some((67_800, 2_400)),
             Some((149_400, 14_400))
         ],
-        "前提: ①-3 は ふつう (50%)"
+        "前提: ①-3 は 中 (50%)"
     );
 
     fixture.show_detail();

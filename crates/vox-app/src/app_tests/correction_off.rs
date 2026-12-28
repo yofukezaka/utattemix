@@ -425,7 +425,7 @@ fn n11_no_key_notice_after_off_while_the_other_notices_appear() {
 
 #[test]
 fn n11_the_key_notice_appears_after_any_other_strength() {
-    for item in ["弱い", "ふつう", "強い"] {
+    for item in ["弱", "中", "強"] {
         let mut fixture = off_line("co-n11-other");
         fixture.choose_correction(item);
         fixture.press_step(APPLY);
@@ -455,7 +455,7 @@ fn n9_n11_the_mark_and_the_notices_are_the_same_after_saving_and_reopening() {
 
 // ---- N12: 選んだ音符への補正の後 ----
 
-/// (`しない` か `ふつう`) で補正し、曲のキーを変えてから、音符を `選択を補正` した後の知らせ。
+/// (`しない` か `中`) で補正し、曲のキーを変えてから、音符を `選択を補正` した後の知らせ。
 fn sentences_after_selected(label: &str, item: &str) -> Vec<String> {
     let mut fixture = off_line(label);
     fixture.choose_correction(item);
@@ -476,7 +476,7 @@ fn n12_correcting_selected_notes_shows_the_key_notice_only_if_values_were_there(
         !without.iter().any(|text| text == KEY_CHANGED),
         "{without:?}"
     );
-    let with = sentences_after_selected("co-n12-normal", "ふつう");
+    let with = sentences_after_selected("co-n12-normal", "中");
     assert!(with.iter().any(|text| text == KEY_CHANGED), "{with:?}");
 }
 
@@ -500,10 +500,10 @@ fn n13_both_off_blocks_apply_with_a_reason_and_either_one_opens_it() {
     assert!(Arc::ptr_eq(&document, fixture.session().document()));
     assert_eq!(fixture.app().correction_result_text(), None);
 
-    fixture.choose_correction("弱い");
+    fixture.choose_correction("弱");
     assert_eq!(fixture.apply_shown(), [open(), open()]);
     fixture.choose_correction("しない");
-    fixture.choose_timing("弱い");
+    fixture.choose_timing("弱");
     assert_eq!(fixture.apply_shown(), [open(), open()]);
 }
 
@@ -605,7 +605,7 @@ fn n14_overwriting_does_nothing_when_both_are_off() {
 #[test]
 fn n14_overwriting_leaves_the_notes_of_a_source_that_is_not_registered() {
     for (item, summary) in [
-        ("ふつう", "音の高さ 3 個、タイミング 0 個を補正しました"),
+        ("中", "音の高さ 3 個、タイミング 0 個を補正しました"),
         ("しない", "タイミング 0 個を補正しました"),
     ] {
         let mut fixture = overwrite_scene("co-n14-unregistered");

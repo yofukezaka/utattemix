@@ -2,7 +2,7 @@
 //! タイミングの補正の強さと結果の文 (feature doc f141、f203、f211)。 タイミングの結果の文 (`timing_sentences`) は
 //! 「詳細」の選んだ音符の補正のステータス表示に出し、ガイドは同じ数 (`timing_outcome`) から短い文を作る。
 //!
-//! 強さ (しない・弱い・ふつう・強い) と音の高さの扱い、タイミングの強さ、結果の文、知らせの文、補正・取り消しの
+//! 強さ (しない・弱・中・強) と音の高さの扱い、タイミングの強さ、結果の文、知らせの文、補正・取り消しの
 //! 有効の条件を持つ。 画面にもセッションにも触れない。 強さと結果の文は UI 状態で、プロジェクトにもアプリの設定にも保存しない。
 
 use std::sync::Arc;
@@ -20,7 +20,7 @@ pub const TIMING_OFF_NOTICE: &str = "テンポか開始位置が変わりまし�
 /// 残り、タイミングの自動の値 (`timing.quantize`) だけが消えたときも出る)。
 pub const REANALYZED_NOTICE: &str = "解析し直しました。かけ直してください";
 
-/// ①-3 の補正の強さ。 起動時は `Normal` (ふつう)。
+/// ①-3 の補正の強さ。 起動時は `Normal` (中)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CorrectionStrength {
     /// `しない`。 音の高さを補正しない。
@@ -49,9 +49,9 @@ impl CorrectionStrength {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "しない",
-            Self::Weak => "弱い",
-            Self::Normal => "ふつう",
-            Self::Strong => "強い",
+            Self::Weak => "弱",
+            Self::Normal => "中",
+            Self::Strong => "強",
         }
     }
 }
@@ -61,7 +61,7 @@ const NO_TEMPO_SENTENCE: &str = "テンポがないため、タイミングは�
 /// どの拍に合わせるかを `自動` で決められず、タイミングを補正しなかったときの文。
 const CANNOT_ESTIMATE_SENTENCE: &str = "音符が少なく、どの拍に合わせるかを自動で決められないため、タイミングは補正していません。「詳細」の「細かさ」を選んでから、かけ直してください";
 
-/// ①-3 のタイミングの強さ。 起動時は `Normal` (ふつう)。 `補正の強さ` とは別の設定で、割合も違う。
+/// ①-3 のタイミングの強さ。 起動時は `Normal` (中)。 `補正の強さ` とは別の設定で、割合も違う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TimingStrength {
     /// `しない`。
@@ -90,9 +90,9 @@ impl TimingStrength {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "しない",
-            Self::Weak => "弱い",
-            Self::Normal => "ふつう",
-            Self::Strong => "強い",
+            Self::Weak => "弱",
+            Self::Normal => "中",
+            Self::Strong => "強",
         }
     }
 }
@@ -483,7 +483,7 @@ mod tests {
         );
         assert_eq!(
             CorrectionStrength::ALL.map(CorrectionStrength::label),
-            ["しない", "弱い", "ふつう", "強い"]
+            ["しない", "弱", "中", "強"]
         );
         assert_eq!(CorrectionStrength::default(), CorrectionStrength::Normal);
         assert_eq!(default_percent(), 50);
@@ -502,7 +502,7 @@ mod tests {
         );
         assert_eq!(
             TimingStrength::ALL.map(TimingStrength::label),
-            ["しない", "弱い", "ふつう", "強い"]
+            ["しない", "弱", "中", "強"]
         );
         assert_eq!(
             TimingStrength::ALL.map(TimingStrength::amount),

@@ -16,7 +16,7 @@ const LATIN_FONT_NAME: &str = "system-latin";
 /// 日本語の書体を登録するときの名前。
 const JAPANESE_FONT_NAME: &str = "system-jp";
 
-/// 記号 (`▾` `▸` など、ほかの書体にない文字) の書体のファイル名と、登録するときの名前。
+/// 記号 (`⏷` `⏵` など、ほかの書体にない文字) の書体のファイル名と、登録するときの名前。
 const SYMBOL_FONT_FILE: &str = "seguisym.ttf";
 const SYMBOL_FONT_NAME: &str = "system-symbol";
 

@@ -1555,7 +1555,7 @@ fn the_selection_stays_chosen_after_closing_and_reopening() {
 
 // ---- ④-1、ステータス表示、結果 ----
 
-const EXPORT_STAGE: &str = "▸ ④ 書き出し";
+const EXPORT_STAGE: &str = "⏵ ④ 書き出し";
 const STEP_TITLE: &str = "MIX 音源を書き出す";
 const OPEN_FOLDER: &str = "フォルダを開く";
 const EXPORTING: &str = "書き出しています";

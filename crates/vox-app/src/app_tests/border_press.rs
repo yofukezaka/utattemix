@@ -586,7 +586,7 @@ fn b5_a_press_on_a_part_and_a_release_on_the_border_presses_the_part() {
 fn b5_a_press_on_the_border_and_a_release_in_the_margin_of_the_guide_does_not_press_it() {
     let mut fixture = border_scene("bp-b5c");
     let before = fixture.border_values();
-    let label = format!("▸ {}", GuideStage::ALL[1].heading());
+    let label = format!("⏵ {}", GuideStage::ALL[1].heading());
     let heading = fixture.button_rect(&label);
     let line = fixture.side_line();
     assert_close(f64::from(heading.left() - line), 14.0, "ガイドの部品の左端");

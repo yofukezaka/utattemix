@@ -11,12 +11,13 @@ use vox_core::{AnalysisFrames, Cents, FrameClass, NoteId, NoteScaleKind, PitchMa
 use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRenderer};
 
 use super::note_selection::{at, note_c, three_notes_fixture};
+use super::slider_focus::Which;
 use super::vocal_editor::{RATE, note_a, note_b};
 use super::*;
 use crate::slider::SliderLayout;
 use crate::theme;
 
-const DESCRIPTION: &str = "音符をドラッグするか矢印キーで移動できます";
+const DESCRIPTION: &str = "音符はドラッグか矢印キーで動かせます";
 const STEP_4_TITLE: &str = "気になるところを手で直す";
 const SNAP: &str = "半音に合わせる";
 const MODULATION: &str = "揺れ";
@@ -29,6 +30,8 @@ const A_BODY: (f32, f32) = (150.0, 41.5);
 const HANDLE_WIDTH: f32 = 6.0;
 /// ガイドの項目の左右の余白 (px)。
 const SIDE_PADDING: f32 = 8.0;
+/// ①-4 の中身の左端の、ガイドの内容の左端 (つかむ場所の右) からの距離 (px)。 手順の題の左端と同じ。
+const CONTENT_LEFT: f32 = 34.0;
 
 impl Fixture {
     /// 3 つの音符 (識別子 1〜3) の場面で、トラックを選ぶ。 右ペインは起動直後のとおり、ガイド (① を開いている)。
@@ -66,6 +69,28 @@ impl Fixture {
     /// 「ガイド」に切り替える。
     pub(super) fn show_guide(&mut self) {
         self.click_button("ガイド");
+    }
+
+    /// 描いた文字 `content` の右端が、ガイドの右の余白 8 px の内側にある。
+    #[track_caller]
+    fn assert_painted_inside_the_right_padding(&self, content: &str) {
+        let right = self.guide_area().right() - SIDE_PADDING;
+        let painted: Vec<f32> = self
+            .shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == content => {
+                    Some(text.pos.x + text.galley.size().x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted.len(), 1, "「{content}」を描いた文字が 1 つ");
+        assert!(
+            painted[0] <= right + 1e-3,
+            "「{content}」の右端 {} は右の余白の内側の端 {right} より左",
+            painted[0]
+        );
     }
 
     /// 揺れのスライダーの当たり判定。
@@ -235,15 +260,16 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
         6.0,
         "合わせる単位の行とスライダーの間",
     );
-    let next_heading = fixture.button_rect("▸ ② もっと補正");
+    let next_heading = fixture.button_rect("⏵ ② もっと補正");
     assert_close(
         f64::from(next_heading.top() - slider.bottom()),
         8.0,
         "スライダーの下の余白",
     );
 
-    // 左端はガイドの内容の左端 (境界をつかむ場所を除く) から 8 px。 右は 8 px 内側に収まる
-    let left = area.left() + HANDLE_WIDTH + SIDE_PADDING;
+    // 左端はガイドの内容の左端 (境界をつかむ場所を除く) から 34 px (題の左端)。 右は 8 px 内側に収まる
+    let left = area.left() + HANDLE_WIDTH + CONTENT_LEFT;
+    assert_close(f64::from(title.left()), f64::from(left), "題の左端");
     assert_close(f64::from(description.left()), f64::from(left), "説明の左端");
     assert_close(
         f64::from(checkbox.left()),
@@ -282,26 +308,26 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     assert_eq!(
         fixture.guide_pressables(),
         vec![
-            "▾ ① 基本補正".to_string(),
+            "⏷ ① 基本補正".to_string(),
             "読み込む…".to_string(),
             "読み込む…".to_string(),
             "補正の強さ: しない".to_string(),
-            "補正の強さ: 弱い".to_string(),
-            "補正の強さ: ふつう".to_string(),
-            "補正の強さ: 強い".to_string(),
+            "補正の強さ: 弱".to_string(),
+            "補正の強さ: 中".to_string(),
+            "補正の強さ: 強".to_string(),
             "タイミングの強さ: しない".to_string(),
-            "タイミングの強さ: 弱い".to_string(),
-            "タイミングの強さ: ふつう".to_string(),
-            "タイミングの強さ: 強い".to_string(),
+            "タイミングの強さ: 弱".to_string(),
+            "タイミングの強さ: 中".to_string(),
+            "タイミングの強さ: 強".to_string(),
             "補正する".to_string(),
             "補正を取り消す".to_string(),
             SNAP.to_string(),
             ON_BEAT.to_string(),
             SNAP_UNIT.to_string(),
             MODULATION.to_string(),
-            "▸ ② もっと補正".to_string(),
-            "▸ ③ MIX".to_string(),
-            "▸ ④ 書き出し".to_string(),
+            "⏵ ② もっと補正".to_string(),
+            "⏵ ③ MIX".to_string(),
+            "⏵ ④ 書き出し".to_string(),
         ]
     );
 }
@@ -311,13 +337,13 @@ fn dg5_the_contents_are_only_shown_while_the_basic_stage_is_open() {
     let mut fixture = Fixture::new("dg5-other");
     assert!(fixture.app().layout().modulation_slider.is_some());
     // ② を開くと (① は閉じる)、これらがない
-    fixture.click_button("▸ ② もっと補正");
+    fixture.click_button("⏵ ② もっと補正");
     assert!(fixture.guide_rect(Role::Label, DESCRIPTION).is_none());
     assert!(fixture.guide_rect(Role::CheckBox, SNAP).is_none());
     assert!(fixture.guide_rect(Role::Slider, MODULATION).is_none());
     assert!(fixture.app().layout().modulation_slider.is_none());
     // ① に戻すと、また出る
-    fixture.click_button("▸ ① 基本補正");
+    fixture.click_button("⏵ ① 基本補正");
     assert!(fixture.guide_rect(Role::Label, DESCRIPTION).is_some());
     assert!(fixture.app().layout().modulation_slider.is_some());
 }
@@ -707,7 +733,7 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
     );
     // 文の矩形も、描いた文字も、ガイドの領域の左右の内側
     assert!(
-        description.left() >= area.left() + HANDLE_WIDTH + SIDE_PADDING - 1e-3
+        description.left() >= area.left() + HANDLE_WIDTH + CONTENT_LEFT - 1e-3
             && description.right() <= area.right() - SIDE_PADDING + 1e-3,
         "{description:?} は {area:?} の左右の内側"
     );
@@ -717,8 +743,9 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
         "描いた文字 {visual:?} は {area:?} の内側"
     );
 
-    // 最小の幅 (内容の幅 178 px) でも、チェックボックスとスライダーの行がガイドの領域の内側に収まる。 スライダーの幅は
-    // 178 − 名前の列 64 − 値の列 48 − 間 6 × 2 = 54 px で、値が動くレールはつまみの半径 8 px を両端から引いた 38 px
+    // 最小の幅 (中身の幅 152 px) でも、チェックボックスとスライダーの行がガイドの領域の内側に収まる。 スライダーの幅は
+    // 152 − 名前の列 64 − 値の列 48 − 間 6 × 2 = 28 px が下限に満たないので 40 px で、値が動くレールはつまみの半径 8 px を
+    // 両端から引いた 24 px
     let checkbox = fixture.guide_rect_must(Role::CheckBox, SNAP);
     let slider = fixture.guide_slider();
     let value = fixture.guide_rect_must(Role::Label, "100%");
@@ -728,23 +755,100 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
             "{what} {rect:?} は {area:?} の内側"
         );
     }
-    assert_close(f64::from(slider.rect.width()), 54.0, "スライダーの幅");
-    assert_close(f64::from(slider.x1 - slider.x0), 38.0, "レールの幅");
+    assert_close(f64::from(slider.rect.width()), 40.0, "スライダーの幅");
+    assert_close(f64::from(slider.x1 - slider.x0), 24.0, "レールの幅");
     assert_close(
         f64::from(slider.rect.left()),
-        f64::from(area.left() + HANDLE_WIDTH + SIDE_PADDING + 64.0 + 6.0),
+        f64::from(area.left() + HANDLE_WIDTH + CONTENT_LEFT + 64.0 + 6.0),
         "スライダーの左端は、名前の列と間の右",
     );
-    // 値の列 (48 px) は、スライダーの右に間 6 px を空けて、右の余白 8 px の内側に収まる
-    assert_close(
-        f64::from(slider.rect.right() + 6.0 + 48.0),
-        f64::from(area.right() - SIDE_PADDING),
-        "値の列の右端は、右の余白の内側の端",
-    );
-    assert!(
-        value.right() <= area.right() - SIDE_PADDING + 1e-3,
-        "値 {value:?} は右の余白の内側"
-    );
+    // 行は中身の幅を 12 px 超えるが、値の欄の右の空きなので、描いた文字は右の余白 8 px の内側に収まる
+    fixture.assert_painted_inside_the_right_padding("100%");
+}
+
+#[test]
+fn h7_the_largest_modulation_value_stays_inside_the_right_padding() {
+    let mut fixture = Fixture::guide_scale_fixture("h7-200");
+    let track = fixture.track_id(0);
+    fixture
+        .session_mut()
+        .apply(vox_core::Command::SetNoteScale {
+            track,
+            kind: NoteScaleKind::Modulation,
+            notes: vec![NoteId(1)],
+            scale: 2.0,
+        });
+    fixture.select_notes_for_scale(&[1], Some(1));
+    fixture.narrow_side_pane();
+    fixture.resize_keeping_lower_height(fixture.size + vec2(0.0, 200.0));
+    fixture.assert_painted_inside_the_right_padding("200%");
+}
+
+#[test]
+fn h7_the_slider_reaches_its_lower_limit_at_a_side_pane_of_212_px() {
+    for (width, expected) in [(213.0_f32, 41.0), (212.0, 40.0), (211.0, 40.0)] {
+        let mut fixture = Fixture::guide_scale_fixture("h7-limit");
+        let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+        fixture.drag(handle, handle + vec2(280.0 - width, 0.0));
+        assert_close(
+            fixture.app().side_pane_width(),
+            f64::from(width),
+            "右ペインの幅",
+        );
+        assert_close(
+            f64::from(fixture.guide_slider().rect.width()),
+            expected,
+            &format!("幅 {width} のスライダーの長さ"),
+        );
+    }
+}
+
+#[test]
+fn h7_the_focus_frame_and_the_knob_are_not_clipped_at_the_narrowest_side_pane() {
+    for (percent, scale) in [(0, 0.0), (200, 2.0)] {
+        let mut fixture = Fixture::guide_scale_fixture("h7-frame");
+        let track = fixture.track_id(0);
+        fixture
+            .session_mut()
+            .apply(vox_core::Command::SetNoteScale {
+                track,
+                kind: NoteScaleKind::Modulation,
+                notes: vec![NoteId(1)],
+                scale,
+            });
+        fixture.select_notes_for_scale(&[1], Some(1));
+        fixture.narrow_side_pane();
+        fixture.resize_keeping_lower_height(fixture.size + vec2(0.0, 200.0));
+        let what = format!("揺れ {percent}%");
+        fixture.click_knob(Which::GuideModulation);
+        fixture.assert_frame_on(Which::GuideModulation, &what);
+
+        let slider = fixture.slider_rect(Which::GuideModulation);
+        let clipped = fixture.clipped_shapes();
+        let frame_clips: Vec<egui::Rect> = clipped
+            .iter()
+            .filter_map(|(clip, shape)| match shape {
+                Shape::Rect(shape)
+                    if shape.stroke == egui::Stroke::new(1.0, egui::Color32::WHITE)
+                        && crate::test_shapes::near(shape.rect, slider) =>
+                {
+                    Some(*clip)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frame_clips.len(), 1, "{what}: 枠が 1 つ");
+        assert!(
+            frame_clips[0].contains_rect(slider),
+            "{what}: 枠 {slider:?} は切り抜き {:?} の内側",
+            frame_clips[0]
+        );
+        crate::test_shapes::assert_knob_not_clipped(
+            &clipped,
+            fixture.knob_pos(Which::GuideModulation),
+            &what,
+        );
+    }
 }
 
 #[test]
