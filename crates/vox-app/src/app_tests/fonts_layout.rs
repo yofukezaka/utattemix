@@ -271,8 +271,8 @@ fn s9_the_buttons_under_the_steps_stay_in_their_rows() {
 const LOWER_TAB_ROW: f32 = 34.0;
 /// 右ペインの、切り替えの見出しの行の高さ (px)。
 const SIDE_TAB_ROW: f32 = 28.0;
-/// 時間ルーラーの高さ (px)。 下の段 (小節番号) の下端は、上端から 40 px。
-const RULER: f32 = 40.0;
+/// 時間ルーラーの高さ (px)。 下の段 (小節番号) の下端は、上端から 34 px。
+const RULER: f32 = 34.0;
 
 #[test]
 fn s10_the_tab_rows_and_the_ruler_keep_their_heights() {
@@ -377,6 +377,47 @@ fn s10_the_bar_numbers_stay_inside_the_ruler() {
         assert!(
             below.is_empty(),
             "表示倍率 {pixels_per_point}: ルーラー {ruler:?} の下端を超える小節番号 {below:?}"
+        );
+    }
+}
+
+#[test]
+fn k2_the_time_labels_stay_inside_the_upper_row() {
+    for pixels_per_point in SCALES {
+        let fixture = loaded_fixture("f205-k2", pixels_per_point);
+        let ruler = must(fixture.app().layout().ruler, "ruler");
+        // 文字の形の矩形と、文字の行の箱の両方
+        let mut rects = glyph_rects(&fixture, ruler, |text| text.contains(':'));
+        assert!(
+            !rects.is_empty(),
+            "表示倍率 {pixels_per_point}: 時間ルーラーに時刻がある"
+        );
+        rects.extend(
+            fixture
+                .clipped_shapes()
+                .into_iter()
+                .filter_map(|(_, shape)| match shape {
+                    Shape::Text(text)
+                        if ruler.contains(text.pos) && text.galley.text().contains(':') =>
+                    {
+                        Some((
+                            text.galley.text().to_string(),
+                            egui::Rect::from_min_size(text.pos, text.galley.size()),
+                        ))
+                    }
+                    _ => None,
+                }),
+        );
+        let outside: Vec<_> = rects
+            .iter()
+            .filter(|(_, rect)| {
+                rect.top() < ruler.top() - OVERFLOW_TOLERANCE
+                    || rect.bottom() > ruler.top() + 18.0 + OVERFLOW_TOLERANCE
+            })
+            .collect();
+        assert!(
+            outside.is_empty(),
+            "表示倍率 {pixels_per_point}: ルーラー {ruler:?} の上の段 (18 px) をはみ出す時刻 {outside:?}"
         );
     }
 }

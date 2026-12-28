@@ -46,8 +46,6 @@ const LANE_NOTE_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
 const SCROLLBAR_GROOVE: Color32 = theme::LANE_BACKGROUND;
 const SCROLLBAR_THUMB: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
 const TICK_LABEL_COLOR: Color32 = theme::WEAK_TEXT;
-/// 目盛りの線の長さ (px)。
-const TICK_LENGTH: f32 = 8.0;
 /// 波形の 1 本の線の最小の長さ (px)。 振幅が 0 のところも線にして見えるようにする。
 const MIN_WAVEFORM_LINE: f32 = 1.0;
 
@@ -77,7 +75,7 @@ pub struct TimelineRects {
 }
 
 impl TimelineRects {
-    /// タイムライン全体の領域を、上から時間ルーラー (40 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
+    /// タイムライン全体の領域を、上から時間ルーラー (34 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
     /// 行は左から、スクロールバー (幅 S = 幅 − 96 px)、拡大・縮小のボタンの領域 (幅 96 px) に分ける。
     pub fn new(timeline: Rect) -> Self {
         let ruler_bottom = (timeline.top() + RULER_HEIGHT as f32).min(timeline.bottom());
@@ -1269,20 +1267,21 @@ pub fn paint(
         paint_selection_band(painter, rects.ruler, rects.lanes, vp, &selection);
     }
 
-    // 時間ルーラーの目盛りと小節番号。 帯より上に描く
+    // 時間ルーラーの目盛りと小節番号。 帯より上に描く。 目盛りの縦線は上の段の上端から下端まで引き、
+    // 時刻の文字はそのすぐ右の、上の段の上下中央に置く
     let time_row_bottom = rects.ruler.top() + RULER_TIME_ROW_HEIGHT as f32;
     for (x, label) in visible_ticks(vp) {
         let x = left + x as f32;
         ruler_painter.line_segment(
             [
-                Pos2::new(x, time_row_bottom - TICK_LENGTH),
+                Pos2::new(x, rects.ruler.top()),
                 Pos2::new(x, time_row_bottom),
             ],
             Stroke::new(1.0, TICK_COLOR),
         );
         ruler_painter.text(
-            Pos2::new(x + 3.0, rects.ruler.top() + 2.0),
-            egui::Align2::LEFT_TOP,
+            Pos2::new(x + 3.0, (rects.ruler.top() + time_row_bottom) / 2.0),
+            egui::Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(11.0),
             TICK_LABEL_COLOR,
@@ -1367,7 +1366,7 @@ mod tests {
     fn sized(width: f32, lanes_height: f32) -> TimelineRects {
         TimelineRects::new(Rect::from_min_size(
             Pos2::new(200.0, 50.0),
-            vec2(width, 40.0 + lanes_height + 16.0),
+            vec2(width, 34.0 + lanes_height + 16.0),
         ))
     }
 
@@ -1388,8 +1387,23 @@ mod tests {
     }
 
     #[test]
+    fn the_ruler_ends_34px_below_the_top() {
+        // 上端は 50
+        let rects = rects();
+        assert_eq!(
+            rects.region_at(Pos2::new(700.0, 83.5)),
+            Some(TimelineRegion::Ruler)
+        );
+        assert_eq!(
+            rects.region_at(Pos2::new(700.0, 84.5)),
+            Some(TimelineRegion::Lanes)
+        );
+        assert_eq!((rects.lanes.top(), rects.lanes.bottom()), (84.0, 434.0));
+    }
+
+    #[test]
     fn the_return_button_sits_8px_above_the_bottom_center_of_the_lanes() {
-        // レーンの領域は x 200〜1200、y 90〜434
+        // レーンの領域は x 200〜1200、y 84〜434
         assert_eq!(
             rects().return_button_rect(vec2(120.0, 32.0)),
             Some(Rect::from_min_max(
