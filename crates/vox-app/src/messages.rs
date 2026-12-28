@@ -360,8 +360,8 @@ pub fn shift_text(shift: Seconds) -> String {
     format!("{millis} ms {direction}")
 }
 
-/// 歌い出しを `shift` だけ動かしたことの文。 ガイドの ①-2 と、ステータス表示の結果の行が使う。
-pub fn alignment_moved_text(shift: Seconds) -> String {
+/// 歌い出しを `shift` だけ動かしたことの文。 ステータス表示の結果の行 (`alignment_report_text`) だけが使う。
+fn alignment_moved_text(shift: Seconds) -> String {
     format!("歌い出しを {}へ動かしました", shift_text(shift))
 }
 

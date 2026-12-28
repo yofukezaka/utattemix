@@ -394,7 +394,7 @@ impl VoxApp {
     }
 
     /// 選んだ音符を、「詳細」の補正率 (`correction_percent`)・タイミングの強さ (`timing_percent`)・細かさで補正する
-    /// (`Session::plan_correction_of_notes` のコマンド)。 全体の補正の結果の行は変えず、タイミングの結果の文
+    /// (`Session::plan_correction_of_notes` のコマンド)。 全体の補正の結果の文は変えず、タイミングの結果の文
     /// (`timing_sentences`) をステータス表示に出す (文がなければ、出ている文を消す)。 コマンドを適用して履歴を積んだら真。
     /// トランザクションの最中と、選んだ音符がない (表示対象のトラックの音符でない) ときは何もせず偽。
     pub(crate) fn apply_correction_to_selected_notes(&mut self) -> bool {
@@ -429,7 +429,7 @@ impl VoxApp {
         (f64::from(self.correction_percent) / 100.0, timing)
     }
 
-    /// 選んだ音符の補正の値を消す (`Session::plan_clear_correction_of_notes` のコマンド)。 全体の補正の結果の行は変えず、
+    /// 選んだ音符の補正の値を消す (`Session::plan_clear_correction_of_notes` のコマンド)。 全体の補正の結果の文は変えず、
     /// ステータス表示の文は消す。 コマンドを適用して履歴を積んだら真。 トランザクションの最中と、選んだ音符がない
     /// (表示対象のトラックの音符でない) ときは何もせず偽。
     pub(crate) fn clear_correction_of_selected_notes(&mut self) -> bool {

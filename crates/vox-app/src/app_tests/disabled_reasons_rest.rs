@@ -1,5 +1,5 @@
 //! 音符と解析と補正のほかの部品の、押せない理由の画面のテスト (feature doc `2026-12-27-f199-hover-hints.md` の検証項目
-//! H3・H5〜H8・H11・H14)。 期待値は feature doc の `### 理由の表` の literal。
+//! H3・H5〜H8・H11・H14)。 期待値は feature doc の `### 理由の表` の literal (最後の句点は f203 で外した)。
 
 use std::sync::Arc;
 

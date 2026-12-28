@@ -250,7 +250,7 @@ pub struct VoxApp {
     /// 「詳細」のタイミングの強さのスライダーの値 (0〜100 の整数。 %)。 ①-3 の `timing_strength` とは別の値。 UI 状態で、
     /// 保存しない。 ドキュメントの差し替えでは変えない。
     timing_percent: u8,
-    /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消し・全体の上書きを押した後に出す結果の行。 UI 状態で、保存しない。
+    /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消し・全体の上書きを押した後に出す結果の文。 UI 状態で、保存しない。
     /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
     correction_result: Option<CorrectionResult>,
     /// 補正したタイミングが線とずれたかの判定の結果。 最後に commit した版が替わったときだけ判定し直す。
@@ -800,14 +800,14 @@ impl VoxApp {
         }
     }
 
-    /// 全体の補正か取り消しを実行し、結果の行を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。
+    /// 全体の補正か取り消しを実行し、結果の文を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。
     /// トランザクション (ドラッグ) の最中は何もしない。 最中に押されると、数える版 (最後に commit した版) と適用される版
     /// (ドラッグの仮の版) がずれるため。 `set_selected_notes_muted` などの音符の操作と同じである。 処理の順は次のとおり。
     /// 1. 入力中の欄があれば確定する
     /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数で決める。 押せない状態なら何もしない)
     /// 3. 全体の補正の計画 (`Session::plan_correction`。 選んでいる `補正の強さ` の補正率と、`タイミングの強さ`・細かさ) の
     ///    コマンドか、`ClearPitchCorrection` を適用する。 タイミングの結果の文は、適用する前の版から作る
-    /// 4. 結果の行を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)。 ステータス表示の文は、版が
+    /// 4. 結果の文を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)。 ステータス表示の文は、版が
     ///    変わらないときも残らないように消す
     pub(crate) fn run_correction(&mut self, request: CorrectionRequest) {
         if self.session.in_transaction() {
@@ -863,7 +863,7 @@ impl VoxApp {
 
     /// 手で直した値を消して、`target` の音符を補正し直す。 消すことと補正は 1 つの履歴になる。 結果はふつうの補正と同じ所に
     /// 出し、数と文は手の値を消した後の版 (`OverwritePlan::cleared`) から作る。 `すべての音符` は ①-3 の強さで補正して
-    /// 結果の行を置き (ステータス表示の文は消す)、`選んだ音符` は「詳細」の値で補正してステータス表示に出す (結果の行は
+    /// 結果の文を置き (ステータス表示の文は消す)、`選んだ音符` は「詳細」の値で補正してステータス表示に出す (結果の文は
     /// 変えない)。 計画を作れないとき (トランザクションの最中、選んだ音符がない) は何もしない。
     fn overwrite_manual_edits(&mut self, target: ManualOverwriteTarget) {
         match target {
@@ -1257,7 +1257,7 @@ impl VoxApp {
                     apply_availability,
                     clear_availability,
                 );
-                // 選んだ音符への操作は、結果の行を変えない (結果の行は、全体の補正と取り消しだけが置く)
+                // 選んだ音符への操作は、結果の文を変えない (結果の文は、全体の補正と取り消しだけが置く)
                 if correction.apply {
                     self.apply_correction_to_selected_notes();
                 }
@@ -2329,13 +2329,13 @@ impl VoxApp {
         self.correction_resolution
     }
 
-    /// 結果の行を、`run_correction` を通さずに置く。
+    /// 結果の文を、`run_correction` を通さずに置く。
     #[cfg(test)]
     pub fn set_correction_result_for_test(&mut self, result: Option<CorrectionResult>) {
         self.correction_result = result;
     }
 
-    /// 結果の行の文 (複数の行は改行でつなぐ)。 出していなければ `None`。
+    /// 結果の文と直し方の文 (改行でつなぐ)。 出していなければ `None`。
     #[cfg(test)]
     pub fn correction_result_text(&self) -> Option<String> {
         self.correction_result.as_ref().map(|result| {

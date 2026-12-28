@@ -598,7 +598,7 @@ impl VoxApp {
     pub(super) fn run_edit_action(&mut self, action: EditAction) {
         self.commit_pending_input();
         match action {
-            // 履歴が実際に動いたときだけ、補正の結果の行を消す
+            // 履歴が実際に動いたときだけ、補正の結果の文を消す
             EditAction::Undo => {
                 if self.session.undo() {
                     self.correction_result = None;

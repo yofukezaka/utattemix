@@ -1,5 +1,5 @@
 //! ホバーの説明、押せない理由、キーの表記の画面のテスト (feature doc `2026-12-27-f199-hover-hints.md` の検証項目
-//! H1・H2・H4・H12〜H15)。 期待値は feature doc の表の literal。
+//! H1・H2・H4・H12〜H15)。 期待値は feature doc の表の literal (最後の句点は f203 で外した。 `タイミングの強さ` の文は f203 のもの)。
 
 use egui::accesskit::Role;
 use egui::{Key, Shape, vec2};

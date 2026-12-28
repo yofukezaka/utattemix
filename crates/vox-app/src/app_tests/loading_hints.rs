@@ -232,7 +232,7 @@ fn assert_placed_below_the_row(fixture: &Fixture, what: &str) {
 }
 
 #[test]
-fn l3_the_button_sits_below_the_sentence_row_and_is_not_orange() {
+fn l3_the_button_sits_below_the_load_button_row_and_is_not_orange() {
     let mut fixture = Fixture::new("lh-l3");
     fixture.load_vocal_wav("vocal.wav", &two_note_wav());
     assert_placed_below_the_row(&fixture, "既定の幅");
