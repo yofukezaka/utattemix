@@ -1123,7 +1123,7 @@ impl Fixture {
             .query_all_by_label("参照切れ")
             .filter_map(|node| {
                 let y = node.rect().center().y;
-                tops.iter().position(|top| y >= *top && y < *top + 80.0)
+                tops.iter().position(|top| y >= *top && y < *top + 96.0)
             })
             .collect()
     }

@@ -987,7 +987,7 @@ fn ns11_e_a_track_list_click_refreshes_the_note_selection_in_the_same_frame() {
     // 2 つ目の行をクリックした 1 フレームのあとで、選んだ音符はもう空で、表示対象は 2 つ目になっている
     let list = must(fixture.app().layout().track_list, "track_list");
     let tops = fixture.app().layout().track_list_row_tops.clone();
-    let pos = Pos2::new(list.left() + 100.0, tops[1] + 40.0);
+    let pos = Pos2::new(list.left() + 100.0, tops[1] + 29.0);
     // (動かす・押す・離すを 1 つのフレームに入れる。 `step` だけでは、キューのイベントごとにフレームが進む)
     fixture.frame_with(vec![
         pointer_moved(pos),

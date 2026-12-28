@@ -104,7 +104,7 @@ impl Fixture {
     /// 表示の `index` 段目のレーンにある、色が `color` の縦線の個数。
     fn lane_lines(&self, color: Color32, index: usize) -> usize {
         let top = self.app().layout().lane_tops[index];
-        self.lines_between(color, top, top + 80.0)
+        self.lines_between(color, top, top + 96.0)
     }
 
     /// 表示の `index` 段目のレーンにある、色が `color` の縦線の x (タイムラインの左端から) の最小値。
@@ -119,7 +119,7 @@ impl Fixture {
                         && points[0].x == points[1].x
                         && points
                             .iter()
-                            .all(|point| point.y >= top && point.y <= top + 80.0) =>
+                            .all(|point| point.y >= top && point.y <= top + 96.0) =>
                 {
                     Some(points[0].x - left)
                 }
@@ -128,14 +128,14 @@ impl Fixture {
             .min_by(f32::total_cmp)
     }
 
-    /// 上端が `row_top` の行に、色 `color`、幅 4 px、高さ 80 px の帯 (行の左端) を塗っているか。
+    /// 上端が `row_top` の行に、色 `color`、幅 4 px、高さ 96 px の帯 (行の左端) を塗っているか。
     fn has_strip(&self, color: Color32, row_top: f32) -> bool {
         let left = must(self.app().layout().track_list, "track_list").left();
         self.has_rect(color, |rect| {
             rect.left() == left
                 && rect.width() == 4.0
                 && rect.top() == row_top
-                && rect.height() == 80.0
+                && rect.height() == 96.0
         })
     }
 }
@@ -227,14 +227,14 @@ fn c5_clicks_and_drags_follow_the_display_order() {
     fixture.calibrate_default(Some(1000.0));
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
     // レーンのクリックも、見えている段のトラックを選ぶ (直前の選択は TrackId(4))
-    let first_lane = fixture.lanes_pos(100.0, 40.0);
+    let first_lane = fixture.lanes_pos(100.0, 48.0);
     fixture.click_at(first_lane);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(3)));
-    let second_lane = fixture.lanes_pos(100.0, 80.0 + 40.0);
+    let second_lane = fixture.lanes_pos(100.0, 96.0 + 48.0);
     fixture.click_at(second_lane);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(1)));
-    let from = fixture.lanes_pos(100.0, 40.0);
-    let to = fixture.lanes_pos(200.0, 40.0);
+    let from = fixture.lanes_pos(100.0, 48.0);
+    let to = fixture.lanes_pos(200.0, 48.0);
     fixture.drag(from, to);
     assert_eq!(
         fixture_offsets(&fixture),
@@ -247,8 +247,8 @@ fn c5_clicks_and_drags_follow_the_display_order() {
     );
 
     // 表示の 3 段目 (2 つ目の歌ってみたボーカル = TrackId(4)) を 0.5 秒 (4000 フレーム) ドラッグ: そのトラックだけ変わる
-    let from = fixture.lanes_pos(100.0, 2.0 * 80.0 + 40.0);
-    let to = fixture.lanes_pos(150.0, 2.0 * 80.0 + 40.0);
+    let from = fixture.lanes_pos(100.0, 2.0 * 96.0 + 48.0);
+    let to = fixture.lanes_pos(150.0, 2.0 * 96.0 + 48.0);
     fixture.drag(from, to);
     assert_eq!(
         fixture_offsets(&fixture),
@@ -261,8 +261,8 @@ fn c5_clicks_and_drags_follow_the_display_order() {
     );
 
     // 表示の 2 段目 (1 つ目の歌ってみたボーカル = TrackId(1)) を 0.25 秒 (2000 フレーム) ドラッグ: そのトラックだけ変わる
-    let from = fixture.lanes_pos(100.0, 80.0 + 40.0);
-    let to = fixture.lanes_pos(125.0, 80.0 + 40.0);
+    let from = fixture.lanes_pos(100.0, 96.0 + 48.0);
+    let to = fixture.lanes_pos(125.0, 96.0 + 48.0);
     fixture.drag(from, to);
     assert_eq!(
         fixture_offsets(&fixture),
@@ -343,7 +343,7 @@ fn c5b_missing_note_is_on_the_lane_of_its_track() {
         .collect();
     assert_eq!(notes.len(), 1, "参照切れの文は 1 つ");
     assert!(
-        notes[0] >= lane_top && notes[0] < lane_top + 80.0,
+        notes[0] >= lane_top && notes[0] < lane_top + 96.0,
         "参照切れの文 (y = {}) は表示の 1 段目のレーン (y = {lane_top}) にある",
         notes[0]
     );
@@ -354,7 +354,7 @@ fn c5b_missing_note_is_on_the_lane_of_its_track() {
         .map(|node| node.rect().center().y)
         .collect();
     assert_eq!(labels.len(), 1);
-    assert!(labels[0] >= row_top && labels[0] < row_top + 80.0);
+    assert!(labels[0] >= row_top && labels[0] < row_top + 96.0);
 }
 
 /// `project.json` の `"role": "..."` の並び (トラックの順)。
@@ -479,8 +479,8 @@ fn t5_a_press_uses_the_lanes_that_were_drawn() {
     let mut fixture = vocal_and_karaoke("t5-redo");
     fixture.edit_menu("元に戻す");
     assert_eq!(fixture.row_ids(), [TrackId(1)]);
-    let from = fixture.lanes_pos(100.0, 40.0);
-    let to = fixture.lanes_pos(200.0, 40.0);
+    let from = fixture.lanes_pos(100.0, 48.0);
+    let to = fixture.lanes_pos(200.0, 48.0);
     assert!(fixture.session_mut().redo());
     fixture.press_with(from, NONE);
     fixture.move_to(to);
@@ -497,8 +497,8 @@ fn t5_a_press_uses_the_lanes_that_were_drawn() {
     // 描いたレーンは 2 本で、一番上はカラオケ音源。 描かずに元に戻して、見えていたトラックがなくなる
     let mut fixture = vocal_and_karaoke("t5-undo");
     assert_eq!(fixture.row_ids(), [TrackId(2), TrackId(1)]);
-    let from = fixture.lanes_pos(100.0, 40.0);
-    let to = fixture.lanes_pos(200.0, 40.0);
+    let from = fixture.lanes_pos(100.0, 48.0);
+    let to = fixture.lanes_pos(200.0, 48.0);
     assert!(fixture.session_mut().undo());
     let history = fixture.history();
     fixture.press_with(from, NONE);
@@ -513,8 +513,8 @@ fn t5_a_press_uses_the_lanes_that_were_drawn() {
 fn t5_a_press_on_a_removed_track_stays_without_a_track() {
     // 押した時点でドキュメントにないトラックは、レーンのない領域と同じに扱う。 動かす前に戻っても動かない
     let mut fixture = vocal_and_karaoke("t5-removed");
-    let from = fixture.lanes_pos(100.0, 40.0);
-    let to = fixture.lanes_pos(200.0, 40.0);
+    let from = fixture.lanes_pos(100.0, 48.0);
+    let to = fixture.lanes_pos(200.0, 48.0);
     assert!(fixture.session_mut().undo());
     fixture.press_with(from, NONE);
     assert!(fixture.session_mut().redo());
@@ -532,8 +532,8 @@ fn t5_a_press_right_after_a_replacement_moves_nothing() {
     // 開き直したドキュメントは同じ識別子を持つので、差し替える前に描いたレーンでは引かない
     let mut fixture = vocal_and_karaoke("t5-replace");
     let project = fixture.save_as("t5-replace-project");
-    let from = fixture.lanes_pos(100.0, 40.0);
-    let to = fixture.lanes_pos(200.0, 40.0);
+    let from = fixture.lanes_pos(100.0, 48.0);
+    let to = fixture.lanes_pos(200.0, 48.0);
     assert!(fixture.session_mut().open_project(project).is_some());
     // 描かずに、開くジョブの完了と差し替えまで進める
     let ctx = fixture.harness.ctx.clone();
@@ -562,8 +562,8 @@ fn t5_lane_drags_work_while_the_track_list_is_hidden() {
     assert_eq!(fixture.app().layout().track_list, None);
     fixture.calibrate_default(Some(1000.0));
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
-    let from = fixture.lanes_pos(100.0, 40.0);
-    let to = fixture.lanes_pos(200.0, 40.0);
+    let from = fixture.lanes_pos(100.0, 48.0);
+    let to = fixture.lanes_pos(200.0, 48.0);
     fixture.drag(from, to);
     assert_eq!(
         fixture_offsets(&fixture),
@@ -579,7 +579,7 @@ fn t5_lane_drags_work_while_the_track_list_is_hidden() {
 #[test]
 fn t7_loading_a_karaoke_keeps_the_selection_and_the_scroll() {
     let mut fixture = Fixture::new("t7");
-    // 表示の高さ (400 px = 5 段) より多い 7 本の歌ってみたボーカル
+    // 表示の高さ (400 px は 5 段に満たない) より多い 7 本の歌ってみたボーカル
     for _ in 0..7 {
         fixture.load_wav("t7-vocal.wav", 8000, 8000);
     }
@@ -606,6 +606,6 @@ fn t7_loading_a_karaoke_keeps_the_selection_and_the_scroll() {
     assert_eq!(fixture.row_ids()[3], TrackId(3));
     assert_eq!(
         fixture.app().layout().track_list_row_tops[3],
-        top_before + 80.0
+        top_before + 96.0
     );
 }

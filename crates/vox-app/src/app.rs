@@ -981,10 +981,11 @@ impl VoxApp {
                 let rects = TimelineRects::new(timeline_rect);
                 // 表示の順 (カラオケ音源、歌ってみたボーカル、オリジナルの順)。 行・レーン・参照切れの表示は、この順で作る
                 let tracks = track_list::display_order(self.session.document().tracks());
+                // 行とレーンの高さを表示の順に渡す。 なくなったトラックの縮小の状態は、ここで捨てる
+                self.timeline.set_lanes(&tracks);
                 self.timeline.set_geometry(
                     f64::from(timeline_rect.width()),
                     rects.view_height(),
-                    tracks.len(),
                     project_len,
                 );
                 // 拡大・縮小のボタン。 表示の前に置き、押した結果を同じフレームの表示に反映する
@@ -1013,7 +1014,7 @@ impl VoxApp {
                 if track_list_visible {
                     let view = TrackListView {
                         tracks: &tracks,
-                        lane_axis: self.timeline.lane_axis,
+                        lane_axis: &self.timeline.lane_axis,
                         selected: self.selection.track,
                         missing: &missing_flags,
                     };
@@ -2159,6 +2160,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn viewport(&self) -> crate::time_axis::TimeAxis {
         self.timeline.viewport
+    }
+
+    /// テストが、画面の操作を通さずにトラックの縮小と展開を切り替える。
+    #[cfg(test)]
+    pub fn toggle_collapsed_for_test(&mut self, id: TrackId) {
+        self.timeline.toggle_collapsed(id);
     }
 
     #[cfg(test)]

@@ -156,7 +156,7 @@ impl Fixture {
 
     /// レーン `lane` を右へ 50 px ドラッグして、押したままにする。 離す位置を返す。
     fn drag_lane_50_px_without_release(&mut self, lane: u8) -> Pos2 {
-        let from = self.lanes_pos(500.0, 40.0 + 80.0 * f32::from(lane));
+        let from = self.lanes_pos(500.0, 48.0 + 96.0 * f32::from(lane));
         let to = from + vec2(50.0, 0.0);
         self.press_with(from, NONE);
         self.move_to(to);
@@ -214,7 +214,7 @@ fn b4_the_timeline_and_the_vocal_editor_draw_the_lines_at_the_same_x() {
     let area = fixture.vocal_area();
     assert!(near(lanes.left(), area.left()), "横軸の左端が同じ");
     // レーンの表示領域は、レーン 2 本より高い (レーンのない下の部分にも線がある)
-    assert!(lanes.height() > 160.0);
+    assert!(lanes.height() > 192.0);
     assert_lines(
         &fixture.grid_lines_in(lanes),
         &lines_from_zero(),
@@ -272,7 +272,7 @@ fn b4_the_lines_are_behind_the_waveform_notes_and_curve() {
         &|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::from_rgb(0x15, 0x17, 0x1D)),
     );
     assert!(alternate < timeline_first, "レーンの背景より後");
-    for bottom in [80.0, 160.0] {
+    for bottom in [96.0, 192.0] {
         let separator = first_of(&|shape| {
             matches!(shape, Shape::LineSegment { points, .. }
                 if near(points[0].y, lanes.top() + bottom) && near(points[1].y, lanes.top() + bottom))

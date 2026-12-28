@@ -146,7 +146,7 @@ impl Fixture {
         let list = must(self.app().layout().track_list, "track_list");
         let tops = self.app().layout().track_list_row_tops.clone();
         assert!(index < tops.len(), "行 {index} が描かれている");
-        let pos = Pos2::new(list.left() + 100.0, tops[index] + 40.0);
+        let pos = Pos2::new(list.left() + 100.0, tops[index] + 29.0);
         self.click_at(pos);
     }
 

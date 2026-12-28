@@ -113,7 +113,6 @@ impl VoxApp {
             });
         });
 
-        let tracks = self.session.document().tracks().len();
         let project_len = self.project_len_sec();
         let timeline_rects = self.timeline_rects();
         let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
@@ -144,7 +143,6 @@ impl VoxApp {
                                 keys.for_timeline(),
                                 delta,
                                 pointer_x,
-                                tracks,
                                 project_len,
                             );
                         }
@@ -402,7 +400,7 @@ impl VoxApp {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
-        self.timeline.clamp(tracks, self.project_len_sec());
+        self.timeline.clamp(self.project_len_sec());
     }
 
     /// 左右と右端のドラッグの最中に、吸い付くか (「拍に合わせる」の設定と Alt) が最後に当てたものと違えば、ポインターが

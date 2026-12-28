@@ -153,7 +153,8 @@ pub(super) fn five_lane_scene(label: &str) -> (Fixture, FakeOutput) {
     for _ in 0..4 {
         fixture.load(&path);
     }
-    fixture.calibrate_default(Some(1000.0));
+    // レーン 5 本の高さは 96 × 5 = 480 px。 下端の中央のボタンが 5 本目のレーンに重なる
+    fixture.calibrate(Some(1000.0), 480.0);
     assert_eq!(fixture.track_count(), 5);
     (fixture, fake)
 }

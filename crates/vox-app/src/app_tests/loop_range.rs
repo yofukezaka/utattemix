@@ -335,10 +335,10 @@ fn u2_the_loop_band_is_under_the_selection_band_and_the_contents() {
         second_lane_background.1 < edges.0,
         "{second_lane_background:?} {edges:?}"
     );
-    // 帯は 2 本目のレーン (レーンの表示領域の上端から 80〜160 px) まで届く
+    // 帯は 2 本目のレーン (レーンの表示領域の上端から 96〜192 px) まで届く
     let band_rect = fixture.loop_bands()[0].0;
     assert!(
-        band_rect.top() <= lanes.top() + 80.0 && band_rect.bottom() >= lanes.top() + 160.0,
+        band_rect.top() <= lanes.top() + 96.0 && band_rect.bottom() >= lanes.top() + 192.0,
         "{band_rect:?} {lanes:?}"
     );
     assert!(band.1 < grid.0, "{band:?} {grid:?}");

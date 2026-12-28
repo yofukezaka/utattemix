@@ -7,8 +7,8 @@
 // feature doc の表の値 (番号付きの信号の値) をそのまま literal で書く。 f32 で正確に表せる値である
 #![allow(clippy::excessive_precision)]
 
-use eframe::egui::{Key, Pos2, Shape};
-use vox_core::{Command, FakeOutput, FrameOffset, Seconds};
+use eframe::egui::{CursorIcon, Key, Pos2, Rect, Shape};
+use vox_core::{Command, FakeOutput, FrameOffset, Seconds, TrackId};
 
 use super::audio::{read_left, speakers};
 use super::*;
@@ -16,7 +16,7 @@ use super::*;
 impl Fixture {
     /// `index` 番目のレーンの中ほど (縦スクロールなし) で、タイムラインの左端から `x` の位置。
     pub(super) fn lane_pos(&self, x: f32, index: usize) -> Pos2 {
-        self.lanes_pos(x, index as f32 * 80.0 + 40.0)
+        self.lanes_pos(x, index as f32 * 96.0 + 48.0)
     }
 
     /// `from_x` で押し、`to_x` まで `steps` 回に分けて動かして離す (同じ高さ)。
@@ -53,7 +53,7 @@ impl Fixture {
 
     fn lane_waveform_lines(&self, index: usize) -> usize {
         let top = self.app().layout().lane_tops[index];
-        self.waveform_lines_between(top, top + 80.0)
+        self.waveform_lines_between(top, top + 96.0)
     }
 
     /// 表示開始時刻を `seconds` (拡大率 100、表示幅 1000 px) まで Shift+ホイールで動かす。
@@ -677,10 +677,10 @@ fn u7_a_hidden_track_keeps_its_lane_and_row_but_draws_no_waveform() {
     assert!(fixture.lane_waveform_lines(2) > 0);
     assert!(fixture.has_label("trackA"), "トラック一覧に A の名前が残る");
     let tops = &fixture.app().layout().lane_tops;
-    assert_eq!(tops[1] - lanes_top, 80.0, "B のレーンの上端");
-    assert_eq!(tops[2] - lanes_top, 160.0, "C のレーンの上端");
+    assert_eq!(tops[1] - lanes_top, 96.0, "B のレーンの上端");
+    assert_eq!(tops[2] - lanes_top, 192.0, "C のレーンの上端");
     let rows = &fixture.app().layout().track_list_row_tops;
-    assert_eq!(rows[1] - rows[0], 80.0, "トラック一覧の行も詰めない");
+    assert_eq!(rows[1] - rows[0], 96.0, "トラック一覧の行も詰めない");
 }
 
 #[test]
@@ -739,20 +739,21 @@ fn u12_the_vertical_scroll_follows_the_track_count_after_delete_and_undo() {
     fixture.calibrate_default(Some(1000.0));
     let pos = fixture.lanes_pos(250.0, 10.0);
     fixture.hover(pos);
-    fixture.lines(10.0, NONE);
-    assert_eq!(fixture.app().vertical_scroll(), 400.0);
+    // 96 × 10 = 960、表示の高さ 400 → 上限 560 (14 段)
+    fixture.lines(14.0, NONE);
+    assert_eq!(fixture.app().vertical_scroll(), 560.0);
 
     // (a) 最後のトラックを選んで削除する
     fixture.click_row(9);
     assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(9)));
     fixture.track_menu("トラックを削除");
     assert_eq!(fixture.track_count(), 9);
-    assert_eq!(fixture.app().vertical_scroll(), 320.0);
+    assert_eq!(fixture.app().vertical_scroll(), 464.0);
 
     // (b) 続けて Undo する
     fixture.edit_menu("元に戻す");
     assert_eq!(fixture.track_count(), 10);
-    assert_eq!(fixture.app().vertical_scroll(), 320.0);
+    assert_eq!(fixture.app().vertical_scroll(), 464.0);
 }
 
 #[test]
@@ -763,9 +764,9 @@ fn u12_c_a_drag_below_the_last_lane_changes_nothing() {
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
     assert_eq!(fixture.app().selection(), None);
     let before = fixture.history();
-    // 最後のレーンの下端は 240 px。 その下の x = 100 から x = 300 まで動かして離す
-    let from = fixture.lanes_pos(100.0, 300.0);
-    let to = fixture.lanes_pos(300.0, 300.0);
+    // 最後のレーンの下端は 288 px。 その下の x = 100 から x = 300 まで動かして離す
+    let from = fixture.lanes_pos(100.0, 348.0);
+    let to = fixture.lanes_pos(300.0, 348.0);
     fixture.drag(from, to);
     for index in 0..3 {
         assert_eq!(fixture.offset_of(index), 0, "トラック {index}");
@@ -807,4 +808,351 @@ fn p2_playing_during_an_offset_drag_uses_the_draft_and_adds_no_history() {
     fixture.harness.run_steps(3);
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.history(), history + 1);
+}
+
+// ---- f209 T10・T11・T13: 行ごとに高さが違うレーン ----
+
+/// 縮小の確かめに使う、選んでいる行の背景の色。
+const SELECTED_ROW_COLOR: Color32 = Color32::from_rgb(0x26, 0x2A, 0x34);
+/// 偶数番目のレーンの背景の色。
+const ALTERNATE_LANE_COLOR: Color32 = Color32::from_rgb(0x15, 0x17, 0x1D);
+
+impl Fixture {
+    /// `index` 番目のトラックの縮小と展開を、画面の操作を通さずに切り替える。
+    fn toggle_collapsed(&mut self, index: usize) {
+        let id = self.track_id(index);
+        self.harness.state_mut().toggle_collapsed_for_test(id);
+        self.harness.run();
+    }
+
+    /// 1 秒のトラックを `count` 本読み込み、表示幅 1000 px、表示の高さ 400 px、拡大率 100 にそろえる。
+    fn mixed_lanes(label: &str, count: usize) -> Fixture {
+        let mut fixture = Fixture::new(label);
+        for index in 0..count {
+            fixture.load_wav(&format!("t{index}.wav"), 44100, 44100);
+        }
+        fixture.calibrate_default(Some(1000.0));
+        assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+        fixture
+    }
+
+    /// レーンの表示領域の上端から測った、各レーンの上端。 トラック一覧の行の上端と同じことも確かめる。
+    fn lane_offsets(&self) -> Vec<f32> {
+        let layout = self.app().layout();
+        assert_eq!(
+            layout.track_list_row_tops, layout.lane_tops,
+            "行とレーンの上端がそろう"
+        );
+        let lanes_top = must(layout.lanes, "lanes").top();
+        layout.lane_tops.iter().map(|top| top - lanes_top).collect()
+    }
+
+    /// 塗った矩形のうち、色が `color` のもの。
+    fn filled_rects(&self, color: Color32) -> Vec<Rect> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// トラック一覧の各行の役割の色の帯 (幅 4 px) の高さ。 上の行から順。
+    fn strip_heights(&self) -> Vec<f32> {
+        let mut strips: Vec<Rect> = ROLE_COLORS
+            .into_iter()
+            .flat_map(|color| self.filled_rects(color))
+            .filter(|rect| rect.width() == 4.0)
+            .collect();
+        strips.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        strips.iter().map(|rect| rect.height()).collect()
+    }
+
+    /// 再生位置を変えずに、選んでいるトラックを `index` 番目にする。
+    fn preselect(&mut self, index: usize) {
+        let id = self.track_id(index);
+        self.harness.state_mut().select_track_for_test(id);
+        self.harness.run();
+    }
+}
+
+#[test]
+fn t10_rows_and_lanes_share_the_tops_and_heights_of_each_track() {
+    let mut fixture = Fixture::mixed_lanes("f209-tops", 3);
+    fixture.preselect(1);
+    assert_eq!(fixture.lane_offsets(), [0.0, 96.0, 192.0]);
+
+    fixture.toggle_collapsed(1);
+    assert_eq!(fixture.lane_offsets(), [0.0, 96.0, 140.0]);
+    assert_eq!(fixture.strip_heights(), [96.0, 44.0, 96.0]);
+    let selected: Vec<f32> = fixture
+        .filled_rects(SELECTED_ROW_COLOR)
+        .iter()
+        .map(Rect::height)
+        .collect();
+    assert_eq!(selected, [44.0], "選んでいる行の背景");
+
+    fixture.toggle_collapsed(1);
+    assert_eq!(fixture.lane_offsets(), [0.0, 96.0, 192.0]);
+    assert_eq!(fixture.strip_heights(), [96.0, 96.0, 96.0]);
+}
+
+#[test]
+fn t11_a_click_on_either_side_of_a_lane_boundary_selects_the_track_shown_there() {
+    let mut fixture = Fixture::mixed_lanes("f209-click", 3);
+    fixture.toggle_collapsed(1);
+    // (レーンの上端からの距離, 押す前に選ぶトラック, 押した後に選んでいるトラック)
+    for (dy, before, expected) in [
+        (95.0, 2, 0),
+        (97.0, 0, 1),
+        (139.0, 0, 1),
+        (141.0, 0, 2),
+        (235.0, 0, 2),
+        // 最後のレーンより下は、選択を変えない
+        (237.0, 0, 0),
+    ] {
+        fixture.preselect(before);
+        let pos = fixture.lanes_pos(500.0, dy);
+        fixture.click_at(pos);
+        let id: TrackId = fixture.track_id(expected);
+        assert_eq!(fixture.app().selected_track(), Some(id), "dy {dy}");
+    }
+}
+
+#[test]
+fn t11_the_offset_drag_moves_the_track_whose_lane_is_pressed() {
+    let mut fixture = Fixture::mixed_lanes("f209-drag", 3);
+    fixture.toggle_collapsed(1);
+    // 右へ 50 px (0.5 秒 = 22050 サンプル) のドラッグを重ねていく
+    for (dy, expected) in [
+        (95.0, [22050, 0, 0]),
+        (97.0, [22050, 22050, 0]),
+        (139.0, [22050, 44100, 0]),
+        (141.0, [22050, 44100, 22050]),
+        (235.0, [22050, 44100, 44100]),
+        (237.0, [22050, 44100, 44100]),
+    ] {
+        let (from, to) = (fixture.lanes_pos(100.0, dy), fixture.lanes_pos(150.0, dy));
+        fixture.drag(from, to);
+        let offsets = [
+            fixture.offset_of(0),
+            fixture.offset_of(1),
+            fixture.offset_of(2),
+        ];
+        assert_eq!(offsets, expected, "dy {dy}");
+    }
+}
+
+#[test]
+fn t11_the_grab_cursor_ends_at_the_bottom_of_the_last_lane() {
+    let mut fixture = Fixture::mixed_lanes("f209-cursor", 3);
+    fixture.toggle_collapsed(1);
+    for (dy, expected) in [
+        (95.0, CursorIcon::Grab),
+        (97.0, CursorIcon::Grab),
+        (139.0, CursorIcon::Grab),
+        (141.0, CursorIcon::Grab),
+        (235.0, CursorIcon::Grab),
+        (237.0, CursorIcon::Default),
+    ] {
+        let pos = fixture.lanes_pos(500.0, dy);
+        fixture.hover(pos);
+        assert_eq!(fixture.cursor_icon(), expected, "dy {dy}");
+    }
+}
+
+#[test]
+fn t11_the_vertical_scroll_stops_at_the_bottom_of_the_last_row() {
+    let mut fixture = Fixture::mixed_lanes("f209-scroll", 8);
+    fixture.toggle_collapsed(1);
+    fixture.toggle_collapsed(3);
+    let pos = fixture.lanes_pos(250.0, 10.0);
+    fixture.hover(pos);
+    fixture.lines(30.0, NONE);
+    // 96 × 6 + 44 × 2 = 664、表示の高さ 400 → 上限 264
+    assert_eq!(fixture.app().vertical_scroll(), 264.0);
+    let bottom = must(fixture.app().layout().lanes, "lanes").bottom();
+    assert_eq!(
+        fixture.app().layout().lane_tops[7] + 96.0,
+        bottom,
+        "最後の行の下端が表示の下端"
+    );
+    fixture.lines(1.0, NONE);
+    assert_eq!(fixture.app().vertical_scroll(), 264.0);
+}
+
+#[test]
+fn t11_a_collapsed_lane_draws_its_waveform_and_background_within_44px() {
+    let mut fixture = Fixture::new("f209-waveform");
+    // 上下いっぱいに振れる信号。 波形の縦線はレーンの高さいっぱいになる
+    let samples: Vec<i16> = (0..44100)
+        .map(|index| if index % 2 == 0 { i16::MAX } else { i16::MIN })
+        .collect();
+    let path = fixture
+        .tmp
+        .write("full.wav", &wav_pcm16(1, 44100, &samples));
+    fixture.load(&path);
+    fixture.load(&path);
+    fixture.calibrate_default(Some(1000.0));
+    fixture.toggle_collapsed(1);
+
+    let top = fixture.app().layout().lane_tops[1];
+    assert!(
+        fixture.lines_between(COVER_VOCAL_COLOR, top, top + 44.0) > 0,
+        "縮小したレーンに波形がある"
+    );
+    let longest = fixture
+        .vertical_lines(COVER_VOCAL_COLOR)
+        .into_iter()
+        .map(|(_, length)| length)
+        .fold(0.0, f32::max);
+    assert!(longest <= 96.0, "展開したレーンは 96 px: {longest}");
+    let collapsed_longest = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, stroke }
+                if stroke.color == COVER_VOCAL_COLOR
+                    && points[0].x == points[1].x
+                    && points[0].y.min(points[1].y) >= top =>
+            {
+                Some((points[0].y - points[1].y).abs())
+            }
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(
+        (40.0..=44.0).contains(&collapsed_longest),
+        "44 px の高さに合わせて縮む: {collapsed_longest}"
+    );
+    let backgrounds: Vec<(f32, f32)> = fixture
+        .filled_rects(ALTERNATE_LANE_COLOR)
+        .iter()
+        .map(|rect| (rect.top(), rect.height()))
+        .collect();
+    assert_eq!(backgrounds, [(top, 44.0)], "偶数番目のレーンの背景");
+}
+
+#[test]
+fn t11_a_collapsed_missing_lane_keeps_the_reason_text_inside() {
+    let (mut fixture, _source, _project) = super::project::s14("f209-missing", None);
+    assert_eq!(fixture.missing_rows(), [0]);
+    fixture.toggle_collapsed(0);
+    assert_eq!(fixture.lane_offsets(), [0.0, 44.0]);
+    let top = fixture.app().layout().lane_tops[0];
+    let notes: Vec<Rect> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().starts_with("音源が見つかりません: ") => {
+                Some(Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].top() >= top && notes[0].bottom() <= top + 44.0,
+        "理由の文が縮小したレーンの中にある: {:?} (レーンの上端 {top})",
+        notes[0]
+    );
+}
+
+#[test]
+fn t13_toggling_changes_neither_the_history_nor_the_unsaved_mark() {
+    let mut fixture = Fixture::mixed_lanes("f209-history", 2);
+    fixture.save_as("kept");
+    let history = fixture.history();
+    let line = fixture.project_line();
+    fixture.toggle_collapsed(1);
+    assert_eq!(fixture.strip_heights(), [96.0, 44.0]);
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.project_line(), line);
+}
+
+#[test]
+fn t13_hiding_and_showing_the_track_list_keeps_the_collapsed_lane() {
+    let mut fixture = Fixture::mixed_lanes("f209-hide", 3);
+    fixture.toggle_collapsed(1);
+    fixture.toggle_panel("トラック一覧");
+    assert_eq!(fixture.app().layout().track_list, None);
+    let lanes_top = must(fixture.app().layout().lanes, "lanes").top();
+    assert_eq!(fixture.app().layout().lane_tops[2] - lanes_top, 140.0);
+    fixture.toggle_panel("トラック一覧");
+    assert_eq!(fixture.lane_offsets(), [0.0, 96.0, 140.0]);
+}
+
+#[test]
+fn t13_a_new_project_starts_expanded() {
+    let mut fixture = Fixture::mixed_lanes("f209-new", 2);
+    fixture.toggle_collapsed(0);
+    assert_eq!(fixture.strip_heights(), [44.0, 96.0]);
+    fixture.save_as("before-new");
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
+    assert_eq!(fixture.track_count(), 0);
+    fixture.load_wav("next.wav", 44100, 44100);
+    assert_eq!(fixture.strip_heights(), [96.0]);
+}
+
+#[test]
+fn t13_an_opened_project_starts_expanded() {
+    let mut fixture = Fixture::mixed_lanes("f209-open", 2);
+    fixture.toggle_collapsed(0);
+    assert_eq!(fixture.strip_heights(), [44.0, 96.0]);
+    let id = fixture.track_id(0);
+    fixture.save_as("before-open");
+    let source = fixture.tmp.path().join("t0.wav");
+    let other = super::project::make_project(fixture.tmp.path(), "other", &[&source], &[]);
+    fixture.open_dir(&other);
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(fixture.track_id(0), id, "同じ識別子のトラックを開いた");
+    assert_eq!(fixture.strip_heights(), [96.0]);
+}
+
+#[test]
+fn t13_a_recovered_project_starts_expanded() {
+    let mut fixture = super::autosave::recovery_scene("f209-recover", Vec::new());
+    assert!(fixture.proposal_shown());
+    // 提案の表示中は画面から操作できないため、読み込みはセッションの API で行う
+    let path = fixture.write_a();
+    fixture
+        .session_mut()
+        .start_load(vox_core::TrackRole::CoverVocal, path);
+    fixture.wait_jobs_and_reopen();
+    let id = fixture.track_id(0);
+    fixture.toggle_collapsed(0);
+    assert_eq!(fixture.strip_heights(), [44.0]);
+    fixture.recover();
+    fixture.wait_recovered_and_reopen();
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(fixture.track_id(0), id, "同じ識別子のトラックを復旧した");
+    assert_eq!(fixture.strip_heights(), [96.0]);
+}
+
+#[test]
+fn t13_a_deleted_track_comes_back_expanded_by_undo() {
+    let mut fixture = Fixture::mixed_lanes("f209-delete", 2);
+    fixture.toggle_collapsed(0);
+    assert_eq!(fixture.strip_heights(), [44.0, 96.0]);
+    fixture.preselect(0);
+    fixture.track_menu("トラックを削除");
+    assert_eq!(fixture.track_count(), 1);
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.track_count(), 2);
+    assert_eq!(fixture.strip_heights(), [96.0, 96.0]);
+}
+
+#[test]
+fn t13_a_load_after_undoing_a_load_starts_expanded() {
+    let mut fixture = Fixture::mixed_lanes("f209-undo-load", 2);
+    fixture.toggle_collapsed(1);
+    assert_eq!(fixture.strip_heights(), [96.0, 44.0]);
+    let id = fixture.track_id(1);
+    fixture.ctrl_z();
+    assert_eq!(fixture.track_count(), 1);
+    fixture.load_wav("again.wav", 44100, 44100);
+    assert_eq!(fixture.track_id(1), id, "同じ識別子が使われる");
+    assert_eq!(fixture.strip_heights(), [96.0, 96.0]);
 }

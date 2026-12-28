@@ -1,4 +1,4 @@
-//! トラック一覧。 1 トラック 1 行 (80 px)。 行はタイムラインのレーンと同じ y に並ぶ。
+//! トラック一覧。 1 トラック 1 行 (展開 96 px、縮小 44 px)。 行はタイムラインのレーンと同じ y に並ぶ。
 
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, Label, Pos2, Rect, RichText, Sense, UiBuilder,
 use vox_core::{Track, TrackId, TrackRole};
 
 use crate::availability::SOURCE_MISSING;
-use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
+use crate::lane_axis::LaneAxis;
 use crate::panels::HANDLE_WIDTH;
 use crate::theme;
 use crate::time_axis::RULER_HEIGHT;
@@ -60,8 +60,8 @@ const MISSING_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
 /// トラック一覧に描くものの入力。
 pub struct TrackListView<'a> {
     pub tracks: &'a [Arc<Track>],
-    /// 行の縦の位置 (レーンと同じ縦スクロール量)。
-    pub lane_axis: LaneAxis,
+    /// 行の縦の位置と高さ (レーンと同じもの)。
+    pub lane_axis: &'a LaneAxis,
     pub selected: Option<TrackId>,
     /// トラックごとの参照切れ (ソースのファイルがない・内容が違う・読めない) かどうか。 参照切れのトラックは、
     /// 名前の横に `参照切れ` を出す。
@@ -92,9 +92,9 @@ pub fn show(
     painter.rect_filled(rect, 0.0, BACKGROUND);
 
     let mut clicked = None;
-    let row_height = LANE_HEIGHT as f32;
     for (index, track) in tracks.iter().enumerate() {
         let top = lane_axis.lane_top(index, body.top());
+        let row_height = lane_axis.lane_height(index);
         row_tops.push(top);
         let highlighted = selected == Some(track.id);
         rows.push((track.id, highlighted));

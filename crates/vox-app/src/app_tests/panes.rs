@@ -365,20 +365,20 @@ fn p3_focus_lost_ends_the_drag() {
 
 #[test]
 fn p3_upper_height_change_reclamps_vertical_scroll() {
-    // 10 トラック (レーンの高さの合計 800 px)、表示の高さ 400 px: 縦スクロール量の最大は 400 px
+    // 10 トラック (レーンの高さの合計 960 px)、表示の高さ 400 px: 縦スクロール量の最大は 560 px (14 段)
     let mut fixture = Fixture::new("p3g");
     fixture.load_long_tracks(10);
     fixture.calibrate_default(Some(1000.0));
     let pos = fixture.lanes_pos(250.0, 10.0);
     fixture.hover(pos);
-    fixture.lines(10.0, NONE);
-    assert_eq!(fixture.app().vertical_scroll(), 400.0);
+    fixture.lines(14.0, NONE);
+    assert_eq!(fixture.app().vertical_scroll(), 560.0);
 
-    // 境界を 100 px 下へ: 上段が 100 px 高くなり、表示の高さは 500 px、最大は 300 px
+    // 境界を 100 px 下へ: 上段が 100 px 高くなり、表示の高さは 500 px、最大は 460 px
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle + vec2(0.0, 100.0));
     assert_close(fixture.app().lanes_view_height(), 500.0, "表示の高さ");
-    assert_eq!(fixture.app().vertical_scroll(), 300.0);
+    assert_eq!(fixture.app().vertical_scroll(), 460.0);
 }
 
 // ---- P4: 下段のタブ ----

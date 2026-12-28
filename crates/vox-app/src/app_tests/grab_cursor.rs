@@ -15,7 +15,7 @@ use super::vocal_editor::{note, note_a, note_b};
 use super::*;
 
 /// レーンの高さ (px)。
-const LANE: f32 = 80.0;
+const LANE: f32 = 96.0;
 
 impl Fixture {
     fn icon_at(&mut self, pos: Pos2) -> CursorIcon {
@@ -99,7 +99,7 @@ fn e13_the_loudness_graph_does_not_show_the_grab_cursor() {
 fn e13_a_lane_shows_the_grab_cursor_and_the_space_around_it_does_not() {
     let mut fixture = Fixture::lane_fixture("gc-e13-lane", 48000);
     let lanes = must(fixture.app().layout().lanes, "lanes");
-    assert!(lanes.height() > 90.0, "レーンのない下の部分がある");
+    assert!(lanes.height() > LANE + 10.0, "レーンのない下の部分がある");
     for (x, dy, expected) in [
         (500.0, 40.0, CursorIcon::Grab),
         (500.0, 0.5, CursorIcon::Grab),
