@@ -795,6 +795,15 @@ fn z4_the_timing_percent_survives_new_and_open_but_not_restart() {
 }
 
 #[test]
+fn s1_a_click_near_the_middle_of_the_timing_strength_gives_50() {
+    let mut fixture = off_line_scene("s1-timing");
+    fixture.show_detail();
+    fixture.assert_a_click_near_the_middle_snaps_to_50(TIMING_LABEL, |fixture| {
+        fixture.app().timing_percent()
+    });
+}
+
+#[test]
 fn z4_applying_to_the_head_corrects_its_pitch_and_the_timing_of_its_cluster() {
     let mut fixture = cluster_scene("z4-head");
     fixture.set_resolution(BeatResolution::Sixteenth);

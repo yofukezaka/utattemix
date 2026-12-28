@@ -1714,6 +1714,57 @@ fn r6_r9_the_percent_rows_move_by_one_with_arrows_and_are_framed_only_when_focus
     }
 }
 
+// ---- f207: 補正率とタイミングの強さの吸い付き ----
+
+impl Fixture {
+    /// 「詳細」の補正率とタイミングの強さを 30% にしてから、スライダー `name` の、つまみが動く範囲の中央 (50%) の
+    /// 3 px 右をクリックする。 Alt なしは 50 になって同じ行に `50%` が出て、Alt を押すと 50 より大きい値のまま。
+    /// どちらも履歴は増えない。 `percent` は `name` の値を読む。
+    #[track_caller]
+    pub(super) fn assert_a_click_near_the_middle_snaps_to_50(
+        &mut self,
+        name: &str,
+        percent: fn(&Fixture) -> u8,
+    ) {
+        let history = self.history();
+        for (mods, snapped) in [(NONE, true), (ALT, false)] {
+            for slider_name in [RATE_LABEL, TIMING_NAME] {
+                let node = self.side_node(Role::Slider, slider_name);
+                assert!(node.is_some(), "{slider_name}");
+                if let Some(node) = node {
+                    node.set_value_accesskit(30.0);
+                }
+                self.harness.run();
+            }
+            let slider = must_part(self.side_part(Role::Slider, name)).0;
+            self.hold(mods);
+            self.click_with(slider.center() + vec2(3.0, 0.0), mods);
+            self.hold(NONE);
+            self.harness.run();
+            if snapped {
+                assert_eq!(percent(self), 50, "{name}");
+                let shown = must_part(self.side_part(Role::Label, "50%")).0;
+                assert!(
+                    (shown.center().y - slider.center().y).abs() <= 0.5,
+                    "{name} の行の `50%`: {shown:?} {slider:?}"
+                );
+            } else {
+                assert!(percent(self) > 50, "{name}: Alt、{}", percent(self));
+            }
+        }
+        assert_eq!(self.history(), history, "{name}: 履歴は増えない");
+    }
+}
+
+#[test]
+fn s1_a_click_near_the_middle_of_the_correction_rate_gives_50() {
+    let mut fixture = Fixture::correction_fixture("s1-rate", &[plain(&[Kind::Plain])]);
+    fixture.show_detail();
+    fixture.assert_a_click_near_the_middle_snaps_to_50(RATE_LABEL, |fixture| {
+        fixture.app().correction_percent()
+    });
+}
+
 #[test]
 fn gc9_selected_notes_get_their_own_amount_then_the_global_apply_replaces_it() {
     let mut fixture = Fixture::correction_fixture("gc9-own", &[plain(&[Kind::Plain; 4])]);
