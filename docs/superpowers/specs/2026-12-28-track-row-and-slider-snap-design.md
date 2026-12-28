@@ -203,4 +203,6 @@ f054 で吸着の帯を却下した理由は、仕様にない挙動であるこ
 
 ## 登録 Issue
 
-登録後に記録する。
+- f207: [#454](https://github.com/yofukezaka/utattemix/issues/454)
+- f208: [#455](https://github.com/yofukezaka/utattemix/issues/455)
+- f209: [#456](https://github.com/yofukezaka/utattemix/issues/456)
