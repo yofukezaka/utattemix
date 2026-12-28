@@ -960,14 +960,41 @@ fn k6_escape_in_the_release_frame_removes_the_frame() {
 
 #[test]
 fn space_and_enter_change_neither_the_frame_nor_the_value() {
+    // 描いた「dB」の文の数。 トラック一覧の音量の吹き出しは、これを 1 つ増やす
+    let decibels = |fixture: &Fixture| {
+        painted_shapes(&fixture.harness)
+            .iter()
+            .filter(
+                |shape| matches!(shape, Shape::Text(text) if text.galley.text().ends_with(" dB")),
+            )
+            .count()
+    };
     for which in ALL {
         let mut fixture = scene("f212-space", which);
+        if which == Which::ListVolume {
+            let before = decibels(&fixture);
+            let pos = fixture.knob_pos(which);
+            fixture.press_frame(pos);
+            assert_eq!(
+                decibels(&fixture),
+                before + 1,
+                "前提: 押す間は吹き出しが出る"
+            );
+            fixture.release_frame(pos);
+            fixture.harness.run();
+        }
         fixture.click_knob(which);
         let value = fixture.slider_value(which);
+        let texts = decibels(&fixture);
         for key in [Key::Space, Key::Enter] {
             fixture.send_key(NONE, key);
             fixture.assert_frame_on(which, &format!("{key:?}"));
             assert_eq!(fixture.slider_value(which), value, "{which:?} {key:?}");
+            assert_eq!(
+                decibels(&fixture),
+                texts,
+                "{which:?} {key:?}: 吹き出しは出ない"
+            );
         }
     }
 }
