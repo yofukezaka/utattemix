@@ -114,7 +114,7 @@ struct Painted {
 
 /// `rect` のスライダーが、`ratio` の位置に、溝とつまみで描かれていること。 `rect` の中に見える四角と円と線が、
 /// 溝 (高さ 4)、左端からつまみの中心までの塗り、影、つまみ (直径 16) だけであること。 `center_mark` はパンの中央の印、
-/// `focus_frame` は外周の 1 px の白い枠があること。 つまみの中心を返す。
+/// `focus_frame` は内側の 1 px の白い枠があること。 つまみの中心を返す。
 #[track_caller]
 pub(crate) fn assert_slider_look(
     shapes: &[Shape],

@@ -61,7 +61,7 @@ impl Fixture {
     }
 
     /// ボタン `label` を、ポインターを動かさずに押す (読み上げ・キーボードによる押下と同じ、ポインターを使わない経路)。
-    fn press_button_without_pointer(&mut self, label: &str) {
+    pub(super) fn press_button_without_pointer(&mut self, label: &str) {
         let button = self.query_part(Role::Button, label);
         assert!(button.is_some(), "「{label}」のボタンが表示されている");
         if let Some(button) = button {

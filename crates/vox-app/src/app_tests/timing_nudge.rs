@@ -261,15 +261,16 @@ fn k3_an_arrow_during_a_drag_does_nothing() {
 }
 
 #[test]
-fn k3_a_focused_rate_slider_keeps_its_value_while_notes_are_selected() {
+fn k3_a_focused_rate_slider_takes_the_arrows_while_notes_are_selected() {
     let mut fixture = selected(lone("k3-slider"), &[1]);
     fixture.show_detail();
+    let before = snapshot(&fixture);
     fixture.press_key_on_rate_slider(RIGHT, 1);
-    assert_eq!(timing_of(&fixture, 1), span(1010, 300));
-    assert_eq!(fixture.rate_slider_value(), Some(50.0));
+    assert_eq!(fixture.rate_slider_value(), Some(51.0));
+    assert_unchanged(&fixture, &before, "→");
     fixture.tap(SHIFT, RIGHT);
-    assert_eq!(timing_of(&fixture, 1), span(1011, 300));
-    assert_eq!(fixture.rate_slider_value(), Some(50.0));
+    assert_eq!(fixture.rate_slider_value(), Some(51.0));
+    assert_unchanged(&fixture, &before, "Shift と →");
 }
 
 #[test]
@@ -309,7 +310,6 @@ fn k3_arrows_piled_up_in_one_frame_move_once_and_never_reach_the_rate_slider() {
     ] {
         let mut fixture = selected(lone(label), &[1]);
         fixture.show_detail();
-        fixture.press_key_on_rate_slider(RIGHT, 0);
         let history = fixture.history();
         fixture.tap_in_one_frame(presses);
         assert_eq!(fixture.rate_slider_value(), Some(50.0), "{label}");
@@ -319,33 +319,72 @@ fn k3_arrows_piled_up_in_one_frame_move_once_and_never_reach_the_rate_slider() {
 }
 
 #[test]
+fn k3_arrows_piled_up_in_one_frame_all_reach_a_focused_rate_slider() {
+    for (label, presses, value) in [
+        (
+            "k3-pile-focused-same",
+            &[(NONE, RIGHT), (NONE, RIGHT)][..],
+            52.0,
+        ),
+        (
+            "k3-pile-focused-shift",
+            &[(NONE, RIGHT), (SHIFT, RIGHT)][..],
+            51.0,
+        ),
+        (
+            "k3-pile-focused-opposite",
+            &[(NONE, RIGHT), (NONE, LEFT)][..],
+            50.0,
+        ),
+    ] {
+        let mut fixture = selected(lone(label), &[1]);
+        fixture.show_detail();
+        fixture.press_key_on_rate_slider(RIGHT, 0);
+        let before = snapshot(&fixture);
+        fixture.tap_in_one_frame(presses);
+        assert_eq!(fixture.rate_slider_value(), Some(value), "{label}");
+        assert_unchanged(&fixture, &before, label);
+    }
+}
+
+#[test]
 fn k3_an_arrow_in_the_same_frame_as_a_pitch_key_is_dropped() {
-    let mut fixture = selected(lone("k3-with-up"), &[1]);
-    fixture.show_detail();
-    fixture.press_key_on_rate_slider(RIGHT, 0);
-    let history = fixture.history();
-    fixture.tap_in_one_frame(&[(NONE, Key::ArrowUp), (NONE, RIGHT)]);
-    assert_eq!(fixture.rate_slider_value(), Some(50.0));
-    assert_eq!(timing_of(&fixture, 1), None, "開始位置は動かさない");
-    assert_eq!(
-        note_of(&fixture, 1).center.manual,
-        Some(Cents(6100.0)),
-        "↑ は行う"
-    );
-    assert_eq!(fixture.history(), history + 1);
+    // 枠がある間の → は補正率を動かし、枠がなければ → は捨てる。 どちらでも開始位置は動かさない
+    for (focused, value) in [(false, 50.0), (true, 51.0)] {
+        let mut fixture = selected(lone("k3-with-up"), &[1]);
+        fixture.show_detail();
+        if focused {
+            fixture.press_key_on_rate_slider(RIGHT, 0);
+        }
+        let history = fixture.history();
+        fixture.tap_in_one_frame(&[(NONE, Key::ArrowUp), (NONE, RIGHT)]);
+        assert_eq!(fixture.rate_slider_value(), Some(value));
+        assert_eq!(timing_of(&fixture, 1), None, "開始位置は動かさない");
+        assert_eq!(
+            note_of(&fixture, 1).center.manual,
+            Some(Cents(6100.0)),
+            "↑ は行う"
+        );
+        assert_eq!(fixture.history(), history + 1);
+    }
 }
 
 #[test]
 fn k3_an_arrow_in_the_same_frame_as_space_is_dropped() {
-    let mut fixture = selected(lone("k3-with-space"), &[1]);
-    fixture.show_detail();
-    fixture.press_key_on_rate_slider(RIGHT, 0);
-    assert!(!fixture.session().is_playing(), "前提");
-    let before = snapshot(&fixture);
-    fixture.tap_in_one_frame(&[(NONE, Key::Space), (NONE, RIGHT)]);
-    assert_eq!(fixture.rate_slider_value(), Some(50.0));
-    assert!(fixture.session().is_playing(), "Space は行う");
-    assert_unchanged(&fixture, &before, "Space と →");
+    // 枠がある間の → は補正率を動かし、枠がなければ → は捨てる。 どちらでも音符は動かさない
+    for (focused, value) in [(false, 50.0), (true, 51.0)] {
+        let mut fixture = selected(lone("k3-with-space"), &[1]);
+        fixture.show_detail();
+        if focused {
+            fixture.press_key_on_rate_slider(RIGHT, 0);
+        }
+        assert!(!fixture.session().is_playing(), "前提");
+        let before = snapshot(&fixture);
+        fixture.tap_in_one_frame(&[(NONE, Key::Space), (NONE, RIGHT)]);
+        assert_eq!(fixture.rate_slider_value(), Some(value));
+        assert!(fixture.session().is_playing(), "Space は行う");
+        assert_unchanged(&fixture, &before, "Space と →");
+    }
 }
 
 #[test]

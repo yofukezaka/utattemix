@@ -12,7 +12,7 @@
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
-    self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, UiBuilder,
+    self, Align, Align2, FontId, Id, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, UiBuilder,
     WidgetInfo, vec2,
 };
 
@@ -509,6 +509,8 @@ pub struct GuideOutput {
     pub position_choice: Option<FrameOffset>,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
+    /// ① の手順 4 の「揺れ」スライダー (見えている部分に切ってあり、全部が隠れていても ① が開いていれば `Some`)。
+    pub drawn_modulation_slider: Option<ScaleSliderLayout>,
     /// ① の手順 3 で押された `補正する` か `補正を取り消す`。
     pub correction: Option<CorrectionRequest>,
     /// ④-1 の `MIX 音源を書き出す…` が押された。
@@ -624,7 +626,7 @@ pub fn show(
     );
     let mut child = ui.new_child(
         UiBuilder::new()
-            .id_salt("guide")
+            .scope_id(Id::unique("guide"))
             .max_rect(scroll_rect)
             .layout(Layout::top_down(Align::Min)),
     );
@@ -706,6 +708,8 @@ pub fn show(
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
         modulation_slider: slider
             .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
+        drawn_modulation_slider: slider
+            .map(|slider| slider.clipped(scroll.inner_rect.intersect(scroll_rect))),
         correction: correction_request,
         export_requested: export_pressed,
         open_export_folder: folder_pressed,
@@ -1235,7 +1239,7 @@ fn show_manual_step(
     let right = (row.right() - SIDE_PADDING).max(left);
     let mut body = ui.new_child(
         UiBuilder::new()
-            .id_salt("guide_manual_step")
+            .scope_id(Id::unique("guide_manual_step"))
             .max_rect(Rect::from_min_max(
                 Pos2::new(left, row.bottom()),
                 Pos2::new(right, f32::INFINITY),

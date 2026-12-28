@@ -65,6 +65,7 @@ impl Fixture {
             x0: 0.0,
             x1: 0.0,
             id: egui::Id::NULL,
+            enabled: false,
         })
     }
 

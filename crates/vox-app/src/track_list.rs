@@ -428,7 +428,7 @@ fn show_volume(ui: &mut egui::Ui, body: Rect, row: Rect, track: &Track) -> Track
         false,
     );
     let part = slider.rect;
-    slider.rect = part.intersect(body);
+    slider = slider.clipped(body);
     let knob = Rect::from_center_size(
         pos2(knob_x(slider.x0, slider.x1, ratio), part.center().y),
         vec2(2.0 * KNOB_RADIUS, 2.0 * KNOB_RADIUS),

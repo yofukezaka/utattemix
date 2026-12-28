@@ -1081,16 +1081,16 @@ fn z8_the_selected_operations_do_nothing_during_a_transaction() {
 // ---- 矢印キー ----
 
 #[test]
-fn the_arrows_move_the_selected_note_while_the_timing_slider_has_focus() {
+fn the_arrows_move_the_timing_slider_and_not_the_selected_note_while_it_has_focus() {
     let mut fixture = lone("z4-arrows");
     fixture.show_detail();
     fixture.select_notes_of(0, &[1]);
     fixture.press_key_on_timing_slider(Key::ArrowRight, 1);
-    assert_eq!(timing_of(&fixture, 1), span(1010, 300));
-    assert_eq!(fixture.timing_slider_value(), Some(50.0));
-    fixture.press_key_on_timing_slider(Key::ArrowLeft, 1);
-    assert_eq!(timing_of(&fixture, 1), span(1000, 300));
-    assert_eq!(fixture.timing_slider_value(), Some(50.0));
+    assert_eq!(timing_of(&fixture, 1), None);
+    assert_eq!(fixture.timing_slider_value(), Some(51.0));
+    fixture.press_key_on_timing_slider(Key::ArrowLeft, 2);
+    assert_eq!(timing_of(&fixture, 1), None);
+    assert_eq!(fixture.timing_slider_value(), Some(49.0));
 }
 
 // ---- 欄の並びと幅 ----

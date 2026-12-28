@@ -2,6 +2,8 @@
 //! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y・Ctrl+Shift+Z・Space。 割り当ては `ShortcutTable`) を処理する。
 //! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
+//! スライダーの枠 (キーボードのフォーカス) は、マウスのボタンを押した時点で渡すか外し、枠がある間の ← / → は、ショートカットと
+//! egui の部品より先に抜き取る (`take_input_events`。 受け渡しと値は `slider_focus`)。
 //! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
 //! 中ボタンのクリック (押している間の動きが 4 px 未満) は、効く場所 (`middle_click_applies_at`) で押したときだけ、押した位置の時刻へ再生位置を移す。
 //! レーンの左クリックは、再生位置を移したあとに、押したトラックを選ぶ (`select_track_from_lane`)。
@@ -10,7 +12,10 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
+use eframe::egui::{
+    self, Event, FocusDirection, Key, Modifiers, MouseWheelUnit, NUM_POINTER_BUTTONS,
+    PointerButton, Pos2, Rect,
+};
 use vox_core::{Cents, Command, NoteId, NoteScaleKind, Seconds, TimingEdit, TrackId};
 
 use super::menu::EditAction;
@@ -60,6 +65,13 @@ enum InputEvent {
     Release(Pos2, Modifiers),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
     FocusLost,
+    /// スライダーに枠がある間の Esc の押下 (修飾キーなし)。 枠を外す。
+    SliderEscape,
+    /// スライダーに枠がある間の ← / → の押下。 `increase` は →、`plain` は修飾キーなし。
+    SliderArrow {
+        increase: bool,
+        plain: bool,
+    },
 }
 
 /// ホイールのイベントのときに押されていた修飾キー (Ctrl は Command を含む)。
@@ -97,11 +109,13 @@ impl VoxApp {
     /// イベントは届いた順に 1 つずつ処理する。 押した位置と、4 px の判定に使う動きは、
     /// 1 フレームにまとまっていても押したイベントと移動のイベントの位置による。
     pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
+        // ショートカットより先に、枠があるスライダーの ← / → を抜き取る
+        let (events, focus_move) = self.take_input_events(ctx);
         self.handle_shortcuts(ctx);
-        let (events, pos, time) = ctx.input(|i| {
-            let events: Vec<InputEvent> = i.events.iter().flat_map(input_events).collect();
-            (events, i.pointer.latest_pos(), i.time)
-        });
+        let (pos, time) = ctx.input(|i| (i.pointer.latest_pos(), i.time));
+        let released = events
+            .iter()
+            .any(|event| matches!(event, InputEvent::Release(..)));
         // 離す出来事が届かないまま、押している印が残らないようにする (描画しない間に離した場合)。 この描画に出来事が
         // あるボタンは、下のループで届いた順に処理する
         ctx.input(|i| {
@@ -117,6 +131,9 @@ impl VoxApp {
         let timeline_rects = self.timeline_rects();
         let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
         let x_of = |pos: Pos2| timeline_left.map(|left| f64::from(pos.x - left));
+
+        // このループで、左ボタンを離す出来事か、フォーカスの喪失を過ぎたか
+        let mut release_seen = false;
 
         for event in events {
             match event {
@@ -156,6 +173,7 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Press(pos, modifiers) => {
+                    self.focus_slider_by_press(ctx, pos, PointerButton::Primary);
                     // 左ボタンの操作が挟まった中ボタンの押下は、中クリックにしない
                     self.primary_held = true;
                     self.middle_press = None;
@@ -193,13 +211,10 @@ impl VoxApp {
                             .finish_lane_drag(&mut self.session, &mut env);
                     }
                     let targets = self.slider_targets(on_border);
-                    // 押したスライダーにフォーカスを渡す (キー操作では値を変えない)
-                    if let Some(id) = self.inspector.press(pos, &targets, &mut self.session) {
-                        ctx.memory_mut(|memory| memory.request_focus(id));
-                    }
+                    self.inspector.press(pos, &targets, &mut self.session);
                     // 「音符」の欄のスライダー。 ほかの操作のトランザクションの最中は、押しを受けない
-                    if !other_transaction && let Some(id) = self.press_scale_slider(ctx, pos) {
-                        ctx.memory_mut(|memory| memory.request_focus(id));
+                    if !other_transaction {
+                        self.press_scale_slider(ctx, pos);
                     }
                     if !on_border
                         && !captured
@@ -229,8 +244,12 @@ impl VoxApp {
                         self.send_to_note_select(ToolEvent::Press(pos), modifiers);
                     }
                 }
-                InputEvent::SecondaryPress(pos) => self.on_secondary_press(ctx, pos),
+                InputEvent::SecondaryPress(pos) => {
+                    self.focus_slider_by_press(ctx, pos, PointerButton::Secondary);
+                    self.on_secondary_press(ctx, pos);
+                }
                 InputEvent::MiddlePress(pos) => {
+                    self.focus_slider_by_press(ctx, pos, PointerButton::Middle);
                     // 左ボタンを押している間も、受け止める押しには数えるので、先に知らせる
                     let captured = self.return_button_guard.press(&GuardPress {
                         button: PointerButton::Middle,
@@ -295,6 +314,7 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Release(pos, modifiers) => {
+                    release_seen = true;
                     self.primary_held = false;
                     self.return_button_guard
                         .release(PointerButton::Primary, time);
@@ -330,14 +350,36 @@ impl VoxApp {
                     }
                 }
                 InputEvent::FocusLost => {
+                    release_seen = true;
+                    self.stop_strength_drag(ctx);
                     self.primary_held = false;
                     self.middle_press = None;
                     self.return_button_guard.focus_lost(time);
                     // 離すイベントが来ないままドラッグが終わる。 トランザクションを開いたままにしない
                     self.cancel_tools(CancelKind::Commit);
                 }
+                InputEvent::SliderEscape => {
+                    // 同じ描画で枠を付け直しても、Esc の前の吹き出しは出さない
+                    self.track_volume_key = None;
+                    if let Some(slider) = self.focused_slider(ctx) {
+                        ctx.memory_mut(|memory| memory.surrender_focus(slider.id));
+                    }
+                }
+                InputEvent::SliderArrow { increase, plain } => {
+                    self.on_slider_arrow(ctx, increase, plain, release_seen);
+                }
             }
         }
+        let focused = self.focused_slider(ctx).map(|slider| slider.id);
+        // egui は、フォーカスを得た描画と次の描画に届いた矢印キーを、隣の部品への移動にする (移動を止める設定が効くのは
+        // その後)。 スライダーにフォーカスがあれば、その移動を取り消すか、矢印キーが上書きした Tab の移動に戻す
+        if focused.is_some()
+            && let Some(direction) = focus_move
+        {
+            ctx.memory_mut(|memory| memory.move_focus(direction));
+        }
+        // 離した描画で egui がスライダーのフォーカスを外しても、上の出来事の後にあるフォーカスは保つ
+        crate::slider::keep_focus(ctx, focused.filter(|_| released));
         self.reapply_timing_snap(ctx);
         self.reapply_slider_snap(ctx);
         // ポインターの形は、後に設定したものが勝つので、弱い順に設定する (つかめる形、左右の矢印、十字、パネルの境界、
@@ -394,6 +436,93 @@ impl VoxApp {
         }
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(self.project_len_sec());
+    }
+
+    /// このフレームの出来事を `InputEvent` にする。 届いた順に見て、その時点でスライダーにフォーカスがある (左ボタンの押しで
+    /// 移る分を含む) ときの ← / → の押下は、egui の入力から抜き取って `SliderArrow` にする (ショートカットにも部品にも届かない。
+    /// ポインターのボタンを押している間のものと、Tab より後のもの (移り先の部品がまだ分からない) は、捨てる)。
+    /// もう 1 つの値は、egui のフォーカスの移動を差し替える向き。 Tab があればその向き、なければ、矢印キー (修飾キーなし) の
+    /// 移動と、後の押しが打ち消した Tab の移動を取り消す `None` の向きにする。
+    fn take_input_events(&self, ctx: &egui::Context) -> (Vec<InputEvent>, Option<FocusDirection>) {
+        let received = ctx.input(|i| i.events.clone());
+        let mut on_slider = self.focused_slider(ctx).is_some();
+        let mut held = buttons_held_before(ctx, &received, self.abandoned_buttons);
+        let mut events = Vec::new();
+        let mut taken = Vec::new();
+        let mut arrow = false;
+        let mut tab = None;
+        let mut overridden_tab = false;
+        for (index, event) in received.iter().enumerate() {
+            if let Event::PointerButton {
+                button, pressed, ..
+            } = event
+            {
+                held[*button as usize] = *pressed;
+            }
+            if matches!(event, Event::WindowFocused(false)) {
+                held = [false; NUM_POINTER_BUTTONS];
+            }
+            match event {
+                Event::PointerButton {
+                    pos,
+                    button:
+                        button @ (PointerButton::Primary
+                        | PointerButton::Secondary
+                        | PointerButton::Middle),
+                    pressed: true,
+                    ..
+                } => {
+                    on_slider =
+                        *button == PointerButton::Primary && self.slider_at(ctx, *pos).is_some();
+                    // 後の押しは、先の Tab の移り先より優先する
+                    overridden_tab |= tab.take().is_some();
+                }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match key {
+                    Key::Tab if !modifiers.any() => tab = Some(FocusDirection::Next),
+                    Key::Tab if modifiers.shift_only() => tab = Some(FocusDirection::Previous),
+                    // egui は描画の始めに Esc で枠を外すので、枠で出した吹き出しがあるときも知らせる
+                    Key::Escape
+                        if !modifiers.any() && (on_slider || self.track_volume_key.is_some()) =>
+                    {
+                        on_slider = false;
+                        events.push(InputEvent::SliderEscape);
+                    }
+                    Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+                        arrow |= !modifiers.any();
+                        if on_slider && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
+                            if tab.is_none() && !held.contains(&true) {
+                                events.push(InputEvent::SliderArrow {
+                                    increase: *key == Key::ArrowRight,
+                                    plain: !modifiers.any(),
+                                });
+                            }
+                            taken.push(index);
+                            continue;
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            events.extend(input_events(event));
+        }
+        if !taken.is_empty() {
+            ctx.input_mut(|input| {
+                let mut index = 0;
+                input.events.retain(|_| {
+                    let keep = !taken.contains(&index);
+                    index += 1;
+                    keep
+                });
+            });
+        }
+        let cancel = (arrow || overridden_tab).then_some(FocusDirection::None);
+        (events, tab.or(cancel))
     }
 
     /// 左右と右端のドラッグの最中に、吸い付くか (「拍に合わせる」の設定と Alt) が最後に当てたものと違えば、ポインターが
@@ -726,7 +855,7 @@ impl VoxApp {
     }
 
     /// パネルの境界 (右ペイン、下段、トラック一覧) の上か。
-    fn over_panel_border(&self, pos: Pos2) -> bool {
+    pub(super) fn over_panel_border(&self, pos: Pos2) -> bool {
         [
             self.layout.side_pane_handle,
             self.layout.lower_handle,
@@ -834,10 +963,10 @@ impl VoxApp {
     }
 
     /// 「音符」の欄の揺れ・ふらつきのスライダーの上で押した。 押したスライダーがあり、選んだ音符があれば、その音符を
-    /// 対象にして押しを始め、スライダーの識別子 (フォーカスを渡す先) を返す。 当たり判定は、欄の見えている部分
-    /// (`Layout::modulation_slider`、`drift_slider`)。 選んだ音符がなければ (スライダーは無効)、何もしない。
-    fn press_scale_slider(&mut self, ctx: &egui::Context, pos: Pos2) -> Option<egui::Id> {
-        let (kind, slider) = [
+    /// 対象にして押しを始める。 当たり判定は、欄の見えている部分 (`Layout::modulation_slider`、`drift_slider`)。
+    /// 選んだ音符がなければ (スライダーは無効)、何もしない。
+    fn press_scale_slider(&mut self, ctx: &egui::Context, pos: Pos2) {
+        let Some((kind, slider)) = [
             (NoteScaleKind::Modulation, self.layout.modulation_slider),
             (NoteScaleKind::Drift, self.layout.drift_slider),
         ]
@@ -846,16 +975,12 @@ impl VoxApp {
             slider
                 .filter(|slider| slider.rect.contains(pos))
                 .map(|slider| (kind, slider))
-        })?;
-        let document = Arc::clone(self.session.document());
-        let target = vocal_editor_target(self.selection.track, &document)?;
-        let notes: Vec<NoteId> = selected_notes(&document, &self.selection.notes, target)
-            .iter()
-            .map(|note| note.id)
-            .collect();
-        if notes.is_empty() {
-            return None;
-        }
+        }) else {
+            return;
+        };
+        let Some((target, notes)) = self.selected_scale_notes() else {
+            return;
+        };
         let mut env = NoteScaleEnv {
             kind,
             track: target,
@@ -867,7 +992,17 @@ impl VoxApp {
         };
         self.scale_slider
             .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
-        Some(slider.id)
+    }
+
+    /// 揺れ・ふらつきの値を当てる、表示対象のトラックと選んだ音符。 選んだ音符がなければ `None`。
+    pub(super) fn selected_scale_notes(&self) -> Option<(TrackId, Vec<NoteId>)> {
+        let document = self.session.document();
+        let target = vocal_editor_target(self.selection.track, document)?;
+        let notes: Vec<NoteId> = selected_notes(document, &self.selection.notes, target)
+            .iter()
+            .map(|note| note.id)
+            .collect();
+        (!notes.is_empty()).then_some((target, notes))
     }
 
     /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
@@ -894,10 +1029,10 @@ impl VoxApp {
     /// トランザクションの最中は vox-core が何もしない。 矢印キーの操作 (↑ / ↓ の音高、← / → の開始位置) は、
     /// トランザクションの最中は実行する側で何もしない。
     ///
-    /// 部品を描く前に動くので、消費したキーはフォーカスのある部品に届かない (音符を選んでいる間の ← / → は、
-    /// 補正率などのスライダーを動かさない)。 ← / → の行が効く場面 (ボーカル編集のキーが効き、音符を選んでいて、
-    /// ポップアップが開いていない) では、そのフレームにどの操作が当たっても、残りの ← / → をすべて取り除く。
-    /// 場面は、操作を行う前の状態で決める。
+    /// 部品を描く前に動くので、消費したキーはフォーカスのある部品に届かない。 スライダーに枠がある間の ← / → は、
+    /// この前に抜き取ってあり (`take_input_events`)、ここには来ない。
+    /// ← / → の行が効く場面 (ボーカル編集のキーが効き、音符を選んでいて、ポップアップが開いていない) では、
+    /// そのフレームにどの操作が当たっても、残りの ← / → をすべて取り除く。 場面は、操作を行う前の状態で決める。
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // 確認のダイアログの表示中は、ショートカットを受け付けない
         if self.modal_open() {
@@ -1070,6 +1205,36 @@ impl VoxApp {
             ..TimelineRects::new(timeline)
         })
     }
+}
+
+/// このフレームの出来事 `events` より前に、押していたポインターのボタン (`button as usize` の位置が真)。
+/// egui の印は、出来事があるボタンは最初の出来事の逆の状態、ないボタンは今の状態。 そのうち、前の描画までに
+/// フォーカスを失って離したとみなしたボタン (`abandoned`。 `VoxApp::abandoned_buttons`) は、押していないとする。
+fn buttons_held_before(
+    ctx: &egui::Context,
+    events: &[Event],
+    abandoned: [bool; NUM_POINTER_BUTTONS],
+) -> [bool; NUM_POINTER_BUTTONS] {
+    let buttons = [
+        PointerButton::Primary,
+        PointerButton::Secondary,
+        PointerButton::Middle,
+        PointerButton::Extra1,
+        PointerButton::Extra2,
+    ];
+    let mut held = ctx.input(|input| buttons.map(|button| input.pointer.button_down(button)));
+    for event in events.iter().rev() {
+        if let Event::PointerButton {
+            button, pressed, ..
+        } = event
+        {
+            held[*button as usize] = !*pressed;
+        }
+    }
+    for (held, abandoned) in held.iter_mut().zip(abandoned) {
+        *held &= !abandoned;
+    }
+    held
 }
 
 /// 前のフレームで置いた、左の列の高さ (上段と下段の高さの和)。 まだ描いていなければ 0。

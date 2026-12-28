@@ -8,8 +8,9 @@ use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, NUM_POINTER_BUTTONS, PointerButton, Pos2, Rect};
 use vox_core::{
     BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId,
-    PitchStrength, Seconds, Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track,
-    TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    NoteScaleKind, PitchStrength, Seconds, Session, SessionEvent, SourceFrame, TimeMap,
+    TimingSettings, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis,
+    pitch_correction_counts,
 };
 
 mod availability;
@@ -19,6 +20,7 @@ mod input;
 mod menu;
 mod note_ops;
 mod project_flow;
+mod slider_focus;
 mod timing_nudge;
 
 use export_flow::ExportFlow;
@@ -26,6 +28,7 @@ use export_flow::ExportFlow;
 pub(crate) use menu::AnalysisAction;
 use menu::EditAction;
 use project_flow::{Env, Flow};
+use slider_focus::{KeyedSlider, ShownSlider, SliderFocus};
 
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{
@@ -45,7 +48,7 @@ use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
 use crate::grid_lines::{GridLine, visible_bar_numbers, visible_grid_lines};
 use crate::guide::{self, GuideStage};
-use crate::inspector::{self, InspectorState};
+use crate::inspector::{self, InspectorState, SliderPlace};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::layout_memory::{self, PaneSizes, WindowMemory};
 use crate::license_window::LicenseWindow;
@@ -160,6 +163,8 @@ pub struct Layout {
     pub modulation_slider: Option<SliderLayout>,
     /// 「音符」の欄のふらつきのスライダー (揺れのスライダーと同じ)。
     pub drift_slider: Option<SliderLayout>,
+    /// 直近の描画で置いたすべてのスライダー (全部が隠れているものと無効のものも含む)。 枠と ← / → の対象。
+    pub(crate) sliders: Vec<ShownSlider>,
     /// トラック一覧の各行 (トラックの識別子と、背景を強調表示したか)。
     pub track_rows: Vec<(TrackId, bool)>,
     pub track_list_row_tops: Vec<f32>,
@@ -292,6 +297,13 @@ pub struct VoxApp {
     /// Esc は、前のフレームの終わりの状態も見る (入力欄の Esc で、音符の選択を解除しない)。
     text_edit_was_focused: bool,
     inspector: InspectorState,
+    /// 枠 (キーボードのフォーカス) のあるスライダー。 なければ `None`。
+    slider_focus: Option<SliderFocus>,
+    /// この描画の、スライダーを置いた後に当てる ← / → の押下 (対象と向き。 真は →)。 `apply_deferred_slider_arrows`。
+    deferred_slider_arrows: Vec<(KeyedSlider, bool)>,
+    /// ← / → で出したトラック一覧の音量の吹き出し (トラックと、消す時刻。 `InputState::time` の秒)。 出していなければ
+    /// `None`。
+    track_volume_key: Option<(TrackId, f64)>,
     /// 「音符」の欄の揺れ・ふらつきのスライダーを押す操作 (f054)。
     scale_slider: ToolMachine<NoteScaleTool>,
     errors: ErrorWindow,
@@ -317,7 +329,7 @@ pub struct VoxApp {
     /// 左ボタンを押しているか (`Press` で真、`Release` と `FocusLost` で偽)。 押している間の中ボタンは無視する。
     primary_held: bool,
     /// ウィンドウがフォーカスを失い、その後押し直していないボタン (添字は `PointerButton as usize`)。 egui はボタンごとの
-    /// 押した印をフォーカスを失っても消さないので、ページ送りは、これらのボタンを離したとみなす。
+    /// 押した印をフォーカスを失っても消さないので、ページ送りとスライダーの ← / → は、これらのボタンを離したとみなす。
     abandoned_buttons: [bool; NUM_POINTER_BUTTONS],
     /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
     flow: Flow,
@@ -428,6 +440,9 @@ impl VoxApp {
             note_selection_document: None,
             text_edit_was_focused: false,
             inspector: InspectorState::default(),
+            slider_focus: None,
+            deferred_slider_arrows: Vec::new(),
+            track_volume_key: None,
             scale_slider: ToolMachine::new(NoteScaleTool::new()),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -549,12 +564,12 @@ impl VoxApp {
 
     /// 次の描画を要求する間隔を決める。 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を
     /// 更新し続ける。 ジョブ・保存・自動保存の書き込み・復旧・終了の待ちの間は短い間隔、それ以外は長い間隔で要求し、
-    /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。
+    /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。 ← / → で出した吹き出しがあれば、消す時刻までに
+    /// 描くように、間隔を残りの時間以下にする。
     fn schedule_repaint(&mut self, ctx: &egui::Context) {
         let session = &self.session;
-        self.repaint_after = if session.is_playing() {
-            ctx.request_repaint_after(Duration::ZERO);
-            Some(Duration::ZERO)
+        let mut interval = if session.is_playing() {
+            Duration::ZERO
         } else if session.has_running_jobs()
             || session.is_saving()
             || session.autosave_in_flight()
@@ -562,12 +577,16 @@ impl VoxApp {
             || session.leftover_cleanup_running()
             || self.shutting_down()
         {
-            ctx.request_repaint_after(JOB_REPAINT_INTERVAL);
-            Some(JOB_REPAINT_INTERVAL)
+            JOB_REPAINT_INTERVAL
         } else {
-            ctx.request_repaint_after(IDLE_REPAINT_INTERVAL);
-            Some(IDLE_REPAINT_INTERVAL)
+            IDLE_REPAINT_INTERVAL
         };
+        if let Some((_, until)) = self.track_volume_key {
+            let left = (until - ctx.input(|input| input.time)).max(0.0);
+            interval = interval.min(Duration::from_secs_f64(left));
+        }
+        ctx.request_repaint_after(interval);
+        self.repaint_after = Some(interval);
     }
 
     /// プロジェクトの長さ (秒)。 各トラックの終端の出力時刻 (フレーム数 + 開始位置補正) ÷ サンプルレートの最大
@@ -592,13 +611,14 @@ impl VoxApp {
         let env = Env { ctx: &ctx, frame };
 
         self.clear_stale_selection();
-        self.update_abandoned_buttons(&ctx);
         if self.shutting_down() {
             // 終了の待ちの間は、確認なしで編集を捨てないよう、入力を受け付けない (メニュー・パネルの部品も操作できない)
             ui.disable();
         } else {
             self.handle_input(&ctx);
         }
+        // 入力処理は、この描画の出来事より前の状態を読むので、その後に更新する
+        self.update_abandoned_buttons(&ctx);
 
         let menu = self.menu_bar(ui);
         self.run_menu_outcome(&menu, closing, env);
@@ -691,6 +711,9 @@ impl VoxApp {
         // パネルをすべて描いた後に、最前面に描く
         self.show_track_volume_text(&ctx);
 
+        self.apply_deferred_slider_arrows(&ctx);
+        // この描画で置いたスライダーを見て、枠を残すかを決める
+        self.review_slider_focus(&ctx);
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
         self.text_edit_was_focused = ctx.text_edit_focused();
@@ -1028,6 +1051,7 @@ impl VoxApp {
                 self.layout.track_strips.clear();
                 self.layout.track_rows.clear();
                 self.layout.track_volume_sliders.clear();
+                self.layout.sliders.clear();
                 self.layout.lane_tops.clear();
                 self.layout.lane_tracks.clear();
                 self.layout.track_list = None;
@@ -1043,6 +1067,15 @@ impl VoxApp {
                     self.layout.track_list_row_tops = output.row_tops;
                     self.layout.track_rows = output.rows;
                     self.layout.track_strips = output.strips;
+                    self.layout
+                        .sliders
+                        .extend(output.volume_sliders.iter().map(|shown| {
+                            let target = KeyedSlider::Volume {
+                                track: shown.track,
+                                place: SliderPlace::TrackList,
+                            };
+                            ShownSlider::new(target, shown.slider)
+                        }));
                     self.layout.track_volume_sliders = output.volume_sliders;
                     if let Some(action) = output.action {
                         self.run_track_list_action(action);
@@ -1296,6 +1329,25 @@ impl VoxApp {
                 self.layout.auto_correction_section = Some(auto_rect);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;
+                if let Some(track) = self.selection.track {
+                    let volume = KeyedSlider::Volume {
+                        track,
+                        place: SliderPlace::Detail,
+                    };
+                    self.add_shown_slider(volume, sliders.volume);
+                    self.add_shown_slider(KeyedSlider::Pan { track }, sliders.pan);
+                }
+                if let Some([modulation, drift]) = scale_sliders.drawn {
+                    self.add_shown_slider(
+                        KeyedSlider::Scale(NoteScaleKind::Modulation),
+                        Some(modulation),
+                    );
+                    self.add_shown_slider(KeyedSlider::Scale(NoteScaleKind::Drift), Some(drift));
+                }
+                if let Some([percent, timing]) = correction.sliders {
+                    self.add_shown_slider(KeyedSlider::CorrectionPercent, Some(percent));
+                    self.add_shown_slider(KeyedSlider::TimingPercent, Some(timing));
+                }
                 self.layout.modulation_slider = scale_sliders.modulation;
                 self.layout.drift_slider = scale_sliders.drift;
                 if sliders.relink.is_some() {
@@ -1411,10 +1463,21 @@ impl VoxApp {
                     self.guide_load_requested = Some(TrackRole::CoverVocal);
                 }
                 self.layout.modulation_slider = output.modulation_slider;
+                self.add_shown_slider(
+                    KeyedSlider::Scale(NoteScaleKind::Modulation),
+                    output.drawn_modulation_slider,
+                );
                 self.layout.guide = Some(rects.content);
             }
         }
         side_pane::paint_left_separator(ui, side_pane_rect);
+    }
+
+    /// 描いたスライダー `slider` があれば、`Layout::sliders` に足す。
+    fn add_shown_slider(&mut self, target: KeyedSlider, slider: Option<SliderLayout>) {
+        self.layout
+            .sliders
+            .extend(slider.map(|slider| ShownSlider::new(target, slider)));
     }
 
     /// 「音符」の欄の揺れ・ふらつきのスライダーに出す値。 基準の音符 (起点が選ばれていれば起点、なければ選んだ音符のうち
@@ -1952,10 +2015,27 @@ impl VoxApp {
         self.session.apply(command);
     }
 
-    /// トラック一覧の音量を押している間の吹き出し。 そのトラックの行がない (一覧を隠した、トラックが消えた) ときと、
-    /// つまみの全部が一覧の表示の外にあるときは出さない。
-    fn show_track_volume_text(&self, ctx: &egui::Context) {
-        let Some(id) = self.inspector.pressed_track_volume() else {
+    /// トラック一覧の音量の吹き出し。 押している間と、← / → を押してから 1 秒の間に出す。 そのトラックの行がない
+    /// (一覧を隠した、トラックが消えた) ときと、つまみの全部が一覧の表示の外にあるときは出さない。
+    ///
+    /// ← / → で出した分は、時間が過ぎるか、そのスライダーの枠がなくなったら (行の縮小を含む) 捨てる。 押している間は、
+    /// 押しているスライダーの分だけを出す。
+    fn show_track_volume_text(&mut self, ctx: &egui::Context) {
+        if let Some((track, until)) = self.track_volume_key {
+            let framed = KeyedSlider::Volume {
+                track,
+                place: SliderPlace::TrackList,
+            };
+            if ctx.input(|input| input.time) >= until
+                || self
+                    .focused_slider(ctx)
+                    .is_none_or(|slider| slider.target != framed)
+            {
+                self.track_volume_key = None;
+            }
+        }
+        let by_key = self.track_volume_key.map(|(track, _)| track);
+        let Some(id) = self.inspector.pressed_track_volume().or(by_key) else {
             return;
         };
         let shown = self

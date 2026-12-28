@@ -2,8 +2,8 @@
 //!
 //! 見た目と値の動きは、インスペクターの音量・パンのスライダー (`slider::draw_slider`) とそろえる。 値は 0〜200% の
 //! 整数で、位置と値は線形に対応する (`percent_at`、`ratio_of_percent`。 100% の位置だけは物理画素に合わせる)。 マウスでは
-//! 100% に吸い付く (`snapped_percent_at`。 Alt を押している間は吸い付かない)。 キーボードでは値を変えない
-//! (矢印キーはボーカル編集で音高と開始位置の移動に使う)。 ガイドの ①-4 (f056) からも同じ部品を使う。
+//! 100% に吸い付く (`snapped_percent_at`。 Alt を押している間は吸い付かない)。 枠 (キーボードのフォーカス) と
+//! ← / → は、ほかのスライダーと同じ (`app/slider_focus.rs`)。 ガイドの ①-4 (f056) からも同じ部品を使う。
 //!
 //! `NoteScaleTool` は、クリックなら押した位置の値を 1 つのコマンドで、水平に 4 px 以上動かしたドラッグなら
 //! 1 つのトランザクションで、押した時点で選んでいた音符すべてに `Command::SetNoteScale` を当てる。 対象の音符と
@@ -19,7 +19,7 @@ use crate::slider::{SLIDER_HEIGHT, SliderLayout, draw_slider, snaps};
 use crate::theme;
 
 /// スライダーの最大の値 (%)。 vox-core の `NOTE_SCALE_MAX` (2.0) の 100 倍。
-const PERCENT_MAX: u32 = 200;
+pub(crate) const PERCENT_MAX: u32 = 200;
 /// 名前の列の幅 (px)。
 const NAME_COLUMN_WIDTH: f32 = 64.0;
 /// 値の列の幅 (px)。

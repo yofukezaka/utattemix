@@ -6,13 +6,13 @@
 //! f054 の揺れ・ふらつきのスライダー (`scale_slider`) は 0〜200% 固定で `NoteScaleKind` の文言が決まっているため使わない。
 
 use eframe::egui::{
-    Align, Button, Layout, Rect, RichText, Stroke, TextStyle, TextWrapMode, Ui, UiBuilder,
+    Align, Button, Id, Layout, Rect, RichText, Stroke, TextStyle, TextWrapMode, Ui, UiBuilder,
     WidgetText, vec2,
 };
 use vox_core::BeatResolution;
 
 use crate::availability::Availability;
-use crate::slider::{SLIDER_HEIGHT, percent_slider};
+use crate::slider::{SLIDER_HEIGHT, SliderLayout, percent_layout, percent_slider};
 use crate::theme;
 use crate::toolbar::list_select;
 
@@ -52,12 +52,14 @@ fn resolution_text(resolution: BeatResolution) -> &'static str {
 }
 
 /// 欄の操作の結果。
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct AutoCorrectionOutput {
     /// `選択を補正` が押された。
     pub apply: bool,
     /// `選択の補正を消す` が押された。
     pub clear: bool,
+    /// 描いた補正率とタイミングの強さのスライダー (欄の見えている部分に切ってある)。
+    pub sliders: Option<[SliderLayout; 2]>,
 }
 
 /// 2 つのボタンが、幅 `section_width` の欄の内側に 1 行で入るか。 名前を折り返さずに組んだ幅に、ボタンの左右の余白と、
@@ -107,14 +109,14 @@ pub fn show(
     );
     let mut child = ui.new_child(
         UiBuilder::new()
-            .id_salt("auto_correction_section")
+            .scope_id(Id::unique("auto_correction_section"))
             .max_rect(rect.shrink(PADDING))
             .layout(Layout::top_down(Align::Min)),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing = vec2(ITEM_GAP, ITEM_GAP);
     child.label(RichText::new("自動補正").strong());
-    show_percent_row(&mut child, "補正率", percent, None);
+    let correction = show_percent_row(&mut child, "補正率", percent, None);
     child.horizontal(|row| {
         row.label(RESOLUTION_NAME);
         let items = BeatResolution::ALL.map(|item| (item, resolution_text(item)));
@@ -125,7 +127,7 @@ pub fn show(
             *resolution = chosen;
         }
     });
-    show_percent_row(
+    let timing = show_percent_row(
         &mut child,
         TIMING_STRENGTH_NAME,
         timing_percent,
@@ -134,6 +136,7 @@ pub fn show(
     let buttons = |ui: &mut Ui| AutoCorrectionOutput {
         apply: show_button(ui, APPLY_LABEL, apply_availability),
         clear: show_button(ui, CLEAR_LABEL, clear_availability),
+        sliders: Some([correction, timing]),
     };
     if buttons_fit_in_one_row(ui, rect.width()) {
         child.horizontal(buttons).inner
@@ -149,8 +152,13 @@ fn show_button(ui: &mut Ui, label: &str, availability: Availability) -> bool {
 }
 
 /// 文字 `name`、0〜100 % のスライダー (読み上げの名前も `name`)、値の `<整数>%` の 1 行。 `description` があれば、
-/// 名前とスライダーのホバーで出す。
-fn show_percent_row(ui: &mut Ui, name: &str, percent: &mut u8, description: Option<&str>) {
+/// 名前とスライダーのホバーで出す。 描いたスライダーの位置を、欄の見えている部分に切って返す。
+fn show_percent_row(
+    ui: &mut Ui,
+    name: &str,
+    percent: &mut u8,
+    description: Option<&str>,
+) -> SliderLayout {
     // 行の高さをスライダーにそろえて、名前と値も行の縦の中央に置く
     theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
         ui.horizontal(|row| {
@@ -165,8 +173,11 @@ fn show_percent_row(ui: &mut Ui, name: &str, percent: &mut u8, description: Opti
                 .x;
             let width = row.available_width() - value_width - row.spacing().item_spacing.x;
             let slider = percent_slider(row, width.max(MIN_SLIDER_WIDTH), percent, name);
+            let layout = percent_layout(&slider).clipped(row.clip_rect());
             theme::hints(slider, description, None);
             row.label(format!("{percent}%"));
-        });
-    });
+            layout
+        })
+        .inner
+    })
 }
