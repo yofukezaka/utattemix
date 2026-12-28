@@ -66,30 +66,68 @@ impl VersionWindow {
 
             ui.add_space(GROUP_GAP);
             ui.label(REPOSITORY_URL);
-            if ui.button("GitHub を開く").clicked() {
+            let link_result = link_failed.then_some(
+                "ブラウザーを開けませんでした。 上の場所をブラウザーに入力してください。",
+            );
+            if button_with_result(ui, "GitHub を開く", link_result) {
                 *link_failed = !os.open_link(REPOSITORY_URL);
-            }
-            if *link_failed {
-                ui.label("ブラウザーを開けませんでした。 上の場所をブラウザーに入力してください。");
             }
 
             ui.add_space(GROUP_GAP);
             ui.label("パソコンにくわしい人に見てもらうときは、次の内容を伝えてください。");
             ui.label(support_info.as_str());
-            if ui.button("コピー").clicked() {
+            let copy_result = copied.map(|succeeded| {
+                if succeeded {
+                    "コピーしました"
+                } else {
+                    "コピーできませんでした。 上の内容を書き写してください。"
+                }
+            });
+            if button_with_result(ui, "コピー", copy_result) {
                 *copied = Some(os.copy_text(support_info));
-            }
-            match copied {
-                Some(true) => {
-                    ui.label("コピーしました");
-                }
-                Some(false) => {
-                    ui.label("コピーできませんでした。 上の内容を書き写してください。");
-                }
-                None => {}
             }
         });
     }
+}
+
+/// ボタンを置き、`result` があれば、その右に、残りの幅で折り返して出す。 行は、ボタンと文の高い方に合わせ、
+/// 2 つを縦の中央に置く。 文を下に置くと、中央そろえのウィンドウが伸びて、押したボタンが動くため。
+/// 返すのは、ボタンが押されたか。
+fn button_with_result(ui: &mut egui::Ui, label: &str, result: Option<&str>) -> bool {
+    // 行の高さは、ボタンを置く前に決めるので、ボタンの幅 (文字の幅と左右の余白) を先に求める
+    let galley = result.map(|result| {
+        let font_id = egui::TextStyle::Button.resolve(ui.style());
+        let text =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font_id, egui::Color32::PLACEHOLDER);
+        let button_width = text.size().x + 2.0 * ui.spacing().button_padding.x;
+        let width = ui.available_width() - button_width - ui.spacing().item_spacing.x;
+        egui::WidgetText::from(result).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            width,
+            egui::TextStyle::Body,
+        )
+    });
+    let height = galley
+        .as_ref()
+        .map_or(0.0, |galley| galley.size().y)
+        .max(ui.spacing().interact_size.y);
+    let size = egui::vec2(ui.available_width(), height);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_height(height);
+        let clicked = ui.button(label).clicked();
+        if let Some(galley) = galley {
+            ui.label(galley);
+        }
+        if clicked {
+            // 押した結果の文は、次の回の描画で出る
+            ui.ctx().request_repaint();
+        }
+        clicked
+    })
+    .inner
 }
 
 /// 人に見てもらうための 2 行。 アプリの版と Windows の版だけで、パスや名前は入れない。

@@ -35,7 +35,7 @@
 
 ### 既存ライブラリとの競合
 
-- 競合するライブラリはない。 時刻の変換用のクレート (`chrono`、`time` など) を新しく加える代わりに、すでに依存の中にあるクレートを直接使う。 時差の取得は `LocalOffset` トレイトの裏に置き (`crates/vox-app/src/local_offset.rs`)、テストは固定の時差を返す偽の実装に差し替える。 本番のコードで `unsafe` があるのは、`GetTimeZoneInformation` を呼ぶ `local_offset.rs`、`IsZoomed` を呼ぶ `layout_memory.rs`、`ShellExecuteW`・クリップボードとグローバルメモリーの関数・`RtlGetVersion` を呼ぶ `os_features.rs` の 3 ファイルだけである。 フォルダとリンクを開く、コピー、版の取得は `OsFeatures` トレイトの裏に置く。 そのためのクレート (`open`、`opener`、`arboard` など) は新しく加えない。 egui の `copy_text` と `hyperlink` は、eframe の `clipboard` と `links` の feature を無効にしているので OS に届かない (ADR 0001)。
+- 競合するライブラリはない。 時刻の変換用のクレート (`chrono`、`time` など) を新しく加える代わりに、すでに依存の中にあるクレートを直接使う。 時差の取得は `LocalOffset` トレイトの裏に置き (`crates/vox-app/src/local_offset.rs`)、テストは固定の時差を返す偽の実装に差し替える。 vox-app の本番のコードで `unsafe` があるのは、`GetTimeZoneInformation` を呼ぶ `local_offset.rs`、`IsZoomed` を呼ぶ `layout_memory.rs`、`ShellExecuteW`・クリップボードとグローバルメモリーの関数・`RtlGetVersion` を呼ぶ `os_features.rs` の 3 ファイルだけである。 フォルダとリンクを開く、コピー、版の取得は `OsFeatures` トレイトの裏に置く。 そのためのクレート (`open`、`opener`、`arboard` など) は新しく加えない。 egui の `copy_text` と `hyperlink` は、eframe の `clipboard` と `links` の feature を無効にしているので OS に届かない (ADR 0001)。
 - `IsZoomed` を使う理由: winit の `is_maximized` だけでは、最大化のまま最小化したウィンドウを戻す瞬間 (大きさは最大化後なのに、まだ最大化と答えない) を見分けられず、最大化の前の位置と大きさを最大化の大きさで上書きする。 比べた案の「写しが 2 回続けて同じになったら確定する」は、直前の位置を取り損ねる間が 500 ms に延びるので採らない。
 
 ### 未成熟・実験的な場合のリスクと撤退方法

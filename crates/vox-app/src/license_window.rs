@@ -7,18 +7,13 @@ use std::cell::RefCell;
 
 use eframe::egui::{self, emath::GuiRounding as _};
 
+use crate::help_frame::{
+    SCROLL_BODY_MAX_HEIGHT, SCROLL_BODY_WIDTH, SCROLL_WINDOW_DEFAULT_HEIGHT, SCROLL_WRAP_WIDTH,
+};
 use crate::theme;
 
 /// ウィンドウの題。
 const TITLE: &str = "ライセンス表記";
-/// 本文の幅 (px)。
-const BODY_WIDTH: f32 = 640.0;
-/// 行を折り返す幅 (px)。 スクロールバーは本文に浮いて重なる (太くなると 10 px) ので、その分を本文の幅から除く。
-const WRAP_WIDTH: f32 = 628.0;
-/// 本文の高さの上限 (px)。 超える分はスクロールする。
-const BODY_MAX_HEIGHT: f32 = 480.0;
-/// ウィンドウの高さ (題の行と余白を含む) の初めの値。 egui の既定 (420 px) のままだと、本文が `BODY_MAX_HEIGHT` に届かない。
-const WINDOW_DEFAULT_HEIGHT: f32 = BODY_MAX_HEIGHT + 100.0;
 
 /// リポジトリの直下の一覧の文書。
 static NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.txt");
@@ -63,7 +58,7 @@ impl LicenseWindow {
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
-            .default_height(WINDOW_DEFAULT_HEIGHT);
+            .default_height(SCROLL_WINDOW_DEFAULT_HEIGHT);
         theme::show_window(window, ctx, |ui| self.show_body(ui));
         self.open = open;
     }
@@ -99,10 +94,10 @@ impl LicenseWindow {
             (rows, empty.size().y.round_ui())
         });
         egui::ScrollArea::vertical()
-            .max_height(BODY_MAX_HEIGHT)
+            .max_height(SCROLL_BODY_MAX_HEIGHT)
             .show_rows(ui, row_height, rows.len(), |ui, visible| {
                 // 見えている行の長さで、ウィンドウの幅が変わらないようにする
-                ui.set_min_width(BODY_WIDTH);
+                ui.set_min_width(SCROLL_BODY_WIDTH);
                 for row in &rows[visible] {
                     ui.add(egui::Label::new(*row).extend());
                 }
@@ -199,7 +194,9 @@ impl WrappedText {
             self.pixels_per_point = Some(pixels_per_point);
             self.rows = text
                 .lines()
-                .flat_map(|line| wrap_line(line, WRAP_WIDTH, &mut char_width, &mut row_width))
+                .flat_map(|line| {
+                    wrap_line(line, SCROLL_WRAP_WIDTH, &mut char_width, &mut row_width)
+                })
                 .collect();
         }
         &self.rows

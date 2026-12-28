@@ -56,14 +56,14 @@ impl Fixture {
             .count()
     }
 
-    /// 開いているウィンドウの中の文と部品の名前と、その上端。
+    /// 開いているウィンドウの中の文と部品の名前と、その領域。
     #[track_caller]
-    fn version_window_texts(&self) -> Vec<(String, f32)> {
+    fn version_window_texts(&self) -> Vec<(String, egui::Rect)> {
         assert_eq!(self.version_window_count(), 1, "ウィンドウが開いている");
         self.harness
             .get_by_role_and_label(Role::Window, TITLE)
             .children_recursive()
-            .filter_map(|node| node_text(&node).map(|text| (text, node.rect().top())))
+            .filter_map(|node| node_text(&node).map(|text| (text, node.rect())))
             .collect()
     }
 
@@ -74,13 +74,21 @@ impl Fixture {
             .any(|(text, _)| text == expected)
     }
 
-    /// 文 `text` の上端。
+    /// 文か部品の名前が `text` のものの領域。
     #[track_caller]
-    fn version_text_top(&self, text: &str) -> f32 {
+    fn version_text_rect(&self, text: &str) -> egui::Rect {
         let texts = self.version_window_texts();
         let found = texts.iter().find(|(shown, _)| shown == text);
         assert!(found.is_some(), "「{text}」が出ている: {texts:?}");
-        found.map_or(f32::NAN, |(_, top)| *top)
+        found.map_or(egui::Rect::NOTHING, |(_, rect)| *rect)
+    }
+
+    #[track_caller]
+    fn version_window_rect(&self) -> egui::Rect {
+        assert_eq!(self.version_window_count(), 1, "ウィンドウが開いている");
+        self.harness
+            .get_by_role_and_label(Role::Window, TITLE)
+            .rect()
     }
 }
 
@@ -106,7 +114,7 @@ fn h6_the_window_shows_the_contents_in_the_order_of_the_table_and_calls_nothing(
         COPY,
     ]
     .into_iter()
-    .map(|text| fixture.version_text_top(text))
+    .map(|text| fixture.version_text_rect(text).top())
     .collect();
     assert!(
         tops.windows(2).all(|pair| pair[0] < pair[1]),
@@ -146,15 +154,74 @@ fn h6_the_link_button_hands_the_repository_to_the_os_and_says_when_it_fails() {
     os.fail_link.store(true, Ordering::SeqCst);
     fixture.press(OPEN_LINK);
     assert_eq!(os.links(), [REPOSITORY, REPOSITORY]);
-    assert!(
-        fixture.version_text_top(LINK_FAILED) > fixture.version_text_top(OPEN_LINK),
-        "文はボタンの下"
-    );
+    assert!(fixture.version_window_shows(LINK_FAILED));
 
     os.fail_link.store(false, Ordering::SeqCst);
     fixture.press(OPEN_LINK);
     assert!(!fixture.version_window_shows(LINK_FAILED));
     assert_eq!(os.copied(), [] as [&str; 0]);
+}
+
+// ---- 結果の文の置き場所 ----
+
+#[test]
+fn the_result_is_shown_right_of_its_button_without_moving_the_button() {
+    // (押すボタン, OS の操作を失敗させるか, 出る文)
+    for (button, fails, message) in [
+        (COPY, false, COPIED),
+        (COPY, true, COPY_FAILED),
+        (OPEN_LINK, true, LINK_FAILED),
+    ] {
+        let (mut fixture, os) = fixture_with_os("vw-result-place");
+        os.fail_copy.store(fails, Ordering::SeqCst);
+        os.fail_link.store(fails, Ordering::SeqCst);
+        fixture.choose_version();
+        let width = fixture.version_window_rect().width();
+        let before = fixture.version_text_rect(button);
+
+        fixture.press(button);
+
+        let after = fixture.version_text_rect(button);
+        let shown = fixture.version_text_rect(message);
+        let window = fixture.version_window_rect();
+        let moved = after.center().distance(before.center());
+        assert!(moved <= 8.0, "{message}: ボタンが {moved} px 動いた");
+        assert!(
+            shown.left() >= after.right(),
+            "{message}: 文はボタンの右 {shown:?} {after:?}"
+        );
+        assert!(
+            (shown.center().y - after.center().y).abs() <= 1.0,
+            "{message}: 文は縦の中央 {shown:?} {after:?}"
+        );
+        assert!(
+            (window.width() - width).abs() < 0.1,
+            "{message}: ウィンドウの幅が変わらない {}",
+            window.width()
+        );
+        // 文は、省かれも切り抜かれもせず、ウィンドウの右の余白の内側に描かれる
+        let painted: Vec<(egui::Rect, egui::Rect, bool)> = fixture
+            .clipped_shapes()
+            .into_iter()
+            .filter_map(|(clip, shape)| match shape {
+                Shape::Text(text) if text.galley.text() == message => {
+                    Some((clip, text.visual_bounding_rect(), text.galley.elided))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted.len(), 1, "{message}: 描いた文");
+        let (clip, text, elided) = painted[0];
+        assert!(!elided, "{message}: 省かない");
+        assert!(
+            clip.expand(0.5).contains_rect(text),
+            "{message}: 切り抜かれない {clip:?} {text:?}"
+        );
+        assert!(
+            text.right() <= window.right() - 25.0 + 0.5,
+            "{message}: 右の余白の内側 {text:?} {window:?}"
+        );
+    }
 }
 
 // ---- H7: コピー ----
@@ -168,10 +235,7 @@ fn h7_the_copy_button_hands_the_two_shown_lines_to_the_os() {
 
     fixture.press(COPY);
     assert_eq!(os.copied(), [lines.as_str()]);
-    assert!(
-        fixture.version_text_top(COPIED) > fixture.version_text_top(COPY),
-        "文はボタンの下"
-    );
+    assert!(fixture.version_window_shows(COPIED));
     assert!(!fixture.version_window_shows(COPY_FAILED));
 
     os.fail_copy.store(true, Ordering::SeqCst);

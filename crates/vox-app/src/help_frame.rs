@@ -1,19 +1,19 @@
 //! 「ヘルプ」メニューから開くウィンドウ (使い方、ショートカット一覧、バージョン情報) の、開閉と枠とスクロール。
-//! 中身は、呼ぶ側が描く。
+//! 中身は、呼ぶ側が描く。 スクロールするウィンドウの大きさの定数は、自分で枠を持つ「ライセンス表記」も使う。
 
 use eframe::egui;
 
 use crate::theme;
 
 /// スクロールするウィンドウの本文の幅 (px)。
-const SCROLL_BODY_WIDTH: f32 = 640.0;
+pub const SCROLL_BODY_WIDTH: f32 = 640.0;
 /// 文を折り返す幅 (px)。 スクロールバーは本文に浮いて重なる (太くなると 10 px) ので、その分を本文の幅から除く。
-const SCROLL_WRAP_WIDTH: f32 = 628.0;
+pub const SCROLL_WRAP_WIDTH: f32 = 628.0;
 /// スクロールするウィンドウの本文の高さの上限 (px)。 超える分はスクロールする。
-const SCROLL_BODY_MAX_HEIGHT: f32 = 480.0;
+pub const SCROLL_BODY_MAX_HEIGHT: f32 = 480.0;
 /// スクロールするウィンドウの高さ (題の行と余白を含む) の初めの値。 egui の既定 (420 px) のままだと、本文が
 /// `SCROLL_BODY_MAX_HEIGHT` に届かない。
-const SCROLL_WINDOW_DEFAULT_HEIGHT: f32 = SCROLL_BODY_MAX_HEIGHT + 100.0;
+pub const SCROLL_WINDOW_DEFAULT_HEIGHT: f32 = SCROLL_BODY_MAX_HEIGHT + 100.0;
 
 /// ウィンドウの題と、開いているか。 ウィンドウの ID は題から作る。
 pub struct HelpFrame {
@@ -105,16 +105,18 @@ mod tests {
 
     use super::*;
 
-    /// 中身を描いた回の、折り返す幅 (px)。
+    /// 中身の行の数と、中身を描いた回の、折り返す幅 (px)。
     struct State {
         frame: HelpFrame,
+        lines: usize,
         wrap_width: Option<f32>,
     }
 
-    #[test]
-    fn the_scrolling_window_wraps_at_628_px_and_stops_at_480_px_of_height() {
+    /// `lines` 行を出すスクロールするウィンドウを開いて、落ち着くまで描く。
+    fn scrolling_window(lines: usize) -> Harness<'static, State> {
         let state = State {
             frame: HelpFrame::new("help"),
+            lines,
             wrap_width: None,
         };
         let mut harness = Harness::builder()
@@ -122,14 +124,18 @@ mod tests {
             .build_ui_state(
                 |ui, state: &mut State| {
                     crate::theme::apply(ui.ctx());
-                    let State { frame, wrap_width } = state;
+                    let State {
+                        frame,
+                        lines,
+                        wrap_width,
+                    } = state;
                     let ctx = ui.ctx().clone();
                     if !frame.is_open() {
                         frame.open(&ctx);
                     }
                     frame.show_scrolling(&ctx, |ui| {
                         *wrap_width = Some(ui.available_width());
-                        for index in 0..100 {
+                        for index in 0..*lines {
                             ui.label(format!("line {index}"));
                         }
                     });
@@ -137,13 +143,19 @@ mod tests {
                 state,
             );
         harness.run();
+        harness
+    }
 
-        assert_eq!(harness.state().wrap_width, Some(628.0));
-        let size = harness
+    fn window_size(harness: &Harness<'_, State>) -> egui::Vec2 {
+        harness
             .get_by_role_and_label(Role::Window, "help")
             .rect()
-            .size();
-        // 本文の外に、線の 1 px と余白の 24 px、題の行、題と本文の間の 16 px を持つ
+            .size()
+    }
+
+    /// 本文の高さが `body` px のウィンドウの高さ。 本文の外に、線の 1 px と余白の 24 px、題の行、題と本文の間の
+    /// 16 px を持つ。
+    fn window_height(harness: &Harness<'_, State>, body: f32) -> f32 {
         let title_row = harness.ctx.fonts_mut(|fonts| {
             let font_id = egui::FontId::proportional(16.0);
             fonts
@@ -151,10 +163,38 @@ mod tests {
                 .size()
                 .y
         });
+        body + 66.0 + title_row
+    }
+
+    #[test]
+    fn the_scrolling_window_wraps_at_628_px_and_stops_at_480_px_of_height() {
+        let harness = scrolling_window(100);
+
+        assert_eq!(harness.state().wrap_width, Some(628.0));
+        let size = window_size(&harness);
         assert!((size.x - 690.0).abs() < 0.1, "ウィンドウの幅: {}", size.x);
         assert!(
-            (size.y - (480.0 + 66.0 + title_row)).abs() <= 0.5,
+            (size.y - window_height(&harness, 480.0)).abs() <= 0.5,
             "ウィンドウの高さ: {}",
+            size.y
+        );
+    }
+
+    #[test]
+    fn the_scrolling_window_shrinks_to_short_contents_but_keeps_its_width() {
+        let harness = scrolling_window(3);
+
+        let size = window_size(&harness);
+        assert!((size.x - 690.0).abs() < 0.1, "ウィンドウの幅: {}", size.x);
+        // 3 行は、1 行 24 px としても 100 px に届かない
+        assert!(
+            size.y < window_height(&harness, 100.0),
+            "ウィンドウの高さ: {}",
+            size.y
+        );
+        assert!(
+            size.y > window_height(&harness, 3.0 * 14.0),
+            "3 行は切れない: {}",
             size.y
         );
     }
