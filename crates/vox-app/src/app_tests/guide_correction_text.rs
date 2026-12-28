@@ -6,14 +6,14 @@
 use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Pos2, Shape};
 use egui_kittest::Harness;
-use vox_core::{KeyMode, MusicalKey};
+use vox_core::{BeatResolution, Command, KeyMode, MusicalKey, Seconds};
 
 use super::auto_correction::{APPLY, CLEAR, Kind, plain};
 use super::fonts_layout::{SCALES, report_missing_app_fonts};
 use super::guide::must_part;
 use super::overwrite_manual::run_scene;
 use super::rhea_layout::{GuideScene, GuideScreen, guide_screen, set_guide_width};
-use super::timing_correction::{two_vocal_scene, without_tempo};
+use super::timing_correction::{two_vocal_scene, with_tempo, without_tempo};
 use super::timing_drag::timed;
 use super::*;
 use crate::auto_correction::CorrectionRequest;
@@ -23,7 +23,6 @@ use crate::test_shapes::{small_texts, text_styles};
 const CORRECT: usize = 2;
 const EDIT_BY_HAND: usize = 3;
 const SMALL_WEAK: (f32, Color32) = (12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2));
-const BODY: (f32, Color32) = (14.0, Color32::from_rgb(0xE6, 0xE8, 0xEE));
 /// 丸めで許す幅 (px)。
 const PIXEL_ROUNDING: f32 = 0.5;
 
@@ -34,6 +33,7 @@ const NO_TEMPO: &str = "テンポがないため、タイミングは補正し�
 const CANNOT_ESTIMATE: &str = "音符が少なく、どの拍に合わせるかを自動で決められないため、タイミングは補正していません。「詳細」の「細かさ」を選んでから、かけ直してください";
 const KEY_CHANGED: &str = "キーが変わりました。かけ直してください";
 const REANALYZED: &str = "解析し直しました。かけ直してください";
+const TIMING_OFF: &str = "テンポか開始位置が変わりました。かけ直してください";
 const TIMING_ITEMS: [&str; 4] = [
     "タイミングの強さ: しない",
     "タイミングの強さ: 弱い",
@@ -53,18 +53,27 @@ impl Fixture {
             .and_then(|node| node.accesskit_node().description());
         (rect.center(), description)
     }
+
+    /// アプリと同じ書体にして描き直す。 標準の書体には日本語の字がなく、文の幅が実際と違う。
+    fn use_app_fonts(&mut self) {
+        let fonts = crate::fonts::read_system_fonts(&crate::fonts::default_font_dir());
+        self.harness
+            .ctx
+            .set_fonts(crate::fonts::font_definitions(fonts));
+        self.harness.run_steps(3);
+    }
 }
 
 // ---- J12・J25: 結果、直し方、知らせの順と大きさ ----
 
 #[test]
-fn j12_the_result_is_small_and_the_fix_and_notices_follow_in_the_body_size() {
+fn j12_the_result_the_fix_and_the_notices_are_all_small() {
     let mut fixture = without_tempo("gc-j12", vec![timed(1, 1100, 1400)], &[(1100, 1400)]);
     fixture.press_step(APPLY);
     let result = "音の高さ 1 個を補正しました";
     assert_eq!(fixture.step_sentences(), [result, NO_TEMPO]);
     assert_eq!(text_styles(&fixture.harness, result), [SMALL_WEAK]);
-    assert_eq!(text_styles(&fixture.harness, NO_TEMPO), [BODY]);
+    assert_eq!(text_styles(&fixture.harness, NO_TEMPO), [SMALL_WEAK]);
 
     let mut record = fixture.session().document().auto_pitch().cloned();
     if let Some(record) = &mut record {
@@ -80,21 +89,68 @@ fn j12_the_result_is_small_and_the_fix_and_notices_follow_in_the_body_size() {
     for sentence in [NO_TEMPO, KEY_CHANGED, REANALYZED] {
         assert_eq!(
             text_styles(&fixture.harness, sentence),
-            [BODY],
+            [SMALL_WEAK],
             "{sentence}"
         );
     }
 }
 
 #[test]
-fn j12_the_sentence_of_each_track_that_cannot_be_estimated_is_in_the_body_size() {
+fn j12_the_sentence_of_each_track_that_cannot_be_estimated_is_small() {
     let mut fixture = two_vocal_scene("gc-j12-partial", vec![timed(1, 1100, 1400)]);
     fixture.press_step(APPLY);
     let result = "音の高さ 21 個、タイミング 1 個を補正しました";
     let named = format!("「cover1」は、{CANNOT_ESTIMATE}");
     assert_eq!(fixture.step_sentences(), [result, named.as_str()]);
     assert_eq!(text_styles(&fixture.harness, result), [SMALL_WEAK]);
-    assert_eq!(text_styles(&fixture.harness, &named), [BODY]);
+    assert_eq!(text_styles(&fixture.harness, &named), [SMALL_WEAK]);
+}
+
+#[test]
+fn j12_the_sentence_when_no_track_can_be_estimated_is_small() {
+    let mut fixture = with_tempo("gc-j12-all", vec![timed(1, 1100, 1400)], &[(1100, 1400)]);
+    fixture.press_step(APPLY);
+    let result = "音の高さ 1 個を補正しました";
+    assert_eq!(fixture.step_sentences(), [result, CANNOT_ESTIMATE]);
+    assert_eq!(text_styles(&fixture.harness, CANNOT_ESTIMATE), [SMALL_WEAK]);
+}
+
+#[test]
+fn j12_the_three_notices_are_small() {
+    let mut fixture = with_tempo(
+        "gc-j12-notices",
+        vec![timed(1, 1100, 1400)],
+        &[(1100, 1400)],
+    );
+    fixture.set_resolution(BeatResolution::Eighth);
+    fixture.press_step(APPLY);
+    let result = "音の高さ 1 個、タイミング 1 個を補正しました";
+    assert_eq!(fixture.step_sentences(), [result], "前提");
+
+    let mut record = fixture.session().document().auto_pitch().cloned();
+    if let Some(record) = &mut record {
+        record.reanalyzed = true;
+    }
+    fixture.set_record(record);
+    fixture.set_key(MusicalKey::new(2, KeyMode::Major));
+    assert!(fixture.session_mut().apply(Command::SetTempoBpm {
+        at: Seconds(0.0),
+        bpm: 100.0,
+        keep_beats: false,
+    }));
+    fixture.harness.run();
+
+    assert_eq!(
+        fixture.step_sentences(),
+        [result, KEY_CHANGED, TIMING_OFF, REANALYZED]
+    );
+    for sentence in [KEY_CHANGED, TIMING_OFF, REANALYZED] {
+        assert_eq!(
+            text_styles(&fixture.harness, sentence),
+            [SMALL_WEAK],
+            "{sentence}"
+        );
+    }
 }
 
 #[test]
@@ -122,6 +178,119 @@ fn j12_the_long_small_result_wraps_in_the_narrowest_side_pane() {
         painted[0].visual_bounding_rect().right() <= side.right() + 1e-3,
         "右ペインの内側"
     );
+}
+
+// ---- f210 G5: 右ペインが最小の幅の直し方の文と知らせ ----
+
+/// ① の手順 4 の題。
+const NEXT_STEP_TITLE: &str = "気になるところを手で直す";
+
+/// ①-3 の `wrapped` の文が、2 行以上に折り返して省かれず、右ペインの中にあり、結果の文 `result` から ①-4 の題まで
+/// 上から順に重ならずに並ぶことを確かめる。
+#[track_caller]
+fn assert_wrapped_without_overlap(fixture: &Fixture, result: &str, wrapped: &[&str]) {
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let mut bottom = f32::NEG_INFINITY;
+    for (index, sentence) in [result].iter().chain(wrapped).enumerate() {
+        let painted: Vec<_> = fixture
+            .shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == *sentence => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted.len(), 1, "「{sentence}」を描いた文字が 1 つ");
+        let galley = &painted[0].galley;
+        // 短い結果の文は 1 行に入る
+        if index > 0 {
+            assert!(galley.rows.len() >= 2, "折り返す: {sentence}");
+        }
+        assert!(!galley.elided, "省略しない: {sentence}");
+        let rect = painted[0].visual_bounding_rect();
+        assert!(
+            rect.right() <= side.right() + 1e-3,
+            "「{sentence}」は右ペインの内側"
+        );
+        assert!(
+            rect.top() >= bottom - 1e-3,
+            "「{sentence}」{rect:?} は前の文の下 ({bottom})"
+        );
+        bottom = rect.bottom();
+    }
+    let next = must_part(fixture.guide_part(Role::Label, NEXT_STEP_TITLE)).0;
+    assert!(
+        next.top() >= bottom - 1e-3,
+        "①-4 の題 {next:?} は文の下 ({bottom})"
+    );
+}
+
+#[test]
+fn g5_the_fix_of_a_track_and_the_notices_wrap_without_overlap_when_narrow() {
+    report_missing_app_fonts(
+        "g5_the_fix_of_a_track_and_the_notices_wrap_without_overlap_when_narrow",
+    );
+    let mut fixture = two_vocal_scene("gc-g5-notices", vec![timed(1, 1100, 1400)]);
+    fixture.press_step(APPLY);
+    let mut record = fixture.session().document().auto_pitch().cloned();
+    if let Some(record) = &mut record {
+        record.reanalyzed = true;
+    }
+    fixture.set_record(record);
+    fixture.set_key(MusicalKey::new(2, KeyMode::Major));
+    assert!(fixture.session_mut().apply(Command::SetTempoBpm {
+        at: Seconds(0.0),
+        bpm: 100.0,
+        keep_beats: false,
+    }));
+    fixture.harness.run();
+    let result = "音の高さ 21 個、タイミング 1 個を補正しました";
+    let named = format!("「cover1」は、{CANNOT_ESTIMATE}");
+    let wrapped = [named.as_str(), KEY_CHANGED, TIMING_OFF, REANALYZED];
+    assert_eq!(
+        fixture.step_sentences(),
+        [result, wrapped[0], wrapped[1], wrapped[2], wrapped[3]],
+        "前提"
+    );
+    // 広い幅では 1 行に入る
+    fixture.use_app_fonts();
+    let rows: Vec<usize> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == REANALYZED => Some(text.galley.rows.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, [1], "広い幅");
+
+    fixture.narrow_side_pane();
+    fixture.raise_window(300.0);
+    assert_wrapped_without_overlap(&fixture, result, &wrapped);
+}
+
+#[test]
+fn g5_the_other_fix_sentences_wrap_without_overlap_when_narrow() {
+    report_missing_app_fonts("g5_the_other_fix_sentences_wrap_without_overlap_when_narrow");
+    let notes = || vec![timed(1, 1100, 1400)];
+    for (mut fixture, sentence) in [
+        (
+            without_tempo("gc-g5-tempo", notes(), &[(1100, 1400)]),
+            NO_TEMPO,
+        ),
+        (
+            with_tempo("gc-g5-few", notes(), &[(1100, 1400)]),
+            CANNOT_ESTIMATE,
+        ),
+    ] {
+        fixture.press_step(APPLY);
+        let result = "音の高さ 1 個を補正しました";
+        assert_eq!(fixture.step_sentences(), [result, sentence], "前提");
+        fixture.use_app_fonts();
+        fixture.narrow_side_pane();
+        fixture.raise_window(300.0);
+        assert_wrapped_without_overlap(&fixture, result, &[sentence]);
+    }
 }
 
 // ---- J11: 結果のホバー ----
