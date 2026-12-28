@@ -2295,10 +2295,10 @@ fn assert_detail_sliders(fixture: &Fixture, ratios: [f32; 6], what: &str) {
 fn r5_the_six_sliders_in_the_detail_share_one_look() {
     for pixels_per_point in SCALES {
         let fixture = detail_sliders_fixture("r5-look", pixels_per_point);
-        // 音量 0 dB、パン中央、揺れとふらつき 100%、補正率 80%、タイミングの強さ 50%
+        // 音量 0 dB、パン中央、揺れとふらつき 100%、補正率 50%、タイミングの強さ 50%
         assert_detail_sliders(
             &fixture,
-            [60.0 / 66.0, 0.5, 0.5, 0.5, 0.8, 0.5],
+            [60.0 / 66.0, 0.5, 0.5, 0.5, 0.5, 0.5],
             &format!("表示倍率 {pixels_per_point}"),
         );
     }

@@ -1214,7 +1214,7 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
 
 // ---- GC11: 強さと補正率は差し替えで変わらず、保存されず、起動し直すと戻る ----
 
-/// 強さ (`弱い`) と補正率 (50%) の値が書かれる形跡の語。 大文字と小文字は区別しない。
+/// 強さ (`弱い`) と補正率 (30%) の値が書かれる形跡の語。 大文字と小文字は区別しない。
 const PERSISTED_NEEDLES: [&str; 4] = ["weak", "弱い", "strength", "percent"];
 
 impl Fixture {
@@ -1274,7 +1274,7 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
         fixture.app().correction_strength(),
         CorrectionStrength::Normal
     );
-    assert_eq!(fixture.app().correction_percent(), 80);
+    assert_eq!(fixture.app().correction_percent(), 50);
     fixture.press_step("弱い");
     assert_eq!(
         fixture.app().correction_strength(),
@@ -1282,11 +1282,11 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
     );
     assert_eq!(
         fixture.app().correction_percent(),
-        80,
+        50,
         "強さを変えても補正率は変わらない"
     );
     fixture.show_detail();
-    fixture.set_percent(50.0);
+    fixture.set_percent(30.0);
     fixture.show_guide();
 
     let song = fixture.save_as("song");
@@ -1311,13 +1311,13 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
         CorrectionStrength::Weak
     );
 
-    // 同じ設定のフォルダで起動し直すと、強さは `ふつう`、補正率は 80
+    // 同じ設定のフォルダで起動し直すと、強さは `ふつう`、補正率は 50
     let restarted = fixture.restart_with_same_settings("gc11-restart");
     assert_eq!(
         restarted.app().correction_strength(),
         CorrectionStrength::Normal
     );
-    assert_eq!(restarted.app().correction_percent(), 80);
+    assert_eq!(restarted.app().correction_percent(), 50);
 }
 
 // ---- Review Focus 1〜3 ----
@@ -1565,6 +1565,11 @@ fn gc9_section_layout_and_slider_range() {
     fixture.show_detail();
     let history = fixture.history();
     let side = must(fixture.app().layout().side_pane, "side_pane");
+    // 起動時の値は 50%
+    assert_eq!(fixture.app().correction_percent(), 50);
+    assert_eq!(fixture.rate_slider_value(), Some(50.0));
+    // `50%` はタイミングの強さの行にもあるので、80% にして補正率の行の値の文字を確かめる
+    fixture.set_percent(80.0);
 
     // 「音符」の欄の下に、見出し → 補正率の行 (文字・スライダー・値) → 2 つのボタンの行が上から順に並ぶ
     let note_heading = must_part(fixture.side_part(Role::Label, "音符")).0;
@@ -1594,8 +1599,6 @@ fn gc9_section_layout_and_slider_range() {
         clear.bottom() <= side.bottom() - 8.0,
         "欄の余白 8 px を含めて、右ペインの下端に収まる"
     );
-    assert_eq!(fixture.app().correction_percent(), 80);
-    assert_eq!(fixture.rate_slider_value(), Some(80.0));
 
     // 右ペインを最小の幅にしても、行の右端とボタンの右端は内側。 ボタンは 1 行に入らないので、上下に置く
     fixture.narrow_side_pane();
@@ -1651,6 +1654,8 @@ const TIMING_NAME: &str = "タイミングの強さ";
 fn r5_the_percent_rows_are_24_px_and_center_the_name_and_the_value() {
     let mut fixture = Fixture::correction_fixture("r5-rows", &[plain(&[Kind::Plain])]);
     fixture.show_detail();
+    // 2 つの行の値の文字を区別できるように、補正率を起動時の 50% から変える
+    fixture.set_percent(80.0);
     for (name, value) in [(RATE_LABEL, "80%"), (TIMING_NAME, "50%")] {
         let slider = must_part(fixture.side_part(Role::Slider, name)).0;
         assert!((slider.height() - 24.0).abs() < 0.05, "{name}: {slider:?}");
@@ -1763,6 +1768,38 @@ fn s1_a_click_near_the_middle_of_the_correction_rate_gives_50() {
     fixture.assert_a_click_near_the_middle_snaps_to_50(RATE_LABEL, |fixture| {
         fixture.app().correction_percent()
     });
+}
+
+// ---- f207: 補正率の既定値 (S8) ----
+
+#[test]
+fn s8_the_untouched_rate_corrects_the_selected_notes_at_50_percent() {
+    let mut fixture = Fixture::correction_fixture("s8-selected", &[plain(&[Kind::Plain])]);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    fixture.press_detail(APPLY_SELECTED);
+    // 起動時の 50% で、6040 は 6000 との差の半分だけ寄る
+    assert_autos_close(
+        fixture.autos(0),
+        &[(1, Some(6020.0))],
+        "選んだ音符の補正の後",
+    );
+}
+
+#[test]
+fn s8_the_guide_strength_still_starts_at_normal_80_percent() {
+    let mut fixture = Fixture::correction_fixture("s8-guide", &[plain(&[Kind::Plain])]);
+    assert_eq!(
+        fixture.strength_toggles(),
+        vec![
+            Some(Toggled::False),
+            Some(Toggled::True),
+            Some(Toggled::False)
+        ]
+    );
+    fixture.press_step(APPLY);
+    // ふつう (80%) のまま。 6040 は 6000 との差の 8 割だけ寄る
+    assert_autos_close(fixture.autos(0), &[(1, Some(6008.0))], "全体の補正の後");
 }
 
 #[test]
@@ -1980,34 +2017,34 @@ fn gc9_clear_of_selected_notes_keeps_the_result_row() {
 #[test]
 fn gc11_percent_survives_new_and_open_and_is_independent() {
     let mut fixture = Fixture::correction_fixture("gc11-rate", &[plain(&[Kind::Plain])]);
-    assert_eq!(fixture.app().correction_percent(), 80);
+    assert_eq!(fixture.app().correction_percent(), 50);
 
     // 強さを変えても、補正率は変わらない
     fixture.press_step("弱い");
-    assert_eq!(fixture.app().correction_percent(), 80);
+    assert_eq!(fixture.app().correction_percent(), 50);
     // 補正率を変えても、強さは変わらない
     fixture.show_detail();
-    fixture.set_percent(50.0);
-    assert_eq!(fixture.app().correction_percent(), 50);
+    fixture.set_percent(30.0);
+    assert_eq!(fixture.app().correction_percent(), 30);
     assert_eq!(
         fixture.app().correction_strength(),
         CorrectionStrength::Weak
     );
 
-    // 保存しても、プロジェクトにもアプリの設定にも書かれない。 新規・開くの後も 50%
+    // 保存しても、プロジェクトにもアプリの設定にも書かれない。 新規・開くの後も 30%
     let song = fixture.save_as("song");
     fixture.assert_correction_values_not_persisted(&song);
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
-    assert_eq!(fixture.app().correction_percent(), 50);
-    assert!(fixture.side_part(Role::Label, "50%").is_some());
+    assert_eq!(fixture.app().correction_percent(), 30);
+    assert!(fixture.side_part(Role::Label, "30%").is_some());
     fixture.open_dir(&song);
-    assert_eq!(fixture.app().correction_percent(), 50);
-    assert_eq!(fixture.rate_slider_value(), Some(50.0));
+    assert_eq!(fixture.app().correction_percent(), 30);
+    assert_eq!(fixture.rate_slider_value(), Some(30.0));
 
-    // 同じ設定のフォルダで起動し直すと、補正率は 80、強さは `ふつう`
+    // 同じ設定のフォルダで起動し直すと、補正率は 50、強さは `ふつう`
     let restarted = fixture.restart_with_same_settings("gc11-rate-restart");
-    assert_eq!(restarted.app().correction_percent(), 80);
+    assert_eq!(restarted.app().correction_percent(), 50);
     assert_eq!(
         restarted.app().correction_strength(),
         CorrectionStrength::Normal
