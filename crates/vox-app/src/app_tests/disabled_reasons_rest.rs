@@ -310,7 +310,7 @@ fn h8_the_empty_recent_placeholder_is_silent_and_clear_says_there_is_nothing() {
 #[test]
 fn h8_the_unavailable_help_items_give_no_reason() {
     let mut fixture = Fixture::new("dr-rest-help");
-    for item in ["使い方", "ショートカット一覧", "バージョン情報"] {
+    for item in ["使い方", "ショートカット一覧"] {
         assert_eq!(fixture.menu_shown("ヘルプ", item), silent(), "{item}");
     }
 }

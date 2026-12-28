@@ -23,6 +23,7 @@ mod file_dialog;
 mod fonts;
 mod grid_lines;
 mod guide;
+mod help_frame;
 #[cfg(test)]
 mod icon_assets_tests;
 mod inspector;
@@ -77,6 +78,7 @@ mod timing_drag;
 mod toolbar;
 mod track_list;
 mod track_time;
+mod version_window;
 mod vocal_editor;
 mod vocal_editor_view;
 mod wheel;

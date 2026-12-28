@@ -32,24 +32,12 @@ pub trait OsFeatures {
     fn open_folder(&self, folder: &Path) -> bool;
 
     /// `url` を既定のブラウザーで開く。 開けたら `true`。
-    #[allow(
-        dead_code,
-        reason = "「バージョン情報」の画面 (#282 の Task 2) が使う。 Task 2 で外す"
-    )]
     fn open_link(&self, url: &str) -> bool;
 
     /// `text` をクリップボードに入れる。 改行は `\r\n` にする。 入れられたら `true`。
-    #[allow(
-        dead_code,
-        reason = "「バージョン情報」の画面 (#282 の Task 2) が使う。 Task 2 で外す"
-    )]
     fn copy_text(&self, text: &str) -> bool;
 
     /// 動いている Windows の版。 得られなければ `None`。
-    #[allow(
-        dead_code,
-        reason = "「バージョン情報」の画面 (#282 の Task 2) が使う。 Task 2 で外す"
-    )]
     fn windows_version(&self) -> Option<WindowsVersion>;
 }
 

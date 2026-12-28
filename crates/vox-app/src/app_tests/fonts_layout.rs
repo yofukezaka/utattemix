@@ -719,6 +719,12 @@ fn check_windows(pixels_per_point: f32) {
         &what("ライセンス表記"),
     );
 
+    let mut fixture = loaded_fixture("s10-version", pixels_per_point);
+    fixture.click_menu("ヘルプ");
+    fixture.press("バージョン情報");
+    assert_window_is_open(&fixture, "バージョン情報");
+    check(&fixture, "バージョン情報");
+
     let mut fixture = loaded_fixture("s10-confirm", pixels_per_point);
     fixture.file_item("新規プロジェクト");
     assert_painted(&fixture, "変更を保存しますか?");

@@ -113,6 +113,7 @@ mod timing_nudge;
 mod toolbar;
 mod track_key;
 mod ui_actions;
+mod version_window;
 mod vocal_alignment;
 mod vocal_editor;
 
@@ -320,19 +321,11 @@ impl FakeOs {
     }
 
     /// 開いたリンク (呼ばれた順)。
-    #[allow(
-        dead_code,
-        reason = "「バージョン情報」の画面のテスト (#282 の Task 2) が使う"
-    )]
     fn links(&self) -> Vec<String> {
         self.links.lock().unwrap().clone()
     }
 
     /// コピーした文 (呼ばれた順)。
-    #[allow(
-        dead_code,
-        reason = "「バージョン情報」の画面のテスト (#282 の Task 2) が使う"
-    )]
     fn copied(&self) -> Vec<String> {
         self.copied.lock().unwrap().clone()
     }

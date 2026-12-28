@@ -143,6 +143,10 @@ const LICENSE: Opener = ("ライセンス表記", |fixture| {
     fixture.click_menu("ヘルプ");
     fixture.press("ライセンス表記");
 });
+const VERSION: Opener = ("バージョン情報", |fixture| {
+    fixture.click_menu("ヘルプ");
+    fixture.press("バージョン情報");
+});
 const ERROR: Opener = ("エラー", |fixture| {
     let path = fixture.tmp.write("broken.wav", b"broken");
     fixture.start_load("歌ってみたボーカル", &path);
@@ -157,7 +161,7 @@ const LONG_ERROR: Opener = ("エラー", |fixture| {
     fixture.wait_jobs();
 });
 
-const WINDOWS: [Opener; 6] = [TEMPO, EXPORT, AUDIO, CACHE, LICENSE, ERROR];
+const WINDOWS: [Opener; 7] = [TEMPO, EXPORT, AUDIO, CACHE, LICENSE, VERSION, ERROR];
 
 fn text_rect(text: &TextShape) -> Rect {
     Rect::from_min_size(text.pos, text.galley.size())
@@ -200,7 +204,7 @@ fn assert_no_title_band<State>(harness: &Harness<'_, State>, title: &str) {
 }
 
 #[test]
-fn r8_the_six_windows_have_the_frame_and_the_shadow() {
+fn r8_the_seven_windows_have_the_frame_and_the_shadow() {
     for (title, open) in WINDOWS {
         let mut fixture = loaded_fixture("rw-frame", 1.0);
         open(&mut fixture);
