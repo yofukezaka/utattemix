@@ -100,4 +100,4 @@ f131 の `### 時間ルーラー` の、高さ 40 px と「上の段に今の時
 
 ## 登録 Issue
 
-- f205: 未登録
+- f205: [#450](https://github.com/yofukezaka/utattemix/issues/450)
