@@ -4,6 +4,7 @@
 //! 期待値は feature doc の literal。 共通の場面は `app_tests/vocal_editor.rs` と同じ (歌ってみたボーカルと音符 A・B)。
 
 use std::path::Path;
+use vox_core::PitchStrength;
 
 use egui::Key;
 use egui::accesskit::{Role, Toggled};
@@ -1736,7 +1737,7 @@ fn s9_note_rects_match_with_and_without_phrase_sharing() {
     // 補正 → 取り消し (音符 B は 6130 から 6100 に動き、取り消しで戻る)
     for command in [
         vox_core::Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new(),
         },
         vox_core::Command::ClearPitchCorrection,

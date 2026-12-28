@@ -7,6 +7,7 @@
 //! 中心音高 (基準値) は、種類ごとに 6040 (→6000)、6060 (→6100)、6070 (→6100) セントなど、半音の中間 (6050) を避けて選ぶ。
 
 use std::sync::Arc;
+use vox_core::PitchStrength;
 
 use egui::Key;
 use egui::accesskit::{Role, Toggled};
@@ -677,7 +678,7 @@ fn gc6_clear_enabled_conditions_and_text() {
         let mut fixture = Fixture::correction_fixture("gc6-cond", &[specs]);
         if with_record {
             let applied = fixture.session_mut().apply(Command::ApplyPitchCorrection {
-                amount: 1.0,
+                pitch: PitchStrength::Amount(1.0),
                 timings: Vec::new(),
             });
             assert!(applied, "{name}: 補正の記録を置く");
@@ -773,7 +774,7 @@ fn gc6_clear_with_only_a_record_removes_it_and_says_zero() {
     // 補正の記録だけを持ち、補正の値を持つ音符が 0 個の状態 (補正した後に、全音符の補正の値を音符ごとの取り消しで消す)
     let mut fixture = Fixture::correction_fixture("gc6-record", &[plain(&[Kind::Muted])]);
     assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new()
     }));
     let track = fixture.track_id(0);
@@ -2274,7 +2275,7 @@ fn a9_menu_clear_matches_step_3_with_zero_and_one_value_with_and_without_a_recor
             let mut fixture = Fixture::correction_fixture(label, &[vec![spec]]);
             if with_record {
                 let applied = fixture.session_mut().apply(Command::ApplyPitchCorrection {
-                    amount: 1.0,
+                    pitch: PitchStrength::Amount(1.0),
                     timings: Vec::new(),
                 });
                 assert!(applied, "{name}: 補正の記録を置く");

@@ -2,6 +2,7 @@
 //! `ClearNoteCurves` の検索の回数 (N1)、`replace_notes` が対象を含まないフレーズを複製しないこと (N2)、
 //! 13 のコマンドの結果が、対象を取らない今までの `replace_notes` (凍結した写し) と同じこと (N3)。
 
+use crate::PitchStrength;
 use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -733,7 +734,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "ApplyPitchCorrection",
             command: Command::ApplyPitchCorrection {
-                amount: 0.5,
+                pitch: PitchStrength::Amount(0.5),
                 timings: Vec::new(),
             },
             frozen: frozen_apply_all,
@@ -776,7 +777,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "OverwriteManualEdits",
             command: Command::OverwriteManualEdits {
-                amount: 0.5,
+                pitch: PitchStrength::Amount(0.5),
                 timings: Vec::new(),
             },
             frozen: frozen_overwrite_all,

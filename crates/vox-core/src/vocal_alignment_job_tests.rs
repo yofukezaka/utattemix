@@ -1,6 +1,7 @@
 //! 歌い出しの探索のジョブ、移動、候補 (f135) のテスト。 境の値は差し込んだ計算で、音からの確かめは本物の計算で行う。
 //! 期待値は literal。
 
+use crate::PitchStrength;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -329,7 +330,7 @@ fn r4_the_search_gets_the_audible_starts_and_only_the_offset_changes() {
         key: Some(key_of(0, KeyMode::Major)),
     });
     fx.apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new(),
     });
     fx.apply(Command::SetTrackKey {

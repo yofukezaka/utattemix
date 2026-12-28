@@ -7,9 +7,9 @@ use std::time::Duration;
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, NUM_POINTER_BUTTONS, PointerButton, Pos2, Rect};
 use vox_core::{
-    BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId, Seconds,
-    Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track, TrackId, TrackRole,
-    TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId,
+    PitchStrength, Seconds, Session, SessionEvent, SourceFrame, TimeMap, TimingSettings, Track,
+    TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod availability;
@@ -834,8 +834,8 @@ impl VoxApp {
                 if !auto_correction::can_apply(counts) {
                     return;
                 }
-                let (amount, timing) = self.whole_correction_settings();
-                let Some(plan) = self.session.plan_correction(amount, timing) else {
+                let (pitch, timing) = self.whole_correction_settings();
+                let Some(plan) = self.session.plan_correction(pitch, timing) else {
                     return;
                 };
                 let document = self.session.committed_document();
@@ -866,13 +866,14 @@ impl VoxApp {
         self.set_operation_notice(None);
     }
 
-    /// 全体の補正に使う (音高の補正率, タイミングのかけ方)。 ①-3 で選んでいる 2 つの強さと、共通の細かさ。
-    fn whole_correction_settings(&self) -> (f64, TimingSettings) {
+    /// 全体の補正に使う (音の高さの扱い, タイミングのかけ方)。 ①-3 で選んでいる 2 つの強さと、共通の細かさ。
+    fn whole_correction_settings(&self) -> (PitchStrength, TimingSettings) {
         let timing = TimingSettings {
             strength: self.timing_strength.amount(),
             resolution: self.correction_resolution,
         };
-        (self.correction_strength.amount(), timing)
+        let pitch = PitchStrength::Amount(self.correction_strength.amount());
+        (pitch, timing)
     }
 
     /// 手で直した値を消して、`target` の音符を補正し直す。 消すことと補正は 1 つの履歴になる。 結果はふつうの補正と同じ所に
@@ -882,8 +883,8 @@ impl VoxApp {
     fn overwrite_manual_edits(&mut self, target: ManualOverwriteTarget) {
         match target {
             ManualOverwriteTarget::AllNotes => {
-                let (amount, timing) = self.whole_correction_settings();
-                let Some(plan) = self.session.plan_overwrite(amount, timing) else {
+                let (pitch, timing) = self.whole_correction_settings();
+                let Some(plan) = self.session.plan_overwrite(pitch, timing) else {
                     return;
                 };
                 let counts = pitch_correction_counts(&plan.cleared);

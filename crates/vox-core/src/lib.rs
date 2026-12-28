@@ -211,8 +211,8 @@ pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
 };
 pub use pitch_correction::{
-    PitchCorrectionCounts, overwritable_note_count, overwritable_note_count_of,
-    pitch_correction_counts,
+    PitchCorrectionCounts, PitchStrength, has_pitch_correction, overwritable_note_count,
+    overwritable_note_count_of, pitch_correction_counts,
 };
 pub use playback::{MIN_LOOP_RANGE_SECONDS, Notice};
 pub use project_session::ProjectOpenFailure;

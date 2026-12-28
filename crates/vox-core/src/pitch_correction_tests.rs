@@ -3,6 +3,7 @@
 //! 期待値は literal。 キーは主に C 長調 (`c_major`) かキーなしで、ほかのキーは、キーを変えた後の補正と、トラックごとのキー
 //! (f129) の確認に使う。 補正率は 0.5 など厳密に表せる値を中心にする。
 
+use crate::PitchStrength;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -10,10 +11,11 @@ use vox_model::{CurveOverride, CurveSpan};
 
 use crate::test_support::{TempDir, base_note, config, key_of, load_and_wait, registry_with};
 use crate::{
-    AnalysisHash, AutoPitchRecord, BeatResolution, Cents, Command, Document, KeyChoice, KeyMode,
-    Layered, MusicalKey, Note, NoteId, NoteScaleKind, Phrase, PitchCorrectionCounts, Seconds,
-    Session, SongKey, SourceFrame, SourceHash, SourceRange, TempoSection, TempoSections,
-    TimingRecord, TrackCorrection, TrackId, TrackKey, TrackRole, VocalAnalysis,
+    AnalysisHash, AutoPitchRecord, BeatResolution, Cents, Command, Document, FrameCount, KeyChoice,
+    KeyMode, Layered, MusicalKey, Note, NoteId, NoteScaleKind, OutputSpan, Phrase,
+    PitchCorrectionCounts, Seconds, Session, SongKey, SourceFrame, SourceHash, SourceRange,
+    TempoSection, TempoSections, TimingCorrection, TimingRecord, TimingRecordChange,
+    TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole, VocalAnalysis, has_pitch_correction,
     pitch_correction_counts,
 };
 use vox_testkit::wav_pcm16;
@@ -196,7 +198,7 @@ pub(crate) fn rejected(command: &Command, doc: &Document) {
 
 pub(crate) fn apply_all(amount: f64) -> Command {
     Command::ApplyPitchCorrection {
-        amount,
+        pitch: PitchStrength::Amount(amount),
         timings: Vec::new(),
     }
 }
@@ -648,8 +650,10 @@ fn notes_variant_writes_the_record_only_when_there_is_none() {
         new.auto_pitch(),
         record(&[(T1, Some(c_major()))], false).as_ref()
     );
-    // そのトラックの記録があれば変えない (キーが違っても、再解析の印があっても)
-    let recorded = doc.with_auto_pitch(record(&[(T1, None)], true));
+    // そのトラックの記録があり、音の高さの補正の値を持つ音符があれば変えない (キーが違っても、再解析の印があっても)
+    let recorded = one_track_doc(Some(6020.0))
+        .with_key(Some(c_major()))
+        .with_auto_pitch(record(&[(T1, None)], true));
     let new = applied(&apply_notes(T1, &[1], 1.0), &recorded);
     assert_eq!(new.auto_pitch(), record(&[(T1, None)], true).as_ref());
     assert_eq!(auto_of(&new, T1, 1), Some(6000.0));
@@ -2513,9 +2517,10 @@ fn notes_variant_records_the_effective_key_only_for_a_track_without_record() {
     let keys = [(T1, Some(c_major())), (T2, Some(db_major()))];
     assert_eq!(new.auto_pitch(), record(&keys, false).as_ref());
 
-    // 記録があれば、キーが違っても値を変えない
+    // 記録があり、音の高さの補正の値を持つ音符があれば、キーが違っても値を変えない
     let keys = [(T1, None), (T2, Some(c_major()))];
-    let doc = four_key_doc(hash(1)).with_auto_pitch(record(&keys, false));
+    let doc = applied(&apply_notes(T2, &[3], 1.0), &four_key_doc(hash(1)))
+        .with_auto_pitch(record(&keys, false));
     let new = applied(&apply_notes(T2, &[1], 1.0), &doc);
     assert_eq!(auto_of(&new, T2, 1), Some(6100.0));
     assert_eq!(new.auto_pitch(), record(&keys, false).as_ref());
@@ -2860,4 +2865,313 @@ fn a_track_without_a_registered_source_is_left_unchanged() {
     let keys = [(T1, None), (T2, None)];
     assert_eq!(new.auto_pitch(), record(&keys, false).as_ref());
     rejected(&apply_notes(T2, &[1], 1.0), &doc);
+}
+
+// ---- f211: 音の高さを補正しない (`PitchStrength::Off`) ----
+
+fn apply_off() -> Command {
+    Command::ApplyPitchCorrection {
+        pitch: PitchStrength::Off,
+        timings: Vec::new(),
+    }
+}
+
+fn a_minor() -> MusicalKey {
+    key_of(9, KeyMode::Minor)
+}
+
+fn quantized(mut note: Note) -> Note {
+    note.timing.quantize = Some(OutputSpan {
+        start: TrackFrame(10_100),
+        len: FrameCount(4800),
+    });
+    note
+}
+
+#[test]
+fn off_keeps_manual_center_and_never_adds_one() {
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![
+            manual(note(1, 6040.0), 6050.0),
+            note(2, 6040.0),
+        ]])],
+    )
+    .with_key(Some(c_major()));
+    let corrected = applied(&apply_all(0.5), &doc);
+    // 補正の後にカーブを描く。 `center.manual` はなく、前の補正の後に手を入れた音符になる
+    let draw = Command::DrawNoteCurve {
+        track: T1,
+        note: NoteId(2),
+        points: vec![
+            (SourceFrame(20_100), Cents(6100.0)),
+            (SourceFrame(20_200), Cents(6110.0)),
+        ],
+    };
+    let drawn = applied(&draw, &corrected);
+    assert_eq!(note_of(&drawn, T1, 2).center.manual, None);
+    assert_eq!(note_of(&drawn, T1, 2).effective_center(), Cents(6020.0));
+
+    let off = applied(&apply_off(), &drawn);
+    let first = note_of(&off, T1, 1);
+    assert_eq!(first.center.manual, Some(Cents(6050.0)));
+    assert_eq!(first.center.auto, None);
+    assert_eq!(first.effective_center(), Cents(6050.0));
+    let second = note_of(&off, T1, 2);
+    assert_eq!(second.center.manual, None, "固定しない");
+    assert_eq!(second.center.auto, None);
+    assert!(!second.pitch_correction_held);
+    assert_eq!(second.effective_center(), Cents(6040.0));
+    assert_eq!(second.curve_override, note_of(&drawn, T1, 2).curve_override);
+}
+
+#[test]
+fn off_differs_from_zero_amount() {
+    let doc = one_track_doc(None);
+    let zero = applied(&apply_all(0.0), &doc);
+    assert_eq!(auto_of(&zero, T1, 1), Some(6040.0));
+    assert_eq!(zero.auto_pitch(), record(&[(T1, None)], false).as_ref());
+
+    let off = applied(&apply_off(), &zero);
+    assert_eq!(auto_of(&off, T1, 1), None);
+    // 値も記録もないドキュメントは、`Off` では変わらない
+    rejected(&apply_off(), &doc);
+}
+
+#[test]
+fn off_twice_does_not_add_history() {
+    let mut fixture = Fixture::new("off-twice");
+    let notes = vec![quantized(with_auto(note(1, 6040.0), Some(6020.0)))];
+    fixture.install(
+        build_doc(fixture.source, vec![cover(vec![notes])])
+            .with_key(Some(c_major()))
+            .with_auto_pitch(record(&[(T1, Some(c_major()))], false)),
+    );
+    let session = &mut fixture.session;
+    assert!(session.apply(apply_off()));
+    assert_eq!(session.history_len(), 1);
+    assert_eq!(auto_of(session.document(), T1, 1), None);
+    assert!(!session.apply(apply_off()));
+    assert_eq!(session.history_len(), 1);
+}
+
+#[test]
+fn off_after_a_key_change_only_updates_the_key_of_the_record() {
+    let mut fixture = Fixture::new("off-key");
+    let notes = vec![quantized(note(1, 6040.0))];
+    fixture.install(
+        build_doc(fixture.source, vec![cover(vec![notes])])
+            .with_key(Some(c_major()))
+            .with_auto_pitch(record(&[(T1, Some(c_major()))], false)),
+    );
+    let session = &mut fixture.session;
+    // 値が残っていて、キーも記録も同じなら変わらない
+    assert!(!session.apply(apply_off()));
+    assert!(session.apply(Command::SetKey {
+        key: Some(a_minor())
+    }));
+    let keyed = (**session.document()).clone();
+    assert!(session.apply(apply_off()));
+    assert_eq!(session.history_len(), 2);
+    assert_eq!(
+        session.document().auto_pitch(),
+        record(&[(T1, Some(a_minor()))], false).as_ref()
+    );
+    assert_eq!(track_notes(session.document(), T1), track_notes(&keyed, T1));
+}
+
+/// 音源が登録簿にあるトラック 1 と、ないトラック 2。 どちらも、手で直した音高を持つ印の付いた音符と、手の値の
+/// ない音符を持ち、どちらの音符も補正の値を持つ。
+fn mixed_source_doc(registered: SourceHash) -> Document {
+    let notes = || {
+        vec![
+            held(with_auto(modulated(note(1, 6040.0)), Some(6020.0))),
+            with_auto(manual(note(2, 6040.0), 6050.0), Some(6020.0)),
+        ]
+    };
+    let doc = build_doc(registered, vec![cover(vec![notes()])]).with_track_added(
+        TrackRole::CoverVocal,
+        hash(9),
+        "t2".to_string(),
+    );
+    some(
+        doc.with_track_analysis(T2, Some(analysis_of(vec![notes()]))),
+        "解析結果の設定",
+    )
+    .with_key(Some(c_major()))
+}
+
+#[test]
+fn off_clears_a_track_without_its_source() {
+    let doc = mixed_source_doc(hash(1)).with_auto_pitch(record(&[(T1, None), (T2, None)], false));
+    let off = applied(&apply_off(), &doc);
+    for track in [T1, T2] {
+        for id in [1, 2] {
+            let note = note_of(&off, track, id);
+            assert_eq!(note.center.auto, None, "{track:?} {id}");
+            assert!(!note.pitch_correction_held, "{track:?} {id}");
+        }
+        assert_eq!(note_of(&off, track, 1).modulation_scale.manual, Some(0.5));
+        assert_eq!(note_of(&off, track, 2).center.manual, Some(Cents(6050.0)));
+    }
+    assert_eq!(off.auto_pitch(), None);
+}
+
+#[test]
+fn overwrite_off_leaves_a_track_without_its_source() {
+    let timing = TimingRecord::new(
+        some(
+            TempoSections::new(vec![TempoSection {
+                start: None,
+                bpm: 120.0,
+                bar_start: Seconds(0.0),
+                on_detected_beats: false,
+            }]),
+            "区切り",
+        ),
+        BeatResolution::Eighth,
+    );
+    let kept = TrackCorrection {
+        key: None,
+        timing: Some(timing.clone()),
+    };
+    let recorded = |entries: &[(TrackId, TrackCorrection)]| {
+        Some(AutoPitchRecord {
+            tracks: entries.iter().cloned().collect(),
+            reanalyzed: false,
+        })
+    };
+    let overwrite_off = |timings| Command::OverwriteManualEdits {
+        pitch: PitchStrength::Off,
+        timings,
+    };
+    // 音源のないトラックに渡した値も書かない
+    let passed = || TimingCorrection {
+        quantizes: vec![(
+            NoteId(1),
+            Some(OutputSpan {
+                start: TrackFrame(10_200),
+                len: FrameCount(4800),
+            }),
+        )],
+        record: TimingRecordChange::Set(None),
+    };
+
+    let doc = mixed_source_doc(hash(1))
+        .with_auto_pitch(recorded(&[(T1, kept.clone()), (T2, kept.clone())]));
+    let off = applied(&overwrite_off(vec![(T2, passed())]), &doc);
+    assert_eq!(auto_of(&off, T1, 1), None);
+    assert_eq!(note_of(&off, T1, 1).modulation_scale.manual, None);
+    assert_eq!(note_of(&off, T1, 2).center.manual, None);
+    assert!(Arc::ptr_eq(&doc.tracks()[1], &off.tracks()[1]));
+    // 音源のないトラックの項目はそのまま。 補正できるトラックは今のキーになる
+    let renewed = TrackCorrection {
+        key: Some(c_major()),
+        timing: Some(timing),
+    };
+    assert_eq!(
+        off.auto_pitch(),
+        recorded(&[(T1, renewed), (T2, kept)]).as_ref()
+    );
+
+    // 音源のないトラックに項目がなければ、足さない。 値が残るので記録はある
+    let doc = mixed_source_doc(hash(1));
+    let off = applied(&overwrite_off(Vec::new()), &doc);
+    assert_eq!(
+        off.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
+
+    // 対象がすべて登録簿になければ、何も変えない (値も記録もなくても、記録を消さない)
+    let nowhere = mixed_source_doc(hash(8)).with_auto_pitch(record(&[(T1, None)], true));
+    rejected(&overwrite_off(vec![(T1, passed())]), &nowhere);
+    let no_values = build_doc(hash(8), vec![cover(vec![vec![note(1, 6040.0)]])])
+        .with_auto_pitch(record(&[(T1, None)], true));
+    rejected(&overwrite_off(Vec::new()), &no_values);
+    let mut fixture = Fixture::new("off-no-source");
+    fixture.install(mixed_source_doc(hash(8)));
+    assert!(!fixture.session.apply(overwrite_off(Vec::new())));
+    assert_eq!(fixture.session.history_len(), 0);
+}
+
+#[test]
+fn selected_correction_renews_the_key_without_pitch_values() {
+    // トラック 2 の補正の値は、トラック 1 の判定に数えない
+    let doc = build_doc(
+        hash(1),
+        vec![
+            cover(vec![vec![note(1, 6040.0), note(2, 6040.0)]]),
+            cover(vec![vec![with_auto(note(1, 6040.0), Some(6020.0))]]),
+        ],
+    )
+    .with_key(Some(a_minor()))
+    .with_auto_pitch(record(
+        &[(T1, Some(c_major())), (T2, Some(c_major()))],
+        false,
+    ));
+    let renewed = record(&[(T1, Some(a_minor())), (T2, Some(c_major()))], false);
+    let new = applied(&apply_notes(T1, &[1], 0.5), &doc);
+    assert_eq!(new.auto_pitch(), renewed.as_ref());
+
+    let overwrite = Command::OverwriteManualEditsOfNotes {
+        track: T1,
+        notes: ids(&[1]),
+        amount: 0.5,
+        timing: keep_timing(),
+    };
+    assert_eq!(applied(&overwrite, &doc).auto_pitch(), renewed.as_ref());
+}
+
+#[test]
+fn selected_correction_keeps_the_key_with_a_pitch_value() {
+    let kept = record(&[(T1, Some(c_major()))], false);
+    let doc_of_notes = |notes: Vec<Note>| {
+        build_doc(hash(1), vec![cover(vec![notes])])
+            .with_key(Some(a_minor()))
+            .with_auto_pitch(kept.clone())
+    };
+    // 値を持つのは、選んでいない音符の 1 つだけ
+    let doc = doc_of_notes(vec![
+        note(1, 6040.0),
+        with_auto(note(2, 6040.0), Some(6020.0)),
+    ]);
+    let new = applied(&apply_notes(T1, &[1], 0.5), &doc);
+    assert_eq!(new.auto_pitch(), kept.as_ref());
+
+    // 上書き: 値を持つのは選んだ音符だけで、書く前に消える
+    let doc = doc_of_notes(vec![
+        with_auto(manual(note(1, 6040.0), 6050.0), Some(6020.0)),
+        note(2, 6040.0),
+    ]);
+    let overwrite = Command::OverwriteManualEditsOfNotes {
+        track: T1,
+        notes: ids(&[1]),
+        amount: 0.5,
+        timing: keep_timing(),
+    };
+    let new = applied(&overwrite, &doc);
+    assert_eq!(new.auto_pitch(), kept.as_ref());
+    assert_eq!(note_of(&new, T1, 1).center.manual, None);
+}
+
+fn keep_timing() -> TimingCorrection {
+    TimingCorrection {
+        quantizes: Vec::new(),
+        record: TimingRecordChange::Keep,
+    }
+}
+
+#[test]
+fn has_pitch_correction_needs_a_note_with_a_pitch_value() {
+    let has = |doc: &Document| has_pitch_correction(&doc.tracks()[0]);
+    let no_analysis = build_doc(hash(1), vec![(TrackRole::CoverVocal, None)]);
+    assert!(!has(&no_analysis));
+    let other_values = vec![quantized(manual(note(1, 6040.0), 6050.0)), note(2, 6040.0)];
+    assert!(!has(&build_doc(hash(1), vec![cover(vec![other_values])])));
+    // 値を持つ音符が 1 つあれば真 (2 つ目のフレーズでも、印が付いていても)
+    let phrases = vec![
+        vec![note(1, 6040.0)],
+        vec![held(with_auto(modulated(note(2, 6040.0)), Some(6020.0)))],
+    ];
+    assert!(has(&build_doc(hash(1), vec![cover(phrases)])));
 }

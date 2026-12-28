@@ -22,7 +22,7 @@ use crate::command::{
     replace_notes, track_sample_rate,
 };
 use crate::note_edit::{clear_manual_edits, without_quantizes};
-use crate::pitch_correction::selected_analysis;
+use crate::pitch_correction::{PitchStrength, selected_analysis};
 use crate::registry::SourceRegistry;
 use crate::tempo_edit::grid_of;
 use crate::timing_record::{current_record, moved_by_auto, record_after_selected};
@@ -73,16 +73,16 @@ pub struct OverwritePlan {
     pub cleared: Document,
 }
 
-/// 全体の補正の計画。 `amount` は音高の補正率。 `amount` か強さが有限でないとき、解析結果のある歌ってみたボーカルの
-/// どれにも音符がないときは `None`。 音源が登録簿にないトラックは、`timings` にも `tracks` にも入れない。
+/// 全体の補正の計画。 `pitch` は音の高さの扱いで、タイミングの計画には影響しない。 補正率か強さが有限でないとき、
+/// 解析結果のある歌ってみたボーカルのどれにも音符がないときは `None`。 音源が登録簿にないトラックは、`timings` にも `tracks` にも入れない。
 pub(crate) fn plan_correction(
     doc: &Document,
     registry: &SourceRegistry,
     frames: &AnalysisStore,
-    amount: f64,
+    pitch: PitchStrength,
     timing: TimingSettings,
 ) -> Option<CorrectionPlan> {
-    let timing = normalized(amount, timing)?;
+    let timing = normalized(pitch, timing)?;
     let analyzed: Vec<(&Track, &VocalAnalysis)> = doc
         .tracks()
         .iter()
@@ -121,7 +121,7 @@ pub(crate) fn plan_correction(
         timings.push((track.id, correction));
     }
     Some(CorrectionPlan {
-        command: Command::ApplyPitchCorrection { amount, timings },
+        command: Command::ApplyPitchCorrection { pitch, timings },
         tracks,
     })
 }
@@ -137,7 +137,7 @@ pub(crate) fn plan_correction_of_notes(
     amount: f64,
     timing: TimingSettings,
 ) -> Option<CorrectionPlan> {
-    let timing = normalized(amount, timing)?;
+    let timing = normalized(PitchStrength::Amount(amount), timing)?;
     let analysis = selected_analysis(doc, track, notes)?;
     let found = doc
         .tracks()
@@ -179,18 +179,18 @@ pub(crate) fn plan_overwrite(
     doc: &Document,
     registry: &SourceRegistry,
     frames: &AnalysisStore,
-    amount: f64,
+    pitch: PitchStrength,
     timing: TimingSettings,
 ) -> Option<OverwritePlan> {
     let mut cleared = doc.clone();
     for track in doc.tracks() {
         cleared = without_manual_edits(cleared, registry, track.id, NoteTargets::All);
     }
-    let mut correction = plan_correction(&cleared, registry, frames, amount, timing)?;
-    let Command::ApplyPitchCorrection { amount, timings } = correction.command else {
+    let mut correction = plan_correction(&cleared, registry, frames, pitch, timing)?;
+    let Command::ApplyPitchCorrection { pitch, timings } = correction.command else {
         return None;
     };
-    correction.command = Command::OverwriteManualEdits { amount, timings };
+    correction.command = Command::OverwriteManualEdits { pitch, timings };
     Some(OverwritePlan {
         correction,
         cleared,
@@ -351,8 +351,10 @@ fn cleared_timing_targets(
 }
 
 /// 強さを 0.0 以上 1.0 以下に寄せた設定。 補正率か強さが有限でなければ `None` (補正率はコマンドが寄せる)。
-fn normalized(amount: f64, timing: TimingSettings) -> Option<TimingSettings> {
-    if !amount.is_finite() || !timing.strength.is_finite() {
+/// 音の高さを補正しないとき (`PitchStrength::Off`) は、補正率がないので強さだけを調べる。
+fn normalized(pitch: PitchStrength, timing: TimingSettings) -> Option<TimingSettings> {
+    let bad_amount = matches!(pitch, PitchStrength::Amount(amount) if !amount.is_finite());
+    if bad_amount || !timing.strength.is_finite() {
         return None;
     }
     Some(TimingSettings {

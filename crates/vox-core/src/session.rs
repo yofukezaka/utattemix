@@ -49,6 +49,7 @@ use crate::logging;
 use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
 use crate::peaks::WaveformPeaks;
+use crate::pitch_correction::PitchStrength;
 use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
@@ -691,9 +692,13 @@ impl Session {
         plan(analysis, Some((&input, &m0)))
     }
 
-    /// 最後に確定した版の、全体の補正の計画 (音高の補正率 `amount` と、タイミングのかけ方 `timing`)。 版は変えず、
+    /// 最後に確定した版の、全体の補正の計画 (音の高さの扱い `pitch` と、タイミングのかけ方 `timing`)。 版は変えず、
     /// 返したコマンドを `apply` すると 1 つの履歴になる。 トランザクションの最中と、補正するものがないときは `None`。
-    pub fn plan_correction(&self, amount: f64, timing: TimingSettings) -> Option<CorrectionPlan> {
+    pub fn plan_correction(
+        &self,
+        pitch: PitchStrength,
+        timing: TimingSettings,
+    ) -> Option<CorrectionPlan> {
         if self.transaction.is_some() {
             return None;
         }
@@ -701,7 +706,7 @@ impl Session {
             self.committed_document(),
             &self.registry,
             &self.render_stores.analysis,
-            amount,
+            pitch,
             timing,
         )
     }
@@ -730,7 +735,11 @@ impl Session {
 
     /// 最後に確定した版の、全体の上書き (手で直した値を消して補正し直す) の計画。 版は変えず、返したコマンドを
     /// `apply` すると 1 つの履歴になる。 トランザクションの最中と、`plan_correction` が計画を作らないときは `None`。
-    pub fn plan_overwrite(&self, amount: f64, timing: TimingSettings) -> Option<OverwritePlan> {
+    pub fn plan_overwrite(
+        &self,
+        pitch: PitchStrength,
+        timing: TimingSettings,
+    ) -> Option<OverwritePlan> {
         if self.transaction.is_some() {
             return None;
         }
@@ -738,7 +747,7 @@ impl Session {
             self.committed_document(),
             &self.registry,
             &self.render_stores.analysis,
-            amount,
+            pitch,
             timing,
         )
     }

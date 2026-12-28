@@ -2,6 +2,7 @@
 //! 期待値は literal。 コマンドは渡された値を書くだけなので、値は限界や線と合っていなくてよい。
 //! 目標の高さは C 長調で 6040 -> 6000、6140 -> 6200。
 
+use crate::PitchStrength;
 use std::sync::Arc;
 
 use crate::pitch_correction_tests::{
@@ -103,7 +104,10 @@ fn values(quantizes: &[(u64, Option<OutputSpan>)], record: TimingRecordChange) -
 }
 
 fn apply_all_timed(amount: f64, timings: Vec<(TrackId, TimingCorrection)>) -> Command {
-    Command::ApplyPitchCorrection { amount, timings }
+    Command::ApplyPitchCorrection {
+        pitch: PitchStrength::Amount(amount),
+        timings,
+    }
 }
 
 fn apply_notes_timed(track: TrackId, notes: &[u64], timing: TimingCorrection) -> Command {

@@ -12,6 +12,7 @@
 
 use egui::epaint::{ColorMode, PathShape, RectShape};
 use egui::{CornerRadius, Rect, Stroke};
+use vox_core::PitchStrength;
 use vox_core::{
     AutoPitchRecord, Cents, Command, FrameCount, KeyChoice, KeyMode, MusicalKey, NoteId,
     OutputSpan, SourceFrame, TrackCorrection, TrackId, TrackKey,
@@ -356,7 +357,7 @@ fn k3_check_disappears_after_clear_and_undo() {
     // 補正をかける: 識別子 1 は 6000 に動く。 識別子 3 も補正の値 6000 を持つ。 描いたカーブの音符 (手で直した) は出ない。
     // 識別子 2 は直前の高さ 6000 を `center.manual` に固定して新しい補正の値を書く
     assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new()
     }));
     fixture.harness.run();
@@ -562,7 +563,7 @@ impl Fixture {
     /// 全体の補正を 100% でかける。
     fn apply_full_correction(&mut self) {
         assert!(self.session_mut().apply(Command::ApplyPitchCorrection {
-            amount: 1.0,
+            pitch: PitchStrength::Amount(1.0),
             timings: Vec::new()
         }));
         self.harness.run();
@@ -833,7 +834,7 @@ fn h1_text_form_follows_the_correction_state() {
     assert_eq!(fixture.hover_texts_at(125.0, 44.0), ["元の高さ C4 -0.3"]);
 
     assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new()
     }));
     fixture.harness.run();
@@ -892,7 +893,7 @@ fn h1_text_form_follows_the_correction_state() {
     );
     let track = fixture.track_id(0);
     assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new()
     }));
     fixture.harness.run();
@@ -1213,7 +1214,7 @@ fn s1_the_first_correction_of_only_hand_edited_notes_shows_the_arrow_and_no_chec
     // 初めて補正する: 補正の値と記録が書かれる。 無音の音符は印が付き (有効な中心音高は解析値の 5970 のまま、
     // `→ C4 -0.3`)、手で音高を直した音符は 6200 のまま (`→ D4`)。 どの音符にもチェックは付かない (手で直した音符のため)
     assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new()
     }));
     fixture.harness.run();
@@ -1256,7 +1257,7 @@ fn f201_e5_after_clearing_the_correction_only_a_hand_decided_pitch_keeps_the_arr
     muted.muted = true;
     let mut fixture = scene("f201-e5", vec![manual, muted], false);
     assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new()
     }));
     fixture.harness.run();

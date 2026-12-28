@@ -3,6 +3,8 @@
 //! 補正のコマンドは、範囲のすべての音符の `center.auto` を書き、補正の保留の印と、前の補正の後に手を入れた音符の
 //! `center.manual` の固定も書く (`write_correction`)。 取り消しのコマンドは、範囲のすべての音符の `center.auto` と印を消す。
 //! 一部のコマンドは補正の記録も書く。
+//! 全体の補正と上書きは、音の高さを補正しない指定 (`PitchStrength::Off`) では、補正の値を書く代わりに `center.auto` と印を
+//! 消す。
 //! 上書きの 2 つのコマンドは、補正のコマンドと同じ関数で、書く前に手の値を消す (`ManualEdits::Clear`)。
 //! タイミングの自動の値 (`timing.quantize`) と記録は、呼び出し元が渡した値を音高と同じ 1 回の書き換えで書くだけで、
 //! 限界の判定はしない。 全体の取り消しだけは、値を受け取らずにすべて消す。
@@ -13,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use vox_model::{
-    AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, OutputSpan, TimingRecord,
+    AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, OutputSpan, TimingRecord, Track,
     TrackCorrection, TrackId, TrackRole, VocalAnalysis, corrected_center, pitch_target_centers,
 };
 
@@ -76,6 +78,20 @@ pub fn pitch_correction_counts(doc: &Document) -> PitchCorrectionCounts {
     counts
 }
 
+/// トラック `track` の解析結果の音符に、音の高さの補正の値 (`center.auto`) を持つものがあるか。
+pub fn has_pitch_correction(track: &Track) -> bool {
+    track.analysis.as_ref().is_some_and(has_pitch_values)
+}
+
+/// `has_pitch_correction` を解析結果で調べるもの。
+fn has_pitch_values(analysis: &VocalAnalysis) -> bool {
+    analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .any(|note| note.center.auto.is_some())
+}
+
 /// 上書きで消す手の値を持つ音符 (`Note::has_overwritable_edit`) の数。 解析結果を持つすべての歌ってみたボーカルの
 /// トラックを数える。
 pub fn overwritable_note_count(doc: &Document) -> usize {
@@ -134,6 +150,16 @@ pub(crate) fn write_correction(note: &mut Note, new_auto: Cents) {
 pub(crate) fn clear_correction(note: &mut Note) {
     note.center.auto = None;
     note.pitch_correction_held = false;
+}
+
+/// 全体の補正と上書きの、音の高さの扱い。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PitchStrength {
+    /// 音の高さを補正しない (`しない`)。 前の補正の値を消す。 `Amount(0.0)` とは別である (`Amount(0.0)` は、解析値と
+    /// 同じ高さを `center.auto` に書く)。
+    Off,
+    /// 補正率。 0.0 以上 1.0 以下に寄せる。 有限でなければ、コマンドは何もしない。
+    Amount(f64),
 }
 
 /// 補正率を 0.0 以上 1.0 以下に寄せる。 有限でなければ `None`。
@@ -309,6 +335,14 @@ pub(crate) enum ManualEdits {
     Clear,
 }
 
+/// 音の高さを補正しないときに、`note` の補正の音高の値を消す。 上書きでは手の値も消す。
+fn remove_pitch(note: &mut Note, manual_edits: ManualEdits) {
+    match manual_edits {
+        ManualEdits::Keep => clear_correction(note),
+        ManualEdits::Clear => clear_manual_edits(note),
+    }
+}
+
 /// `note` に、手の値を `manual_edits` のとおりにしてから、補正の値 `new_auto` を書く。
 fn write_target(note: &mut Note, new_auto: Cents, manual_edits: ManualEdits) {
     if manual_edits == ManualEdits::Clear {
@@ -318,15 +352,20 @@ fn write_target(note: &mut Note, new_auto: Cents, manual_edits: ManualEdits) {
 }
 
 /// `ApplyPitchCorrection` と `OverwriteManualEdits`。 音源が登録簿にないトラックは、音符の長さを測れないので音高を
-/// 変えない (渡されたタイミングの値は書く)。
+/// 求めない (渡されたタイミングの値は書く)。 `PitchStrength::Off` は音源が要らないので、そのトラックの補正の値も消す。
+/// ただし、`Off` の上書きは、手の値を消せないそのトラックを何も変えず (渡されたタイミングの値も書かない)、記録の項目も
+/// 前のものを残す。 対象がそのトラックだけなら、何もしない。
 pub(crate) fn apply_to_all(
     doc: &Document,
     registry: &SourceRegistry,
-    amount: f64,
+    pitch: PitchStrength,
     timings: &[(TrackId, TimingCorrection)],
     manual_edits: ManualEdits,
 ) -> Option<Document> {
-    let amount = normalized_amount(amount)?;
+    let amount = match pitch {
+        PitchStrength::Off => None,
+        PitchStrength::Amount(amount) => Some(normalized_amount(amount)?),
+    };
     let tracks = analyzed_cover_tracks(doc);
     let has_notes = tracks.iter().any(|&id| {
         cover_vocal_analysis(doc, id).is_some_and(|analysis| !analysis.phrases.is_empty())
@@ -335,16 +374,34 @@ pub(crate) fn apply_to_all(
         return None;
     }
     let timings = checked_timings(doc, &tracks, timings)?;
-    let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
-        let centers = track_sample_rate(base, registry, id)
-            .map(|sample_rate| target_centers(analysis, sample_rate, effective_key(base, id)));
+    let targets: Vec<TrackId> = tracks
+        .iter()
+        .copied()
+        .filter(|&id| {
+            amount.is_some()
+                || manual_edits == ManualEdits::Keep
+                || track_sample_rate(doc, registry, id).is_some()
+        })
+        .collect();
+    if targets.is_empty() {
+        return None;
+    }
+    let changed = fold_tracks(doc, &targets, |base, id, analysis| {
+        let centers = amount.and_then(|amount| {
+            let sample_rate = track_sample_rate(base, registry, id)?;
+            let centers = target_centers(analysis, sample_rate, effective_key(base, id));
+            Some((amount, centers))
+        });
         let quantizes = timings.get(&id).map(|timing| &timing.quantizes);
-        if centers.is_none() && quantizes.is_none_or(HashMap::is_empty) {
+        // 音の高さを求められず、タイミングの値もないトラックは、書くものがない
+        if amount.is_some() && centers.is_none() && quantizes.is_none_or(HashMap::is_empty) {
             return None;
         }
         replace_notes(base, id, analysis, NoteTargets::All, |note| {
-            if let Some(centers) = &centers {
-                let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
+            if amount.is_none() {
+                remove_pitch(note, manual_edits);
+            } else if let Some((amount, centers)) = &centers {
+                let new_auto = corrected_center(note.center.base, centers[&note.id], *amount);
                 write_target(note, new_auto, manual_edits);
             }
             if let Some(quantizes) = quantizes {
@@ -352,32 +409,32 @@ pub(crate) fn apply_to_all(
             }
         })
     });
-    let previous_timing = |id: TrackId| {
-        doc.auto_pitch()
-            .and_then(|record| record.tracks.get(&id))
-            .and_then(|correction| correction.timing.clone())
+    let previous = |id: TrackId| doc.auto_pitch().and_then(|record| record.tracks.get(&id));
+    let record = AutoPitchRecord {
+        tracks: tracks
+            .iter()
+            .filter_map(|&id| {
+                if !targets.contains(&id) {
+                    return previous(id).map(|correction| (id, correction.clone()));
+                }
+                let previous_timing = previous(id).and_then(|correction| correction.timing.clone());
+                let timing = match timings.get(&id) {
+                    Some(timing) => changed_timing(timing.record, previous_timing),
+                    None => previous_timing,
+                };
+                let correction = TrackCorrection {
+                    key: effective_key(doc, id),
+                    timing,
+                };
+                Some((id, correction))
+            })
+            .collect(),
+        reanalyzed: false,
     };
-    with_record(
-        doc,
-        changed,
-        Some(AutoPitchRecord {
-            tracks: tracks
-                .iter()
-                .map(|&id| {
-                    let timing = match timings.get(&id) {
-                        Some(timing) => changed_timing(timing.record, previous_timing(id)),
-                        None => previous_timing(id),
-                    };
-                    let correction = TrackCorrection {
-                        key: effective_key(doc, id),
-                        timing,
-                    };
-                    (id, correction)
-                })
-                .collect(),
-            reanalyzed: false,
-        }),
-    )
+    // 音の高さを補正せず、書いた後にどこにも補正の値がなければ、記録は残さない (消すものがないのに取り消せないように)
+    let written = changed.as_ref().unwrap_or(doc);
+    let keeps_record = amount.is_some() || pitch_correction_counts(written).clearable >= 1;
+    with_record(doc, changed, keeps_record.then_some(record))
 }
 
 /// `ClearPitchCorrection`。
@@ -436,6 +493,12 @@ pub(crate) fn apply_to_notes(
         write_quantize(note, &quantizes);
     });
     let mut record = record_including(doc, track);
+    // 音の高さの補正の値がないトラックには、前のキーで寄せた高さがないので、キーを改める (手の値を消す前の版で調べる)
+    if !has_pitch_values(analysis)
+        && let Some(correction) = record.tracks.get_mut(&track)
+    {
+        correction.key = effective_key(doc, track);
+    }
     if let Some(timing) = timing
         && let Some(correction) = record.tracks.get_mut(&track)
     {

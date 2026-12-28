@@ -1,6 +1,7 @@
 //! 歌い出しの自動の探索と待ち (f135) のテスト。 判定・解析・探索は、止められる計算で順番を作る。 本物の計算は、
 //! 読み込みの順ごとに 1 件ずつ使う。 同期は条件変数と `poll` で取り、時間では待たない。 期待値は literal。
 
+use crate::PitchStrength;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -747,7 +748,7 @@ fn r3_each_vocal_follows_its_own_state_when_the_karaoke_is_loaded() {
         key: Some(key_of(0, KeyMode::Major)),
     });
     fx.apply(Command::ApplyPitchCorrection {
-        amount: 1.0,
+        pitch: PitchStrength::Amount(1.0),
         timings: Vec::new(),
     });
     let failing = fx.analyzed_vocal(6);

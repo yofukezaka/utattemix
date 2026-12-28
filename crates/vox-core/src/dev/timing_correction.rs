@@ -365,6 +365,7 @@ mod tests {
 
     use super::*;
     use crate::BeatResolution::{self, Auto, Sixteenth};
+    use crate::PitchStrength;
     use crate::analysis_store::AnalysisStore;
     use crate::correction_plan::plan_correction;
     use crate::pitch_correction_tests::{
@@ -599,7 +600,13 @@ mod tests {
 
         for (resolution, strength) in [(Auto, 0.5), (Auto, 0.8), (Sixteenth, 0.8)] {
             let settings = timing(strength, resolution);
-            let plan = plan_correction(&doc, &reg.registry, &store, 1.0, settings);
+            let plan = plan_correction(
+                &doc,
+                &reg.registry,
+                &store,
+                PitchStrength::Amount(1.0),
+                settings,
+            );
             let plan = some(plan, "アプリの計画");
             let applied = plan.command.apply_to(&doc, &reg.registry);
             let app: Vec<Note> = track_notes(&some(applied, "適用した版"), vocal);
