@@ -297,7 +297,8 @@ pub struct VoxApp {
     /// 時間ルーラー・レーン・スクロールバーを押す操作。
     timeline_tools: TimelineTools,
     /// 中ボタンを押した位置 (中クリックが効く場所で押したときだけ)。 離したときの位置との距離が 4 px 未満なら、
-    /// 押した位置の時刻へ再生位置を移す。 左ボタンの押下とフォーカスの喪失で忘れる。
+    /// 押した位置の時刻へ再生位置を移す。 左ボタンの押下とフォーカスの喪失で忘れる。 `ReturnButtonGuard` が受け止めた
+    /// 押しは覚えない。
     middle_press: Option<Pos2>,
     /// `再生位置へ戻る` を押して離した直後の、ボタンがあった所の押しを受け止める状態。
     return_button_guard: ReturnButtonGuard,

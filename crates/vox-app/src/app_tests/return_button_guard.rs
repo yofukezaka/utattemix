@@ -9,7 +9,7 @@ use egui::accesskit::Role;
 use egui::{CursorIcon, Order, PointerButton, Rect};
 use vox_core::{FakeOutput, FrameOffset, TrackId};
 
-use super::playback_paging::wheel_lines;
+use super::playback_paging::{button_event, wheel_lines};
 use super::return_to_playhead::{five_lane_scene, rest};
 use super::*;
 
@@ -20,7 +20,7 @@ const TEMPO: &str = "— BPM";
 const LEFT: PointerButton = PointerButton::Primary;
 const MIDDLE: PointerButton = PointerButton::Middle;
 
-/// 始まりの時刻 (秒)。 これに足す値は、2 進で割り切れるものにする。
+/// 始まりの時刻 (秒)。 0.5 秒ちょうどを確かめるときに足す値は、2 進で割り切れるものにする。
 const T0: f64 = 1000.0;
 
 /// 受け止めた押しが変えないもの。
@@ -31,15 +31,6 @@ struct LaneState {
     track: Option<TrackId>,
     offsets: Vec<FrameOffset>,
     history: usize,
-}
-
-fn button_event(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
-    Event::PointerButton {
-        pos,
-        button,
-        pressed,
-        modifiers: Modifiers::NONE,
-    }
 }
 
 impl Fixture {
