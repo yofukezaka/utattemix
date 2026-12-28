@@ -638,12 +638,19 @@ fn s1_the_guide_modulation_slider_snaps_to_100_and_alt_turns_it_off() {
         // 150% にしてから押す。 100% は手動値を持たない
         fixture.click_with(fixture.guide_slider_at(150.0), NONE);
         fixture.click_with(near(offset), NONE);
-        assert_eq!(
-            fixture.modulation_of(1).is_none(),
-            is_100,
-            "中央から {offset} px: {:?}",
-            fixture.modulation_of(1)
-        );
+        let scale = fixture.modulation_of(1);
+        assert_eq!(scale.is_none(), is_100, "中央から {offset} px: {scale:?}");
+        // 範囲の外は、押した位置の値になる (右は 100% より大きく、押す前の 150% でもない。 左は 100% より小さい)
+        if !is_100 {
+            assert!(
+                scale.is_some_and(|scale| if offset > 0.0 {
+                    scale > 1.0 && scale != 1.5
+                } else {
+                    scale < 1.0
+                }),
+                "中央から {offset} px: {scale:?}"
+            );
+        }
     }
     for offset in [4.0, -4.0] {
         fixture.click_with(fixture.guide_slider_at(150.0), NONE);

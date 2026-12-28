@@ -551,6 +551,22 @@ mod tests {
     }
 
     #[test]
+    fn s1_holding_the_percent_slider_snaps_again_after_leaving_the_range() {
+        let mut harness = percent_screen();
+        let inside = at(&harness, 104.0);
+        let outside = at(&harness, 104.25);
+        press(&mut harness, inside, Modifiers::NONE);
+        assert_eq!(harness.state().percent, 50, "範囲の中で押した");
+        frame(&mut harness, vec![Event::PointerMoved(outside)]);
+        assert_eq!(harness.state().percent, 52, "範囲の外へ動かした");
+        frame(&mut harness, vec![Event::PointerMoved(inside)]);
+        assert_eq!(harness.state().percent, 50, "範囲の中へ戻した");
+        release(&mut harness, inside, Modifiers::NONE);
+        harness.run();
+        assert_eq!(harness.state().percent, 50, "離した後");
+    }
+
+    #[test]
     fn s4_alt_turns_the_percent_snap_off() {
         let mut harness = percent_screen();
         for (x, expected) in [(96.0, 48), (104.0, 52), (100.0, 50)] {

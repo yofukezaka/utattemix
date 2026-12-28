@@ -547,12 +547,24 @@ fn s2_the_scale_snap_is_centered_on_the_100_percent_pixel_at_every_scale() {
                 // 150% にしてから押す
                 fixture.click_with(fixture.scale_slider_at(kind, 150.0), NONE);
                 fixture.click_with(at(offset), NONE);
+                let shown = fixture.shown_percent(kind);
                 assert_eq!(
-                    fixture.shown_percent(kind) == "100%",
+                    shown == "100%",
                     is_100,
-                    "{what}: 中央から {offset} 画素 ({})",
-                    fixture.shown_percent(kind)
+                    "{what}: 中央から {offset} 画素 ({shown})"
                 );
+                // 範囲の外は、押した位置の値になる (右は 100% より大きく、押す前の 150% でもない。 左は 100% より小さい)
+                if !is_100 {
+                    let percent = shown.trim_end_matches('%').parse::<u32>();
+                    assert!(
+                        percent.is_ok_and(|percent| if offset > 0.0 {
+                            percent > 100 && percent != 150
+                        } else {
+                            percent < 100
+                        }),
+                        "{what}: 中央から {offset} 画素 ({shown})"
+                    );
+                }
             }
             // Alt を押している間は、中央の画素だけが 100%
             fixture.hold(ALT);

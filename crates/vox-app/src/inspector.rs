@@ -153,8 +153,8 @@ enum SliderKind {
 }
 
 impl SliderKind {
-    /// スライダーの x に当たる値のコマンド。 音量の 0 dB とパンの中央には吸い付き (`slider::snaps`。 Alt を押している
-    /// `alt` 間は吸い付かない)、吸い付いた値はちょうど 0.0 にする。
+    /// スライダーの x に当たる値のコマンド。 音量の 0 dB とパンの中央には吸い付き (`slider::snaps`。
+    /// Alt を押している (`alt`) 間は吸い付かない)、吸い付いた値はちょうど 0.0 にする。
     fn command(self, track: TrackId, x: f32, x0: f32, x1: f32, alt: bool) -> Command {
         let base = match self {
             SliderKind::Volume => ratio_of_volume(0.0),

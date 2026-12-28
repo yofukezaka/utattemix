@@ -1246,7 +1246,7 @@ fn s6_the_volume_field_accepts_values_next_to_the_base() {
 }
 
 #[test]
-fn s7_a_click_that_keeps_the_base_value_pushes_no_history() {
+fn s7_a_click_or_drag_that_keeps_the_base_value_pushes_no_history() {
     let mut fixture = Fixture::new("s7-same");
     fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
@@ -1254,6 +1254,18 @@ fn s7_a_click_that_keeps_the_base_value_pushes_no_history() {
     let history = fixture.history();
     let pos = fixture.snap_pos(Snapping::Volume, 3.0);
     fixture.click_at(pos);
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
+
+    // 範囲の中だけのドラッグ (6 px 動くので、クリックではなくドラッグになる)
+    let end = fixture.snap_pos(Snapping::Volume, -3.0);
+    fixture.press_with(pos, NONE);
+    fixture.move_to(end);
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    fixture.release_with(end, NONE);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.track_at(0).volume_db, 0.0);
     assert_eq!(fixture.history(), history);
 }
