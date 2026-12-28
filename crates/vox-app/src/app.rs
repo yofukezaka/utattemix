@@ -299,8 +299,8 @@ pub struct VoxApp {
     inspector: InspectorState,
     /// 枠 (キーボードのフォーカス) のあるスライダー。 なければ `None`。
     slider_focus: Option<SliderFocus>,
-    /// この描画の、スライダーを置いた後に当てる ← / → の押下 (真は →)。 `apply_deferred_slider_arrows`。
-    deferred_slider_arrows: Vec<bool>,
+    /// この描画の、スライダーを置いた後に当てる ← / → の押下 (対象と向き。 真は →)。 `apply_deferred_slider_arrows`。
+    deferred_slider_arrows: Vec<(KeyedSlider, bool)>,
     /// 「音符」の欄の揺れ・ふらつきのスライダーを押す操作 (f054)。
     scale_slider: ToolMachine<NoteScaleTool>,
     errors: ErrorWindow,
@@ -326,7 +326,7 @@ pub struct VoxApp {
     /// 左ボタンを押しているか (`Press` で真、`Release` と `FocusLost` で偽)。 押している間の中ボタンは無視する。
     primary_held: bool,
     /// ウィンドウがフォーカスを失い、その後押し直していないボタン (添字は `PointerButton as usize`)。 egui はボタンごとの
-    /// 押した印をフォーカスを失っても消さないので、ページ送りは、これらのボタンを離したとみなす。
+    /// 押した印をフォーカスを失っても消さないので、ページ送りとスライダーの ← / → は、これらのボタンを離したとみなす。
     abandoned_buttons: [bool; NUM_POINTER_BUTTONS],
     /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
     flow: Flow,
@@ -603,13 +603,14 @@ impl VoxApp {
         let env = Env { ctx: &ctx, frame };
 
         self.clear_stale_selection();
-        self.update_abandoned_buttons(&ctx);
         if self.shutting_down() {
             // 終了の待ちの間は、確認なしで編集を捨てないよう、入力を受け付けない (メニュー・パネルの部品も操作できない)
             ui.disable();
         } else {
             self.handle_input(&ctx);
         }
+        // 入力処理は、この描画の出来事より前の状態を読むので、その後に更新する
+        self.update_abandoned_buttons(&ctx);
 
         let menu = self.menu_bar(ui);
         self.run_menu_outcome(&menu, closing, env);

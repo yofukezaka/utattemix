@@ -132,7 +132,7 @@ impl VoxApp {
         let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
         let x_of = |pos: Pos2| timeline_left.map(|left| f64::from(pos.x - left));
 
-        // このループで、左ボタンを離す出来事を過ぎたか
+        // このループで、左ボタンを離す出来事か、フォーカスの喪失を過ぎたか
         let mut release_seen = false;
 
         for event in events {
@@ -350,6 +350,8 @@ impl VoxApp {
                     }
                 }
                 InputEvent::FocusLost => {
+                    release_seen = true;
+                    self.stop_strength_drag(ctx);
                     self.primary_held = false;
                     self.middle_press = None;
                     self.return_button_guard.focus_lost(time);
@@ -442,7 +444,7 @@ impl VoxApp {
     fn take_input_events(&self, ctx: &egui::Context) -> (Vec<InputEvent>, Option<FocusDirection>) {
         let received = ctx.input(|i| i.events.clone());
         let mut on_slider = self.focused_slider(ctx).is_some();
-        let mut held = buttons_held_before(ctx, &received);
+        let mut held = buttons_held_before(ctx, &received, self.abandoned_buttons);
         let mut events = Vec::new();
         let mut taken = Vec::new();
         let mut arrow = false;
@@ -454,6 +456,9 @@ impl VoxApp {
             } = event
             {
                 held[*button as usize] = *pressed;
+            }
+            if matches!(event, Event::WindowFocused(false)) {
+                held = [false; NUM_POINTER_BUTTONS];
             }
             match event {
                 Event::PointerButton {
@@ -1198,8 +1203,13 @@ impl VoxApp {
 }
 
 /// このフレームの出来事 `events` より前に、押していたポインターのボタン (`button as usize` の位置が真)。
-/// 出来事があるボタンは最初の出来事の逆の状態、ないボタンは今の状態。
-fn buttons_held_before(ctx: &egui::Context, events: &[Event]) -> [bool; NUM_POINTER_BUTTONS] {
+/// egui の印は、出来事があるボタンは最初の出来事の逆の状態、ないボタンは今の状態。 そのうち、前の描画までに
+/// フォーカスを失って離したとみなしたボタン (`abandoned`。 `VoxApp::abandoned_buttons`) は、押していないとする。
+fn buttons_held_before(
+    ctx: &egui::Context,
+    events: &[Event],
+    abandoned: [bool; NUM_POINTER_BUTTONS],
+) -> [bool; NUM_POINTER_BUTTONS] {
     let buttons = [
         PointerButton::Primary,
         PointerButton::Secondary,
@@ -1215,6 +1225,9 @@ fn buttons_held_before(ctx: &egui::Context, events: &[Event]) -> [bool; NUM_POIN
         {
             held[*button as usize] = !*pressed;
         }
+    }
+    for (held, abandoned) in held.iter_mut().zip(abandoned) {
+        *held &= !abandoned;
     }
     held
 }

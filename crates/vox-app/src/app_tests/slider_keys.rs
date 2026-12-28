@@ -220,23 +220,62 @@ fn k7_the_arrows_leave_a_hidden_slider_reached_by_tab() {
     assert_eq!(fixture.history(), history);
 }
 
+#[test]
+fn k7_the_arrows_leave_a_hidden_percent_slider() {
+    let mut fixture = scene("f212-keys-k7-hidden-rate", Which::Rate);
+    let center = fixture.slider_rect(Which::Rate).center();
+    let target = fixture
+        .app()
+        .layout()
+        .sliders
+        .iter()
+        .find(|slider| slider.visible.contains(center))
+        .map(|slider| slider.target)
+        .expect("補正率のスライダー");
+    let size = vec2(fixture.size.x, 120.0);
+    fixture.harness.set_size(size);
+    fixture.harness.run();
+    let hidden = *fixture
+        .app()
+        .layout()
+        .sliders
+        .iter()
+        .find(|slider| slider.target == target)
+        .expect("描いている");
+    assert!(!hidden.visible.is_positive(), "前提: 全部が隠れている");
+    let id = hidden.id;
+    fixture
+        .harness
+        .ctx
+        .memory_mut(|memory| memory.request_focus(id));
+    fixture.harness.run();
+    assert_eq!(
+        fixture.harness.ctx.memory(|memory| memory.focused()),
+        Some(id),
+        "前提: フォーカスがある"
+    );
+    let value = fixture.slider_value(Which::Rate);
+    fixture.send_key(NONE, RIGHT);
+    assert_eq!(fixture.slider_value(Which::Rate), value);
+}
+
 // ---- K9: 1% ずつ、選んだすべての音符 ----
 
 #[test]
 fn k9_percent_sliders_do_not_snap_to_the_base_value() {
-    for (which, start) in [
-        (Which::Rate, 49.0),
-        (Which::Timing, 49.0),
-        (Which::Modulation, 99.0),
-        (Which::Drift, 99.0),
+    for (which, start, first, second) in [
+        (Which::Rate, 49.0, 50.0, 51.0),
+        (Which::Timing, 49.0, 50.0, 51.0),
+        (Which::Modulation, 99.0, 100.0, 101.0),
+        (Which::Drift, 99.0, 100.0, 101.0),
     ] {
         let mut fixture = scene("f212-keys-k9-snap", which);
         fixture.click_knob(which);
         fixture.set_slider(which, start);
         fixture.send_key(NONE, RIGHT);
-        assert_eq!(fixture.slider_value(which), start + 1.0, "{which:?}");
+        assert_eq!(fixture.slider_value(which), first, "{which:?}");
         fixture.send_key(NONE, RIGHT);
-        assert_eq!(fixture.slider_value(which), start + 2.0, "{which:?}");
+        assert_eq!(fixture.slider_value(which), second, "{which:?}");
     }
 }
 
@@ -735,4 +774,151 @@ fn a_tab_after_a_press_in_the_same_frame_still_moves_the_focus() {
         fixture.send_events(events);
         fixture.assert_no_frame(&format!("Tab で次の欄へ (先にも Tab: {earlier_tab})"));
     }
+}
+
+// ---- 離す出来事がないまま、フォーカスを失ったボタン ----
+
+/// `which` のスライダーに枠を付けて、中ほどの値にした場面で、`button` を押したまま、フォーカスを失って戻る。
+/// `one_frame` なら、戻るのと → を同じ描画にする。 → を押した後の値を返す。
+fn arrow_after_focus_loss(which: Which, button: PointerButton, one_frame: bool) -> f64 {
+    let mut fixture = scene("f212-keys-focus-loss", which);
+    let (start, _, _) = middle_steps(which);
+    fixture.set_slider(which, start);
+    if button == PointerButton::Primary {
+        // 枠を付ける押しを、離さないままにする
+        let pos = fixture.knob_pos(which);
+        fixture.press_frame(pos);
+    } else {
+        let blank = fixture.blank_pos();
+        fixture.send_events(vec![
+            Event::PointerMoved(blank),
+            button_event(blank, button, true),
+        ]);
+    }
+    let lost = [Event::WindowFocused(false), Event::WindowFocused(true)];
+    if !one_frame {
+        fixture.send_events(lost.to_vec());
+    }
+    if button != PointerButton::Primary {
+        // 右ボタンは離れないまま、左のクリックで枠を付ける
+        let pos = fixture.knob_pos(which);
+        if one_frame {
+            fixture.focus_without_drawing(which);
+        } else {
+            fixture.press_frame(pos);
+            fixture.release_frame(pos);
+        }
+    }
+    let mut events = if one_frame { lost.to_vec() } else { Vec::new() };
+    events.push(key_event(NONE, RIGHT));
+    fixture.send_events(events);
+    fixture.slider_value(which)
+}
+
+#[test]
+fn k15_arrows_work_again_after_losing_focus_with_a_button_down() {
+    for (which, expected) in [(Which::Volume, -2.5), (Which::Pan, 0.05)] {
+        for button in [PointerButton::Primary, PointerButton::Secondary] {
+            for one_frame in [false, true] {
+                assert_eq!(
+                    arrow_after_focus_loss(which, button, one_frame),
+                    expected,
+                    "{which:?} {button:?} 1 回の描画: {one_frame}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn k15_percent_arrows_work_again_after_losing_focus_with_a_button_down() {
+    for which in [Which::Rate, Which::Timing] {
+        for button in [PointerButton::Primary, PointerButton::Secondary] {
+            for one_frame in [false, true] {
+                assert_eq!(
+                    arrow_after_focus_loss(which, button, one_frame),
+                    51.0,
+                    "{which:?} {button:?} 1 回の描画: {one_frame}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn k15_an_arrow_before_the_focus_loss_in_the_same_frame_is_still_dropped() {
+    let mut fixture = scene("f212-keys-before-loss", Which::Volume);
+    fixture.set_slider(Which::Volume, -3.0);
+    let blank = fixture.blank_pos();
+    fixture.send_events(vec![
+        Event::PointerMoved(blank),
+        button_event(blank, PointerButton::Secondary, true),
+    ]);
+    fixture.focus_without_drawing(Which::Volume);
+    fixture.send_events(vec![key_event(NONE, RIGHT), Event::WindowFocused(false)]);
+    assert_eq!(fixture.track_at(0).volume_db, -3.0);
+}
+
+// ---- 離した後に当てる ← / → の対象 ----
+
+/// 補正率の左端を押した (値は 0) 場面。 返す位置は、押している位置。
+fn pressed_rate_at_its_left_end(label: &str) -> (Fixture, Pos2) {
+    let mut fixture = scene(label, Which::Rate);
+    fixture.set_slider(Which::Timing, 50.0);
+    let pos = end_pos(&fixture, Which::Rate, false);
+    fixture.press_frame(pos);
+    assert_eq!(fixture.slider_value(Which::Rate), 0.0, "前提");
+    (fixture, pos)
+}
+
+#[test]
+fn a_deferred_arrow_goes_to_the_slider_that_had_the_frame() {
+    let mut fixture = scene("f212-keys-deferred-other", Which::Rate);
+    fixture.set_slider(Which::Timing, 50.0);
+    // 同じ描画の後の押しの位置が、離した方の `egui::Slider` の値にもなるので、2 本の右端 (同じ x) を押す
+    let rate = end_pos(&fixture, Which::Rate, true);
+    let timing = end_pos(&fixture, Which::Timing, true);
+    assert_eq!(rate.x, timing.x, "前提: 右端がそろっている");
+    fixture.press_frame(rate);
+    fixture.send_events(vec![
+        button_event(rate, PointerButton::Primary, false),
+        key_event(NONE, LEFT),
+        Event::PointerMoved(timing),
+        button_event(timing, PointerButton::Primary, true),
+    ]);
+    fixture.send_events(vec![button_event(timing, PointerButton::Primary, false)]);
+    assert_eq!(fixture.slider_value(Which::Rate), 99.0);
+    assert_eq!(fixture.slider_value(Which::Timing), 100.0);
+}
+
+#[test]
+fn a_deferred_arrow_survives_a_later_press_outside() {
+    let (mut fixture, pos) = pressed_rate_at_its_left_end("f212-keys-deferred-outside");
+    // 同じ描画の後の押しの位置が `egui::Slider` の値になるので、同じ x の、下のステータス表示を押す
+    let outside = pos2(pos.x, fixture.blank_pos().y);
+    fixture.send_events(vec![
+        button_event(pos, PointerButton::Primary, false),
+        key_event(NONE, RIGHT),
+        Event::PointerMoved(outside),
+        button_event(outside, PointerButton::Primary, true),
+    ]);
+    fixture.send_events(vec![button_event(outside, PointerButton::Primary, false)]);
+    assert_eq!(fixture.slider_value(Which::Rate), 1.0);
+    fixture.assert_no_frame("外を押した");
+}
+
+#[test]
+fn a_deferred_arrow_is_dropped_when_its_slider_is_not_shown() {
+    let (mut fixture, pos) = pressed_rate_at_its_left_end("f212-keys-deferred-hidden");
+    // 「ガイド」への切り替えを、同じ描画に入れる
+    fixture
+        .harness
+        .get_by_role_and_label(Role::Button, "ガイド")
+        .click_accesskit();
+    fixture.send_events(vec![
+        button_event(pos, PointerButton::Primary, false),
+        key_event(NONE, RIGHT),
+    ]);
+    fixture.press_button_without_pointer("詳細");
+    assert_eq!(fixture.slider_value(Which::Rate), 0.0);
 }
