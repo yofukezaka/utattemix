@@ -173,11 +173,11 @@ fn h7_every_feature_not_yet_available_says_the_same_sentence() {
     fixture.open_guide();
     for (heading, titles) in [
         (
-            "▸ ② もっと補正",
+            "⏵ ② もっと補正",
             &["オリジナル音源を読み込む", "オリジナル基準で補正"][..],
         ),
         (
-            "▸ ③ MIX",
+            "⏵ ③ MIX",
             &[
                 "声の大きさをそろえる",
                 "気になるところの音量を手で直す",
@@ -201,7 +201,7 @@ fn h7_every_feature_not_yet_available_says_the_same_sentence() {
 fn h7_an_elided_unavailable_step_title_shows_the_whole_title_and_then_the_reason() {
     const LONG: &str = "気になるところの音量を手で直す";
     let mut fixture = Fixture::new("dr-rest-elided");
-    fixture.click_button("▸ ③ MIX");
+    fixture.click_button("⏵ ③ MIX");
     let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
     fixture.drag(handle, handle + vec2(100.0, 0.0));
 

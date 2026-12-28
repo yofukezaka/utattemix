@@ -149,9 +149,7 @@ fn s5_each_character_is_drawn_by_the_font_of_its_kind() {
         eprintln!("SKIP {TEST}: seguisym.ttf がない");
     }
     let candidates: &'static [fonts::JapaneseFont] = &fonts::JAPANESE_FONTS;
-    // 日本語の書体ごとの、`▸` `▾` を描く書体。 メイリオと MS ゴシックは、この文字を持つ
-    let arrow_owners = ["system-symbol", "system-symbol", "system-jp", "system-jp"];
-    for (candidate, arrow_owner) in candidates.iter().zip(arrow_owners) {
+    for candidate in candidates {
         let Some(japanese) = fonts::read_japanese_font(&dir, candidate) else {
             eprintln!("SKIP {TEST}: {} がない", candidate.file_name);
             continue;
@@ -161,8 +159,9 @@ fn s5_each_character_is_drawn_by_the_font_of_its_kind() {
         let harness = empty_screen(fonts::font_definitions(selected), 1.0);
 
         let mut expected = vec![("A0…→—−×", "system-latin"), ("あ一①「」〜＋", "system-jp")];
-        if has_symbol || arrow_owner == "system-jp" {
-            expected.push(("▸▾", arrow_owner));
+        // ガイドの開閉の印は、日本語の書体のどれにもないので、記号の書体が描く
+        if has_symbol {
+            expected.push(("⏵⏷", "system-symbol"));
         }
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             let owners: Vec<(char, Option<String>)> = harness.ctx.fonts_mut(|fonts| {
@@ -587,17 +586,17 @@ const GUIDE_CONTENT: &[&str] = &[
     // 未解析のボーカルがあると、①-2 の `音符に分ける` の分だけ、手順 4 の番号と題も下に続く
     "4",
     "気になるところを手で直す",
-    "音符をドラッグするか矢印キーで移動できます",
+    "音符はドラッグか矢印キーで動かせます",
     "半音に合わせる",
     "拍に合わせる",
     "合わせる単位",
     "16分",
     "揺れ",
     "100%",
-    "▸ ② もっと補正",
+    "⏵ ② もっと補正",
     "任意",
-    "▸ ③ MIX",
-    "▸ ④ 書き出し",
+    "⏵ ③ MIX",
+    "⏵ ④ 書き出し",
 ];
 /// 「詳細」のインスペクターの下に続いて、確かめから除いてよい文と部品。
 const INSPECTOR_CONTENT: &[&str] = &[

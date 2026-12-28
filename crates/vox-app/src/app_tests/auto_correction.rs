@@ -198,9 +198,9 @@ impl Fixture {
             .find(|node| area.contains(node.rect().center()))
     }
 
-    /// 強さの 4 つの部品の、`selected` の状態 (しない・弱い・ふつう・強いの順)。
+    /// 強さの 4 つの部品の、`selected` の状態 (しない・弱・中・強の順)。
     fn strength_toggles(&self) -> Vec<Option<Toggled>> {
-        ["しない", "弱い", "ふつう", "強い"]
+        ["しない", "弱", "中", "強"]
             .into_iter()
             .map(|item| {
                 let label = format!("{STRENGTH}: {item}");
@@ -352,16 +352,16 @@ fn gc3_step_3_lists_the_strengths_and_the_buttons_in_order() {
             vec![(Role::Label, STRENGTH.to_string())],
             vec![
                 (Role::Button, "補正の強さ: しない".to_string()),
-                (Role::Button, "補正の強さ: 弱い".to_string()),
-                (Role::Button, "補正の強さ: ふつう".to_string()),
-                (Role::Button, "補正の強さ: 強い".to_string()),
+                (Role::Button, "補正の強さ: 弱".to_string()),
+                (Role::Button, "補正の強さ: 中".to_string()),
+                (Role::Button, "補正の強さ: 強".to_string()),
             ],
             vec![(Role::Label, TIMING_STRENGTH.to_string())],
             vec![
                 (Role::Button, "タイミングの強さ: しない".to_string()),
-                (Role::Button, "タイミングの強さ: 弱い".to_string()),
-                (Role::Button, "タイミングの強さ: ふつう".to_string()),
-                (Role::Button, "タイミングの強さ: 強い".to_string()),
+                (Role::Button, "タイミングの強さ: 弱".to_string()),
+                (Role::Button, "タイミングの強さ: 中".to_string()),
+                (Role::Button, "タイミングの強さ: 強".to_string()),
             ],
             vec![
                 (Role::Button, APPLY.to_string()),
@@ -372,7 +372,7 @@ fn gc3_step_3_lists_the_strengths_and_the_buttons_in_order() {
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
     // 読み上げの名前に欄の名前を付けても、見た目の文言は項目の名前のまま
     let painted = fixture.painted_texts();
-    for item in ["しない", "弱い", "ふつう", "強い"] {
+    for item in ["しない", "弱", "中", "強"] {
         assert!(
             painted.iter().any(|text| text == item),
             "{item}: {painted:?}"
@@ -383,7 +383,7 @@ fn gc3_step_3_lists_the_strengths_and_the_buttons_in_order() {
         "{painted:?}"
     );
 
-    // 起動直後は `ふつう` だけが選ばれている
+    // 起動直後は `中` だけが選ばれている
     assert_eq!(
         fixture.strength_toggles(),
         vec![
@@ -414,17 +414,17 @@ fn gc3_choosing_a_strength_selects_only_it() {
             [true, false, false, false],
         ),
         (
-            "補正の強さ: 弱い",
+            "補正の強さ: 弱",
             CorrectionStrength::Weak,
             [false, true, false, false],
         ),
         (
-            "補正の強さ: 強い",
+            "補正の強さ: 強",
             CorrectionStrength::Strong,
             [false, false, false, true],
         ),
         (
-            "補正の強さ: ふつう",
+            "補正の強さ: 中",
             CorrectionStrength::Normal,
             [false, false, true, false],
         ),
@@ -489,8 +489,8 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
     // N は範囲のすべての音符 (7)、M はそのうち手で直した音符 (HandPitch、Muted、ModulationOnly、Curve の 4)
     assert_eq!((counts.notes, counts.hand_edited), (7, 4));
 
-    // 強い (補正率 1.0)。 手で直した音符にも補正の値が書かれる (基準 6030 → 6000、6050 → 6100、6060 → 6100、6020 → 6000)
-    fixture.press_step("補正の強さ: 強い");
+    // 強 (補正率 1.0)。 手で直した音符にも補正の値が書かれる (基準 6030 → 6000、6050 → 6100、6060 → 6100、6020 → 6000)
+    fixture.press_step("補正の強さ: 強");
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.autos(0),
@@ -517,8 +517,8 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
     );
     assert_eq!(fixture.history(), history + 1);
 
-    // 弱い (補正率 0.5) に変えて押すと、置き換わる。 かけ直しでは、前の補正の後に手を入れた音符はないので、M は 4 のまま
-    fixture.press_step("補正の強さ: 弱い");
+    // 弱 (補正率 0.5) に変えて押すと、置き換わる。 かけ直しでは、前の補正の後に手を入れた音符はないので、M は 4 のまま
+    fixture.press_step("補正の強さ: 弱");
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.autos(0),
@@ -1196,8 +1196,9 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
 
 // ---- GC11: 強さと補正率は差し替えで変わらず、保存されず、起動し直すと戻る ----
 
-/// 強さ (`弱い`) と補正率 (30%) の値が書かれる形跡の語。 大文字と小文字は区別しない。
-const PERSISTED_NEEDLES: [&str; 4] = ["weak", "弱い", "strength", "percent"];
+/// 強さ (`弱`) と補正率 (30%) の値が書かれる形跡の語。 大文字と小文字は区別しない。
+/// `弱` の 1 字だけではほかの語やバイナリの中身と偶然に一致しうるので、強さは引用符を含む `"弱"` で探す。
+const PERSISTED_NEEDLES: [&str; 4] = ["weak", "\"弱\"", "strength", "percent"];
 
 impl Fixture {
     /// 保存したプロジェクト `saved` のどのファイルにも、アプリの設定のフォルダのどのファイルにも、`eframe::App::save` の
@@ -1257,7 +1258,7 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
         CorrectionStrength::Normal
     );
     assert_eq!(fixture.app().correction_percent(), 50);
-    fixture.press_step("補正の強さ: 弱い");
+    fixture.press_step("補正の強さ: 弱");
     assert_eq!(
         fixture.app().correction_strength(),
         CorrectionStrength::Weak
@@ -1294,7 +1295,7 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
         CorrectionStrength::Weak
     );
 
-    // 同じ設定のフォルダで起動し直すと、強さは `ふつう`、補正率は 50
+    // 同じ設定のフォルダで起動し直すと、強さは `中`、補正率は 50
     let restarted = fixture.restart_with_same_settings("gc11-restart");
     assert_eq!(
         restarted.app().correction_strength(),
@@ -1782,14 +1783,14 @@ fn s8_the_guide_strength_still_starts_at_normal_80_percent() {
         ]
     );
     fixture.press_step(APPLY);
-    // ふつう (80%) のまま。 6040 は 6000 との差の 8 割だけ寄る
+    // 中 (80%) のまま。 6040 は 6000 との差の 8 割だけ寄る
     assert_autos_close(fixture.autos(0), &[(1, Some(6008.0))], "全体の補正の後");
 }
 
 #[test]
 fn gc9_selected_notes_get_their_own_amount_then_the_global_apply_replaces_it() {
     let mut fixture = Fixture::correction_fixture("gc9-own", &[plain(&[Kind::Plain; 4])]);
-    // ふつう (0.8) で全体を補正する。 基準 6040 セントの音符は、6000 との差の 8 割だけ寄る
+    // 中 (0.8) で全体を補正する。 基準 6040 セントの音符は、6000 との差の 8 割だけ寄る
     fixture.press_step(APPLY);
     let all_normal: Vec<(u64, Option<f64>)> = (1..=4).map(|id| (id, Some(6008.0))).collect();
     assert_autos_close(fixture.autos(0), &all_normal, "全体の補正の後");
@@ -2004,7 +2005,7 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
     assert_eq!(fixture.app().correction_percent(), 50);
 
     // 強さを変えても、補正率は変わらない
-    fixture.press_step("補正の強さ: 弱い");
+    fixture.press_step("補正の強さ: 弱");
     assert_eq!(fixture.app().correction_percent(), 50);
     // 補正率を変えても、強さは変わらない
     fixture.show_detail();
@@ -2026,7 +2027,7 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
     assert_eq!(fixture.app().correction_percent(), 30);
     assert_eq!(fixture.rate_slider_value(), Some(30.0));
 
-    // 同じ設定のフォルダで起動し直すと、補正率は 50、強さは `ふつう`
+    // 同じ設定のフォルダで起動し直すと、補正率は 50、強さは `中`
     let restarted = fixture.restart_with_same_settings("gc11-rate-restart");
     assert_eq!(restarted.app().correction_percent(), 50);
     assert_eq!(
@@ -2094,7 +2095,7 @@ fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
     // 補正の値を書く
     let cases = [
         (
-            "弱い",
+            "弱",
             [
                 (1, Some(6020.0)),
                 (2, Some(6015.0)),
@@ -2104,7 +2105,7 @@ fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
             [(1, Some(6020.0)), (2, Some(6010.0)), (3, Some(6085.0))],
         ),
         (
-            "ふつう",
+            "中",
             [
                 (1, Some(6008.0)),
                 (2, Some(6006.0)),
@@ -2114,7 +2115,7 @@ fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
             [(1, Some(6008.0)), (2, Some(6004.0)), (3, Some(6094.0))],
         ),
         (
-            "強い",
+            "強",
             [
                 (1, Some(6000.0)),
                 (2, Some(6000.0)),
@@ -2219,11 +2220,11 @@ fn a8_menu_apply_matches_step_3_with_zero_and_one_note() {
     assert!(!fixture.correction_item_enabled(APPLY_ITEM));
     assert!(!fixture.step_button_enabled(APPLY));
 
-    // 音符が 1 個: どちらも有効で、メニューで補正した結果は ①-3 のボタンと同じ。 強さは ①-3 で選んでいる `弱い`
+    // 音符が 1 個: どちらも有効で、メニューで補正した結果は ①-3 のボタンと同じ。 強さは ①-3 で選んでいる `弱`
     let mut by_menu = Fixture::correction_fixture("a8-menu", &[plain(&[Kind::Plain])]);
     let mut by_button = Fixture::correction_fixture("a8-button", &[plain(&[Kind::Plain])]);
     for fixture in [&mut by_menu, &mut by_button] {
-        fixture.press_step("補正の強さ: 弱い");
+        fixture.press_step("補正の強さ: 弱");
     }
     assert!(by_menu.correction_item_enabled(APPLY_ITEM));
     assert!(by_menu.step_button_enabled(APPLY));
@@ -2319,7 +2320,7 @@ fn gc10_closing_does_not_run_menu_corrections() {
     // 閉じる処理の最中は画面全体が無効になりメニューを開けないため、`run_menu_outcome` に選ばれた項目を直接渡して確かめる
     let mut fixture = two_track_fixture("gc10-closing");
     fixture.press_step(APPLY);
-    fixture.press_step("補正の強さ: 弱い");
+    fixture.press_step("補正の強さ: 弱");
     let history = fixture.history();
     let row = fixture.app().correction_result_text();
     assert!(row.is_some());

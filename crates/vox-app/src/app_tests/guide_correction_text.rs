@@ -28,7 +28,7 @@ const SMALL_WEAK: (f32, Color32) = (12.0, Color32::from_rgb(0x9A, 0xA1, 0xB2));
 const PIXEL_ROUNDING: f32 = 0.5;
 
 const STRENGTH_HINT: &str = "正しい音階にどれだけ近づけるかを指定します";
-const DESCRIPTION: &str = "音符をドラッグするか矢印キーで移動できます";
+const DESCRIPTION: &str = "音符はドラッグか矢印キーで動かせます";
 const DESCRIPTION_HINT: &str = "上下にドラッグすると音の高さ、左右にドラッグすると開始位置、右端を左右にドラッグすると長さが変わります。 右クリックで分割・結合・無音にできます";
 const NO_TEMPO: &str = "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください";
 const CANNOT_ESTIMATE: &str = "音符が少なく、どの拍に合わせるかを自動で決められないため、タイミングは補正していません。「詳細」の「細かさ」を選んでから、かけ直してください";
@@ -37,15 +37,15 @@ const REANALYZED: &str = "解析し直しました。かけ直してください
 const TIMING_OFF: &str = "テンポか開始位置が変わりました。かけ直してください";
 const CORRECTION_ITEMS: [&str; 4] = [
     "補正の強さ: しない",
-    "補正の強さ: 弱い",
-    "補正の強さ: ふつう",
-    "補正の強さ: 強い",
+    "補正の強さ: 弱",
+    "補正の強さ: 中",
+    "補正の強さ: 強",
 ];
 const TIMING_ITEMS: [&str; 4] = [
     "タイミングの強さ: しない",
-    "タイミングの強さ: 弱い",
-    "タイミングの強さ: ふつう",
-    "タイミングの強さ: 強い",
+    "タイミングの強さ: 弱",
+    "タイミングの強さ: 中",
+    "タイミングの強さ: 強",
 ];
 
 impl Fixture {
@@ -369,9 +369,9 @@ fn j14_the_correction_strength_name_and_items_hover_the_same_sentence() {
     for (role, name) in [
         (Role::Label, "補正の強さ"),
         (Role::Button, "補正の強さ: しない"),
-        (Role::Button, "補正の強さ: 弱い"),
-        (Role::Button, "補正の強さ: ふつう"),
-        (Role::Button, "補正の強さ: 強い"),
+        (Role::Button, "補正の強さ: 弱"),
+        (Role::Button, "補正の強さ: 中"),
+        (Role::Button, "補正の強さ: 強"),
     ] {
         let (rect, _) = must_part(fixture.guide_step_part(CORRECT, role, name));
         assert_eq!(

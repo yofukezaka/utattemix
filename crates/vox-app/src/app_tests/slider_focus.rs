@@ -818,9 +818,9 @@ fn k7_a_slider_that_leaves_the_screen_loses_the_frame() {
                 fixture.press_button_without_pointer(back);
             }
             Removal::CloseGuideStage => {
-                fixture.press_button_without_pointer("▸ ④ 書き出し");
+                fixture.press_button_without_pointer("⏵ ④ 書き出し");
                 fixture.assert_no_frame(&what);
-                fixture.press_button_without_pointer("▸ ① 基本補正");
+                fixture.press_button_without_pointer("⏵ ① 基本補正");
             }
             Removal::RemoveTrack => {
                 fixture

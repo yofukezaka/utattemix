@@ -1,6 +1,8 @@
 //! 右ペインの「ガイド」。 4 段階 (① 基本補正、② もっと補正、③ MIX、④ 書き出し) の見出しと、開いている段階の手順。
 //!
-//! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
+//! 常に 1 つの段階だけを開く。 見出しは別ウィンドウの題と同じ大きさで、開いていれば `⏷`、閉じていれば `⏵` の印を
+//! 付ける。 手順の題の下の中身は、どれも題の左端から始める。
+//! 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」と、④ の手順 1 「MIX 音源を書き出す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (未判定なら `テンポとキーを判定する`。 カラオケ音源がなければ何も出さない) を、手順 2 は題の下に読み込みのボタンと、
 //! `音符数` か解析の進み具合 (未解析で解析も動いていなければ `音符に分ける`) と、歌い出しの自動補正の行 (進み具合か直し方か名前、候補、
@@ -48,9 +50,9 @@ const NUMBER_FONT_SIZE: f32 = 12.0;
 const SIDE_PADDING: f32 = 8.0;
 /// 手順の丸と題の間 (px)。
 const CIRCLE_TITLE_GAP: f32 = 8.0;
-/// ① の手順 4 の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
+/// ① の手順 1〜4 と ④ の手順 1 の中身の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
 const MANUAL_ITEM_GAP: f32 = 6.0;
-/// ① の手順 4 のスライダーと、手順 3 の中身と、手順 1・2 の状態の文とボタンの、下の余白 (px)。
+/// ① の手順 1〜4 と ④ の手順 1 の中身の、下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
 /// ① の手順 3 の、補正の強さの欄の名前。
 const CORRECTION_STRENGTH_LABEL: &str = "補正の強さ";
@@ -59,7 +61,7 @@ const TIMING_STRENGTH_LABEL: &str = "タイミングの強さ";
 /// ① の手順 3 の、補正の強さの欄の名前と 4 つの項目のホバー。
 const CORRECTION_STRENGTH_HINT: &str = "正しい音階にどれだけ近づけるかを指定します";
 /// ① の手順 4 の説明の文と、そのホバー。
-const MANUAL_DESCRIPTION: &str = "音符をドラッグするか矢印キーで移動できます";
+const MANUAL_DESCRIPTION: &str = "音符はドラッグか矢印キーで動かせます";
 const MANUAL_DESCRIPTION_HINT: &str = "上下にドラッグすると音の高さ、左右にドラッグすると開始位置、右端を左右にドラッグすると長さが変わります。 右クリックで分割・結合・無音にできます";
 /// ① の手順 1 の `読み込む…` のホバー。
 const KARAOKE_LOAD_HINT: &str = "カラオケ音源がなくても、次の手順へ進めます。 あると、テンポとキーを判定し、歌い出しを自動で合わせます";
@@ -716,7 +718,8 @@ pub fn show(
     }
 }
 
-/// 段階の見出しの行を描く。 見出しのボタンを押したら `true`。 ② の行の右に `任意` を置く。
+/// 段階の見出しの行を描く。 開閉の印と見出しを、別ウィンドウの題と同じ大きさの 1 続きの文字にする。 見出しのボタンを
+/// 押したら `true`。 ② の行の右に、小さい文字の `任意` を置く。
 fn show_heading(ui: &mut egui::Ui, stage: GuideStage, is_open: bool) -> bool {
     let (row, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADING_HEIGHT), Sense::hover());
@@ -725,21 +728,25 @@ fn show_heading(ui: &mut egui::Ui, stage: GuideStage, is_open: bool) -> bool {
             .max_rect(row.shrink2(vec2(SIDE_PADDING, 0.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let mark = if is_open { "▾" } else { "▸" };
+    let mark = if is_open { "⏷" } else { "⏵" };
     let color = if is_open {
         theme::TEXT
     } else {
         theme::WEAK_TEXT
     };
-    let button =
-        egui::Button::new(RichText::new(format!("{mark} {}", stage.heading())).color(color))
-            .frame(false)
-            .min_size(vec2(0.0, HEADING_HEIGHT));
+    let text = RichText::new(format!("{mark} {}", stage.heading()))
+        .text_style(egui::TextStyle::Heading)
+        .color(color);
+    let button = egui::Button::new(text)
+        .frame(false)
+        .min_size(vec2(0.0, HEADING_HEIGHT));
     let clicked = row_ui.add(button).clicked();
     if stage == GuideStage::More {
         row_ui.add_space(SIDE_PADDING);
-        row_ui
-            .add(egui::Label::new(RichText::new("任意").color(theme::WEAK_TEXT)).selectable(false));
+        let optional = RichText::new("任意")
+            .size(theme::SMALL_TEXT_SIZE)
+            .color(theme::WEAK_TEXT);
+        row_ui.add(egui::Label::new(optional).selectable(false));
     }
     clicked
 }
@@ -1095,8 +1102,8 @@ fn button_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
 }
 
 /// ① の手順 3 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (補正が済み) のときは、番号の
-/// 代わりに済みの印を同じ中心に描く (中身は済みでも同じで、説明の文は足さない)。 中身は、①-4 (`show_manual_step`) と
-/// 同じ左右の余白・項目の間の子の `Ui` に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
+/// 代わりに済みの印を同じ中心に描く (中身は済みでも同じで、説明の文は足さない)。 中身は、題の左端から、右は
+/// `SIDE_PADDING` 内側までの子の `Ui` (`status_body_ui`) に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
 /// - `補正の強さ` の欄 (`show_strength_row`)
 /// - `タイミングの強さ` の欄 (`show_strength_row`)
 /// - ボタン `補正する` と `補正を取り消す` (`apply`・`clear` が使えなければ無効で、重ねると理由を出す)
@@ -1124,18 +1131,8 @@ fn show_correction_step(
     let mut title_ui = title_ui(ui, row, center);
     theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
-    let left = (row.left() + SIDE_PADDING).min(row.right());
-    let right = (row.right() - SIDE_PADDING).max(left);
-    let mut body = ui.new_child(
-        UiBuilder::new()
-            .id_salt("guide_correction_step")
-            .max_rect(Rect::from_min_max(
-                Pos2::new(left, row.bottom()),
-                Pos2::new(right, f32::INFINITY),
-            ))
-            .layout(Layout::top_down(Align::Min)),
-    );
-    body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
+    let top = ui.cursor().top();
+    let mut body = status_body_ui(ui, row, center, "guide_correction_step");
 
     show_strength_row(
         &mut body,
@@ -1177,15 +1174,7 @@ fn show_correction_step(
     for sentence in fixes.iter().map(String::as_str).chain(notices) {
         add_small_sentence(&mut body, sentence);
     }
-    // 中身の高さと、下の余白を、スクロールの領域の高さに入れる
-    let used = body.min_rect();
-    ui.allocate_rect(
-        Rect::from_min_max(
-            Pos2::new(row.left(), row.bottom()),
-            Pos2::new(row.right(), used.bottom() + MANUAL_BOTTOM_PADDING),
-        ),
-        Sense::hover(),
-    );
+    allocate_status_body(ui, row, top, &body);
     request
 }
 
@@ -1217,10 +1206,11 @@ fn show_strength_row<T: Copy + PartialEq>(
     });
 }
 
-/// ① の手順 4 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、ガイドの内容の左端
-/// (左の `HANDLE_WIDTH` を除いた範囲) から `SIDE_PADDING` 内側、右も `SIDE_PADDING` 内側の幅に、上から説明の文 (折り返す。
-/// 切り詰めない)、チェックボックス「半音に合わせる」、「拍に合わせる」、合わせる単位の行、「揺れ」のスライダーを、項目の間 6 px で並べ、
-/// スライダーの下に 8 px を空ける。 スライダーの位置 (見えている部分に切る前) を返す。
+/// ① の手順 4 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、題の左端から、右は
+/// `SIDE_PADDING` 内側までの幅に、上から説明の文 (折り返す。 切り詰めない)、チェックボックス「半音に合わせる」、
+/// 「拍に合わせる」、合わせる単位の行、「揺れ」のスライダーを、項目の間 6 px で並べ、スライダーの下に 8 px を空ける。
+/// 右ペインが狭いと、スライダーは下限の長さになり、行が中身の幅を超える (超えるのは値の列の右の空きで、値の文字は
+/// 右の余白の内側に収まる)。 スライダーの位置 (見えている部分に切る前) を返す。
 fn show_manual_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
@@ -1235,8 +1225,9 @@ fn show_manual_step(
     let mut title_ui = title_ui(ui, row, center);
     theme::truncated_label(&mut title_ui, RichText::new(step.title).color(theme::TEXT));
 
-    let left = (row.left() + SIDE_PADDING).min(row.right());
+    let left = title_left(center).min(row.right());
     let right = (row.right() - SIDE_PADDING).max(left);
+    // スライダーのフォーカスがこの識別子を使うので、`status_body_ui` を使わない
     let mut body = ui.new_child(
         UiBuilder::new()
             .scope_id(Id::unique("guide_manual_step"))
@@ -1262,15 +1253,7 @@ fn show_manual_step(
         scale.availability,
         false,
     );
-    // 中身の高さと、スライダーの下の余白を、スクロールの領域の高さに入れる
-    let used = body.min_rect();
-    ui.allocate_rect(
-        Rect::from_min_max(
-            Pos2::new(row.left(), row.bottom()),
-            Pos2::new(row.right(), used.bottom() + MANUAL_BOTTOM_PADDING),
-        ),
-        Sense::hover(),
-    );
+    allocate_status_body(ui, row, row.bottom(), &body);
     slider
 }
 

@@ -1,6 +1,6 @@
 //! 右ペインの「ガイド」の枠の画面のテスト (feature doc f022 の `### ガイドの枠`、検証項目 P7・P8)。
 //!
-//! 期待値は feature doc の literal。 見出しの文字は `▾ ① 基本補正` の形 (印、空白 1 つ、見出しの文字)。
+//! 期待値は feature doc の literal。 見出しの文字は `⏷ ① 基本補正` の形 (印、空白 1 つ、見出しの文字)。
 
 use egui::accesskit::Role;
 use vox_core::{
@@ -99,15 +99,15 @@ fn is_manual_step_text(text: &str) -> bool {
             && digits.chars().all(|c| c.is_ascii_digit())
             && digits.parse::<u32>().is_ok_and(|value| value <= 200)
     });
-    text == "音符をドラッグするか矢印キーで移動できます"
+    text == "音符はドラッグか矢印キーで動かせます"
         || text == "合わせる単位"
         || text == "揺れ"
         || is_percent
 }
 
-/// 段階の見出しのボタンの文言。 開いていれば `▾`、閉じていれば `▸`。
+/// 段階の見出しのボタンの文言。 開いていれば `⏷`、閉じていれば `⏵`。
 fn heading(index: usize, open: bool) -> String {
-    format!("{} {}", if open { "▾" } else { "▸" }, STAGES[index].0)
+    format!("{} {}", if open { "⏷" } else { "⏵" }, STAGES[index].0)
 }
 
 impl Fixture {
@@ -333,13 +333,13 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
                 "読み込む…",
                 "読み込む…",
                 "補正の強さ: しない",
-                "補正の強さ: 弱い",
-                "補正の強さ: ふつう",
-                "補正の強さ: 強い",
+                "補正の強さ: 弱",
+                "補正の強さ: 中",
+                "補正の強さ: 強",
                 "タイミングの強さ: しない",
-                "タイミングの強さ: 弱い",
-                "タイミングの強さ: ふつう",
-                "タイミングの強さ: 強い",
+                "タイミングの強さ: 弱",
+                "タイミングの強さ: 中",
+                "タイミングの強さ: 強",
                 "補正する",
                 "補正を取り消す",
                 "半音に合わせる",
@@ -1273,9 +1273,9 @@ fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
         (2, "補正する"),
         (2, "補正を取り消す"),
         (2, "補正の強さ: しない"),
-        (2, "補正の強さ: 弱い"),
-        (2, "補正の強さ: ふつう"),
-        (2, "補正の強さ: 強い"),
+        (2, "補正の強さ: 弱"),
+        (2, "補正の強さ: 中"),
+        (2, "補正の強さ: 強"),
     ] {
         let button = must_part(fixture.guide_step_part(step, Role::Button, label)).0;
         assert!(

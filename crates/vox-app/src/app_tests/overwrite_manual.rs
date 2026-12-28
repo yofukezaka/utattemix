@@ -645,8 +645,8 @@ fn f8_all_notes_use_the_step_3_strengths_and_show_in_the_result_line() {
     assert_eq!(rows_below_name(&fixture).len(), 1, "前提");
     fixture.show_guide();
     // ①-3 は、音高 50%、タイミング 80%
-    fixture.press_step("補正の強さ: 弱い");
-    fixture.choose_timing("強い");
+    fixture.press_step("補正の強さ: 弱");
+    fixture.choose_timing("強");
     let before = (**fixture.session().document()).clone();
     let history = fixture.history();
 
@@ -783,7 +783,7 @@ fn f9_without_a_timing_correction_only_the_pitch_is_corrected() {
         if name == "しない・全体" {
             fixture.choose_timing("しない");
         }
-        // 「詳細」の補正率は 30% (6040 → 6028)。 ①-3 は ふつう (80%。 → 6008)
+        // 「詳細」の補正率は 30% (6040 → 6028)。 ①-3 は 中 (80%。 → 6008)
         let timing = if name == "0%・選んだ音符" {
             0.0
         } else {

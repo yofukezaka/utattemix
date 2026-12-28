@@ -57,6 +57,7 @@ mod fonts_layout;
 mod grab_cursor;
 mod guide;
 mod guide_correction_text;
+mod guide_heading;
 mod guide_manual_step;
 mod guide_status;
 mod hover_hints;

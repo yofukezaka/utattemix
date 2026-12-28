@@ -324,9 +324,9 @@ fn r3_the_guide_stage_headings_and_the_step_title_keep_their_places() {
             .into_iter()
             .map(|heading| {
                 let mark = if heading.starts_with('①') {
-                    "▾"
+                    "⏷"
                 } else {
-                    "▸"
+                    "⏵"
                 };
                 let start = format!("{mark} {heading}");
                 part_rect(&fixture, Role::Button, &start, |text| {
