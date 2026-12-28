@@ -403,10 +403,7 @@ fn b4_the_side_pane_border_does_not_reach_the_parts_of_the_detail_pane() {
             fixture.rect_of(Role::CheckBox, "発音位置を直す"),
         ),
         ("補正率", fixture.rect_of(Role::Slider, "補正率")),
-        (
-            "選択中の音符を補正",
-            fixture.rect_of(Role::Button, "選択中の音符を補正"),
-        ),
+        ("選択を補正", fixture.rect_of(Role::Button, "選択を補正")),
     ];
     let deltas = [vec2(4.0, 0.0), vec2(-4.0, 0.0), vec2(10.0, 0.0)];
     for (part, rect) in parts {

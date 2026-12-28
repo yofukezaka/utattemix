@@ -395,8 +395,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
 fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     let mut fixture = Fixture::new("p8b");
     // タイミングの強さの 4 つの項目が 1 行に入るかは書体の幅で変わるので、右ペインを広げて測る (折り返しは f203 の J15 が確かめる)
-    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
-    fixture.drag(handle, handle - vec2(100.0, 0.0));
+    fixture.widen_side_pane();
     let circles = fixture.guide_circle_centers();
     assert_eq!(circles.len(), 4);
     let ctx = &fixture.harness.ctx;

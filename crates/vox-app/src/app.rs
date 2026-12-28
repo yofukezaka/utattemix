@@ -31,7 +31,7 @@ use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{
     self, CorrectionRequest, CorrectionResult, CorrectionStrength, TimingOffMemo, TimingStrength,
 };
-use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
+use crate::auto_correction_section;
 use crate::availability::Availability;
 use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
@@ -139,6 +139,8 @@ pub struct Layout {
     pub zoom_buttons: Option<Rect>,
     /// 「詳細」のときの、切り替えの行より下の領域 (インスペクターと「音符」の欄を合わせた全体)。 「ガイド」のときは `None`。
     pub inspector: Option<Rect>,
+    /// 「詳細」のときの、下端の「自動補正」の欄。 「ガイド」のときと、右ペインを隠しているときは `None`。
+    pub auto_correction_section: Option<Rect>,
     /// 右ペインの切り替えの行。
     pub side_pane_tabs: Option<Rect>,
     /// 右ペインの境界をつかむ場所。
@@ -1181,6 +1183,7 @@ impl VoxApp {
         self.layout.side_pane_tabs = None;
         self.layout.side_pane_handle = None;
         self.layout.inspector = None;
+        self.layout.auto_correction_section = None;
         self.layout.guide = None;
         self.layout.volume_slider = None;
         self.layout.pan_slider = None;
@@ -1200,8 +1203,11 @@ impl VoxApp {
             SidePaneMode::Detail => {
                 self.clear_stale_selection();
                 // 下から「自動補正」の欄、「音符」の欄を置き、残りにインスペクターを描く (どれも全体に背景を塗る)。
-                // 2 つの欄の高さの和は、中身の高さまでに抑える。 残りに入らないインスペクターは、縦にスクロールする
-                let auto_height = AUTO_CORRECTION_SECTION_HEIGHT.min(rects.content.height());
+                // 2 つの欄の高さの和は、中身の高さまでに抑える。 残りに入らないインスペクターは、縦にスクロールする。
+                // 「自動補正」の欄の高さは、ボタンが 1 行に入る幅かで変わる
+                let auto_height =
+                    auto_correction_section::section_height(ui, rects.content.width())
+                        .min(rects.content.height());
                 let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height() - auto_height);
                 let inspector_rect = Rect::from_min_max(
                     rects.content.min,
@@ -1259,6 +1265,7 @@ impl VoxApp {
                     self.clear_correction_of_selected_notes();
                 }
                 self.layout.inspector = Some(rects.content);
+                self.layout.auto_correction_section = Some(auto_rect);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;
                 self.layout.modulation_slider = scale_sliders.modulation;

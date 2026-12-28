@@ -26,7 +26,7 @@ const TITLE: &str = "手で直した音符も補正しますか？";
 const EXPLANATION: &str = "手で直した音の高さ・カーブ・揺れ・ふらつき・開始位置・長さを消して、自動で補正し直します。無音、発音位置の修正、分割と結合はそのまま残ります。「元に戻す」で戻せます。";
 const CONFIRM_OVERWRITE: &str = "消して補正する";
 const CANCEL: &str = "キャンセル";
-const APPLY_SELECTED: &str = "選択中の音符を補正";
+const APPLY_SELECTED: &str = "選択を補正";
 const NO_TEMPO: &str = "テンポがないため、タイミングは補正していません。ツールバーの BPM を押して入力してから、かけ直してください";
 
 /// 確認の画面の中身の幅の上限。

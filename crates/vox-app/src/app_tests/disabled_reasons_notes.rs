@@ -124,7 +124,7 @@ impl Fixture {
     }
 
     /// 「詳細」の「音符」の欄の 2 つと、「自動補正」の欄の 2 つの部品の (有効か, ホバーの行)。 上から、揺れ、ふらつき、
-    /// 「カーブを描く」、「発音位置を直す」、「選択中の音符を補正」、「選択中の音符の補正を消す」。
+    /// 「カーブを描く」、「発音位置を直す」、「選択を補正」、「選択の補正を消す」。
     #[track_caller]
     fn detail_shown(&mut self) -> [Shown; 6] {
         [
@@ -132,8 +132,8 @@ impl Fixture {
             self.part_shown(Role::Slider, "ふらつき"),
             self.part_shown(Role::CheckBox, "カーブを描く"),
             self.part_shown(Role::CheckBox, "発音位置を直す"),
-            self.part_shown(Role::Button, "選択中の音符を補正"),
-            self.part_shown(Role::Button, "選択中の音符の補正を消す"),
+            self.part_shown(Role::Button, "選択を補正"),
+            self.part_shown(Role::Button, "選択の補正を消す"),
         ]
     }
 
@@ -555,10 +555,7 @@ fn h5_the_clear_parts_become_available_after_a_correction() {
     assert_eq!(fixture.menu_shown("補正", "補正を取り消す"), open());
     fixture.open_detail_of_first();
     fixture.choose_on_first(&[1]);
-    assert_eq!(
-        fixture.part_shown(Role::Button, "選択中の音符の補正を消す"),
-        open()
-    );
+    assert_eq!(fixture.part_shown(Role::Button, "選択の補正を消す"), open());
     fixture.open_guide();
     assert_eq!(fixture.guide_shown(Role::Button, "補正を取り消す"), open());
 }
@@ -1119,12 +1116,9 @@ fn h8_only_closing_gives_no_reason_on_the_selection_buttons() {
     });
     request_close_and_wait(&mut fixture);
 
+    assert_eq!(fixture.part_shown(Role::Button, "選択を補正"), silent());
     assert_eq!(
-        fixture.part_shown(Role::Button, "選択中の音符を補正"),
-        silent()
-    );
-    assert_eq!(
-        fixture.part_shown(Role::Button, "選択中の音符の補正を消す"),
+        fixture.part_shown(Role::Button, "選択の補正を消す"),
         blocked(NOTHING_TO_CLEAR_SELECTED)
     );
     stop.release();

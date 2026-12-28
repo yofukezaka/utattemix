@@ -125,10 +125,7 @@ fn r1_the_parts_of_the_side_pane_are_32_high_with_12_px_margins_and_18_corners()
         fixture.harness.remove_cursor();
         fixture.harness.run();
         let side = must(fixture.app().layout().side_pane, "side_pane");
-        for (role, name) in [
-            (Role::Button, "選択中の音符を補正"),
-            (Role::ComboBox, "16分"),
-        ] {
+        for (role, name) in [(Role::Button, "選択を補正"), (Role::ComboBox, "16分")] {
             assert_named_part(&fixture.harness, side, role, name, &what("「詳細」"));
         }
         // いちばん上の欄 (トラックの名前)

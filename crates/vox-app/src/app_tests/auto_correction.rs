@@ -263,7 +263,7 @@ impl Fixture {
     }
 
     /// 右ペインを 100 px 広げる。
-    fn widen_side_pane(&mut self) {
+    pub(super) fn widen_side_pane(&mut self) {
         let width = self.app().side_pane_width();
         let handle = must(self.app().layout().side_pane_handle, "side_pane_handle").center();
         self.drag(handle, handle - vec2(100.0, 0.0));
@@ -1458,8 +1458,8 @@ fn run_correction_does_nothing_during_a_transaction() {
 
 const SECTION: &str = "自動補正";
 const RATE_LABEL: &str = "補正率";
-const APPLY_SELECTED: &str = "選択中の音符を補正";
-pub(super) const CLEAR_SELECTED: &str = "選択中の音符の補正を消す";
+const APPLY_SELECTED: &str = "選択を補正";
+pub(super) const CLEAR_SELECTED: &str = "選択の補正を消す";
 
 impl Fixture {
     /// 右ペインの中の、役割が `role` で文言が `label` のノード。
@@ -1566,7 +1566,7 @@ fn gc9_section_layout_and_slider_range() {
     let history = fixture.history();
     let side = must(fixture.app().layout().side_pane, "side_pane");
 
-    // 「音符」の欄の下に、見出し → 補正率の行 (文字・スライダー・値) → 2 つのボタンが上から順に並ぶ
+    // 「音符」の欄の下に、見出し → 補正率の行 (文字・スライダー・値) → 2 つのボタンの行が上から順に並ぶ
     let note_heading = must_part(fixture.side_part(Role::Label, "音符")).0;
     let draw_curve = must_part(fixture.side_part(Role::CheckBox, "カーブを描く")).0;
     let heading = must_part(fixture.side_part(Role::Label, SECTION)).0;
@@ -1586,7 +1586,10 @@ fn gc9_section_layout_and_slider_range() {
     }
     assert!(rate_text.right() <= slider.left() && slider.right() <= value.left());
     assert!(rate_text.bottom() <= apply.top());
-    assert!(apply.bottom() <= clear.top(), "ボタンは上から下に 1 つずつ");
+    assert!(
+        (apply.top() - clear.top()).abs() <= 0.5 && apply.right() <= clear.left(),
+        "ボタンは左から 1 行に並ぶ: {apply:?} {clear:?}"
+    );
     assert!(
         clear.bottom() <= side.bottom() - 8.0,
         "欄の余白 8 px を含めて、右ペインの下端に収まる"
@@ -1594,9 +1597,12 @@ fn gc9_section_layout_and_slider_range() {
     assert_eq!(fixture.app().correction_percent(), 80);
     assert_eq!(fixture.rate_slider_value(), Some(80.0));
 
-    // 右ペインを最小の幅にしても、行の右端とボタンの右端は内側
+    // 右ペインを最小の幅にしても、行の右端とボタンの右端は内側。 ボタンは 1 行に入らないので、上下に置く
     fixture.narrow_side_pane();
     let side = must(fixture.app().layout().side_pane, "side_pane");
+    let apply = must_part(fixture.side_part(Role::Button, APPLY_SELECTED)).0;
+    let clear = must_part(fixture.side_part(Role::Button, CLEAR_SELECTED)).0;
+    assert!(apply.bottom() <= clear.top(), "ボタンは上から下に 1 つずつ");
     for (role, label) in [
         (Role::Label, "80%"),
         (Role::Slider, RATE_LABEL),

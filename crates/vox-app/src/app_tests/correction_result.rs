@@ -884,7 +884,7 @@ fn h1_text_form_follows_the_correction_state() {
         "手で直した後"
     );
 
-    // 「選択中の音符の補正を消す」で、表示対象のトラックの auto が 0 になったら、矢印なし
+    // 「選択の補正を消す」で、表示対象のトラックの auto が 0 になったら、矢印なし
     let mut fixture = scene(
         "h1-clear-notes",
         vec![based(1, 100, 50, 5970.0, None)],

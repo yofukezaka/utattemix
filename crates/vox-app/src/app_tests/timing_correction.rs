@@ -551,7 +551,7 @@ fn z8_nothing_runs_during_a_transaction_or_while_closing() {
 const RESOLUTION: &str = "細かさ";
 const RESOLUTION_ITEMS: [&str; 6] = ["自動", "4分", "8分", "8分3連", "16分", "16分3連"];
 const RESOLUTION_TOOLTIP: &str = "歌を合わせる拍の細かさです。自動では、曲全体の歌い方から決めます。3 連の曲では、8分3連か16分3連を選んでください";
-const APPLY_SELECTED: &str = "選択中の音符を補正";
+const APPLY_SELECTED: &str = "選択を補正";
 const RESET_TO_ANALYSIS: &str = "音符を解析値に戻す";
 const ONE_TIMING_AND_HAND: &str =
     "1 個の音符のタイミングを補正しました。手で動かした 1 個はそのままです";
@@ -1105,7 +1105,11 @@ fn the_section_lists_the_rate_the_resolution_the_timing_and_the_buttons_from_the
     assert!((value.center().y - timing.center().y).abs() <= 6.0);
     assert!(timing_name.right() <= timing.left() && timing.right() <= value.left());
     assert!(timing_name.bottom() <= apply.top() && timing.bottom() <= apply.top());
-    assert!(apply.bottom() <= clear.top());
+    // 2 つのボタンは、既定の幅では左から 1 行に並ぶ
+    assert!(
+        (apply.top() - clear.top()).abs() <= 0.5 && apply.right() <= clear.left(),
+        "{apply:?} {clear:?}"
+    );
     // 欄の余白 8 px を残して、右ペインの下端に収まる
     assert!(clear.bottom() <= side.bottom() - 8.0, "{clear:?} {side:?}");
 }

@@ -448,12 +448,12 @@ impl VoxApp {
         applied
     }
 
-    /// `選択中の音符を補正` の有効。 表示対象のトラックの音符を 1 つ以上選んでいる。
+    /// `選択を補正` の有効。 表示対象のトラックの音符を 1 つ以上選んでいる。
     pub(crate) fn can_apply_correction_to_selected_notes(&self) -> bool {
         self.selected_notes_of_target().is_some()
     }
 
-    /// `選択中の音符の補正を消す` の有効。 消すと値が消える (`Session::can_clear_correction_of_notes`)。
+    /// `選択の補正を消す` の有効。 消すと値が消える (`Session::can_clear_correction_of_notes`)。
     pub(crate) fn can_clear_correction_of_selected_notes(&self) -> bool {
         self.selected_notes_of_target()
             .is_some_and(|(track, notes)| self.session.can_clear_correction_of_notes(track, &notes))

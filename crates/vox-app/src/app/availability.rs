@@ -249,7 +249,7 @@ impl VoxApp {
         Availability::when(self.can_clear_selected_curves(), || Some(NOTHING_CURVE))
     }
 
-    /// 「選択中の音符を補正」。
+    /// 「選択を補正」。
     pub(super) fn apply_to_selection_availability(&self) -> Availability {
         Availability::when(self.can_apply_correction_to_selected_notes(), || {
             self.selection_reason()
@@ -257,7 +257,7 @@ impl VoxApp {
         .and_quiet(!self.flow.closing)
     }
 
-    /// 「選択中の音符の補正を消す」。
+    /// 「選択の補正を消す」。
     pub(super) fn clear_selection_correction_availability(&self) -> Availability {
         Availability::when(self.can_clear_correction_of_selected_notes(), || {
             self.selection_reason().or(Some(NOTHING_TO_CLEAR_SELECTED))

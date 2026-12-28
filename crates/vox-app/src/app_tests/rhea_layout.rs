@@ -40,8 +40,8 @@ const TOLERANCE: f32 = 0.05;
 const PIXEL_ROUNDING: f32 = 0.5;
 const BORDER: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
 
-const APPLY_SELECTED: &str = "選択中の音符を補正";
-const CLEAR_SELECTED: &str = "選択中の音符の補正を消す";
+const APPLY_SELECTED: &str = "選択を補正";
+const CLEAR_SELECTED: &str = "選択の補正を消す";
 
 fn screen_rect() -> Rect {
     Rect::from_min_size(Pos2::ZERO, SCREEN)
@@ -140,60 +140,71 @@ fn pure_screen(
 
 // ---- R12: 「詳細」の欄の高さ ----
 
-/// 「音符」の欄 (253 px) と「自動補正」の欄 (209 px) は、3 つの表示倍率のすべてで下の部品の下に 8 px 以上が残る
-/// 最小の高さ (1 px 低いと、どれかの表示倍率で 8 px を下回る)。 余白は、描いた区切りの線と右ペインの下端から測る。
+/// 「音符」の欄 (253 px) と「自動補正」の欄 (ボタンが 1 行なら 171 px、2 段なら 209 px) は、3 つの表示倍率の
+/// すべてで下の部品の下に 8 px 以上が残る最小の高さ (1 px 低いと、どれかの表示倍率で 8 px を下回る)。 余白は、
+/// 描いた区切りの線と右ペインの下端から測る。
 #[test]
 fn r12_the_detail_sections_are_the_smallest_heights_that_keep_8_px_below() {
     let mut note_margins = Vec::new();
-    let mut auto_margins = Vec::new();
-    let mut heights = Vec::new();
-    for pixels_per_point in SCALES {
-        let what = format!("表示倍率 {pixels_per_point}");
-        let mut fixture = screen_fixture("r12-heights", pixels_per_point);
-        fixture.load_and_select("a.wav", 44100, 44100);
-        fixture.show_detail();
-        let side = must(fixture.app().layout().side_pane, "side_pane");
-        // 欄の上端の区切りの線。 下の 2 本が「音符」と「自動補正」の欄の上端
-        let mut lines: Vec<f32> = painted_shapes(&fixture.harness)
-            .into_iter()
-            .filter_map(|shape| match shape {
-                Shape::LineSegment { points, stroke }
-                    if stroke.color == BORDER
-                        && points[0].y == points[1].y
-                        && (points[0].x - side.left()).abs() <= 1.0
-                        && (points[1].x - side.right()).abs() <= 1.0 =>
-                {
-                    Some(points[0].y)
-                }
-                _ => None,
-            })
-            .collect();
-        lines.sort_by(f32::total_cmp);
-        assert!(lines.len() >= 2, "{what}: 区切りの線 {lines:?}");
-        let (note_top, auto_top) = (lines[lines.len() - 2], lines[lines.len() - 1]);
-        let onsets = must_part(fixture.side_part(Role::CheckBox, "発音位置を直す")).0;
-        let clear = must_part(fixture.side_part(Role::Button, CLEAR_SELECTED)).0;
-        note_margins.push(auto_top - onsets.bottom());
-        auto_margins.push(side.bottom() - clear.bottom());
-        heights.push((auto_top - note_top, side.bottom() - auto_top));
+    for (narrow, auto_height) in [(false, 171.0), (true, 209.0)] {
+        let mut auto_margins = Vec::new();
+        let mut heights = Vec::new();
+        for pixels_per_point in SCALES {
+            let what = format!("表示倍率 {pixels_per_point}、最小の幅 {narrow}");
+            let mut fixture = screen_fixture("r12-heights", pixels_per_point);
+            fixture.load_and_select("a.wav", 44100, 44100);
+            fixture.show_detail();
+            if narrow {
+                fixture.narrow_side_pane();
+            }
+            let side = must(fixture.app().layout().side_pane, "side_pane");
+            // 欄の上端の区切りの線。 下の 2 本が「音符」と「自動補正」の欄の上端
+            let mut lines: Vec<f32> = painted_shapes(&fixture.harness)
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    Shape::LineSegment { points, stroke }
+                        if stroke.color == BORDER
+                            && points[0].y == points[1].y
+                            && (points[0].x - side.left()).abs() <= 1.0
+                            && (points[1].x - side.right()).abs() <= 1.0 =>
+                    {
+                        Some(points[0].y)
+                    }
+                    _ => None,
+                })
+                .collect();
+            lines.sort_by(f32::total_cmp);
+            assert!(lines.len() >= 2, "{what}: 区切りの線 {lines:?}");
+            let (note_top, auto_top) = (lines[lines.len() - 2], lines[lines.len() - 1]);
+            let onsets = must_part(fixture.side_part(Role::CheckBox, "発音位置を直す")).0;
+            let clear = must_part(fixture.side_part(Role::Button, CLEAR_SELECTED)).0;
+            note_margins.push(auto_top - onsets.bottom());
+            auto_margins.push(side.bottom() - clear.bottom());
+            heights.push((auto_top - note_top, side.bottom() - auto_top));
+        }
+        assert_smallest_margin("「自動補正」", &auto_margins);
+        for (note, auto) in &heights {
+            assert!(
+                (note - 253.0).abs() <= TOLERANCE && (auto - auto_height).abs() <= TOLERANCE,
+                "欄の高さ (音符、自動補正) {heights:?}"
+            );
+        }
     }
-    for (name, margins) in [("「音符」", note_margins), ("「自動補正」", auto_margins)] {
-        let smallest = margins.iter().copied().fold(f32::INFINITY, f32::min);
-        assert!(
-            smallest >= 8.0 - TOLERANCE,
-            "{name}の欄の下の余白 {margins:?} は 8 px 以上"
-        );
-        assert!(
-            smallest < 9.0 - TOLERANCE,
-            "{name}の欄の下の余白 {margins:?} は、欄を 1 px 低くすると 8 px を下回る"
-        );
-    }
-    for (note, auto) in &heights {
-        assert!(
-            (note - 253.0).abs() <= TOLERANCE && (auto - 209.0).abs() <= TOLERANCE,
-            "欄の高さ (音符、自動補正) {heights:?}"
-        );
-    }
+    assert_smallest_margin("「音符」", &note_margins);
+}
+
+/// 欄の下の余白 `margins` の最小が、8 px 以上で 9 px 未満であること。
+#[track_caller]
+fn assert_smallest_margin(name: &str, margins: &[f32]) {
+    let smallest = margins.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(
+        smallest >= 8.0 - TOLERANCE,
+        "{name}の欄の下の余白 {margins:?} は 8 px 以上"
+    );
+    assert!(
+        smallest < 9.0 - TOLERANCE,
+        "{name}の欄の下の余白 {margins:?} は、欄を 1 px 低くすると 8 px を下回る"
+    );
 }
 
 /// 「詳細」のボタン (「再リンク」と、「自動補正」の欄の 2 つ) は、どれも押せる。

@@ -170,21 +170,17 @@ impl Fixture {
         self.harness.run();
     }
 
-    /// 右ペインの中身から、下に置いた「自動補正」の欄 (f062。 高さは固定) を除いた四角。 「音符」の欄とインスペクターが入る範囲。
-    /// 前提: 右ペインの中身の高さが `AUTO_CORRECTION_SECTION_HEIGHT` (209 px) 以上であること。 それより低いと、アプリは「自動補正」の欄の高さを
-    /// 中身の高さまでに抑える (`app.rs` の `auto_height`) ため、ここで引く 209 px とずれる。
+    /// 右ペインの中身から、下に置いた「自動補正」の欄 (f062) を除いた四角。 「音符」の欄とインスペクターが入る範囲。
     fn side_content_above_auto_section(&self) -> egui::Rect {
         let content = self.inspector_rect();
-        egui::Rect::from_min_max(
-            content.min,
-            egui::pos2(
-                content.right(),
-                content.bottom() - crate::auto_correction_section::AUTO_CORRECTION_SECTION_HEIGHT,
-            ),
-        )
+        let section = must(
+            self.app().layout().auto_correction_section,
+            "auto_correction_section",
+        );
+        egui::Rect::from_min_max(content.min, egui::pos2(content.right(), section.top()))
     }
 
-    /// 右ペインの中身から「自動補正」の欄 (f062。 高さは固定) を除いた高さが `target` (px) になるように、ウィンドウの高さを
+    /// 右ペインの中身から「自動補正」の欄 (f062) を除いた高さが `target` (px) になるように、ウィンドウの高さを
     /// 合わせる。 「自動補正」の欄を足す前の、「音符」の欄とインスペクターだけの右ペインの中身の高さと同じ。
     pub(super) fn fit_side_content_height(&mut self, target: f32) {
         for _ in 0..3 {
