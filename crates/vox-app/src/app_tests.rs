@@ -92,6 +92,7 @@ mod playback_paging;
 mod pointer_and_zoom;
 mod project;
 mod recent;
+mod relink_slider_frame;
 mod remaining_text;
 mod return_button_guard;
 mod return_to_playhead;

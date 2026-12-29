@@ -518,44 +518,52 @@ impl Panel<'_> {
             }
         }
 
-        let label = ui.label("音量");
-        let mut sliders = SliderLayouts::default();
-        ui.horizontal(|ui| {
-            let slider_width = (width - NUMBER_FIELD_WIDTH - 40.0).max(40.0);
-            sliders.volume = Some(
-                draw_slider(
-                    ui,
-                    slider_width,
-                    ratio_of_volume(self.track.volume_db),
-                    self.track.volume_db,
-                    "音量スライダー",
-                    false,
-                )
-                .1,
-            );
-            self.text_field(ui, Field::Volume, label.id, NUMBER_FIELD_WIDTH);
-            ui.label("dB");
-        });
+        // この前に置く「再リンク」のボタンは参照切れの間だけ出る。 音量とパンの行は固定の識別子の子に置き、中の部品の
+        // 自動の識別子がボタンの有無で変わらないようにする (変わると別の部品になり、スライダーの枠が外れる)
+        let builder = UiBuilder::new().scope_id(Id::unique("inspector_volume_and_pan"));
+        let mut sliders = ui
+            .scope_builder(builder, |ui| {
+                let label = ui.label("音量");
+                let mut sliders = SliderLayouts::default();
+                ui.horizontal(|ui| {
+                    let slider_width = (width - NUMBER_FIELD_WIDTH - 40.0).max(40.0);
+                    sliders.volume = Some(
+                        draw_slider(
+                            ui,
+                            slider_width,
+                            ratio_of_volume(self.track.volume_db),
+                            self.track.volume_db,
+                            "音量スライダー",
+                            false,
+                        )
+                        .1,
+                    );
+                    self.text_field(ui, Field::Volume, label.id, NUMBER_FIELD_WIDTH);
+                    ui.label("dB");
+                });
 
-        ui.label("パン");
-        // 欄もボタンもない行は、高さをスライダーの高さにする
-        theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
-            ui.horizontal(|ui| {
-                let slider_width = (width - 48.0).max(40.0);
-                sliders.pan = Some(
-                    draw_slider(
-                        ui,
-                        slider_width,
-                        ratio_of_pan(self.track.pan),
-                        self.track.pan,
-                        "パンスライダー",
-                        true,
-                    )
-                    .1,
-                );
-                ui.label(format_pan(self.track.pan));
-            });
-        });
+                ui.label("パン");
+                // 欄もボタンもない行は、高さをスライダーの高さにする
+                theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
+                    ui.horizontal(|ui| {
+                        let slider_width = (width - 48.0).max(40.0);
+                        sliders.pan = Some(
+                            draw_slider(
+                                ui,
+                                slider_width,
+                                ratio_of_pan(self.track.pan),
+                                self.track.pan,
+                                "パンスライダー",
+                                true,
+                            )
+                            .1,
+                        );
+                        ui.label(format_pan(self.track.pan));
+                    });
+                });
+                sliders
+            })
+            .inner;
 
         let label = ui.label("フェードイン");
         ui.horizontal(|ui| {
