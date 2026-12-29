@@ -229,13 +229,27 @@ fn o5_the_drag_after_a_focus_loss_and_a_new_press_continues() {
 #[test]
 fn o6_a_press_and_a_release_take_the_pressed_value() {
     for which in PERCENT {
-        for one_frame in ONE_FRAME {
-            let mut fixture = scene("f215-o6", which);
-            let pos = spot(&fixture, which, 80);
-            fixture.deliver(vec![moved(pos), down(pos), up(pos)], one_frame);
-            let what = format!("{which:?} 1 回の描画: {one_frame}");
-            assert_eq!(fixture.slider_value(which), 80.0, "{what}");
-            fixture.assert_frame_on(which, &what);
+        // (押す位置の値、50% の位置から 4 px 以内か、クリックの後の値)。 2 つ目は吸い付く範囲の内側、3 つ目はすぐ外側
+        let cases: [(u8, bool, f64); 3] = if which == Which::Rate {
+            [(80, false, 80.0), (52, true, 50.0), (53, false, 53.0)]
+        } else {
+            [(80, false, 80.0), (53, true, 50.0), (55, false, 55.0)]
+        };
+        for (pressed, within, expected) in cases {
+            for one_frame in ONE_FRAME {
+                let mut fixture = scene("f215-o6", which);
+                let pos = spot(&fixture, which, pressed);
+                let from_half = pos.x - fixture.slider_rect(which).center().x;
+                let what = format!("{which:?} {pressed}% 1 回の描画: {one_frame}");
+                assert_eq!(
+                    from_half <= 4.0,
+                    within,
+                    "前提: {what}: 50% の位置から {from_half} px"
+                );
+                fixture.deliver(vec![moved(pos), down(pos), up(pos)], one_frame);
+                assert_eq!(fixture.slider_value(which), expected, "{what}");
+                fixture.assert_frame_on(which, &what);
+            }
         }
     }
 }
@@ -633,6 +647,48 @@ fn p15_a_press_on_another_window_over_the_slider_does_nothing() {
                 fixture.harness.run();
                 fixture.assert_frame_on(which, "前提");
             }
+            fixture.send_events(vec![moved(pos), down(pos)]);
+            assert_eq!(fixture.slider_value(which), 50.0, "{what}: 押した");
+            fixture.assert_no_frame(&what);
+            fixture.send_events(vec![moved(to)]);
+            assert_eq!(fixture.slider_value(which), 50.0, "{what}: 動かした");
+        }
+    }
+}
+
+#[test]
+fn p15_a_press_on_an_open_menu_over_the_slider_does_nothing() {
+    for which in PERCENT {
+        for framed in [false, true] {
+            let mut fixture = scene("f215-p15-menu", which);
+            // 幅と高さを詰めて、「表示」のメニューがスライダーに重なるようにする (重なる位置は書体で変わるので、下で確かめる)
+            fixture.harness.set_size(vec2(560.0, 400.0));
+            fixture.harness.run();
+            let bar = fixture
+                .harness
+                .query_all_by_label("表示")
+                .find(|node| fixture.is_menu_bar_button(node));
+            assert!(bar.is_some(), "前提: メニュー「表示」");
+            if let Some(bar) = bar {
+                bar.click_accesskit();
+            }
+            fixture.harness.run_steps(3);
+            let pos = spot(&fixture, which, 80);
+            let to = spot(&fixture, which, 20);
+            let what = format!("{which:?} 枠あり: {framed}");
+            if framed {
+                fixture
+                    .harness
+                    .get_by_role_and_label(Role::Slider, which.label())
+                    .focus();
+                fixture.harness.run();
+                fixture.assert_frame_on(which, "前提");
+            }
+            assert!(egui::Popup::is_any_open(&fixture.harness.ctx), "前提");
+            assert!(
+                !crate::panels::is_base_layer_at(&fixture.harness.ctx, pos),
+                "前提: {what}: メニューが重なる"
+            );
             fixture.send_events(vec![moved(pos), down(pos)]);
             assert_eq!(fixture.slider_value(which), 50.0, "{what}: 押した");
             fixture.assert_no_frame(&what);

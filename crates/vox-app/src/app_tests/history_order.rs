@@ -305,6 +305,17 @@ fn p8_save_with_undo_only_saves() {
         assert_eq!(fixture.dialog.save_calls(), 1, "{events:?}");
         assert_eq!(fixture.volume(), -3.0, "{events:?}");
     }
+    // 「元に戻す」をした後の「やり直す」
+    for events in [[save(), redo_y()], [redo_y(), save()]] {
+        let mut fixture = scene("f215-p8-save-redo", Which::Volume);
+        fixture.set_slider(Which::Volume, -3.0);
+        fixture.ctrl_z();
+        assert_eq!(fixture.volume(), 0.0, "前提: {events:?}");
+        fixture.dialog.push_save(None);
+        fixture.send_events(events.to_vec());
+        assert_eq!(fixture.dialog.save_calls(), 1, "{events:?}");
+        assert_eq!(fixture.volume(), 0.0, "{events:?}");
+    }
 }
 
 #[test]
@@ -316,6 +327,16 @@ fn p8_undo_with_space_does_not_start_the_playback() {
         fixture.send_events(events.to_vec());
         assert!(!fixture.session().is_playing(), "{events:?}");
         assert_eq!(fixture.volume(), 0.0, "{events:?}");
+    }
+    // 「元に戻す」をした後の「やり直す」
+    for events in [[redo_y(), space()], [space(), redo_y()]] {
+        let mut fixture = scene("f215-p8-space-redo", Which::Volume);
+        fixture.set_slider(Which::Volume, -3.0);
+        fixture.ctrl_z();
+        assert_eq!(fixture.volume(), 0.0, "前提: {events:?}");
+        fixture.send_events(events.to_vec());
+        assert!(!fixture.session().is_playing(), "{events:?}");
+        assert_eq!(fixture.volume(), -3.0, "{events:?}");
     }
 }
 
@@ -329,6 +350,20 @@ fn p8_undo_with_an_up_arrow_only_undoes() {
         assert_eq!(fixture.volume(), 0.0, "{events:?}");
         assert_eq!(note_of(&fixture, 1).center.manual, None, "{events:?}");
         assert!(fixture.session().can_redo(), "{events:?}: 音量をやり直せる");
+    }
+    // 「元に戻す」をした後の「やり直す」
+    for events in [[redo_y(), higher()], [higher(), redo_y()]] {
+        let mut fixture = scene("f215-p8-up-redo", Which::Volume);
+        fixture.set_slider(Which::Volume, -3.0);
+        fixture.ctrl_z();
+        assert_eq!(fixture.volume(), 0.0, "前提: {events:?}");
+        fixture.send_events(events.to_vec());
+        assert_eq!(fixture.volume(), -3.0, "{events:?}");
+        assert_eq!(note_of(&fixture, 1).center.manual, None, "{events:?}");
+        assert!(
+            !fixture.session().can_redo(),
+            "{events:?}: 音量をやり直した"
+        );
     }
 }
 

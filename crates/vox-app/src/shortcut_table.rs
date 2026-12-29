@@ -896,7 +896,7 @@ mod tests {
         assert_eq!(input.events.len(), 1);
     }
 
-    /// `events` のどれも入力中でないときの `history_presses` を、(位置, 操作) の列にする。
+    /// `typing` を渡した `history_presses` を、(位置, 操作) の列にする。
     fn history_of(events: &[Event], typing: &[bool]) -> Vec<(usize, ShortcutAction)> {
         ShortcutTable::history_presses(events, typing)
             .iter()
@@ -925,15 +925,18 @@ mod tests {
     #[test]
     fn history_presses_yields_to_save() {
         let save = key_press(Key::S, CTRL);
-        let undo = key_press(Key::Z, CTRL);
-        for events in [[save.clone(), undo.clone()], [undo.clone(), save.clone()]] {
-            assert_eq!(history_of(&events, &[false; 2]), Vec::new(), "{events:?}");
-            // 保存は入力中でも効くので、入力中でも譲る
-            assert_eq!(
-                history_of(&events, &[true, false]),
-                Vec::new(),
-                "{events:?}"
-            );
+        // 「元に戻す」と、「やり直す」の 2 行
+        for (key, modifiers) in [(Key::Z, CTRL), (Key::Y, CTRL), (Key::Z, CTRL_SHIFT)] {
+            let press = key_press(key, modifiers);
+            for events in [[save.clone(), press.clone()], [press.clone(), save.clone()]] {
+                assert_eq!(history_of(&events, &[false; 2]), Vec::new(), "{events:?}");
+                // 保存は入力中でも効くので、入力中でも譲る
+                assert_eq!(
+                    history_of(&events, &[true, false]),
+                    Vec::new(),
+                    "{events:?}"
+                );
+            }
         }
     }
 

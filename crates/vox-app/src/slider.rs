@@ -127,7 +127,7 @@ fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
     if !response.has_focus() {
         return;
     }
-    // egui のスライダーは横の矢印だけを守るので、縦も守る
+    // 矢印キーでフォーカスを移さないように、横と縦の両方を守る
     ui.memory_mut(|memory| {
         memory.set_focus_lock_filter(
             response.id,
@@ -472,7 +472,7 @@ mod tests {
                 SLIDER_DISABLED,
                 false,
                 false,
-                &format!("無効 (egui のスライダー: {percent})"),
+                &format!("無効 (percent_slider: {percent})"),
             );
         }
     }
@@ -498,7 +498,7 @@ mod tests {
                     SLIDER_ENABLED,
                     false,
                     frame,
-                    &format!("egui のスライダー: {percent}、枠 {frame}"),
+                    &format!("percent_slider: {percent}、枠 {frame}"),
                 );
             };
             assert_size(&harness);
