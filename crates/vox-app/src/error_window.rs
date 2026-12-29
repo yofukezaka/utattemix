@@ -13,6 +13,8 @@ const WIDTH: f32 = 480.0;
 #[derive(Default)]
 pub struct ErrorWindow {
     messages: Vec<String>,
+    /// 設定画面より前に出すまでの、残りの描画の回数。 0 なら予約はない。
+    raise_after: u8,
 }
 
 impl ErrorWindow {
@@ -20,6 +22,12 @@ impl ErrorWindow {
     pub fn push(&mut self, message: String) {
         tracing::warn!(text = %message, "error shown");
         self.messages.push(message);
+    }
+
+    /// 同じ描画で開き直す設定画面より前に出す。 egui 0.38.0 は、同じフレームで前に出した層どうしの前後を、それまでの
+    /// 順のままにするので、設定画面を描いた後の描画で、このウィンドウだけを前に出す。
+    pub fn raise_over_export_window(&mut self) {
+        self.raise_after = 2;
     }
 
     #[cfg(test)]
@@ -48,7 +56,7 @@ impl ErrorWindow {
             // メニューやツールバーに重ならないよう、画面の中央に出す
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center());
-        theme::show_window(window, ctx, |ui| {
+        let shown = theme::show_window(window, ctx, |ui| {
             ui.set_max_width(WIDTH);
             for message in &self.messages {
                 ui.label(message);
@@ -58,6 +66,16 @@ impl ErrorWindow {
                 close = true;
             }
         });
+        if let Some(shown) = shown
+            && self.raise_after > 0
+        {
+            self.raise_after -= 1;
+            if self.raise_after == 0 {
+                ctx.move_to_top(shown.response.layer_id);
+            } else {
+                ctx.request_repaint();
+            }
+        }
         if close {
             self.messages.clear();
         }

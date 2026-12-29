@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::Pos2;
-use vox_core::{TrackRole, overwritable_note_count, overwritable_note_count_of};
+use vox_core::{ExistingDest, TrackRole, overwritable_note_count, overwritable_note_count_of};
 
 use super::VoxApp;
 use super::project_flow::Env;
@@ -124,7 +124,7 @@ impl VoxApp {
             if let Some(pending) = self.export.pending.take()
                 && choice == OverwriteChoice::Overwrite
             {
-                self.start_export(pending);
+                self.start_export(pending, ExistingDest::Overwrite);
             }
             self.sync_hold();
         } else if let Some(target) = self.flow.manual_overwrite {

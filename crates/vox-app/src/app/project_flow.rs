@@ -13,7 +13,6 @@ use super::VoxApp;
 use super::export_flow::ExportResult;
 use crate::confirm_dialog::ManualOverwriteTarget;
 use crate::edit_tool::CancelKind;
-use crate::export_messages::export_failure_message;
 use crate::file_dialog::audio_title;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
@@ -293,8 +292,8 @@ impl VoxApp {
     /// 動いていなければ、2 段目まで済ませて `true` (閉じてよい) を返す。 動いていれば `Waiting` にして `false` を返し、
     /// `advance_shutdown` が終わるのを待つ (2 段目はどちらの完了も UI スレッドで待つため)。
     fn close_or_wait(&mut self) -> bool {
-        // 上書きの確認の途中の書き出しは始めない
-        self.export.pending = None;
+        // 上書きの確認の途中と、確認を待っている書き出しは始めない
+        self.discard_export_questions();
         self.session.cancel_all_and_wait();
         self.session.begin_shutdown_autosave();
         if self.shutdown_blocked() {
@@ -329,6 +328,7 @@ impl VoxApp {
     /// 閉じる要求を経ない終了 (`on_exit`) で、まだ終えていない終了の処理を済ませ、自分のロックを外す。
     /// ウィンドウはもうないため、自動保存の書き込みの最中でも終わるのを待つ。
     pub(super) fn finish_shutdown(&mut self) {
+        self.discard_export_questions();
         if self.flow.shutdown != Shutdown::Done {
             self.session.cancel_all_and_wait();
             self.session.begin_shutdown_autosave();
@@ -406,8 +406,9 @@ impl VoxApp {
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice
             | SessionEvent::OutputUnusable { .. } => {}
-            // 書き出しは `ExistingDest::Overwrite` で始めるので、届かない
-            SessionEvent::ExportOverwriteConfirmNeeded { .. } => {}
+            SessionEvent::ExportOverwriteConfirmNeeded { path } => {
+                self.queue_export_overwrite_question(env.ctx, path);
+            }
             SessionEvent::ExportCompleted {
                 path,
                 attenuation_tenths_db,
@@ -418,14 +419,16 @@ impl VoxApp {
                 });
             }
             SessionEvent::ExportFailed { path, failure } => {
-                self.errors.push(export_failure_message(&path, &failure));
+                self.show_export_failure(env.ctx, &path, &failure);
             }
         }
     }
 
-    /// 出来事を処理した後に、保存に続く操作を進め、差し替えの保留を合わせる。
+    /// 出来事を処理した後に、保存に続く操作を進め、順番を待つ上書きの確認を出し、差し替えの保留を合わせる。 保存に
+    /// 続く操作が、待っている確認より先に進む。
     pub(super) fn after_poll(&mut self, env: Env<'_>) {
         self.continue_after_save(env);
+        self.show_waiting_export_question();
         self.sync_hold();
     }
 
