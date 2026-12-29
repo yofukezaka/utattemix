@@ -209,6 +209,8 @@ pub(crate) struct ExportJob {
     dest: PathBuf,
     existing: ExistingDest,
     queries: PlaceQueries,
+    /// 一時ファイルの削除を待つ上限。 テストのほかは `TMP_REMOVAL_WAIT`。
+    removal_wait: Duration,
     fs: Arc<dyn FileOps>,
     files_in_use: FilesInUse,
     #[cfg(test)]
@@ -229,6 +231,7 @@ impl ExportJob {
             dest,
             existing,
             queries: PlaceQueries::default(),
+            removal_wait: TMP_REMOVAL_WAIT,
             fs,
             files_in_use,
             #[cfg(test)]
@@ -247,6 +250,13 @@ impl ExportJob {
     #[cfg(test)]
     pub(crate) fn with_failing_query(mut self, kind: Option<QueryKind>) -> ExportJob {
         self.queries = PlaceQueries::failing(kind);
+        self
+    }
+
+    /// 一時ファイルの削除を待つ上限を `wait` にする。 `None` は変えない。
+    #[cfg(test)]
+    pub(crate) fn with_removal_wait(mut self, wait: Option<Duration>) -> ExportJob {
+        self.removal_wait = wait.unwrap_or(self.removal_wait);
         self
     }
 
@@ -283,14 +293,14 @@ impl ExportJob {
         }
     }
 
-    /// 一時ファイルを別のスレッドで消し、`TMP_REMOVAL_WAIT` を上限に待つ。 応答しない書き出し先では削除も止まる
+    /// 一時ファイルを別のスレッドで消し、`removal_wait` を上限に待つ。 応答しない書き出し先では削除も止まる
     /// ためである。 一時ファイルの後始末の途中で呼ぶので、panic しない。
     fn remove_within_the_wait(&self, path: &Path) {
         let fs = Arc::clone(&self.fs);
         let tmp = path.to_path_buf();
         let removed = self
             .queries
-            .run_within(QueryKind::RemoveTmp, TMP_REMOVAL_WAIT, move || {
+            .run_within(QueryKind::RemoveTmp, self.removal_wait, move || {
                 if let Err(error) = fs.remove_file(&tmp) {
                     log_leftover(&tmp, &error);
                 }

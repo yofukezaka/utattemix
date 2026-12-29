@@ -822,6 +822,8 @@ fn x6_cancelling_leaves_nothing() {
     ];
     for (what, step, nth) in cases {
         let mut rig = Rig::new();
+        // 一時ファイルが消えた後を確かめるので、遅い環境でも削除を待ち切る
+        rig.session.set_export_removal_wait_for_test(WAIT_LIMIT);
         rig.add_track(&noise(3, 0.3, 48_000));
         let dest = existing_dest(&rig.tmp);
         let (arrived, later) = wait_cancel_at(&mut rig.session, step, nth);
@@ -849,6 +851,7 @@ fn x6_cancelling_leaves_nothing() {
 
     // 置き換えの直前 (同期で止める)
     let (mut rig, script) = script_rig();
+    rig.session.set_export_removal_wait_for_test(WAIT_LIMIT);
     rig.add_track(&noise(3, 0.3, 48_000));
     let dest = existing_dest(&rig.tmp);
     let stop = script.stop(Op::SyncAll, TEMP_PATTERN);
@@ -1880,6 +1883,7 @@ fn s2_s3_a_stopped_query_is_abandoned_without_waiting_for_the_answer() {
         for (query, check) in cases {
             let what = format!("{quit:?} {query:?} {check:?}");
             let (mut rig, script) = two_source_rig();
+            rig.session.set_export_removal_wait_for_test(WAIT_LIMIT);
             let dest = existing_dest(&rig.tmp);
             // 問い合わせのスレッドが持つ分を除いた、偽の操作の持ち主の数
             let idle = Arc::strong_count(&script);
@@ -2001,15 +2005,6 @@ fn s4_a_removal_that_does_not_answer_is_left_after_the_limit() {
             if quit == Quit::Cancel {
                 rig.session.cancel_job(id);
                 removal.wait_arrived();
-                // 削除を待つ間は、一覧のロックを持たない
-                assert!(!rig.session.files_in_use().is_locked(), "{what}");
-                let hold = rig.session.hold_source_file(&dest);
-                assert_eq!(
-                    rig.session.job_host().delivered_count(),
-                    0,
-                    "{what}: ジョブは削除を待っている"
-                );
-                drop(hold);
                 assert_eq!(wait_idle(&mut rig.session), Vec::new(), "{what}");
             } else {
                 rig.session.cancel_all_and_wait();
@@ -2039,12 +2034,24 @@ fn s4_a_removal_that_does_not_answer_is_left_after_the_limit() {
 fn s4_a_removal_that_answers_is_waited_for() {
     for at in [At::Query, At::Locked] {
         let (mut rig, script) = two_source_rig();
+        // 上限が先に来ないようにして、遅い環境でも削除を待ち続けるのを確かめる
+        rig.session.set_export_removal_wait_for_test(WAIT_LIMIT);
         let dest = existing_dest(&rig.tmp);
         let removal = script.stop(Op::RemoveFile, TEMP_PATTERN);
         let (id, query) = start_and_stop_in_last_check(&mut rig, &script, &dest, at);
         rig.session.cancel_job(id);
         removal.wait_arrived();
+        // 削除を待つ間は、一覧のロックを持たない
+        assert!(!rig.session.files_in_use().is_locked(), "{at:?}");
+        let hold = rig.session.hold_source_file(&dest);
+        // 待たないジョブが結果を届け終える間をおく
         std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            rig.session.job_host().delivered_count(),
+            0,
+            "{at:?}: ジョブは削除を待っている"
+        );
+        drop(hold);
         assert_eq!(rig.session.poll(), Vec::new(), "{at:?}");
         assert!(rig.session.has_running_jobs(), "{at:?}: 削除を待つ");
 
@@ -2159,8 +2166,15 @@ fn s6_a_source_reached_another_way_is_refused_by_the_first_check() {
         Registered,
         Queued,
         ContentOnly,
+        /// 参照切れ。 ファイルがないので、親フォルダの正規化だけで一致する。
+        Missing,
     }
-    for source in [Source::Registered, Source::Queued, Source::ContentOnly] {
+    for source in [
+        Source::Registered,
+        Source::Queued,
+        Source::ContentOnly,
+        Source::Missing,
+    ] {
         let (mut rig, script) = script_rig();
         let real = rig.tmp.path().join("real");
         std::fs::create_dir_all(&real).unwrap();
@@ -2173,8 +2187,15 @@ fn s6_a_source_reached_another_way_is_refused_by_the_first_check() {
         let mut hold = None;
         match source {
             Source::Queued => hold = Some(rig.session.hold_source_file(&path)),
-            _ => {
+            Source::Registered | Source::ContentOnly => {
                 rig.add_file("real/a.wav", &wav);
+            }
+            Source::Missing => {
+                let (_, track) = rig.add_file("real/a.wav", &wav);
+                rig.save(&rig.dir("m"));
+                std::fs::remove_file(&path).unwrap();
+                rig.open(&rig.dir("m.voxproj"));
+                apply(&mut rig.session, Command::SetMute { track, on: true });
             }
         }
         let content = prepared(&rig.session, &float(), None);
@@ -2193,7 +2214,10 @@ fn s6_a_source_reached_another_way_is_refused_by_the_first_check() {
         );
         assert_eq!(steps.lock().unwrap().len(), 0, "{source:?}: 音を作らない");
         assert_eq!(script.count(Op::CreateNew, TEMP_PATTERN), 0, "{source:?}");
-        assert!(std::fs::read(&path).unwrap() == wav, "{source:?}");
+        match source {
+            Source::Missing => assert!(!path.exists(), "{source:?}"),
+            _ => assert!(std::fs::read(&path).unwrap() == wav, "{source:?}"),
+        }
         drop(hold);
     }
 }

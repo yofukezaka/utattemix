@@ -343,6 +343,9 @@ pub struct Session {
     /// 書き出しの問い合わせのうち、スレッドの作成を失敗させる種類 (テスト用)。
     #[cfg(test)]
     failing_export_query: Option<crate::place_query::QueryKind>,
+    /// 書き出しの一時ファイルの削除を待つ上限の差し替え (テスト用)。
+    #[cfg(test)]
+    export_removal_wait: Option<std::time::Duration>,
     /// 上書きの確認が要ると分かって、アプリが受け取るのを待つ書き出しの内容。
     returned_export: Option<PreparedExport>,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
@@ -487,6 +490,8 @@ impl Session {
             export_step_hook: None,
             #[cfg(test)]
             failing_export_query: None,
+            #[cfg(test)]
+            export_removal_wait: None,
             returned_export: None,
             project_path: None,
             last_saved,
@@ -2128,7 +2133,8 @@ impl Session {
         #[cfg(test)]
         let job = job
             .with_step_hook(self.export_step_hook.clone())
-            .with_failing_query(self.failing_export_query);
+            .with_failing_query(self.failing_export_query)
+            .with_removal_wait(self.export_removal_wait);
         Ok(self.start_job(job))
     }
 
@@ -2149,6 +2155,12 @@ impl Session {
         kind: Option<crate::place_query::QueryKind>,
     ) {
         self.failing_export_query = kind;
+    }
+
+    /// 書き出しの一時ファイルの削除を待つ上限を `wait` にする (テスト用。 次の書き出しから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_export_removal_wait_for_test(&mut self, wait: std::time::Duration) {
+        self.export_removal_wait = Some(wait);
     }
 
     /// 書き出しのジョブの段の区切りごとに `hook` を呼ぶ (テスト用。 次の書き出しから効く)。
