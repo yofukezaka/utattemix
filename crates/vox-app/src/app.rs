@@ -522,7 +522,9 @@ impl VoxApp {
         }
         self.flow.closing = passing || self.shutting_down();
         self.run_drop_queue(ctx);
-        self.schedule_repaint(ctx);
+        // ← / → で出した吹き出しの残り時間は使わない。 描画しない間は egui の時刻が進まず、吹き出しを消す処理も
+        // 動かないので、残り時間で縮めると短い間隔が続く
+        self.schedule_repaint(ctx, self.repaint_interval());
     }
 
     /// ドロップしたファイルを待ち行列に積み、待ち行列を 1 つ進める。 ドロップは、ウィンドウのどこでも、歌ってみたボーカルの
@@ -564,13 +566,12 @@ impl VoxApp {
         !self.flow.closing && !self.modal_open()
     }
 
-    /// 次の描画を要求する間隔を決める。 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を
+    /// 次の描画を要求する間隔。 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を
     /// 更新し続ける。 ジョブ・保存・自動保存の書き込み・復旧・終了の待ちの間は短い間隔、それ以外は長い間隔で要求し、
-    /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。 ← / → で出した吹き出しがあれば、消す時刻までに
-    /// 描くように、間隔を残りの時間以下にする。
-    fn schedule_repaint(&mut self, ctx: &egui::Context) {
+    /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。
+    fn repaint_interval(&self) -> Duration {
         let session = &self.session;
-        let mut interval = if session.is_playing() {
+        if session.is_playing() {
             Duration::ZERO
         } else if session.has_running_jobs()
             || session.is_saving()
@@ -582,11 +583,11 @@ impl VoxApp {
             JOB_REPAINT_INTERVAL
         } else {
             IDLE_REPAINT_INTERVAL
-        };
-        if let Some((_, until)) = self.track_volume_key {
-            let left = (until - ctx.input(|input| input.time)).max(0.0);
-            interval = interval.min(Duration::from_secs_f64(left));
         }
+    }
+
+    /// `interval` 後の次の描画を要求する。
+    fn schedule_repaint(&mut self, ctx: &egui::Context, interval: Duration) {
         ctx.request_repaint_after(interval);
         self.repaint_after = Some(interval);
     }
@@ -716,8 +717,15 @@ impl VoxApp {
         // この描画で置いたスライダーを見て、枠を残すかと、押している操作を続けるかを決める
         self.review_slider_focus(&ctx);
         self.review_percent_press();
-        // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
-        self.schedule_repaint(&ctx);
+        // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す。 ← / → で出した吹き出しがあれば、
+        // 消す時刻までに描くように、間隔を残りの時間以下にする (同じ回の要求は短い方が残るので、`logic_pass` の要求が
+        // 長くても効く)
+        let mut interval = self.repaint_interval();
+        if let Some((_, until)) = self.track_volume_key {
+            let left = (until - ctx.input(|input| input.time)).max(0.0);
+            interval = interval.min(Duration::from_secs_f64(left));
+        }
+        self.schedule_repaint(&ctx, interval);
         self.text_edit_was_focused = ctx.text_edit_focused();
     }
 
