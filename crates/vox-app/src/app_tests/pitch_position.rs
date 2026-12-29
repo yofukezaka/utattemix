@@ -123,7 +123,7 @@ impl Fixture {
 
     /// トラック `id` の行をクリックして選ぶ。
     #[track_caller]
-    fn select_row(&mut self, id: TrackId) {
+    pub(super) fn select_row(&mut self, id: TrackId) {
         let index = self.shown_index(id);
         self.click_row(index);
         assert_eq!(self.app().selected_track(), Some(id));
@@ -636,8 +636,8 @@ fn k7_undoing_and_redoing_the_last_load_in_one_frame_counts_as_no_vocal() {
     assert_eq!(fixture.note_centers(vocal), Vec::<f64>::new());
     let moved = fixture.move_view();
     let redo = fixture.button_rect("やり直す").center();
-    // 1 回の描画で、Ctrl+Z (読み込みを取り消す) と「やり直す」(読み込みをやり直す) を行う。 Ctrl+Z と Ctrl+Y の
-    // 2 つのキーを同じ描画に入れると Ctrl+Y は捨てられるので、やり直しはツールバーで行う
+    // 1 回の描画で、Ctrl+Z (読み込みを取り消す) と「やり直す」(読み込みをやり直す) を行う。 キーの「元に戻す」は
+    // 入力の処理の中で行い、ツールバーの「やり直す」は、その描画の入力を処理し終えた後に行う
     fixture.frame_with(vec![
         Event::Key {
             key: Key::Z,

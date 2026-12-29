@@ -1,7 +1,8 @@
 //! スライダーのキーボードのフォーカス (枠) の受け渡しと外し方 (design doc の `### スライダーのフォーカスとキー`)。
 //!
 //! 描画のたびに置いたスライダーを `Layout::sliders` に集め、入力処理が、押した位置でフォーカスを渡し (`focus_slider_by_press`)、
-//! 枠がある間の ← / → を受ける (`on_slider_arrow`)。 枠の描画は部品 (`slider.rs`) が持つ。
+//! 枠がある間の ← / → を受ける (`on_slider_arrow`)。 枠の描画は部品 (`slider.rs`) が持つ。 補正率とタイミングの強さを
+//! 押して動かす操作は `percent_press`。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use eframe::egui::{self, Id, PointerButton, Pos2, Rect};
@@ -37,6 +38,13 @@ pub(crate) enum KeyedSlider {
     TimingPercent,
 }
 
+impl KeyedSlider {
+    /// 補正率かタイミングの強さか。
+    pub(super) fn is_percent(self) -> bool {
+        matches!(self, Self::CorrectionPercent | Self::TimingPercent)
+    }
+}
+
 /// 直近の描画で置いたスライダー 1 本。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ShownSlider {
@@ -45,6 +53,9 @@ pub(crate) struct ShownSlider {
     /// 見えている部分。 全部が隠れていれば、正の面積を持たない。
     pub visible: Rect,
     pub enabled: bool,
+    /// 値が最小・最大になる x (隠れた部分で切る前)。
+    pub x0: f32,
+    pub x1: f32,
 }
 
 impl ShownSlider {
@@ -55,6 +66,8 @@ impl ShownSlider {
             id: slider.id,
             visible: slider.rect,
             enabled: slider.enabled,
+            x0: slider.x0,
+            x1: slider.x1,
         }
     }
 
@@ -86,28 +99,31 @@ impl VoxApp {
     }
 
     /// `pos` で押すとフォーカスを得るスライダー。 基本の層で、パネルの境界の上でなく、有効なスライダーの見えている部分の
-    /// 上のときだけ。
+    /// 上のときだけ。 補正率とタイミングの強さは、確認の画面が出ている間 (出る描画を含む) と閉じる処理の間は、得ない
+    /// (この条件で、値が変わる押しと枠が付く押しがそろう)。
     pub(super) fn slider_at(&self, ctx: &egui::Context, pos: Pos2) -> Option<ShownSlider> {
         if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {
             return None;
         }
+        let percent_blocked = self.modal_open() || self.flow.closing;
         self.layout
             .sliders
             .iter()
             .find(|slider| {
                 slider.enabled && slider.visible.is_positive() && slider.visible.contains(pos)
             })
+            .filter(|slider| !(percent_blocked && slider.target.is_percent()))
             .copied()
     }
 
-    /// マウスのボタン `button` を `pos` で押した時点の、スライダーのフォーカス。 左ボタンでスライダーの上なら、そこへ渡す。
-    /// そうでなければ、スライダーにあるフォーカスを外す (入力欄などのフォーカスには触らない)。
+    /// マウスのボタン `button` を `pos` で押した時点の、スライダーのフォーカス。 左ボタンでスライダーの上なら、そこへ渡し、
+    /// そのスライダーを返す。 そうでなければ、スライダーにあるフォーカスを外す (入力欄などのフォーカスには触らない)。
     pub(super) fn focus_slider_by_press(
         &mut self,
         ctx: &egui::Context,
         pos: Pos2,
         button: PointerButton,
-    ) {
+    ) -> Option<ShownSlider> {
         let pressed = self
             .slider_at(ctx, pos)
             .filter(|_| button == PointerButton::Primary);
@@ -136,19 +152,13 @@ impl VoxApp {
                 }
             }
         }
+        pressed
     }
 
-    /// 枠がある間の ← / → の押下。 `plain` は修飾キーなし。 修飾キー付きは何もしない。 `after_release` は、同じ描画で
-    /// この押下より前に左ボタンを離したか。
-    pub(super) fn on_slider_arrow(
-        &mut self,
-        ctx: &egui::Context,
-        increase: bool,
-        plain: bool,
-        after_release: bool,
-    ) {
+    /// 枠がある間の ← / → の押下。 `plain` は修飾キーなし。 修飾キー付きは何もしない。
+    pub(super) fn on_slider_arrow(&mut self, ctx: &egui::Context, increase: bool, plain: bool) {
         if plain {
-            self.step_slider(ctx, increase, after_release);
+            self.step_slider(ctx, increase);
         }
     }
 
@@ -158,10 +168,7 @@ impl VoxApp {
     ///
     /// 入力中の欄は先に確定する。 音量とパンは値が変わるときだけ、揺れとふらつきは基準の音符から動かした値を選んだ
     /// すべての音符に、コマンドにする (1 回が「元に戻す」の 1 回)。
-    ///
-    /// 補正率とタイミングの強さ (`egui::Slider`) は、離した描画で部品を置くときにポインターの位置の値を入れるので、
-    /// 離した後 (`after_release`) の押下は、対象を覚えて、部品を置いた後に当てる (`apply_deferred_slider_arrows`)。
-    pub(super) fn step_slider(&mut self, ctx: &egui::Context, increase: bool, after_release: bool) {
+    pub(super) fn step_slider(&mut self, ctx: &egui::Context, increase: bool) {
         if self.modal_open()
             || self.flow.closing
             || self.session.in_transaction()
@@ -199,52 +206,19 @@ impl VoxApp {
             }
             KeyedSlider::Scale(kind) => self.step_note_scale(kind, increase),
             KeyedSlider::CorrectionPercent | KeyedSlider::TimingPercent => {
-                if after_release {
-                    self.deferred_slider_arrows.push((slider.target, increase));
-                } else {
-                    self.step_strength_slider(slider.target, increase);
+                if let Some(percent) = self.percent_value_mut(slider.target) {
+                    *percent = step_strength(*percent, increase);
                 }
             }
         }
     }
 
-    /// 補正率かタイミングの強さをドラッグしていたら、終える。 フォーカスを失うと離す出来事が来ないことがあり、egui は
-    /// ドラッグを続けて、ポインターの位置の値を入れ続けるため (ほかのスライダーは `cancel_tools` が終える)。
-    pub(super) fn stop_strength_drag(&self, ctx: &egui::Context) {
-        let dragged = self.layout.sliders.iter().any(|slider| {
-            matches!(
-                slider.target,
-                KeyedSlider::CorrectionPercent | KeyedSlider::TimingPercent
-            ) && ctx.is_being_dragged(slider.id)
-        });
-        if dragged {
-            ctx.stop_dragging();
-        }
-    }
-
-    /// `target` が補正率かタイミングの強さなら、1% 動かす。
-    fn step_strength_slider(&mut self, target: KeyedSlider, increase: bool) {
-        let percent = match target {
-            KeyedSlider::CorrectionPercent => &mut self.correction_percent,
-            KeyedSlider::TimingPercent => &mut self.timing_percent,
-            KeyedSlider::Volume { .. } | KeyedSlider::Pan { .. } | KeyedSlider::Scale(_) => return,
-        };
-        *percent = step_strength(*percent, increase);
-    }
-
-    /// 部品を置いた後に当てると決めた ← / → を、押下の時点の対象に当てる。 この描画で対象を置かなかったか、
-    /// 全部が隠れたか無効なら、当てない。 部品は前の値を描いたので、描き直す。
-    pub(super) fn apply_deferred_slider_arrows(&mut self, ctx: &egui::Context) {
-        for (target, increase) in std::mem::take(&mut self.deferred_slider_arrows) {
-            let shown = self
-                .layout
-                .sliders
-                .iter()
-                .any(|slider| slider.target == target && slider.takes_arrows());
-            if shown {
-                self.step_strength_slider(target, increase);
-                ctx.request_repaint();
-            }
+    /// `target` が補正率かタイミングの強さなら、その値。
+    pub(super) fn percent_value_mut(&mut self, target: KeyedSlider) -> Option<&mut u8> {
+        match target {
+            KeyedSlider::CorrectionPercent => Some(&mut self.correction_percent),
+            KeyedSlider::TimingPercent => Some(&mut self.timing_percent),
+            KeyedSlider::Volume { .. } | KeyedSlider::Pan { .. } | KeyedSlider::Scale(_) => None,
         }
     }
 

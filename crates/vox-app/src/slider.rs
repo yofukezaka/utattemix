@@ -1,18 +1,19 @@
-//! 横向きのスライダー。 音量・パン・「揺れ」「ふらつき」の自前のスライダー (`draw_slider`) と、補正率・タイミングの強さの
+//! 横向きのスライダー。 音量・パン・「揺れ」「ふらつき」のスライダー (`draw_slider`) と、補正率・タイミングの強さの
 //! スライダー (`percent_slider`) を、同じ溝とつまみで描く。
 //!
-//! 自前のスライダーの押す・動かす・離すは呼び出し側が扱う。 `percent_slider` は `egui::Slider` を透明にして置き、
-//! ドラッグと読み上げを egui に任せて、ポインターの吸い付きを当ててから、見た目を上から描く。 溝は部品の
+//! どちらも、押す・動かす・離すは呼び出し側が扱う (`percent_slider` の分は `app/percent_press.rs`。 位置から値を
+//! 求めるのは `percent_at`)。 `percent_slider` が受けるのは、読み上げの値の指定と増減だけである。 溝は部品の
 //! 矩形の幅いっぱいで、値が動くのはつまみの中心の範囲 (部品の両端から `KNOB_RADIUS` 内側) である。
 //!
 //! どちらも、キーボードのフォーカスがある間は内側に枠を付け、矢印キーでフォーカスを隣へ移さない
 //! (`show_focus`)。 フォーカスの受け渡しと ← / → はアプリの入力処理 (`app/slider_focus.rs`) が扱う。
 
+use eframe::egui::accesskit::{Action, ActionData};
+use eframe::egui::emath::{self, smart_aim::best_in_range_f64};
 use eframe::egui::epaint::{CircleShape, Shadow};
-use eframe::egui::style::HandleShape;
 use eframe::egui::{
-    Color32, Context, CornerRadius, Event, EventFilter, Id, Painter, PointerButton, Pos2, Rect,
-    Response, Sense, Slider, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Color32, Context, CornerRadius, EventFilter, Id, Painter, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::theme;
@@ -33,8 +34,6 @@ const KNOB_SHADOW: Shadow = Shadow {
     spread: 0,
     color: Color32::from_black_alpha(90),
 };
-/// `egui::Slider` がつまみの半径とする値 (px。 部品の高さから決まる)。
-const EGUI_HANDLE_RADIUS: f32 = SLIDER_HEIGHT / 2.5;
 /// フォーカスのあるスライダーの内側の枠と、その角 (両端が丸い形)。
 const FOCUS_FRAME: Stroke = Stroke {
     width: 1.0,
@@ -128,7 +127,7 @@ fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
     if !response.has_focus() {
         return;
     }
-    // egui のスライダーは横の矢印だけを守るので、縦も守る
+    // 矢印キーでフォーカスを移さないように、横と縦の両方を守る
     ui.memory_mut(|memory| {
         memory.set_focus_lock_filter(
             response.id,
@@ -148,43 +147,55 @@ fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
 }
 
 /// 0〜100 % の整数を選ぶスライダーを、幅 `width` で描く。 `name` は読み上げの名前。 フォーカスがある間は内側に白い枠を
-/// 付ける (左右の矢印キーは、アプリの入力処理が 1 ずつ動かす)。 ポインターでは 50% に吸い付く (`snaps`)。
+/// 付ける (左右の矢印キーは、アプリの入力処理が 1 ずつ動かす)。
+///
+/// ポインターの押し・動き・離しは、アプリの入力処理が扱う (`app/percent_press.rs`)。 ここで当てる値の変化は、読み上げの
+/// 指定と増減だけである。
 pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &str) -> Response {
-    // egui は、直接当たる部品のない位置を、`interact_radius` までの近くの部品の上とみなす。 スライダーのすぐ外の
-    // 押しで値が動かないように、縁の外を受け止める部品を、スライダーより後ろ (先) に置く。 大きさはスライダーを
-    // 置いた後に決まるので、順番だけを先に取る
-    let margin_id = ui.next_auto_id().with("percent_slider_margin");
-    ui.interact(Rect::NOTHING, margin_id, Sense::hover());
-    // 透明にした `egui::Slider` を置く。 つまみの形は、値が動く範囲を `knob_range` にそろえるために指定する
-    let response = theme::with_row_height(ui, SLIDER_HEIGHT, |ui| {
-        ui.set_opacity(0.0);
-        ui.spacing_mut().slider_width = width;
-        let handle_shape = HandleShape::Rect {
-            aspect_ratio: KNOB_RADIUS / EGUI_HANDLE_RADIUS,
-        };
-        ui.add(
-            Slider::new(percent, 0..=100)
-                .step_by(1.0)
-                .show_value(false)
-                .handle_shape(handle_shape),
-        )
-    })
-    .accessible_name(name);
-    // クリックとドラッグを受け止める。 Tab の移り先にはしない
-    ui.interact(
-        response.rect.expand(ui.style().interaction.interact_radius),
-        margin_id,
-        Sense::CLICK | Sense::DRAG,
-    );
-    snap_to_half(ui, &response, percent);
-    paint_slider(
-        ui.painter(),
-        response.rect,
-        f64::from(*percent) / 100.0,
-        false,
-    );
-    show_focus(ui, &response, response.rect);
+    // ドラッグを持つのは、スライダーの中 (縁の近くを含む) の押しが、5 px 以内にある隣の部品のクリックにならないように
+    // するため。 縁の外では、egui が最も近い部品を選ぶので、`細かさ` に近い所は `細かさ` が押せる
+    let (rect, response) = ui.allocate_exact_size(vec2(width, SLIDER_HEIGHT), Sense::drag());
+    apply_accesskit_requests(ui, response.id, percent);
+    paint_slider(ui.painter(), rect, f64::from(*percent) / 100.0, false);
+    response.widget_info(|| WidgetInfo::slider(ui.is_enabled(), f64::from(*percent), name));
+    declare_accesskit_percent(ui, response.id, *percent);
+    show_focus(ui, &response, rect);
     response
+}
+
+/// 読み上げから届いた、値の指定と増減を `percent` に当てる。 指定は最後のものを使い (数でないものは捨てる)、指定が
+/// なければ、今の値に増減の回数を足し引きする。
+fn apply_accesskit_requests(ui: &Ui, id: Id, percent: &mut u8) {
+    let value = ui.input(|input| {
+        let set = input
+            .accesskit_action_requests(id, Action::SetValue)
+            .filter_map(|request| match request.data {
+                Some(ActionData::NumericValue(value)) if !value.is_nan() => Some(value),
+                _ => None,
+            })
+            .last();
+        set.unwrap_or_else(|| {
+            let count = |action| input.num_accesskit_action_requests(id, action) as f64;
+            f64::from(*percent) + count(Action::Increment) - count(Action::Decrement)
+        })
+    });
+    *percent = value.clamp(0.0, 100.0).round() as u8;
+}
+
+/// スライダー `id` の、値の範囲と刻みと、受け付ける操作を読み上げに伝える。
+fn declare_accesskit_percent(ui: &Ui, id: Id, percent: u8) {
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.set_numeric_value_step(1.0);
+        node.add_action(Action::SetValue);
+        if percent < 100 {
+            node.add_action(Action::Increment);
+        }
+        if percent > 0 {
+            node.add_action(Action::Decrement);
+        }
+    });
 }
 
 /// `percent_slider` の応答 `response` の、部品の位置。
@@ -199,39 +210,18 @@ pub(crate) fn percent_layout(response: &Response) -> SliderLayout {
     }
 }
 
-/// `percent_slider` をポインターで押している描画で、ポインターが 50% の位置に吸い付くなら、値と読み上げの値を 50 にする。
-/// 見た目を描く前に呼ぶ (同じ描画の中で、値、つまみ、読み上げの値がそろう)。
+/// `percent_slider` のポインターの位置 `x` に当たる 0〜100 の整数。 `x0`・`x1` はつまみの中心が動く範囲の両端、
+/// `aim_radius` は物理画素 1 つの大きさ (egui の `aim_radius`)。
 ///
-/// `egui::Slider` は、ポインターと読み上げの指定を同じ値に入れる (← / → はアプリの入力処理が抜き取り、値を変える)。
-/// 読み上げの指定だけの描画では `interact_pointer_pos` が `None` なので、吸い付かない。 離した描画でも `Some` になり、
-/// egui がその位置の値を入れるので、離した描画にも当てる (当てないと、離したときに吸い付く前の値へ戻る)。
-fn snap_to_half(ui: &Ui, response: &Response, percent: &mut u8) {
-    let Some(pos) = response.interact_pointer_pos() else {
-        return;
-    };
-    // 離した描画では、離した時点の Alt で決める (同じ描画の中で、その後に Alt が変わっても使わない)
-    let alt = ui.input(|input| {
-        input
-            .events
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                Event::PointerButton {
-                    button: PointerButton::Primary,
-                    pressed: false,
-                    modifiers,
-                    ..
-                } => Some(modifiers.alt),
-                _ => None,
-            })
-            .unwrap_or(input.modifiers.alt)
-    });
-    let (x0, x1) = knob_range(response.rect);
-    if snaps(pos.x, x0, x1, f64::from((x0 + x1) / 2.0), alt) {
-        *percent = 50;
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_numeric_value(50.0));
+/// 50% に吸い付く (`snaps`)。 吸い付かないときは、`x` の前後 `aim_radius` に当たる値の中から切りのよい値を選び、整数に
+/// 丸める (`egui::Slider` と同じ値)。
+pub(crate) fn percent_at(x: f32, x0: f32, x1: f32, aim_radius: f32, alt: bool) -> u8 {
+    if snaps(x, x0, x1, f64::from((x0 + x1) / 2.0), alt) {
+        return 50;
     }
+    let value_at = |x: f32| f64::from(emath::remap_clamp(x, x0..=x1, 0.0..=1.0)) * 100.0;
+    let best = best_in_range_f64(value_at(x - aim_radius), value_at(x + aim_radius));
+    best.clamp(0.0, 100.0).round() as u8
 }
 
 /// ポインターの x が、吸い付く位置 `target` (x) に吸い付くか。 すべてのスライダーの吸い付きの判定は、ここだけに置く。
@@ -287,8 +277,8 @@ fn paint_slider(painter: &Painter, rect: Rect, ratio: f64, with_center_mark: boo
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::accesskit::Role;
-    use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+    use eframe::egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+    use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Rect, pos2, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -482,7 +472,7 @@ mod tests {
                 SLIDER_DISABLED,
                 false,
                 false,
-                &format!("無効 (egui のスライダー: {percent})"),
+                &format!("無効 (percent_slider: {percent})"),
             );
         }
     }
@@ -508,7 +498,7 @@ mod tests {
                     SLIDER_ENABLED,
                     false,
                     frame,
-                    &format!("egui のスライダー: {percent}、枠 {frame}"),
+                    &format!("percent_slider: {percent}、枠 {frame}"),
                 );
             };
             assert_size(&harness);
@@ -518,252 +508,97 @@ mod tests {
         }
     }
 
-    // ---- 補正率とタイミングの強さの操作 (R6) ----
+    // ---- 位置と値の対応 (f215) ----
 
-    /// 部品の左端から `x` px、縦の中央。
-    fn at(harness: &Harness<'_, State>, x: f32) -> Pos2 {
-        let rect = harness.state().rect;
-        pos2(rect.left() + x, rect.center().y)
-    }
-
-    /// 修飾キー `modifiers` の付いた左ボタンの出来事。
-    fn button(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers,
-        }
-    }
-
-    /// `events` を 1 回の描画に入れる。
+    /// 出来事を届けて、1 回描画する。
     fn frame(harness: &mut Harness<'_, State>, events: Vec<Event>) {
         harness.input_mut().events.extend(events);
         harness.step();
     }
 
-    /// 修飾キーを `modifiers` にする (ポインターは動かさない)。
-    fn hold(harness: &mut Harness<'_, State>, modifiers: Modifiers) {
-        frame(harness, vec![Event::ModifiersChanged(modifiers)]);
+    /// 変える前の部品が使っていた `egui::Slider` の画面の状態。
+    struct Original {
+        value: u8,
+        rect: Rect,
     }
 
-    fn press(harness: &mut Harness<'_, State>, pos: Pos2, modifiers: Modifiers) {
-        frame(
-            harness,
-            vec![Event::PointerMoved(pos), button(pos, true, modifiers)],
-        );
-    }
-
-    fn release(harness: &mut Harness<'_, State>, pos: Pos2, modifiers: Modifiers) {
-        frame(harness, vec![button(pos, false, modifiers)]);
-    }
-
-    /// 修飾キー `modifiers` を押したまま `pos` をクリックする。
-    fn click(harness: &mut Harness<'_, State>, pos: Pos2, modifiers: Modifiers) {
-        hold(harness, modifiers);
-        press(harness, pos, modifiers);
-        release(harness, pos, modifiers);
-        hold(harness, Modifiers::NONE);
-        harness.run();
-    }
-
-    /// 幅 200 px、値 33 の `percent_slider` の画面。 表示倍率を上げて、egui が切りのよい値を選ぶ幅を 1% より十分小さくする。
-    fn percent_screen() -> Harness<'static, State> {
-        screen_at(
-            4.0,
-            true,
-            State {
-                percent: 33,
-                ..State::default()
+    /// 幅 `width` の `egui::Slider` (変える前の `percent_slider` と同じ指定) の画面。
+    fn original_screen(pixels_per_point: f32, width: f32) -> Harness<'static, Original> {
+        let builder = Harness::builder().with_pixels_per_point(pixels_per_point);
+        let mut harness = builder.build_ui_state(
+            move |ui, state: &mut Original| {
+                egui::Frame::NONE.inner_margin(20).show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.spacing_mut().slider_width = width;
+                    let slider = egui::Slider::new(&mut state.value, 0..=100)
+                        .step_by(1.0)
+                        .show_value(false)
+                        .handle_shape(egui::style::HandleShape::Rect {
+                            aspect_ratio: 8.0 / 9.6,
+                        });
+                    state.rect = ui.add(slider).accessible_name("Original").rect;
+                    ui.allocate_space(vec2(300.0, 100.0));
+                });
             },
-        )
-    }
-
-    /// 値を 33 に戻してから、部品の左端から `x` px をクリックした値と、20 px で押して `x` px まで動かして
-    /// 離したときの (動かしている間の値, 離した後の値) を返す。
-    fn click_and_drag(
-        harness: &mut Harness<'_, State>,
-        x: f32,
-        modifiers: Modifiers,
-    ) -> (u8, u8, u8) {
-        harness.state_mut().percent = 33;
-        let pos = at(harness, x);
-        click(harness, pos, modifiers);
-        let clicked = harness.state().percent;
-
-        harness.state_mut().percent = 33;
-        let from = at(harness, 20.0);
-        hold(harness, modifiers);
-        press(harness, from, modifiers);
-        frame(harness, vec![Event::PointerMoved(pos)]);
-        let dragging = harness.state().percent;
-        release(harness, pos, modifiers);
-        hold(harness, Modifiers::NONE);
-        harness.run();
-        (clicked, dragging, harness.state().percent)
-    }
-
-    // ---- 補正率とタイミングの強さの吸い付き (f207) ----
-
-    #[test]
-    fn s1_the_percent_slider_snaps_to_50_within_4_px() {
-        let mut harness = percent_screen();
-        assert_size(&harness);
-        // 50% は部品の左端から 100 px
-        for (x, expected) in [(95.75, 48), (96.0, 50), (104.0, 50), (104.25, 52)] {
-            assert_eq!(
-                click_and_drag(&mut harness, x, Modifiers::NONE),
-                (expected, expected, expected),
-                "x = {x}: (クリック, ドラッグ中, 離した後)"
-            );
-        }
-    }
-
-    #[test]
-    fn s1_holding_the_percent_slider_snaps_again_after_leaving_the_range() {
-        let mut harness = percent_screen();
-        let inside = at(&harness, 104.0);
-        let outside = at(&harness, 104.25);
-        press(&mut harness, inside, Modifiers::NONE);
-        assert_eq!(harness.state().percent, 50, "範囲の中で押した");
-        frame(&mut harness, vec![Event::PointerMoved(outside)]);
-        assert_eq!(harness.state().percent, 52, "範囲の外へ動かした");
-        frame(&mut harness, vec![Event::PointerMoved(inside)]);
-        assert_eq!(harness.state().percent, 50, "範囲の中へ戻した");
-        release(&mut harness, inside, Modifiers::NONE);
-        harness.run();
-        assert_eq!(harness.state().percent, 50, "離した後");
-    }
-
-    #[test]
-    fn s4_alt_turns_the_percent_snap_off() {
-        let mut harness = percent_screen();
-        for (x, expected) in [(96.0, 48), (104.0, 52), (100.0, 50)] {
-            assert_eq!(
-                click_and_drag(&mut harness, x, Modifiers::ALT),
-                (expected, expected, expected),
-                "x = {x}: (クリック, ドラッグ中, 離した後)"
-            );
-        }
-    }
-
-    #[test]
-    fn s5_alt_while_holding_the_percent_slider_changes_the_value_at_once() {
-        let mut harness = percent_screen();
-        let pos = at(&harness, 104.0);
-        press(&mut harness, pos, Modifiers::NONE);
-        assert_eq!(harness.state().percent, 50, "押した");
-        hold(&mut harness, Modifiers::ALT);
-        assert_eq!(harness.state().percent, 52, "Alt を押した");
-        hold(&mut harness, Modifiers::NONE);
-        assert_eq!(harness.state().percent, 50, "Alt を離した");
-        release(&mut harness, pos, Modifiers::NONE);
-        harness.run();
-        hold(&mut harness, Modifiers::ALT);
-        assert_eq!(harness.state().percent, 50, "ボタンを離した後の Alt");
-        hold(&mut harness, Modifiers::NONE);
-
-        // Alt を押したまま離す
-        press(&mut harness, pos, Modifiers::NONE);
-        hold(&mut harness, Modifiers::ALT);
-        release(&mut harness, pos, Modifiers::ALT);
-        assert_eq!(harness.state().percent, 52, "Alt を押したまま離した描画");
-        hold(&mut harness, Modifiers::NONE);
-        harness.run();
-        assert_eq!(harness.state().percent, 52, "その後");
-    }
-
-    #[test]
-    fn s5_alt_pressed_in_the_release_frame_after_the_release_is_ignored() {
-        let mut harness = percent_screen();
-        let pos = at(&harness, 104.0);
-        press(&mut harness, pos, Modifiers::NONE);
-        frame(
-            &mut harness,
-            vec![
-                button(pos, false, Modifiers::NONE),
-                Event::ModifiersChanged(Modifiers::ALT),
-            ],
+            Original {
+                value: 0,
+                rect: Rect::NOTHING,
+            },
         );
-        assert_eq!(harness.state().percent, 50, "離した描画");
+        theme::apply(&harness.ctx);
         harness.run();
-        assert_eq!(harness.state().percent, 50, "その後");
+        harness
     }
 
     #[test]
-    fn s6_keys_and_the_screen_reader_reach_the_values_next_to_50() {
-        let mut harness = percent_screen();
-        focus(&mut harness);
-        // ポインターが吸い付く範囲の上にあっても、押していなければ吸い付かない
-        let over = at(&harness, 100.0);
-        harness.hover_at(over);
-        harness.run();
-        for (start, keys) in [
-            (50, vec![(Key::ArrowRight, 51)]),
-            (50, vec![(Key::ArrowLeft, 49)]),
-            (
-                48,
-                vec![
-                    (Key::ArrowRight, 49),
-                    (Key::ArrowRight, 50),
-                    (Key::ArrowRight, 51),
-                ],
-            ),
-        ] {
-            harness.state_mut().percent = start;
-            harness.run();
-            for (key, expected) in keys {
-                harness.key_press(key);
-                harness.run();
-                assert_eq!(harness.state().percent, expected, "{start} から {key:?}");
+    fn percent_at_matches_the_egui_slider_over_the_whole_rail() {
+        for pixels_per_point in [1.0, 1.5, 2.0] {
+            for width in [32.0, 200.0] {
+                let what = format!("表示倍率 {pixels_per_point}、幅 {width}");
+                let mut harness = original_screen(pixels_per_point, width);
+                let rect = harness.state().rect;
+                assert_eq!(rect.size(), vec2(width, 24.0), "{what}: 部品の大きさ");
+                let (x0, x1) = knob_range(rect);
+                let aim_radius = harness.ctx.input(|input| input.aim_radius());
+                let start = rect.center();
+                harness.input_mut().events.extend([
+                    Event::PointerMoved(start),
+                    Event::PointerButton {
+                        pos: start,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                harness.step();
+                // 押したまま、部品の左端の 2 px 外から右端の 2 px 外まで、1 物理画素ずつ動かす
+                let count = ((width + 4.0) * pixels_per_point) as u16;
+                let mut compared = 0;
+                for index in 0..=count {
+                    let x = rect.left() - 2.0 + f32::from(index) / pixels_per_point;
+                    harness
+                        .input_mut()
+                        .events
+                        .push(Event::PointerMoved(pos2(x, start.y)));
+                    harness.step();
+                    assert_eq!(
+                        percent_at(x, x0, x1, aim_radius, true),
+                        harness.state().value,
+                        "{what}: x = {x}"
+                    );
+                    compared += 1;
+                }
+                assert!(compared > 30, "{what}: 比べた位置の数 {compared}");
             }
         }
-        for value in [49, 51] {
-            harness
-                .get_by_role_and_label(Role::Slider, "Rate")
-                .set_value_accesskit(f64::from(value));
-            harness.run();
-            assert_eq!(harness.state().percent, value, "読み上げの指定");
-        }
     }
 
-    #[test]
-    fn s7_the_value_the_knob_and_the_screen_reader_agree_in_every_frame() {
-        let mut harness = percent_screen();
-        let pos = at(&harness, 104.0);
-        let check = |harness: &Harness<'_, State>, what: &str| {
-            assert_eq!(harness.state().percent, 50, "{what}: 値");
-            let node = harness.get_by_role_and_label(Role::Slider, "Rate");
-            assert_eq!(
-                node.accesskit_node().numeric_value(),
-                Some(50.0),
-                "{what}: 読み上げの値"
-            );
-            assert_slider_look(
-                &painted_shapes(harness),
-                harness.state().rect,
-                0.5,
-                SLIDER_ENABLED,
-                false,
-                false,
-                what,
-            );
-        };
-        press(&mut harness, pos, Modifiers::NONE);
-        check(&harness, "押した最初の描画");
-        frame(&mut harness, Vec::new());
-        check(&harness, "押している間");
-        release(&mut harness, pos, Modifiers::NONE);
-        check(&harness, "離した描画");
-        frame(&mut harness, Vec::new());
-        check(&harness, "その後の描画");
-    }
+    /// 幅 200 px の部品の左端を 0 とした、値が動く範囲 (8〜192 px) と、表示倍率 4.0 の 1 物理画素。
+    const RAIL: (f32, f32, f32) = (8.0, 192.0, 0.25);
 
     #[test]
-    fn r6_the_percent_slider_maps_the_knob_range_to_0_to_100() {
-        let mut harness = percent_screen();
-        assert_size(&harness);
-        // つまみの中心は、部品の左端から 8 px 〜 右端の 8 px 手前を動く (幅 200 px なら 8〜192 px)
+    fn percent_at_maps_the_knob_range_to_0_to_100() {
+        let (x0, x1, aim_radius) = RAIL;
         for (x, expected) in [
             (1.0, 0),
             (8.0, 0),
@@ -775,66 +610,181 @@ mod tests {
             (192.0, 100),
             (199.0, 100),
         ] {
-            let pos = at(&harness, x);
             // 50% の位置は吸い付きだけでも通るので、吸い付きを外して割り当てを確かめる
-            click(&mut harness, pos, Modifiers::ALT);
-            assert_eq!(harness.state().percent, expected, "x = {x}");
+            assert_eq!(percent_at(x, x0, x1, aim_radius, true), expected, "x = {x}");
         }
     }
 
     #[test]
-    fn r6_dragging_past_the_ends_stops_at_0_and_100() {
-        let mut harness = screen(
-            true,
-            State {
-                percent: 33,
-                ..State::default()
-            },
-        );
-        assert_size(&harness);
-        for (x, expected) in [(-15.0, 0), (260.0, 100)] {
-            let from = at(&harness, 100.0);
-            let to = at(&harness, x);
-            harness.hover_at(from);
-            harness.drag_at(from);
-            harness.run();
-            harness.hover_at(to);
-            harness.run();
-            harness.drop_at(to);
-            harness.run();
-            assert_eq!(harness.state().percent, expected, "x = {x}");
-        }
-    }
-
-    #[test]
-    fn r6_the_arrow_keys_move_the_percent_slider_by_one() {
-        let mut harness = screen(
-            true,
-            State {
-                percent: 50,
-                ..State::default()
-            },
-        );
-        assert_size(&harness);
-        for (start, key, expected) in [
-            (50, Key::ArrowRight, 51),
-            (50, Key::ArrowLeft, 49),
-            (0, Key::ArrowLeft, 0),
-            (0, Key::ArrowRight, 1),
-            (100, Key::ArrowRight, 100),
-            (100, Key::ArrowLeft, 99),
+    fn percent_at_snaps_to_50_within_4_px() {
+        let (x0, x1, aim_radius) = RAIL;
+        for (x, alt, expected) in [
+            (95.75, false, 48),
+            (96.0, false, 50),
+            (104.0, false, 50),
+            (104.25, false, 52),
+            (96.0, true, 48),
+            (104.0, true, 52),
+            (100.0, true, 50),
         ] {
-            harness.state_mut().percent = start;
-            focus(&mut harness);
-            harness.key_press(key);
-            harness.run();
-            assert_eq!(harness.state().percent, expected, "{start} で {key:?}");
-            let node = harness.get_by_role_and_label(Role::Slider, "Rate");
             assert_eq!(
-                node.accesskit_node().numeric_value(),
-                Some(f64::from(expected)),
-                "{start} で {key:?}: 読み上げの値"
+                percent_at(x, x0, x1, aim_radius, alt),
+                expected,
+                "x = {x}、Alt = {alt}"
             );
         }
+    }
+
+    // ---- 読み上げと、キーでの押下 (f215) ----
+
+    /// 読み上げの操作 `action` を、部品に 1 つ届ける出来事。
+    fn request(harness: &Harness<'_, State>, action: Action, data: Option<ActionData>) -> Event {
+        Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: harness.state().id.accesskit_id(),
+            data,
+        })
+    }
+
+    fn set_value(harness: &Harness<'_, State>, value: f64) -> Event {
+        request(
+            harness,
+            Action::SetValue,
+            Some(ActionData::NumericValue(value)),
+        )
+    }
+
+    /// 値 `percent` の `percent_slider` の画面。
+    fn percent_screen_with(percent: u8) -> Harness<'static, State> {
+        screen(
+            true,
+            State {
+                percent,
+                ..State::default()
+            },
+        )
+    }
+
+    fn focused(harness: &Harness<'_, State>) -> Option<egui::Id> {
+        harness.ctx.memory(|memory| memory.focused())
+    }
+
+    #[test]
+    fn the_percent_slider_tells_the_screen_reader_its_range_and_actions() {
+        for (percent, increments, decrements) in
+            [(0, true, false), (50, true, true), (100, false, true)]
+        {
+            let harness = percent_screen_with(percent);
+            let node = harness.get_by_role_and_label(Role::Slider, "Rate");
+            let node = node.accesskit_node();
+            assert_eq!(node.numeric_value(), Some(f64::from(percent)));
+            assert_eq!(node.min_numeric_value(), Some(0.0), "{percent}");
+            assert_eq!(node.max_numeric_value(), Some(100.0), "{percent}");
+            assert_eq!(node.numeric_value_step(), Some(1.0), "{percent}");
+            assert!(!node.is_disabled(), "{percent}");
+            let data = node.data();
+            assert!(data.supports_action(Action::SetValue), "{percent}");
+            assert_eq!(
+                data.supports_action(Action::Increment),
+                increments,
+                "{percent}"
+            );
+            assert_eq!(
+                data.supports_action(Action::Decrement),
+                decrements,
+                "{percent}"
+            );
+        }
+        let harness = screen(
+            true,
+            State {
+                disabled: true,
+                ..State::default()
+            },
+        );
+        let node = harness.get_by_role_and_label(Role::Slider, "Rate");
+        assert!(node.accesskit_node().is_disabled(), "無効");
+    }
+
+    #[test]
+    fn the_screen_reader_sets_the_value_without_a_frame() {
+        let mut harness = percent_screen_with(33);
+        for (asked, expected) in [(49.0, 49), (51.0, 51), (49.6, 50), (-5.0, 0), (120.0, 100)] {
+            let event = set_value(&harness, asked);
+            frame(&mut harness, vec![event]);
+            assert_eq!(harness.state().percent, expected, "{asked} の指定");
+            assert_eq!(focused(&harness), None, "{asked} の指定");
+        }
+        for (start, actions, expected) in [
+            (50, vec![Action::Increment], 51),
+            (50, vec![Action::Decrement], 49),
+            (50, vec![Action::Increment, Action::Increment], 52),
+            (100, vec![Action::Increment], 100),
+            (0, vec![Action::Decrement], 0),
+        ] {
+            harness.state_mut().percent = start;
+            harness.run();
+            let events = actions
+                .iter()
+                .map(|&action| request(&harness, action, None))
+                .collect();
+            frame(&mut harness, events);
+            assert_eq!(harness.state().percent, expected, "{start} で {actions:?}");
+            assert_eq!(focused(&harness), None, "{start} で {actions:?}");
+        }
+        // 数でない値の指定は使わない
+        harness.state_mut().percent = 40;
+        let event = set_value(&harness, f64::NAN);
+        frame(&mut harness, vec![event]);
+        assert_eq!(harness.state().percent, 40, "数でない値の指定");
+        // 同じ描画の増減と値の指定は、増減の後に値の指定を当てる
+        let events = vec![
+            set_value(&harness, 70.0),
+            request(&harness, Action::Increment, None),
+        ];
+        frame(&mut harness, events);
+        assert_eq!(harness.state().percent, 70, "値の指定と増やす");
+    }
+
+    #[test]
+    fn the_value_the_knob_and_the_screen_reader_agree_after_a_set_value() {
+        let mut harness = percent_screen_with(33);
+        let event = set_value(&harness, 80.0);
+        frame(&mut harness, vec![event]);
+        assert_eq!(harness.state().percent, 80, "値");
+        let node = harness.get_by_role_and_label(Role::Slider, "Rate");
+        assert_eq!(
+            node.accesskit_node().numeric_value(),
+            Some(80.0),
+            "読み上げの値"
+        );
+        assert_slider_look(
+            &painted_shapes(&harness),
+            harness.state().rect,
+            0.8,
+            SLIDER_ENABLED,
+            false,
+            false,
+            "値の指定の描画",
+        );
+    }
+
+    #[test]
+    fn space_enter_and_the_screen_reader_click_leave_the_value() {
+        let mut harness = percent_screen_with(33);
+        focus(&mut harness);
+        let id = harness.state().id;
+        for key in [Key::Space, Key::Enter] {
+            harness.key_press(key);
+            harness.run();
+            assert_eq!(harness.state().percent, 33, "{key:?}");
+            assert_eq!(focused(&harness), Some(id), "{key:?}");
+        }
+        let event = request(&harness, Action::Click, None);
+        frame(&mut harness, vec![event]);
+        harness.run();
+        assert_eq!(harness.state().percent, 33, "読み上げの「押す」");
+        assert_eq!(focused(&harness), Some(id), "読み上げの「押す」");
     }
 }
