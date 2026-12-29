@@ -93,6 +93,7 @@ mod pitch_mark_job;
 mod pitch_mark_store;
 #[cfg(test)]
 mod pitch_marks_tests;
+mod place_query;
 mod plan_elements;
 mod playback;
 #[cfg(test)]
@@ -197,7 +198,7 @@ pub use compare::CompareTarget;
 pub use correction_plan::{
     CorrectionPlan, OverwritePlan, TimingSettings, TimingStatus, TrackTimingResult,
 };
-pub use export_job::{ExportFailure, StartExportError};
+pub use export_job::{ExistingDest, ExportFailure, StartExportError};
 pub use export_request::{
     ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,
     PreparedExport,

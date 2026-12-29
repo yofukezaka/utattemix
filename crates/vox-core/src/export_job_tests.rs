@@ -3,10 +3,12 @@
 //! 途中で止めるテストは、偽のファイル操作 (`ScriptFs`・`FakeFs`) か、ジョブの段の区切りの差し込み口で止める。
 //! 時間は、止まったテストを失敗させる上限にだけ使う。
 
+use std::collections::HashSet;
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, bounded};
@@ -18,6 +20,7 @@ use vox_testkit::{noise, wav_f32, wav_pcm16, wav_pcm24};
 
 use crate::export_audio_tests::{UNKNOWN_ANALYSIS, push_tracks};
 use crate::export_job::{ExportJob, ExportStep};
+use crate::place_query::QueryKind;
 use crate::project_tests::{Rig, RigOptions, file_names, read_bytes};
 use crate::recovery_tests::app_with_leftover;
 use crate::render_playback_tests::{
@@ -25,10 +28,10 @@ use crate::render_playback_tests::{
 };
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_doubles::stop::{StopHandle, StopSignal};
-use crate::test_support::{Capture, FakeFs, TempDir, WAIT_LIMIT, wait_events, wait_idle};
+use crate::test_support::{Capture, FakeFs, TempDir, WAIT_LIMIT, junction, wait_events, wait_idle};
 use crate::timed_playback_tests::{marked, moved_b, show_and_wait};
 use crate::{
-    CacheUsage, Command, ExportChannels, ExportFailure, ExportFormat, ExportRefusal,
+    CacheUsage, Command, ExistingDest, ExportChannels, ExportFailure, ExportFormat, ExportRefusal,
     ExportSettings, JobId, JobKind, PreparedExport, RateChoice, Session, SessionEvent,
     StartExportError,
 };
@@ -88,7 +91,17 @@ fn prepared(
 
 #[track_caller]
 fn start(session: &mut Session, prepared: PreparedExport, dest: &Path) -> JobId {
-    let started = session.start_export(prepared, dest.to_path_buf());
+    start_with(session, prepared, dest, ExistingDest::Overwrite)
+}
+
+#[track_caller]
+fn start_with(
+    session: &mut Session,
+    prepared: PreparedExport,
+    dest: &Path,
+    existing: ExistingDest,
+) -> JobId {
+    let started = session.start_export(prepared, dest.to_path_buf(), existing);
     assert_eq!(started.err(), None, "書き出しを始められる");
     started.unwrap_or(JobId(0))
 }
@@ -752,7 +765,9 @@ fn x5_a_second_export_is_refused() {
     start(&mut rig.session, one, &first);
     stop.wait_arrived();
     assert_eq!(
-        rig.session.start_export(two, second.clone()).err(),
+        rig.session
+            .start_export(two, second.clone(), ExistingDest::Overwrite)
+            .err(),
         Some(StartExportError::AlreadyRunning)
     );
     assert_eq!(
@@ -778,7 +793,9 @@ fn x5_a_cancelled_export_still_blocks_the_next() {
 
     rig.session.cancel_job(id);
     assert_eq!(
-        rig.session.start_export(two, dest.clone()).err(),
+        rig.session
+            .start_export(two, dest.clone(), ExistingDest::Overwrite)
+            .err(),
         Some(StartExportError::AlreadyRunning)
     );
     stop.release();
@@ -937,7 +954,9 @@ fn x8_a_source_file_is_refused() {
         let content = prepared(&rig.session, &float(), None);
 
         assert_eq!(
-            rig.session.start_export(content, dest.clone()).err(),
+            rig.session
+                .start_export(content, dest.clone(), ExistingDest::Overwrite)
+                .err(),
             Some(StartExportError::SourceInUse),
             "{what}"
         );
@@ -957,23 +976,58 @@ fn x8_the_sources_of_the_content_stay_protected() {
     assert!(rig.session.new_project());
 
     assert_eq!(
-        rig.session.start_export(first, source.clone()).err(),
+        rig.session
+            .start_export(first, source.clone(), ExistingDest::Overwrite)
+            .err(),
         Some(StartExportError::SourceInUse)
     );
 
-    // 置き換えの直前の確認も、内容の音源を守る
+    // ジョブを直接始めると、始めの確認で断られる
     let files = rig.session.files_in_use().clone();
+    let script = ScriptFs::new();
     rig.session.start_job(ExportJob::new(
         second,
         source.clone(),
-        Arc::new(RealFileOps) as Arc<dyn FileOps>,
+        ExistingDest::Overwrite,
+        script.clone() as Arc<dyn FileOps>,
         files,
     ));
     assert_eq!(
         wait_idle(&mut rig.session),
         vec![failed(&source, ExportFailure::SourceInUse)]
     );
+    assert_eq!(script.count(Op::CreateNew, TEMP_PATTERN), 0, "音を書かない");
     assert!(std::fs::read(&source).unwrap() == wav, "変わらない");
+}
+
+/// 置き換えの直前の確認も、内容を決めた時点の音源を守る。
+#[test]
+fn s7_the_last_check_also_protects_the_sources_of_the_content() {
+    let (mut rig, script) = script_rig();
+    let real = rig.tmp.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = rig.tmp.path().join("link");
+    junction(&link, &real);
+    let wav = wav_f32(1, 48000, &[0.5; 100]);
+    rig.add_file("link/a.wav", &wav);
+    let content = prepared(&rig.session, &float(), None);
+    assert!(rig.session.new_project());
+    // 始めの確認の時点では、`link` が指す先が分からない
+    std::fs::remove_dir(&link).unwrap();
+    let dest = real.join("a.wav");
+    let stop = script.stop(Op::SyncAll, TEMP_PATTERN);
+    start(&mut rig.session, content, &dest);
+    stop.wait_arrived();
+
+    junction(&link, &real);
+    stop.release();
+
+    assert_eq!(
+        wait_idle(&mut rig.session),
+        vec![failed(&dest, ExportFailure::SourceInUse)]
+    );
+    assert!(std::fs::read(&dest).unwrap() == wav, "変わらない");
+    assert_eq!(file_names(&real), vec!["a.wav".to_string()]);
 }
 
 #[test]
@@ -1031,7 +1085,9 @@ fn a_held_file_is_refused_until_the_hold_is_dropped() {
     let content = prepared(&rig.session, &float(), None);
 
     assert_eq!(
-        rig.session.start_export(content, dest.clone()).err(),
+        rig.session
+            .start_export(content, dest.clone(), ExistingDest::Overwrite)
+            .err(),
         Some(StartExportError::SourceInUse)
     );
     assert!(std::fs::read(&dest).unwrap() == old, "変わらない");
@@ -1082,7 +1138,9 @@ fn x9_refused_exports_create_no_file() {
 
     let content = prepared(&rig.session, &float(), None);
     assert_eq!(
-        rig.session.start_export(content, source).err(),
+        rig.session
+            .start_export(content, source, ExistingDest::Overwrite)
+            .err(),
         Some(StartExportError::SourceInUse)
     );
     empty("使用中の音源");
@@ -1097,7 +1155,9 @@ fn x9_refused_exports_create_no_file() {
     );
     stop.wait_arrived();
     assert_eq!(
-        rig.session.start_export(other, folder.join("b.wav")).err(),
+        rig.session
+            .start_export(other, folder.join("b.wav"), ExistingDest::Overwrite)
+            .err(),
         Some(StartExportError::AlreadyRunning)
     );
     empty("書き出し中");
@@ -1651,4 +1711,830 @@ fn a_range_at_another_rate_is_written() {
     assert_eq!(whole.len(), 88_200);
     assert_eq!(part.len(), 44_100, "22050 フレーム");
     assert_eq!(bits(&part), bits(&whole[22_050..66_150]));
+}
+
+// ---- f221: 場所の確認をジョブの中で行い、応答を待たずにやめる ----
+
+/// 一時ファイルの削除を待つ上限。
+const REMOVAL_WAIT: Duration = Duration::from_millis(500);
+
+/// 上書きの確認が要ることを知らせる出来事。
+fn confirm_needed(dest: &Path) -> SessionEvent {
+    SessionEvent::ExportOverwriteConfirmNeeded {
+        path: dest.to_path_buf(),
+    }
+}
+
+/// 値の違う 2 つの音源 (`a.wav`、`b.wav`) を持つ、偽のファイル操作の治具。
+fn two_source_rig() -> (Rig, Arc<ScriptFs>) {
+    let (mut rig, script) = script_rig();
+    rig.add_file("a.wav", &wav_f32(1, 48000, &[0.25; 100]));
+    rig.add_file("b.wav", &wav_f32(1, 48000, &[0.125; 100]));
+    (rig, script)
+}
+
+/// 止める問い合わせ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Query {
+    /// 名前の有無。
+    Existing,
+    /// 書き出し先の正規化。
+    Dest,
+    /// 音源の正規化。
+    Source,
+}
+
+/// 書き出し先が `out.wav` で、1 つ目の音源が `a.wav` のときの、`query` の最初の問い合わせを止める。
+fn stop_query(script: &ScriptFs, query: Query) -> Arc<StopHandle> {
+    match query {
+        Query::Existing => script.stop(Op::TryExists, "out.wav"),
+        Query::Dest => script.stop(Op::Canonicalize, "out.wav"),
+        Query::Source => script.stop(Op::Canonicalize, "a.wav"),
+    }
+}
+
+/// 止める確認。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Check {
+    First,
+    Last,
+}
+
+/// やめ方。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Quit {
+    /// `キャンセル`。
+    Cancel,
+    /// アプリを閉じる。
+    Close,
+}
+
+/// ジョブ `id` を `quit` でやめて、終わるまで待つ。 出来事は出ない。
+#[track_caller]
+fn quit_job(session: &mut Session, id: JobId, quit: Quit) {
+    match quit {
+        Quit::Cancel => {
+            session.cancel_job(id);
+            assert_eq!(wait_idle(session), Vec::new());
+        }
+        Quit::Close => {
+            session.cancel_all_and_wait();
+            assert!(!session.has_running_jobs());
+        }
+    }
+}
+
+/// `content` を書き出し、`check` の `query` の問い合わせで止まるところまで進める。
+#[track_caller]
+fn start_and_stop_at(
+    session: &mut Session,
+    script: &ScriptFs,
+    content: PreparedExport,
+    dest: &Path,
+    query: Query,
+    check: Check,
+) -> (JobId, Arc<StopHandle>) {
+    // 名前の有無は、始めにしか調べない
+    let existing = match query {
+        Query::Existing => ExistingDest::Ask,
+        _ => ExistingDest::Overwrite,
+    };
+    let (id, stop) = match check {
+        Check::First => {
+            let stop = stop_query(script, query);
+            (start_with(session, content, dest, existing), stop)
+        }
+        Check::Last => {
+            // 始めの確認を通してから、止める規則を足す
+            let sync = script.stop(Op::SyncAll, TEMP_PATTERN);
+            let id = start_with(session, content, dest, existing);
+            sync.wait_arrived();
+            let stop = stop_query(script, query);
+            sync.release();
+            (id, stop)
+        }
+    };
+    stop.wait_arrived();
+    (id, stop)
+}
+
+/// `condition` が真になるまで待つ。
+#[track_caller]
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !condition() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn s1_the_export_starts_and_the_app_works_while_a_query_is_stopped() {
+    for query in [Query::Existing, Query::Dest, Query::Source] {
+        let (mut rig, script) = two_source_rig();
+        let dest = rig.tmp.path().join("out.wav");
+        let stop = stop_query(&script, query);
+        let content = prepared(&rig.session, &float(), None);
+
+        start_with(&mut rig.session, content, &dest, ExistingDest::Ask);
+        stop.wait_arrived();
+
+        let progress = |session: &Session| -> Vec<(JobKind, u8)> {
+            session
+                .jobs()
+                .iter()
+                .map(|job| (job.kind, job.percent))
+                .collect()
+        };
+        assert_eq!(progress(&rig.session), [(JobKind::Export, 0)], "{query:?}");
+        rig.set_volume(-6.0);
+        let other = rig.tmp.write("c.wav", &wav_f32(1, 48000, &[0.5; 100]));
+        rig.session.start_load(TrackRole::CoverVocal, other);
+        assert_eq!(
+            wait_events(&mut rig.session, 1),
+            vec![SessionEvent::TrackAdded(TrackId(3))],
+            "{query:?}: 読み込める"
+        );
+        assert_eq!(progress(&rig.session), [(JobKind::Export, 0)], "{query:?}");
+        assert!(!dest.exists(), "{query:?}");
+
+        stop.release();
+        assert_eq!(
+            wait_idle(&mut rig.session),
+            vec![completed(&dest, None)],
+            "{query:?}"
+        );
+    }
+}
+
+#[test]
+fn s2_s3_a_stopped_query_is_abandoned_without_waiting_for_the_answer() {
+    let cases = [
+        (Query::Existing, Check::First),
+        (Query::Dest, Check::First),
+        (Query::Source, Check::First),
+        (Query::Dest, Check::Last),
+        (Query::Source, Check::Last),
+    ];
+    for quit in [Quit::Cancel, Quit::Close] {
+        for (query, check) in cases {
+            let what = format!("{quit:?} {query:?} {check:?}");
+            let (mut rig, script) = two_source_rig();
+            let dest = existing_dest(&rig.tmp);
+            // 問い合わせのスレッドが持つ分を除いた、偽の操作の持ち主の数
+            let idle = Arc::strong_count(&script);
+            let content = prepared(&rig.session, &float(), None);
+            let (id, stop) =
+                start_and_stop_at(&mut rig.session, &script, content, &dest, query, check);
+            if check == Check::Last {
+                let other = rig.tmp.write("c.wav", &wav_f32(1, 48000, &[0.5; 100]));
+                rig.session.start_load(TrackRole::CoverVocal, other);
+                assert_eq!(
+                    wait_events(&mut rig.session, 1),
+                    vec![SessionEvent::TrackAdded(TrackId(3))],
+                    "{what}: 読み込みを待たせない"
+                );
+            }
+
+            quit_job(&mut rig.session, id, quit);
+
+            assert!(
+                Arc::strong_count(&script) > idle,
+                "{what}: 問い合わせは止まったまま"
+            );
+            assert_untouched(&dest);
+            assert!(rig.session.take_returned_export().is_none(), "{what}");
+            // 問い合わせが残ったまま、次の書き出しを同じ書き出し先に始められる
+            let next = written(&mut rig.session, &float(), None, &dest);
+            let asked = |script: &ScriptFs| {
+                (
+                    script.count(Op::Canonicalize, "*"),
+                    script.count(Op::TryExists, "*"),
+                )
+            };
+            let before = asked(&script);
+
+            stop.release();
+            wait_until("置き去りの問い合わせが終わらない", || {
+                Arc::strong_count(&script) == idle
+            });
+
+            assert_eq!(asked(&script), before, "{what}: 続きを問い合わせない");
+            assert_eq!(rig.session.poll(), Vec::new(), "{what}");
+            assert!(std::fs::read(&dest).unwrap() == next, "{what}");
+        }
+    }
+}
+
+#[test]
+fn s2_a_cancel_before_the_answer_reaches_the_screen_shows_nothing() {
+    // 上書きの確認と、使用中の失敗
+    for existing in [ExistingDest::Ask, ExistingDest::Overwrite] {
+        let mut rig = Rig::new();
+        let real = rig.tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = rig.tmp.path().join("link");
+        junction(&link, &real);
+        rig.add_file("real/a.wav", &wav_f32(1, 48000, &[0.25; 100]));
+        let content = prepared(&rig.session, &float(), None);
+        let id = start_with(&mut rig.session, content, &link.join("a.wav"), existing);
+        wait_until("結果が届かない", || {
+            rig.session.job_host().delivered_count() == 1
+        });
+
+        rig.session.cancel_job(id);
+
+        assert_eq!(wait_idle(&mut rig.session), Vec::new(), "{existing:?}");
+        assert!(rig.session.take_returned_export().is_none(), "{existing:?}");
+    }
+}
+
+/// 最後の確認の問い合わせの途中か、一覧のロックを取った直後。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum At {
+    Query,
+    Locked,
+}
+
+/// 書き出し、最後の確認の `at` で止まるところまで進める。 返すのは、ジョブと、止まっている問い合わせ。
+#[track_caller]
+fn start_and_stop_in_last_check(
+    rig: &mut Rig,
+    script: &ScriptFs,
+    dest: &Path,
+    at: At,
+) -> (JobId, Option<Arc<StopHandle>>) {
+    let content = prepared(&rig.session, &float(), None);
+    match at {
+        At::Query => {
+            let (id, stop) = start_and_stop_at(
+                &mut rig.session,
+                script,
+                content,
+                dest,
+                Query::Dest,
+                Check::Last,
+            );
+            (id, Some(stop))
+        }
+        At::Locked => {
+            let (arrived, _) = wait_cancel_at(&mut rig.session, ExportStep::Locked, 1);
+            let id = start(&mut rig.session, content, dest);
+            assert_arrived(&arrived);
+            (id, None)
+        }
+    }
+}
+
+#[test]
+fn s4_a_removal_that_does_not_answer_is_left_after_the_limit() {
+    for quit in [Quit::Cancel, Quit::Close] {
+        for at in [At::Query, At::Locked] {
+            let what = format!("{quit:?} {at:?}");
+            let (mut rig, script) = two_source_rig();
+            let dest = existing_dest(&rig.tmp);
+            let folder = dest.parent().unwrap().to_path_buf();
+            let removal = script.stop(Op::RemoveFile, TEMP_PATTERN);
+            let (id, query) = start_and_stop_in_last_check(&mut rig, &script, &dest, at);
+            let started = Instant::now();
+
+            if quit == Quit::Cancel {
+                rig.session.cancel_job(id);
+                removal.wait_arrived();
+                // 削除を待つ間は、一覧のロックを持たない
+                assert!(!rig.session.files_in_use().is_locked(), "{what}");
+                let hold = rig.session.hold_source_file(&dest);
+                assert_eq!(
+                    rig.session.job_host().delivered_count(),
+                    0,
+                    "{what}: ジョブは削除を待っている"
+                );
+                drop(hold);
+                assert_eq!(wait_idle(&mut rig.session), Vec::new(), "{what}");
+            } else {
+                rig.session.cancel_all_and_wait();
+                removal.wait_arrived();
+            }
+
+            assert!(started.elapsed() >= REMOVAL_WAIT, "{what}: 上限まで待つ");
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{what}: 削除の終わりを待たない"
+            );
+            assert_eq!(std::fs::read(&dest).unwrap(), ORIGINAL, "{what}");
+            assert_eq!(file_names(&folder).len(), 2, "{what}: 一時ファイルが残る");
+
+            removal.release();
+            if let Some(query) = query {
+                query.release();
+            }
+            wait_until("一時ファイルが消えない", || {
+                file_names(&folder).len() == 1
+            });
+        }
+    }
+}
+
+#[test]
+fn s4_a_removal_that_answers_is_waited_for() {
+    for at in [At::Query, At::Locked] {
+        let (mut rig, script) = two_source_rig();
+        let dest = existing_dest(&rig.tmp);
+        let removal = script.stop(Op::RemoveFile, TEMP_PATTERN);
+        let (id, query) = start_and_stop_in_last_check(&mut rig, &script, &dest, at);
+        rig.session.cancel_job(id);
+        removal.wait_arrived();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(rig.session.poll(), Vec::new(), "{at:?}");
+        assert!(rig.session.has_running_jobs(), "{at:?}: 削除を待つ");
+
+        removal.release();
+
+        assert_eq!(wait_idle(&mut rig.session), Vec::new(), "{at:?}");
+        assert_untouched(&dest);
+        if let Some(query) = query {
+            query.release();
+        }
+    }
+}
+
+#[test]
+fn s4_a_removal_that_cannot_start_leaves_the_file_and_logs() {
+    let capture = Capture::start();
+    let (mut rig, script) = two_source_rig();
+    let dest = existing_dest(&rig.tmp);
+    rig.session
+        .set_failing_export_query_for_test(Some(QueryKind::RemoveTmp));
+    let (id, _) = start_and_stop_in_last_check(&mut rig, &script, &dest, At::Locked);
+
+    quit_job(&mut rig.session, id, Quit::Cancel);
+
+    assert_eq!(script.count(Op::RemoveFile, TEMP_PATTERN), 0, "消さない");
+    assert_eq!(std::fs::read(&dest).unwrap(), ORIGINAL);
+    assert_eq!(file_names(dest.parent().unwrap()).len(), 2);
+    let lines = capture.lines("export temporary file not removed");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("utattemix-export-"), "{lines:?}");
+}
+
+#[test]
+fn s5_the_same_path_is_refused_without_asking_the_file_system() {
+    let mut writer = Rig::new();
+    let (lost, _) = writer.add_file("lost.wav", &wav_f32(1, 48000, &[0.1; 100]));
+    writer.save(&writer.dir("m"));
+    std::fs::remove_file(&lost).unwrap();
+    let (mut rig, script) = script_rig();
+    rig.open(&writer.dir("m.voxproj"));
+    apply(
+        &mut rig.session,
+        Command::SetMute {
+            track: TrackId(1),
+            on: true,
+        },
+    );
+    let (registered, _) = rig.add_file("registered.wav", &wav_f32(1, 48000, &[0.2; 100]));
+    let (undone, _) = rig.add_file("undone.wav", &wav_f32(1, 48000, &[0.3; 100]));
+    assert!(rig.session.undo());
+    let loading = rig
+        .tmp
+        .write("loading.wav", &wav_f32(1, 48000, &[0.4; 100]));
+    let reading = script.stop_read_after("loading.wav", 0);
+    rig.session
+        .start_load(TrackRole::CoverVocal, loading.clone());
+    reading.wait_arrived();
+    let queued = rig.tmp.write("queued.wav", &wav_f32(1, 48000, &[0.5; 100]));
+    let _hold = rig.session.hold_source_file(&queued);
+
+    let refused = |session: &mut Session, content: PreparedExport, dest: PathBuf, existing| {
+        assert_eq!(
+            session.start_export(content, dest.clone(), existing).err(),
+            Some(StartExportError::SourceInUse),
+            "{dest:?} {existing:?}"
+        );
+        assert!(
+            session.jobs().iter().all(|job| job.kind != JobKind::Export),
+            "{dest:?}: 始めない"
+        );
+    };
+    // 大文字と小文字、`..`、`\\?\` の違い。 `sub` はなくても、絶対パスは作れる
+    let spellings = |source: &Path| {
+        let folder = source.parent().unwrap();
+        let name = source.file_name().unwrap().to_string_lossy().into_owned();
+        [
+            source.to_path_buf(),
+            folder.join(name.to_uppercase()),
+            folder.join("sub").join("..").join(&name),
+            PathBuf::from(format!(r"\\?\{}", source.display())),
+        ]
+    };
+    for source in [&registered, &lost, &undone, &loading, &queued] {
+        for dest in spellings(source) {
+            for existing in [ExistingDest::Ask, ExistingDest::Overwrite] {
+                let content = prepared(&rig.session, &float(), None);
+                refused(&mut rig.session, content, dest.clone(), existing);
+            }
+        }
+    }
+    reading.release();
+    wait_idle(&mut rig.session);
+    // 内容を決めた時点だけの音源
+    for dest in spellings(&registered) {
+        for existing in [ExistingDest::Ask, ExistingDest::Overwrite] {
+            assert!(rig.session.new_project());
+            rig.add_file("registered.wav", &wav_f32(1, 48000, &[0.2; 100]));
+            let content = prepared(&rig.session, &float(), None);
+            assert!(rig.session.new_project());
+            refused(&mut rig.session, content, dest.clone(), existing);
+        }
+    }
+
+    assert_eq!(script.count(Op::Canonicalize, "*"), 0);
+    assert_eq!(script.count(Op::TryExists, "*"), 0);
+}
+
+#[test]
+fn s6_a_source_reached_another_way_is_refused_by_the_first_check() {
+    #[derive(Debug, Clone, Copy)]
+    enum Source {
+        Registered,
+        Queued,
+        ContentOnly,
+    }
+    for source in [Source::Registered, Source::Queued, Source::ContentOnly] {
+        let (mut rig, script) = script_rig();
+        let real = rig.tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = rig.tmp.path().join("link");
+        junction(&link, &real);
+        rig.add_track(&[0.25; 100]);
+        let wav = wav_f32(1, 48000, &[0.5; 100]);
+        let path = real.join("a.wav");
+        std::fs::write(&path, &wav).unwrap();
+        let mut hold = None;
+        match source {
+            Source::Queued => hold = Some(rig.session.hold_source_file(&path)),
+            _ => {
+                rig.add_file("real/a.wav", &wav);
+            }
+        }
+        let content = prepared(&rig.session, &float(), None);
+        if matches!(source, Source::ContentOnly) {
+            assert!(rig.session.new_project());
+        }
+        let steps = record_steps(&mut rig.session);
+        let dest = link.join("a.wav");
+
+        start(&mut rig.session, content, &dest);
+
+        assert_eq!(
+            wait_idle(&mut rig.session),
+            vec![failed(&dest, ExportFailure::SourceInUse)],
+            "{source:?}"
+        );
+        assert_eq!(steps.lock().unwrap().len(), 0, "{source:?}: 音を作らない");
+        assert_eq!(script.count(Op::CreateNew, TEMP_PATTERN), 0, "{source:?}");
+        assert!(std::fs::read(&path).unwrap() == wav, "{source:?}");
+        drop(hold);
+    }
+}
+
+#[test]
+fn s7_a_destination_that_becomes_a_source_another_way_is_refused_by_the_last_check() {
+    let (mut rig, script) = script_rig();
+    let real = rig.tmp.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = rig.tmp.path().join("link");
+    junction(&link, &real);
+    rig.add_track(&[0.25; 100]);
+    let old = wav_pcm16(1, 44100, &[1, 2, 3]);
+    let path = real.join("out.wav");
+    std::fs::write(&path, &old).unwrap();
+    let dest = link.join("out.wav");
+    let stop = script.stop(Op::SyncAll, TEMP_PATTERN);
+    let content = prepared(&rig.session, &float(), None);
+    start(&mut rig.session, content, &dest);
+    stop.wait_arrived();
+    rig.session.start_load(TrackRole::CoverVocal, path.clone());
+    wait_events(&mut rig.session, 1);
+
+    stop.release();
+
+    assert_eq!(
+        wait_idle(&mut rig.session),
+        vec![failed(&dest, ExportFailure::SourceInUse)]
+    );
+    assert!(std::fs::read(&path).unwrap() == old, "変わらない");
+    assert_eq!(file_names(&real), vec!["out.wav".to_string()]);
+}
+
+#[test]
+fn s8_an_existing_or_unknown_destination_returns_the_content_for_a_question() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Case {
+        Exists,
+        Error,
+        CannotStart,
+    }
+    for case in [Case::Exists, Case::Error, Case::CannotStart] {
+        let (mut rig, script) = two_source_rig();
+        let dest = rig.tmp.path().join("out.wav");
+        match case {
+            Case::Exists => std::fs::write(&dest, ORIGINAL).unwrap(),
+            Case::Error => {
+                script.fail(Op::TryExists, "out.wav", io::ErrorKind::PermissionDenied, 1)
+            }
+            Case::CannotStart => rig
+                .session
+                .set_failing_export_query_for_test(Some(QueryKind::Existing)),
+        }
+        let before = std::fs::read(&dest).ok();
+        let content = prepared(&rig.session, &float(), None);
+
+        start_with(&mut rig.session, content, &dest, ExistingDest::Ask);
+
+        assert_eq!(
+            wait_idle(&mut rig.session),
+            vec![confirm_needed(&dest)],
+            "{case:?}"
+        );
+        assert_eq!(std::fs::read(&dest).ok(), before, "{case:?}: 変わらない");
+        assert_eq!(script.count(Op::CreateNew, TEMP_PATTERN), 0, "{case:?}");
+        assert_eq!(
+            script.count(Op::Canonicalize, "*"),
+            0,
+            "{case:?}: 名前の有無を先に調べる"
+        );
+        let returned = rig.session.take_returned_export().expect("内容が返る");
+        assert!(rig.session.take_returned_export().is_none(), "{case:?}");
+
+        start(&mut rig.session, returned, &dest);
+
+        assert_eq!(
+            wait_idle(&mut rig.session),
+            vec![completed(&dest, None)],
+            "{case:?}"
+        );
+        assert_eq!(decode(&std::fs::read(&dest).unwrap()).1, vec![0.375; 200]);
+    }
+}
+
+#[test]
+fn s8_a_new_name_is_written_and_overwrite_does_not_ask() {
+    let (mut rig, script) = two_source_rig();
+    let dest = rig.tmp.path().join("out.wav");
+    let content = prepared(&rig.session, &float(), None);
+
+    start_with(&mut rig.session, content, &dest, ExistingDest::Ask);
+    assert_eq!(wait_idle(&mut rig.session), vec![completed(&dest, None)]);
+    assert!(rig.session.take_returned_export().is_none());
+    assert_eq!(script.count(Op::TryExists, "out.wav"), 1);
+
+    let content = prepared(&rig.session, &float(), None);
+    start(&mut rig.session, content, &dest);
+    assert_eq!(wait_idle(&mut rig.session), vec![completed(&dest, None)]);
+    assert_eq!(script.count(Op::TryExists, "out.wav"), 1, "調べない");
+}
+
+#[test]
+fn s8_a_returned_content_is_dropped_by_the_next_export_and_by_closing() {
+    let mut rig = Rig::new();
+    rig.add_track(&[0.25; 100]);
+    let dest = existing_dest(&rig.tmp);
+    let other = rig.tmp.path().join("other.wav");
+    let ask = |rig: &mut Rig| {
+        let content = prepared(&rig.session, &float(), None);
+        start_with(&mut rig.session, content, &dest, ExistingDest::Ask);
+        assert_eq!(wait_idle(&mut rig.session), vec![confirm_needed(&dest)]);
+    };
+
+    ask(&mut rig);
+    written(&mut rig.session, &float(), None, &other);
+    assert!(rig.session.take_returned_export().is_none(), "次の書き出し");
+
+    ask(&mut rig);
+    rig.session.cancel_all_and_wait();
+    assert!(rig.session.take_returned_export().is_none(), "閉じる");
+
+    ask(&mut rig);
+    assert!(rig.session.new_project());
+    assert!(
+        rig.session.take_returned_export().is_some(),
+        "差し替えでは捨てない"
+    );
+}
+
+#[test]
+fn s9_the_question_does_not_wait_for_the_sources_and_the_answer_is_checked_again() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Spelling {
+        Same,
+        Junction,
+    }
+    for spelling in [Spelling::Same, Spelling::Junction] {
+        let (mut rig, script) = two_source_rig();
+        let real = rig.tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = rig.tmp.path().join("link");
+        junction(&link, &real);
+        let path = real.join("out.wav");
+        let old = wav_pcm16(1, 44100, &[1, 2, 3]);
+        std::fs::write(&path, &old).unwrap();
+        let dest = match spelling {
+            Spelling::Same => path.clone(),
+            Spelling::Junction => link.join("out.wav"),
+        };
+        let sources = script.stop(Op::Canonicalize, "a.wav");
+        let content = prepared(&rig.session, &float(), None);
+        start_with(&mut rig.session, content, &dest, ExistingDest::Ask);
+
+        assert_eq!(
+            wait_idle(&mut rig.session),
+            vec![confirm_needed(&dest)],
+            "{spelling:?}"
+        );
+        let returned = rig.session.take_returned_export().expect("内容が返る");
+        sources.release();
+        rig.session.start_load(TrackRole::CoverVocal, path.clone());
+        wait_events(&mut rig.session, 1);
+
+        let started = rig
+            .session
+            .start_export(returned, dest.clone(), ExistingDest::Overwrite);
+
+        match spelling {
+            Spelling::Same => {
+                assert_eq!(started.err(), Some(StartExportError::SourceInUse));
+            }
+            Spelling::Junction => {
+                assert_eq!(started.err(), None);
+                assert_eq!(
+                    wait_idle(&mut rig.session),
+                    vec![failed(&dest, ExportFailure::SourceInUse)]
+                );
+            }
+        }
+        assert!(std::fs::read(&path).unwrap() == old, "{spelling:?}");
+    }
+}
+
+#[test]
+fn s10_a_check_that_cannot_run_fails_without_touching_the_destination() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum How {
+        CannotStart,
+        Panic,
+    }
+    for check in [Check::First, Check::Last] {
+        for how in [How::CannotStart, How::Panic] {
+            let what = format!("{check:?} {how:?}");
+            let (mut rig, script) = two_source_rig();
+            let dest = existing_dest(&rig.tmp);
+            if how == How::CannotStart {
+                let kind = match check {
+                    Check::First => QueryKind::FirstCheck,
+                    Check::Last => QueryKind::LastCheck,
+                };
+                rig.session.set_failing_export_query_for_test(Some(kind));
+            }
+            let content = prepared(&rig.session, &float(), None);
+            let sync = script.stop(Op::SyncAll, TEMP_PATTERN);
+            if how == How::Panic && check == Check::First {
+                script.panic(Op::Canonicalize, "out.wav");
+            }
+            start(&mut rig.session, content, &dest);
+            if check == Check::Last {
+                sync.wait_arrived();
+                if how == How::Panic {
+                    script.panic(Op::Canonicalize, "out.wav");
+                }
+            }
+            sync.release();
+
+            assert_eq!(
+                wait_idle(&mut rig.session),
+                vec![failed(&dest, ExportFailure::Other)],
+                "{what}"
+            );
+            assert_untouched(&dest);
+            let written = match check {
+                Check::First => 0,
+                Check::Last => 1,
+            };
+            assert_eq!(script.count(Op::CreateNew, TEMP_PATTERN), written, "{what}");
+        }
+    }
+}
+
+/// 問い合わせがエラーで返ったときは、残った鍵で比べる。
+#[test]
+fn s10_an_error_answer_compares_the_remaining_keys() {
+    for check in [Check::First, Check::Last] {
+        let (mut rig, script) = script_rig();
+        let real = rig.tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = rig.tmp.path().join("link");
+        junction(&link, &real);
+        rig.add_track(&[0.25; 100]);
+        let wav = wav_f32(1, 48000, &[0.5; 100]);
+        let path = real.join("a.wav");
+        std::fs::write(&path, &wav).unwrap();
+        let dest = link.join("a.wav");
+        // ファイルの正規化は失敗し、フォルダの正規化は成功する
+        let fail = |script: &ScriptFs| {
+            script.fail(
+                Op::Canonicalize,
+                "a.wav",
+                io::ErrorKind::PermissionDenied,
+                u64::MAX,
+            );
+        };
+        let load = |rig: &mut Rig| {
+            rig.session.start_load(TrackRole::CoverVocal, path.clone());
+            wait_events(&mut rig.session, 1);
+        };
+        let content = prepared(&rig.session, &float(), None);
+        let sync = script.stop(Op::SyncAll, TEMP_PATTERN);
+        if check == Check::First {
+            fail(&script);
+            load(&mut rig);
+        }
+        start(&mut rig.session, content, &dest);
+        if check == Check::Last {
+            sync.wait_arrived();
+            fail(&script);
+            load(&mut rig);
+        }
+        sync.release();
+
+        assert_eq!(
+            wait_idle(&mut rig.session),
+            vec![failed(&dest, ExportFailure::SourceInUse)],
+            "{check:?}: 残った鍵が同じ"
+        );
+        assert!(std::fs::read(&path).unwrap() == wav, "{check:?}");
+    }
+
+    // 残った鍵が違えば書き出す
+    let (mut rig, script) = two_source_rig();
+    script.fail(
+        Op::Canonicalize,
+        "*",
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+    let dest = rig.tmp.path().join("out.wav");
+    written(&mut rig.session, &float(), None, &dest);
+}
+
+#[test]
+fn s1_the_places_are_asked_on_their_own_threads() {
+    let (mut rig, script) = two_source_rig();
+    let dest = rig.tmp.path().join("out.wav");
+    let content = prepared(&rig.session, &float(), None);
+    start_with(&mut rig.session, content, &dest, ExistingDest::Ask);
+    assert_eq!(wait_idle(&mut rig.session), vec![completed(&dest, None)]);
+
+    let ui = std::thread::current().id();
+    let job = script.called_from(Op::CreateNew, TEMP_PATTERN)[0];
+    let existing = script.called_from(Op::TryExists, "out.wav");
+    let checks: HashSet<ThreadId> = script
+        .called_from(Op::Canonicalize, "*")
+        .into_iter()
+        .collect();
+    assert_eq!(existing.len(), 1);
+    assert_eq!(checks.len(), 2, "確認 1 回につきスレッド 1 つ");
+    for thread in checks.iter().chain(&existing) {
+        assert!(
+            *thread != ui && *thread != job,
+            "別のスレッドで問い合わせる"
+        );
+    }
+}
+
+#[test]
+fn the_log_says_the_job_stopped_for_the_question() {
+    let capture = Capture::start();
+    let mut rig = Rig::new();
+    rig.add_track(&[0.25; 100]);
+    let dest = existing_dest(&rig.tmp);
+    let content = prepared(&rig.session, &float(), None);
+    start_with(&mut rig.session, content, &dest, ExistingDest::Ask);
+    assert_eq!(wait_idle(&mut rig.session), vec![confirm_needed(&dest)]);
+
+    let lines = capture.lines("job stopped");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("INFO"), "{lines:?}");
+    assert!(lines[0].contains("kind=export"), "{lines:?}");
+    assert!(
+        lines[0].contains("reason=overwrite confirmation needed"),
+        "{lines:?}"
+    );
+    // 読み込みのジョブの行は数えない
+    for message in ["job completed", "job failed"] {
+        let others = capture.lines(message);
+        assert!(
+            others.iter().all(|line| !line.contains("kind=export")),
+            "{others:?}"
+        );
+    }
 }

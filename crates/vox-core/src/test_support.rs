@@ -406,6 +406,18 @@ impl Capture {
     }
 }
 
+/// `link` を、`target` のフォルダを指すジャンクションにする。 ジャンクションは、管理者でなくても作れる。
+pub(crate) fn junction(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("mklink を実行できる");
+    assert!(status.success(), "ジャンクションを作れる");
+}
+
 // ---- 待ち ----
 
 /// 実行中のジョブがなくなるまで `poll` を繰り返し、その間の出来事を集める。

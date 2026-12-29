@@ -2,12 +2,18 @@
 //! 調べる。
 //! `Session` (UI スレッド) とジョブが共有する。
 //!
-//! 一覧のロックを持ったまま、場所の正規化などのファイル操作をしない。 UI スレッドが、ネットワークの場所の
-//! 遅い応答を待たないようにするためである。 ロックを持ったまま置き換える理由は
-//! `docs/thoughts/2026-12-24-export-dest-in-use.md`。
+//! ネットワークの場所は応答が遅いか、返らないことがある。 そのため、UI スレッドは絶対パスの比較
+//! (`is_same_place`) だけを行う。 場所の正規化は、ジョブ (`check_unused`・`lock_unless_used`) が別のスレッドで
+//! 行い、応答を待たずにやめられる。 一覧のロックを持ったまま、正規化などのファイル操作をしない。 ロックを持った
+//! まま置き換える理由は `docs/thoughts/2026-12-24-export-dest-in-use.md`。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+use vox_io::FileOps;
+
+use crate::place_query::{PlaceQueries, QueryError, QueryKind};
 
 #[derive(Default)]
 struct List {
@@ -51,8 +57,8 @@ pub struct SourceFileHold {
 
 /// 一覧を変えられない間の印。 持っている間、`reading` と `set_registered` は待つ。
 ///
-/// これを持つスレッドで、`ReadingGuard` を捨てたり、`reading`・`set_registered`・`lock_unless_used` を
-/// 呼んだりすると、自分のロックを待って止まる。
+/// これを持つスレッドで、`ReadingGuard` を捨てたり、`reading`・`set_registered`・`is_same_place`・
+/// `check_unused`・`lock_unless_used` を呼んだりすると、自分のロックを待って止まる。
 pub(crate) struct FilesInUseLock<'a> {
     _list: MutexGuard<'a, List>,
 }
@@ -64,6 +70,17 @@ pub(crate) enum LockRefusal {
     InUse,
     /// 調べている途中で中止した。
     Cancelled,
+    /// 調べられなかった (問い合わせのスレッドを作れないか、panic した)。
+    Failed,
+}
+
+/// 使用中かを調べる問い合わせの出し方。
+pub(crate) struct Lookup {
+    pub(crate) fs: Arc<dyn FileOps>,
+    pub(crate) queries: PlaceQueries,
+    pub(crate) kind: QueryKind,
+    /// 中止の旗。 問い合わせのスレッドと共有し、真なら、結果を待つのをやめ、続きの場所も調べない。
+    pub(crate) cancel: Arc<AtomicBool>,
 }
 
 impl FilesInUse {
@@ -91,72 +108,130 @@ impl FilesInUse {
         list.revision += 1;
     }
 
+    /// その時点の、番号と、一覧のすべての場所。
+    fn snapshot(&self) -> (u64, Vec<PathBuf>) {
+        let list = self.list();
+        let paths = list
+            .registered
+            .iter()
+            .chain(list.reading.iter().map(|(_, path)| path))
+            .cloned()
+            .collect();
+        (list.revision, paths)
+    }
+
+    /// `dest` が、使用中のファイルか `also` のどれかと、絶対パスで同じ場所か。 大文字と小文字、`..`、`\\?\` の
+    /// 有無の違いは同じとする。 ファイルシステムに問い合わせないので、UI スレッドから呼べる。 リンクをたどらないと
+    /// 分からない同じファイルは、`check_unused` と `lock_unless_used` が調べる。
+    pub(crate) fn is_same_place(&self, dest: &Path, also: &[PathBuf]) -> bool {
+        let (_, paths) = self.snapshot();
+        let dest_key = key_text(&absolute_place(dest));
+        also.iter()
+            .chain(&paths)
+            .any(|path| key_text(&absolute_place(path)) == dest_key)
+    }
+
+    /// `dest` が、使用中のファイルとも `also` のどれとも違うかを、今の一覧で 1 回だけ調べる。 調べる間に一覧が
+    /// 変わっても、調べ直さない (置き換えの直前の `lock_unless_used` が調べ直す)。
+    pub(crate) fn check_unused(
+        &self,
+        dest: &Path,
+        also: &[PathBuf],
+        lookup: &Lookup,
+    ) -> Result<(), LockRefusal> {
+        self.compare(dest, also, lookup).map(|_| ())
+    }
+
     /// `dest` が、使用中のファイルとも `also` のどれとも違えば、一覧のロックを返す。 場所の正規化はロックの外で
-    /// 行い、その間に一覧が変わったら調べ直す。 ネットワークの場所は応答が遅いことがあるので、`cancelled` を
-    /// ファイル 1 つを調べるごとに見て、真ならやめる。
+    /// 行い、その間に一覧が変わったら調べ直す。
     pub(crate) fn lock_unless_used(
         &self,
         dest: &Path,
         also: &[PathBuf],
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<FilesInUseLock<'_>, LockRefusal> {
-        self.lock_unless_used_keyed(dest, also, cancelled, file_keys)
-    }
-
-    /// `lock_unless_used` の本体。 `keys_of` は、比べるための鍵を場所から作る。
-    fn lock_unless_used_keyed(
-        &self,
-        dest: &Path,
-        also: &[PathBuf],
-        cancelled: &dyn Fn() -> bool,
-        mut keys_of: impl FnMut(&Path) -> Vec<String>,
+        lookup: &Lookup,
     ) -> Result<FilesInUseLock<'_>, LockRefusal> {
         loop {
-            let (revision, paths) = {
-                let list = self.list();
-                let paths: Vec<PathBuf> = list
-                    .registered
-                    .iter()
-                    .chain(list.reading.iter().map(|(_, path)| path))
-                    .cloned()
-                    .collect();
-                (list.revision, paths)
-            };
-            // 書き出し先の鍵も、調べ直すたびに作り直す (ファイルやフォルダができると、鍵が増える)
-            let dest_keys = keys_of(dest);
-            for path in also.iter().chain(&paths) {
-                if cancelled() {
-                    return Err(LockRefusal::Cancelled);
-                }
-                if share_a_key(&keys_of(path), &dest_keys) {
-                    return Err(LockRefusal::InUse);
-                }
-            }
+            let revision = self.compare(dest, also, lookup)?;
             let list = self.list();
             if list.revision == revision {
                 return Ok(FilesInUseLock { _list: list });
             }
         }
     }
+
+    /// 今の一覧と `also` を、`dest` と比べる。 使っていなければ、比べた一覧の番号を返す。 比べるのは別のスレッドで
+    /// 行う。 そのスレッドは一覧に触れないので、置き去りになっても、読み込みと次の書き出しを止めない。
+    fn compare(&self, dest: &Path, also: &[PathBuf], lookup: &Lookup) -> Result<u64, LockRefusal> {
+        let (revision, mut paths) = self.snapshot();
+        paths.splice(0..0, also.iter().cloned());
+        let (fs, cancel) = (Arc::clone(&lookup.fs), Arc::clone(&lookup.cancel));
+        let dest = dest.to_path_buf();
+        let used = lookup.queries.ask(lookup.kind, &lookup.cancel, move || {
+            is_one_of(fs.as_ref(), &dest, &paths, &cancel)
+        });
+        match used {
+            Ok(Some(false)) => Ok(revision),
+            Ok(Some(true)) => Err(LockRefusal::InUse),
+            Ok(None) | Err(QueryError::Cancelled) => Err(LockRefusal::Cancelled),
+            Err(QueryError::Failed | QueryError::TimedOut) => Err(LockRefusal::Failed),
+        }
+    }
+
+    /// 一覧のロックを誰かが持っているか (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self) -> bool {
+        matches!(
+            self.list.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+}
+
+/// `dest` が `paths` のどれかと同じファイルか。 `cancel` が真になって途中でやめたら `None`。
+fn is_one_of(
+    fs: &dyn FileOps,
+    dest: &Path,
+    paths: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Option<bool> {
+    // 書き出し先の鍵も、調べ直すたびに作り直す (ファイルやフォルダができると、鍵が増える)
+    let dest_keys = file_keys(fs, dest, cancel)?;
+    for path in paths {
+        if share_a_key(&file_keys(fs, path, cancel)?, &dest_keys) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// 絶対パス。 作れない場所 (空のパス) は、そのまま使う。 ファイルシステムには問い合わせない。
+fn absolute_place(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// 場所を比べるための鍵の組。 どれか 1 つでも同じなら、同じファイルとする。
 ///
 /// ファイルやフォルダの有無が変わっても比べられるように、次を並べる: 絶対パス、ファイルがあれば正規化した場所、
 /// 親のフォルダがあれば、親を正規化して名前をつないだ場所。
-fn file_keys(path: &Path) -> Vec<String> {
-    // 絶対パスを作れない場所 (空のパス) は、そのまま使う
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let resolved = std::fs::canonicalize(&absolute).ok();
-    let in_resolved_folder = absolute
-        .parent()
-        .zip(absolute.file_name())
-        .and_then(|(folder, name)| Some(std::fs::canonicalize(folder).ok()?.join(name)));
-    [Some(absolute), resolved, in_resolved_folder]
-        .into_iter()
-        .flatten()
-        .map(|form| key_text(&form))
-        .collect()
+///
+/// 正規化の問い合わせの前に毎回 `cancel` を見て、真ならやめて `None` を返す。
+fn file_keys(fs: &dyn FileOps, path: &Path, cancel: &AtomicBool) -> Option<Vec<String>> {
+    let absolute = absolute_place(path);
+    // 外の `None` はやめたこと、内の `None` は正規化できないこと
+    let resolve =
+        |place: &Path| (!cancel.load(Ordering::SeqCst)).then(|| fs.canonicalize(place).ok());
+    let resolved = resolve(&absolute)?;
+    let in_resolved_folder = match absolute.parent().zip(absolute.file_name()) {
+        Some((folder, name)) => resolve(folder)?.map(|folder| folder.join(name)),
+        None => None,
+    };
+    Some(
+        [Some(absolute), resolved, in_resolved_folder]
+            .into_iter()
+            .flatten()
+            .map(|form| key_text(&form))
+            .collect(),
+    )
 }
 
 /// 小文字にして、`\\?\` の付いた書き方と付かない書き方を同じにする (`canonicalize` の結果には付く)。
@@ -178,18 +253,19 @@ fn share_a_key(a: &[String], b: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::io;
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     use crossbeam_channel::bounded;
-    use vox_io::Stage;
+    use vox_io::{RealFileOps, Stage};
 
     use super::*;
     use crate::project_tests::f030::{F, name_of, saved_f_and_g};
     use crate::project_tests::{Rig, RigOptions, missing_project, rewrite_json};
     use crate::test_doubles::project_fs::{Op, ScriptFs};
     use crate::test_support::{
-        TempDir, WAIT_LIMIT, l1_wav, panicking_hook, stopping_hook, wait_idle,
+        TempDir, WAIT_LIMIT, junction, l1_wav, panicking_hook, stopping_hook, wait_idle,
     };
     use crate::{SessionEvent, TrackRole};
     use vox_testkit::wav_pcm16;
@@ -197,9 +273,67 @@ mod tests {
     /// 「ロックを持っている間は戻らない」ことを確かめるときに待つ時間。
     const BLOCKED_FOR: Duration = Duration::from_millis(200);
 
+    /// `fs` に問い合わせ、`cancel` で中止する出し方。
+    fn lookup(fs: Arc<dyn FileOps>, cancel: &Arc<AtomicBool>) -> Lookup {
+        Lookup {
+            fs,
+            queries: PlaceQueries::default(),
+            kind: QueryKind::LastCheck,
+            cancel: Arc::clone(cancel),
+        }
+    }
+
+    /// 実ファイルに問い合わせ、中止しない出し方。
+    fn real_lookup() -> Lookup {
+        lookup(Arc::new(RealFileOps), &Arc::default())
+    }
+
+    /// 問い合わせる場所を受け取る処理。
+    type PathHook = Box<dyn FnMut(&Path) + Send>;
+
+    /// 正規化の問い合わせのたびに、処理を差し込むファイル操作。
+    struct HookFs(Mutex<PathHook>);
+
+    impl HookFs {
+        fn new(hook: impl FnMut(&Path) + Send + 'static) -> Arc<HookFs> {
+            Arc::new(HookFs(Mutex::new(Box::new(hook))))
+        }
+    }
+
+    impl FileOps for HookFs {
+        fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+            (self.0.lock().unwrap())(path);
+            RealFileOps.canonicalize(path)
+        }
+    }
+
+    /// `HookFs` を通して調べ、ロックを返すか、返せない理由を返す。 1 つ目のファイル `at` の正規化で、`then` を
+    /// 1 回だけ行う。
+    fn refusal_with(
+        files: &FilesInUse,
+        dest: &Path,
+        at: &Path,
+        then: impl FnOnce() + Send + 'static,
+    ) -> Option<LockRefusal> {
+        let at = at.to_path_buf();
+        let mut then = Some(then);
+        let watched = files.clone();
+        let fs = HookFs::new(move |path| {
+            assert!(!watched.is_locked(), "場所の正規化の間は、ロックを持たない");
+            if path == at
+                && let Some(then) = then.take()
+            {
+                then();
+            }
+        });
+        files
+            .lock_unless_used(dest, &[], &lookup(fs, &Arc::default()))
+            .err()
+    }
+
     /// ロックを返せない理由。 返せるなら `None`。
     fn refusal(files: &FilesInUse, dest: &Path, also: &[PathBuf]) -> Option<LockRefusal> {
-        files.lock_unless_used(dest, also, &|| false).err()
+        files.lock_unless_used(dest, also, &real_lookup()).err()
     }
 
     /// `path` が使用中のファイルか。
@@ -213,7 +347,8 @@ mod tests {
 
     /// 2 つの場所が、同じファイルとして比べられるか。
     fn is_same_file(a: &Path, b: &Path) -> bool {
-        share_a_key(&file_keys(a), &file_keys(b))
+        let keys = |path| file_keys(&RealFileOps, path, &AtomicBool::new(false));
+        share_a_key(&keys(a).unwrap(), &keys(b).unwrap())
     }
 
     /// `a.wav` と中身の違う WAV。
@@ -229,18 +364,6 @@ mod tests {
             assert!(Instant::now() < deadline, "開くジョブが終わらない");
             std::thread::yield_now();
         }
-    }
-
-    /// `link` を、`target` のフォルダを指すジャンクションにする。 ジャンクションは、管理者でなくても作れる。
-    fn junction(link: &Path, target: &Path) {
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .expect("mklink を実行できる");
-        assert!(status.success(), "ジャンクションを作れる");
     }
 
     /// 2 つの音源 (`a.wav`、`b.wav`) を持つプロジェクトを保存する。 `(プロジェクト, a のパス, b のパス)`。
@@ -342,7 +465,7 @@ mod tests {
         let tmp = TempDir::new("in-use-lock");
         let dest = tmp.path().join("out.wav");
         let files = FilesInUse::default();
-        let lock = files.lock_unless_used(&dest, &[], &|| false);
+        let lock = files.lock_unless_used(&dest, &[], &real_lookup());
         assert!(lock.is_ok(), "使っていないファイルはロックできる");
 
         let (read_tx, read_rx) = bounded(1);
@@ -380,25 +503,24 @@ mod tests {
     fn a_reader_that_starts_while_comparing_is_found_and_no_lock_is_held_then() {
         let tmp = TempDir::new("in-use-recheck");
         let dest = tmp.path().join("out.wav");
+        let other = tmp.path().join("other.wav");
         let files = FilesInUse::default();
-        files.set_registered(vec![tmp.path().join("other.wav")]);
-        let mut added = None;
+        files.set_registered(vec![other.clone()]);
+        let added = Arc::new(Mutex::new(None));
+        let (kept, reader, read) = (Arc::clone(&added), files.clone(), dest.clone());
 
-        let lock = files.lock_unless_used_keyed(&dest, &[], &|| false, |path| {
-            assert!(
-                files.list.try_lock().is_ok(),
-                "場所の正規化の間は、ロックを持たない"
-            );
-            // 一覧の場所を比べている間に、書き出し先の読み込みが始まる
-            if path != dest && added.is_none() {
-                added = Some(files.reading(&dest));
-            }
-            file_keys(path)
+        // 一覧の場所を比べている間に、書き出し先の読み込みが始まる
+        let refused = refusal_with(&files, &dest, &other, move || {
+            *kept.lock().unwrap() = Some(reader.reading(&read));
         });
 
-        assert!(added.is_some(), "比べている間に読み込みが始まった");
         assert!(
-            matches!(lock, Err(LockRefusal::InUse)),
+            added.lock().unwrap().is_some(),
+            "比べている間に読み込みが始まった"
+        );
+        assert_eq!(
+            refused,
+            Some(LockRefusal::InUse),
             "調べ直して、使用中と分かる"
         );
     }
@@ -407,22 +529,25 @@ mod tests {
     fn a_file_created_while_comparing_is_still_found() {
         let tmp = TempDir::new("in-use-created");
         let dest = tmp.path().join("out.wav");
+        let other = tmp.path().join("other.wav");
         let files = FilesInUse::default();
-        files.set_registered(vec![tmp.path().join("other.wav")]);
-        let mut added = None;
+        files.set_registered(vec![other.clone()]);
+        let added = Arc::new(Mutex::new(None));
+        let (kept, reader, read) = (Arc::clone(&added), files.clone(), dest.clone());
 
-        let lock = files.lock_unless_used_keyed(&dest, &[], &|| false, |path| {
-            // 書き出し先の鍵を作った後で、そのファイルが作られて、読み込みが始まる
-            if path != dest && added.is_none() {
-                std::fs::write(&dest, b"a").unwrap();
-                added = Some(files.reading(&dest));
-            }
-            file_keys(path)
+        // 書き出し先の鍵を作った後で、そのファイルが作られて、読み込みが始まる
+        let refused = refusal_with(&files, &dest, &other, move || {
+            std::fs::write(&read, b"a").unwrap();
+            *kept.lock().unwrap() = Some(reader.reading(&read));
         });
 
-        assert!(added.is_some(), "比べている間に読み込みが始まった");
         assert!(
-            matches!(lock, Err(LockRefusal::InUse)),
+            added.lock().unwrap().is_some(),
+            "比べている間に読み込みが始まった"
+        );
+        assert_eq!(
+            refused,
+            Some(LockRefusal::InUse),
             "できたばかりのファイルも、使用中と分かる"
         );
     }
@@ -473,22 +598,25 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         let link = tmp.path().join("link");
         let dest = link.join("out.wav");
+        let other = tmp.path().join("other.wav");
         let files = FilesInUse::default();
-        files.set_registered(vec![tmp.path().join("other.wav")]);
-        let mut added = None;
+        files.set_registered(vec![other.clone()]);
+        let added = Arc::new(Mutex::new(None));
+        let (kept, reader) = (Arc::clone(&added), files.clone());
 
-        let lock = files.lock_unless_used_keyed(&dest, &[], &|| false, |path| {
-            // 書き出し先の鍵を作った後で、そのフォルダがジャンクションとしてでき、実体の場所の読み込みが始まる
-            if path != dest && added.is_none() {
-                junction(&link, &real);
-                added = Some(files.reading(&real.join("out.wav")));
-            }
-            file_keys(path)
+        // 書き出し先の鍵を作った後で、そのフォルダがジャンクションとしてでき、実体の場所の読み込みが始まる
+        let refused = refusal_with(&files, &dest, &other, move || {
+            junction(&link, &real);
+            *kept.lock().unwrap() = Some(reader.reading(&real.join("out.wav")));
         });
 
-        assert!(added.is_some(), "比べている間に読み込みが始まった");
         assert!(
-            matches!(lock, Err(LockRefusal::InUse)),
+            added.lock().unwrap().is_some(),
+            "比べている間に読み込みが始まった"
+        );
+        assert_eq!(
+            refused,
+            Some(LockRefusal::InUse),
             "書き出し先の鍵を作り直して、使用中と分かる"
         );
     }
@@ -497,46 +625,177 @@ mod tests {
     fn another_file_starting_while_comparing_only_causes_a_recheck() {
         let tmp = TempDir::new("in-use-unrelated");
         let dest = tmp.path().join("out.wav");
+        let first = tmp.path().join("a.wav");
         let files = FilesInUse::default();
-        files.set_registered(vec![tmp.path().join("a.wav")]);
-        let mut added = None;
+        files.set_registered(vec![first.clone()]);
+        let added = Arc::new(Mutex::new(None));
+        let (kept, reader) = (Arc::clone(&added), files.clone());
+        let unrelated = tmp.path().join("b.wav");
 
-        let lock = files.lock_unless_used_keyed(&dest, &[], &|| false, |path| {
-            if path != dest && added.is_none() {
-                added = Some(files.reading(&tmp.path().join("b.wav")));
-            }
-            file_keys(path)
+        let refused = refusal_with(&files, &dest, &first, move || {
+            *kept.lock().unwrap() = Some(reader.reading(&unrelated));
         });
 
-        assert!(added.is_some(), "比べている間に読み込みが始まった");
-        assert_eq!(lock.err(), None, "調べ直して、ロックを返す");
+        assert!(
+            added.lock().unwrap().is_some(),
+            "比べている間に読み込みが始まった"
+        );
+        assert_eq!(refused, None, "調べ直して、ロックを返す");
     }
 
     #[test]
     fn a_cancel_is_checked_for_every_file() {
         let tmp = TempDir::new("in-use-cancel");
-        let dest = tmp.path().join("out.wav");
-        let first = tmp.path().join("a.wav");
+        let folder = tmp.path().to_path_buf();
+        let dest = folder.join("out.wav");
+        let first = folder.join("a.wav");
         let files = FilesInUse::default();
-        files.set_registered(vec![first.clone(), tmp.path().join("b.wav")]);
-        let cancelled = Cell::new(false);
-        let mut compared = Vec::new();
+        files.set_registered(vec![first.clone(), folder.join("b.wav")]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let fs = {
+            let (cancel, asked, first) = (Arc::clone(&cancel), Arc::clone(&asked), first.clone());
+            HookFs::new(move |path| {
+                asked.lock().unwrap().push(path.to_path_buf());
+                // 1 つ目の音源を調べている間に中止する
+                if path == first {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            })
+        };
 
-        let lock = files.lock_unless_used_keyed(&dest, &[], &|| cancelled.get(), |path| {
-            // 1 つ目の音源を調べている間に中止する
-            if path != dest {
-                compared.push(path.to_path_buf());
-                cancelled.set(true);
-            }
-            file_keys(path)
-        });
+        let refused = files
+            .lock_unless_used(&dest, &[], &lookup(fs.clone(), &cancel))
+            .err();
 
-        assert_eq!(lock.err(), Some(LockRefusal::Cancelled));
-        assert_eq!(compared, vec![first.clone()], "次の音源は調べない");
+        assert_eq!(refused, Some(LockRefusal::Cancelled));
+        // 置き去りにした問い合わせが終わってから確かめる
+        wait_until_alone(&fs);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![dest.clone(), folder, first.clone()],
+            "中止の後は、同じ音源のフォルダも、次の音源も調べない"
+        );
         // 一覧のほかのファイルを調べる前にも確かめる
         files.set_registered(Vec::new());
-        let lock = files.lock_unless_used(&dest, &[first], &|| true);
-        assert_eq!(lock.err(), Some(LockRefusal::Cancelled));
+        asked.lock().unwrap().clear();
+        let refused = files
+            .lock_unless_used(&dest, &[first], &lookup(fs.clone(), &cancel))
+            .err();
+        assert_eq!(refused, Some(LockRefusal::Cancelled));
+        assert_eq!(asked.lock().unwrap().len(), 0, "何も調べない");
+    }
+
+    /// `fs` を持つのがテストだけになる (問い合わせのスレッドが終わる) まで待つ。
+    fn wait_until_alone(fs: &Arc<HookFs>) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while Arc::strong_count(fs) > 1 {
+            assert!(Instant::now() < deadline, "問い合わせが終わらない");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn s5_the_same_place_is_told_from_the_absolute_paths_alone() {
+        let tmp = TempDir::new("in-use-same-place");
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = tmp.path().join("link");
+        junction(&link, &real);
+        let registered = real.join("a.wav");
+        std::fs::write(&registered, b"a").unwrap();
+        let reading = tmp.path().join("r.wav");
+        let extra = tmp.path().join("e.wav");
+        let files = FilesInUse::default();
+        files.set_registered(vec![registered.clone()]);
+        let _guard = files.reading(&reading);
+        let also = [extra.clone()];
+        let verbatim = PathBuf::from(format!(r"\\?\{}", registered.display()));
+
+        for (what, dest) in [
+            ("登録した場所", registered.clone()),
+            ("大文字", real.join("A.WAV")),
+            (
+                "`..` を通る書き方",
+                real.join("..").join("real").join("a.wav"),
+            ),
+            ("`\\\\?\\` の付いた書き方", verbatim),
+            ("読み込みの途中", reading.clone()),
+            ("内容の音源", extra.clone()),
+        ] {
+            assert!(files.is_same_place(&dest, &also), "{what}");
+        }
+        assert!(
+            !files.is_same_place(&tmp.path().join("out.wav"), &also),
+            "別の場所"
+        );
+        // リンクをたどらないと分からない場所は、ここでは同じとしない
+        assert!(
+            !files.is_same_place(&link.join("a.wav"), &also),
+            "ジャンクションを通る場所"
+        );
+        assert!(contains(&files, &link.join("a.wav")), "前提: 同じファイル");
+    }
+
+    #[test]
+    fn one_check_does_not_check_again_when_the_list_changes() {
+        let tmp = TempDir::new("in-use-once");
+        let dest = tmp.path().join("out.wav");
+        let other = tmp.path().join("other.wav");
+        let files = FilesInUse::default();
+        files.set_registered(vec![other.clone()]);
+        let added = Arc::new(Mutex::new(None));
+        let fs = {
+            let (added, reader, read) = (Arc::clone(&added), files.clone(), dest.clone());
+            let other = other.clone();
+            HookFs::new(move |path| {
+                let mut added = added.lock().unwrap();
+                if path == other && added.is_none() {
+                    *added = Some(reader.reading(&read));
+                }
+            })
+        };
+        let cancel = Arc::default();
+
+        let first = files.check_unused(&dest, &[], &lookup(fs.clone(), &cancel));
+
+        assert_eq!(first, Ok(()), "調べ始めた時点の一覧で調べる");
+        assert!(!files.is_locked(), "ロックを返さない");
+        assert_eq!(
+            files.check_unused(&dest, &[], &lookup(fs, &cancel)),
+            Err(LockRefusal::InUse),
+            "次の確認は、今の一覧で調べる"
+        );
+    }
+
+    #[test]
+    fn s10_a_check_that_cannot_ask_is_reported_as_failed() {
+        let tmp = TempDir::new("in-use-failed");
+        let dest = tmp.path().join("out.wav");
+        let files = FilesInUse::default();
+        files.set_registered(vec![tmp.path().join("other.wav")]);
+
+        let cannot_start = Lookup {
+            queries: PlaceQueries::failing(Some(QueryKind::LastCheck)),
+            ..real_lookup()
+        };
+        assert_eq!(
+            files.check_unused(&dest, &[], &cannot_start),
+            Err(LockRefusal::Failed)
+        );
+        assert_eq!(
+            files.lock_unless_used(&dest, &[], &cannot_start).err(),
+            Some(LockRefusal::Failed)
+        );
+        let panics = || lookup(HookFs::new(|_| panic!("panic (テスト)")), &Arc::default());
+        assert_eq!(
+            files.check_unused(&dest, &[], &panics()),
+            Err(LockRefusal::Failed)
+        );
+        assert_eq!(
+            files.lock_unless_used(&dest, &[], &panics()).err(),
+            Some(LockRefusal::Failed)
+        );
     }
 
     // ---- セッションとジョブ ----

@@ -406,6 +406,8 @@ impl VoxApp {
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice
             | SessionEvent::OutputUnusable { .. } => {}
+            // 書き出しは `ExistingDest::Overwrite` で始めるので、届かない
+            SessionEvent::ExportOverwriteConfirmNeeded { .. } => {}
             SessionEvent::ExportCompleted {
                 path,
                 attenuation_tenths_db,

@@ -38,7 +38,7 @@ use crate::command::{Command, cover_vocal_analysis};
 use crate::compare::CompareTarget;
 use crate::correction_plan::{self, CorrectionPlan, OverwritePlan, TimingSettings};
 use crate::export_audio::{ExportContent, MissingExportSources};
-use crate::export_job::{ExportFailure, ExportJob, StartExportError};
+use crate::export_job::{ExistingDest, ExportFailure, ExportJob, StartExportError};
 use crate::export_request::PreparedExport;
 use crate::files_in_use::{FilesInUse, SourceFileHold};
 use crate::history::{History, VersionId};
@@ -147,6 +147,9 @@ pub enum SessionEvent {
         path: PathBuf,
         failure: ExportFailure,
     },
+    /// 書き出し先 `path` にファイルがあるか、調べられないので、書き出さなかった。 UI が `take_returned_export` で
+    /// 内容を受け取り、上書きを確認して、「上書きする」なら `start_export` を `ExistingDest::Overwrite` で呼ぶ。
+    ExportOverwriteConfirmNeeded { path: PathBuf },
 }
 
 /// ジョブごとに、テストが止まる偽の処理を差し込む口。 ジョブの開始時に `start_load` を呼んだスレッドで呼ばれ、
@@ -337,6 +340,11 @@ pub struct Session {
     /// 書き出しのジョブの段の区切りごとに呼ぶ処理 (テストが、その時点で止める・記録するために差し込む)。
     #[cfg(test)]
     export_step_hook: Option<crate::export_job::ExportStepHook>,
+    /// 書き出しの問い合わせのうち、スレッドの作成を失敗させる種類 (テスト用)。
+    #[cfg(test)]
+    failing_export_query: Option<crate::place_query::QueryKind>,
+    /// 上書きの確認が要ると分かって、アプリが受け取るのを待つ書き出しの内容。
+    returned_export: Option<PreparedExport>,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -477,6 +485,9 @@ impl Session {
             pitch_mark_pcm_unreadable: false,
             #[cfg(test)]
             export_step_hook: None,
+            #[cfg(test)]
+            failing_export_query: None,
+            returned_export: None,
             project_path: None,
             last_saved,
             saving: None,
@@ -2085,35 +2096,59 @@ impl Session {
         self.host.has_running()
     }
 
-    /// 決めた内容 `prepared` を `dest` に書き出すジョブを始める。 結果は、`poll` が `ExportCompleted`・`ExportFailed`
-    /// で返す (キャンセルではどちらも返さない)。 書き出しが動いている間と、`dest` が使用中の音源のファイルのときは、
-    /// 始めない。 使用中かは、登録している音源、読み込みの途中と読み込みを待つ (`hold_source_file`) ファイル、
-    /// 内容を決めた時点の音源で調べる。
+    /// 決めた内容 `prepared` を `dest` に書き出すジョブを始める。 結果は、`poll` が `ExportCompleted`・
+    /// `ExportFailed`・`ExportOverwriteConfirmNeeded` で返す (キャンセルではどれも返さない)。 `existing` は、
+    /// `dest` のファイルがあるかをジョブが調べるかを決める。 `take_returned_export` で受け取っていない前の内容は
+    /// 捨てる。
+    ///
+    /// 書き出しが動いている間と、`dest` が使用中の音源と同じ絶対パスのときは、始めない。 使用中かは、登録している
+    /// 音源、読み込みの途中と読み込みを待つ (`hold_source_file`) ファイル、内容を決めた時点の音源で調べる。
+    /// UI スレッドから呼ぶので、ファイルシステムには問い合わせない。 ほかの書き方で同じファイルを指すかは、ジョブが
+    /// 音を作る前と置き換える前に調べる。
     pub fn start_export(
         &mut self,
         prepared: PreparedExport,
         dest: PathBuf,
+        existing: ExistingDest,
     ) -> Result<JobId, StartExportError> {
+        self.returned_export = None;
         if self.export_running() {
             return Err(StartExportError::AlreadyRunning);
         }
-        // 返るロックは、この文の終わりで手放す
-        let in_use = self
-            .files_in_use
-            .lock_unless_used(&dest, &prepared.sources, &|| false)
-            .is_err();
-        if in_use {
+        if self.files_in_use.is_same_place(&dest, &prepared.sources) {
             return Err(StartExportError::SourceInUse);
         }
         let job = ExportJob::new(
             prepared,
             dest,
+            existing,
             Arc::clone(&self.config.fs),
             self.files_in_use.clone(),
         );
         #[cfg(test)]
-        let job = job.with_step_hook(self.export_step_hook.clone());
+        let job = job
+            .with_step_hook(self.export_step_hook.clone())
+            .with_failing_query(self.failing_export_query);
         Ok(self.start_job(job))
+    }
+
+    /// 上書きの確認が要ると分かって戻した (`ExportOverwriteConfirmNeeded`)、書き出しの内容を受け取る。
+    pub fn take_returned_export(&mut self) -> Option<PreparedExport> {
+        self.returned_export.take()
+    }
+
+    /// 書き出しのジョブが、使わなかった内容を戻す。
+    pub(crate) fn return_export(&mut self, prepared: PreparedExport) {
+        self.returned_export = Some(prepared);
+    }
+
+    /// 書き出しの問い合わせのうち、`kind` のスレッドの作成を失敗させる (テスト用。 次の書き出しから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_failing_export_query_for_test(
+        &mut self,
+        kind: Option<crate::place_query::QueryKind>,
+    ) {
+        self.failing_export_query = kind;
     }
 
     /// 書き出しのジョブの段の区切りごとに `hook` を呼ぶ (テスト用。 次の書き出しから効く)。
@@ -2140,6 +2175,7 @@ impl Session {
         self.host.cancel_all();
         self.host.wait_all_and_discard();
         self.pending_replacement = None;
+        self.returned_export = None;
         // 保存の最中なら、終わるのを待つ (結果は捨てる。 終了するときだけ使う)
         if let Some(saving) = self.saving.take()
             && let Some(handle) = saving.handle

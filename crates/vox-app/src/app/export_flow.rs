@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use eframe::egui;
-use vox_core::{PreparedExport, Seconds, StartExportError, TrackId};
+use vox_core::{ExistingDest, PreparedExport, Seconds, StartExportError, TrackId};
 
 use super::VoxApp;
 use super::project_flow::Env;
@@ -113,10 +113,14 @@ impl VoxApp {
         }
     }
 
-    /// 決めた内容を書き出し始める。 始まったら、設定画面を閉じ、前の書き出しの結果を消す。
+    /// 決めた内容を書き出し始める。 始まったら、設定画面を閉じ、前の書き出しの結果を消す。 足した名前のファイルの
+    /// 有無は呼ぶ前に確かめているので、ジョブには調べさせない。
     pub(super) fn start_export(&mut self, pending: PendingExport) {
         let PendingExport { prepared, dest } = pending;
-        match self.session.start_export(prepared, dest.clone()) {
+        match self
+            .session
+            .start_export(prepared, dest.clone(), ExistingDest::Overwrite)
+        {
             Ok(_) => {
                 self.export.window.close();
                 self.export.result = None;
