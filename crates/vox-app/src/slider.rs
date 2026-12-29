@@ -152,8 +152,8 @@ fn show_focus(ui: &Ui, response: &Response, rect: Rect) {
 /// ポインターの押し・動き・離しは、アプリの入力処理が扱う (`app/percent_press.rs`)。 ここで当てる値の変化は、読み上げの
 /// 指定と増減だけである。
 pub(crate) fn percent_slider(ui: &mut Ui, width: f32, percent: &mut u8, name: &str) -> Response {
-    // ドラッグを持つのは、近くの部品 (コンボボックスなど) へのクリックにしないため (egui は、直接当たる部品のない位置の
-    // 押しを、近くの部品の上とみなす)
+    // ドラッグを持つのは、スライダーの中 (縁の近くを含む) の押しが、5 px 以内にある隣の部品のクリックにならないように
+    // するため。 縁の外では、egui が最も近い部品を選ぶので、`細かさ` に近い所は `細かさ` が押せる
     let (rect, response) = ui.allocate_exact_size(vec2(width, SLIDER_HEIGHT), Sense::drag());
     apply_accesskit_requests(ui, response.id, percent);
     paint_slider(ui.painter(), rect, f64::from(*percent) / 100.0, false);

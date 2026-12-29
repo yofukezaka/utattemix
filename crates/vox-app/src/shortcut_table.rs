@@ -1,7 +1,9 @@
 //! キーボードのショートカットの表。 キーの割り当てと、それが効く条件、メニューに出す表記、ショートカット一覧に
 //! 出す表記と説明を 1 か所に集める。
 //! キーの処理 (`handle_shortcuts`)、メニューの項目の表記、「ショートカット一覧」の画面は、どれもこの表から作る。
-//! モーダルの表示中に効かないことは、表ではなく呼ぶ側 (`handle_shortcuts`) が先に戻ることで保つ。
+//! モーダルの表示中に効かないことは、表ではなく呼ぶ側 (`handle_shortcuts`、`take_input_events`) が保つ。
+//! 1 回の描画で行う操作は 1 つだが、「元に戻す」「やり直す」は例外で、呼ぶ側が押下を抜き取り (`history_presses`)、
+//! ほかの出来事と届いた順に全部行う。
 //! ボーカル編集のキー (`ShortcutScope::VocalEditor` の行) は、呼ぶ側が条件を満たすと判定したときだけ
 //! `consume_vocal_editor` で取り出す。 条件を満たさないときは、その行のキーを消費せずに入力に残す。
 
@@ -139,6 +141,15 @@ pub enum ShortcutScope {
     /// 下段がボーカル編集のタブで、表示対象があるときだけ効く。 `ShortcutTable::consume_vocal_editor` が、
     /// 呼ぶ側がその条件を満たすと判定したときだけ取り出す (f052〜f056 のキーも、この場面の行にする)。
     VocalEditor,
+}
+
+/// 「元に戻す」か「やり直す」の押下 1 つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryPress {
+    /// 出来事の一覧の中の位置。
+    pub index: usize,
+    /// `Undo` か `Redo`。
+    pub action: ShortcutAction,
 }
 
 /// 表の 1 行。
@@ -415,11 +426,38 @@ impl ShortcutTable {
             .format(&egui::ModifierNames::NAMES, false)
     }
 
+    /// `events` で「元に戻す」か「やり直す」が選ばれるなら、その両方の押下を届いた順に全部返す。 表で上の行 (保存) が
+    /// 当たるか、どちらの押下もなければ空。 `typing[i]` は、出来事 `i` の時点で文字の入力欄に入力中か。
+    pub fn history_presses(events: &[egui::Event], typing: &[bool]) -> Vec<HistoryPress> {
+        let mut presses = Vec::new();
+        for (index, (event, &typing)) in events.iter().zip(typing).enumerate() {
+            let Some(row) = Self::ROWS
+                .iter()
+                .filter(|row| row.scope == ShortcutScope::Anywhere)
+                .filter(|row| row.in_text_edit || !typing)
+                .find(|row| is_press(event, row.modifiers, row.key))
+            else {
+                continue;
+            };
+            match row.action {
+                // 保存は表で上の行なので、届いていれば保存だけを行う
+                ShortcutAction::SaveProject => return Vec::new(),
+                action @ (ShortcutAction::Undo | ShortcutAction::Redo) => {
+                    presses.push(HistoryPress { index, action });
+                }
+                _ => {}
+            }
+        }
+        presses
+    }
+
     /// このフレームの入力から、どの画面でも効く行 (`ShortcutScope::Anywhere`) の中で、表の順で最初に当たった操作を
     /// 1 つ取り出して消費する。 ボーカル編集の行は見ない (キーも消費しない)。
     /// `text_edit_focused` が真のときは `in_text_edit` の行だけを見る。
     /// `repeat` が偽の行に当たった繰り返しの押下は、消費するが操作を返さない。
-    /// 「元に戻す」が当たったときは、同じフレームの「やり直す」も (2 行とも) 消費する (両方が届いても元に戻すだけを行う)。
+    ///
+    /// 「元に戻す」「やり直す」は例外で、呼ぶ側が `history_presses` の押下を先に抜き取り、届いた順に全部行う
+    /// (抜き取った描画では、この関数を呼ばない)。
     ///
     /// 既知の制限: 1 回の呼び出しで処理するのは 1 つの操作だけである。 1 フレームに複数のショートカット (Space と Ctrl+S など)
     /// が届くと、表の順で最初に当たった 1 つだけを行い、残りは消費せずに入力に残す。 残ったキーは、そのフレームの
@@ -500,16 +538,17 @@ impl ShortcutTable {
         if repeated && !matched.repeat {
             return None;
         }
-        if matched.action == ShortcutAction::Undo {
-            for redo in Self::ROWS
-                .iter()
-                .filter(|row| row.action == ShortcutAction::Redo)
-            {
-                consume_exact(input, redo.modifiers, redo.key);
-            }
-        }
         Some(matched.action)
     }
+}
+
+/// `event` が、`modifiers` と `key` のキー押下か (修飾キーは完全一致)。
+fn is_press(event: &egui::Event, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { key: pressed, pressed: true, modifiers: held, .. }
+            if *pressed == key && held.matches_exact(modifiers)
+    )
 }
 
 /// `modifiers` と `key` のキー押下を、修飾キーの完全一致で 1 つ取り出す。 `InputState::consume_key` は余分な
@@ -519,14 +558,10 @@ fn consume_exact(
     modifiers: egui::Modifiers,
     key: egui::Key,
 ) -> Option<bool> {
-    let found = input.events.iter().position(|event| {
-        matches!(
-            event,
-            egui::Event::Key { key: pressed, pressed: true, modifiers: held, .. }
-                if *pressed == key && held.matches_exact(modifiers)
-        )
-    });
-    let index = found?;
+    let index = input
+        .events
+        .iter()
+        .position(|event| is_press(event, modifiers, key))?;
     let removed = input.events.remove(index);
     Some(matches!(removed, egui::Event::Key { repeat: true, .. }))
 }
@@ -861,33 +896,83 @@ mod tests {
         assert_eq!(input.events.len(), 1);
     }
 
+    /// `events` のどれも入力中でないときの `history_presses` を、(位置, 操作) の列にする。
+    fn history_of(events: &[Event], typing: &[bool]) -> Vec<(usize, ShortcutAction)> {
+        ShortcutTable::history_presses(events, typing)
+            .iter()
+            .map(|press| (press.index, press.action))
+            .collect()
+    }
+
     #[test]
-    fn consume_takes_both_when_undo_and_redo_arrive_together() {
-        for events in [
-            vec![key_press(Key::Z, CTRL), key_press(Key::Y, CTRL)],
-            vec![key_press(Key::Y, CTRL), key_press(Key::Z, CTRL)],
-        ] {
-            let mut input = input_with(events);
+    fn history_presses_lists_undo_and_both_redo_rows_in_order() {
+        let events = [
+            key_press(Key::Y, CTRL),
+            key_press(Key::Z, CTRL),
+            key_press(Key::A, Modifiers::NONE),
+            key_press(Key::Z, CTRL_SHIFT),
+        ];
+        assert_eq!(
+            history_of(&events, &[false; 4]),
+            vec![
+                (0, ShortcutAction::Redo),
+                (1, ShortcutAction::Undo),
+                (3, ShortcutAction::Redo),
+            ]
+        );
+    }
+
+    #[test]
+    fn history_presses_yields_to_save() {
+        let save = key_press(Key::S, CTRL);
+        let undo = key_press(Key::Z, CTRL);
+        for events in [[save.clone(), undo.clone()], [undo.clone(), save.clone()]] {
+            assert_eq!(history_of(&events, &[false; 2]), Vec::new(), "{events:?}");
+            // 保存は入力中でも効くので、入力中でも譲る
             assert_eq!(
-                ShortcutTable::consume(&mut input, false),
-                Some(ShortcutAction::Undo)
+                history_of(&events, &[true, false]),
+                Vec::new(),
+                "{events:?}"
             );
-            assert!(input.events.is_empty(), "Ctrl+Y も消費する");
         }
     }
 
     #[test]
-    fn consume_takes_both_redo_rows_when_undo_arrives_with_them() {
-        let mut input = input_with(vec![
-            key_press(Key::Z, CTRL),
-            key_press(Key::Y, CTRL),
-            key_press(Key::Z, CTRL_SHIFT),
-        ]);
+    fn history_presses_ignores_the_presses_while_typing() {
+        let events = [key_press(Key::Z, CTRL), key_press(Key::Z, CTRL)];
         assert_eq!(
-            ShortcutTable::consume(&mut input, false),
-            Some(ShortcutAction::Undo)
+            history_of(&events, &[true, false]),
+            vec![(1, ShortcutAction::Undo)]
         );
-        assert!(input.events.is_empty(), "Ctrl+Y と Ctrl+Shift+Z も消費する");
+        assert_eq!(history_of(&events, &[true, true]), Vec::new());
+    }
+
+    #[test]
+    fn history_presses_requires_the_exact_modifiers() {
+        let events = [
+            // Ctrl+Alt+Z
+            key_press(Key::Z, CTRL.plus(ALT)),
+            // 離す出来事
+            Event::Key {
+                key: Key::Z,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: CTRL,
+            },
+            // 繰り返しの押下は数える
+            Event::Key {
+                key: Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: CTRL,
+            },
+        ];
+        assert_eq!(
+            history_of(&events, &[false; 3]),
+            vec![(2, ShortcutAction::Undo)]
+        );
     }
 
     #[test]

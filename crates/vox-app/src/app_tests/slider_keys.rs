@@ -85,7 +85,7 @@ impl Fixture {
 }
 
 /// 値を入れる中ほどの値と、そこから → と ← を 1 回押した値。
-fn middle_steps(which: Which) -> (f64, f64, f64) {
+pub(super) fn middle_steps(which: Which) -> (f64, f64, f64) {
     match which {
         Which::Volume | Which::ListVolume => (-3.0, -2.5, -3.5),
         Which::Pan => (0.0, 0.05, -0.05),

@@ -1,5 +1,7 @@
 //! 入力処理。 ホイール・押す・動かす・離すを、前のフレームで置いた部品の位置で振り分け、キーボードの
 //! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y・Ctrl+Shift+Z・Space。 割り当ては `ShortcutTable`) を処理する。
+//! 「元に戻す」「やり直す」(Ctrl+Z・Ctrl+Y・Ctrl+Shift+Z) は、押下を抜き取って、押す・動かす・離すや ← / → と届いた順に
+//! 行う (保存が一緒に届いた描画では、保存だけを行う)。
 //! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
 //! スライダーの枠 (キーボードのフォーカス) は、マウスのボタンを押した時点で渡すか外し、枠がある間の ← / → は、ショートカットと
@@ -75,6 +77,8 @@ enum InputEvent {
         increase: bool,
         plain: bool,
     },
+    /// 「元に戻す」か「やり直す」の押下。
+    History(EditAction),
 }
 
 /// ホイールのイベントのときに押されていた修飾キー (Ctrl は Command を含む)。
@@ -112,9 +116,12 @@ impl VoxApp {
     /// イベントは届いた順に 1 つずつ処理する。 押した位置と、4 px の判定に使う動きは、
     /// 1 フレームにまとまっていても押したイベントと移動のイベントの位置による。
     pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
-        // ショートカットより先に、枠があるスライダーの ← / → を抜き取る
+        // ショートカットより先に、枠があるスライダーの ← / → と、「元に戻す」「やり直す」を抜き取る
         let (events, focus_move) = self.take_input_events(ctx);
-        self.handle_shortcuts(ctx);
+        let history_taken = events
+            .iter()
+            .any(|event| matches!(event, InputEvent::History(_)));
+        self.handle_shortcuts(ctx, history_taken);
         let (pos, time) = ctx.input(|i| (i.pointer.latest_pos(), i.time));
         let released = events
             .iter()
@@ -135,7 +142,7 @@ impl VoxApp {
             self.end_percent_press();
         }
 
-        let project_len = self.project_len_sec();
+        let mut project_len = self.project_len_sec();
         let timeline_rects = self.timeline_rects();
         let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
         let x_of = |pos: Pos2| timeline_left.map(|left| f64::from(pos.x - left));
@@ -379,6 +386,11 @@ impl VoxApp {
                     self.on_slider_arrow(ctx, increase, plain);
                 }
                 InputEvent::Escape => self.end_percent_press(),
+                InputEvent::History(action) => {
+                    self.run_edit_action(action);
+                    // 曲の長さが変わるので、後の出来事のために求め直す
+                    project_len = self.project_len_sec();
+                }
             }
         }
         let focused = self.focused_slider(ctx).map(|slider| slider.id);
@@ -453,10 +465,17 @@ impl VoxApp {
     /// このフレームの出来事を `InputEvent` にする。 届いた順に見て、その時点でスライダーにフォーカスがある (左ボタンの押しで
     /// 移る分を含む) ときの ← / → の押下は、egui の入力から抜き取って `SliderArrow` にする (ショートカットにも部品にも届かない。
     /// ポインターのボタンを押している間のものと、Tab より後のもの (移り先の部品がまだ分からない) は、捨てる)。
+    /// 確認の画面が出ていなければ、「元に戻す」「やり直す」の押下も egui の入力から抜き取って、届いた順の位置の
+    /// `History` にする (`ShortcutTable::history_presses`)。
     /// もう 1 つの値は、egui のフォーカスの移動を差し替える向き。 Tab があればその向き、なければ、矢印キー (修飾キーなし) の
     /// 移動と、後の押しが打ち消した Tab の移動を取り消す `None` の向きにする。
     fn take_input_events(&self, ctx: &egui::Context) -> (Vec<InputEvent>, Option<FocusDirection>) {
         let received = ctx.input(|i| i.events.clone());
+        let history = if self.modal_open() {
+            Vec::new()
+        } else {
+            ShortcutTable::history_presses(&received, &self.typing_at(ctx, &received))
+        };
         let mut on_slider = self.focused_slider(ctx).is_some();
         let mut held = buttons_held_before(ctx, &received, self.abandoned_buttons);
         let mut events = Vec::new();
@@ -474,18 +493,25 @@ impl VoxApp {
             if matches!(event, Event::WindowFocused(false)) {
                 held = [false; NUM_POINTER_BUTTONS];
             }
+            if let Some(press) = history.iter().find(|press| press.index == index) {
+                events.push(InputEvent::History(
+                    if press.action == ShortcutAction::Redo {
+                        EditAction::Redo
+                    } else {
+                        EditAction::Undo
+                    },
+                ));
+                taken.push(index);
+                continue;
+            }
             match event {
                 Event::PointerButton {
-                    pos,
                     button:
-                        button @ (PointerButton::Primary
-                        | PointerButton::Secondary
-                        | PointerButton::Middle),
+                        PointerButton::Primary | PointerButton::Secondary | PointerButton::Middle,
                     pressed: true,
                     ..
                 } => {
-                    on_slider =
-                        *button == PointerButton::Primary && self.slider_at(ctx, *pos).is_some();
+                    on_slider = self.left_press_on_slider(ctx, event);
                     // 後の押しは、先の Tab の移り先より優先する
                     overridden_tab |= tab.take().is_some();
                 }
@@ -536,6 +562,32 @@ impl VoxApp {
         }
         let cancel = (arrow || overridden_tab).then_some(FocusDirection::None);
         (events, tab.or(cancel))
+    }
+
+    /// `event` が、枠がスライダーに移る左ボタンの押しか。
+    fn left_press_on_slider(&self, ctx: &egui::Context, event: &Event) -> bool {
+        matches!(
+            event,
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                ..
+            } if self.slider_at(ctx, *pos).is_some()
+        )
+    }
+
+    /// 出来事ごとの、その時点で文字の入力欄に入力中か。 描画の始めの状態から始めて、左の押しでスライダーに枠が移った後は
+    /// 偽にする (入力欄の押しで真にすることはしない)。
+    fn typing_at(&self, ctx: &egui::Context, events: &[Event]) -> Vec<bool> {
+        let mut typing = ctx.text_edit_focused();
+        events
+            .iter()
+            .map(|event| {
+                typing = typing && !self.left_press_on_slider(ctx, event);
+                typing
+            })
+            .collect()
     }
 
     /// 左右と右端のドラッグの最中に、吸い付くか (「拍に合わせる」の設定と Alt) が最後に当てたものと違えば、ポインターが
@@ -1039,8 +1091,10 @@ impl VoxApp {
     }
 
     /// キーボードのショートカット (キーの割り当ては `ShortcutTable`)。 保存は、入力欄にフォーカスがあるときも
-    /// 効く (確定してから保存するのは、実行する側が行う)。 文字列や数値の入力欄にフォーカスがあるときの
-    /// 「元に戻す」「やり直す」は、その入力欄の中の取り消し・やり直しに任せ、ドキュメントの Undo/Redo はしない。
+    /// 効く (確定してから保存するのは、実行する側が行う)。 「元に戻す」「やり直す」はここでは行わず、
+    /// `take_input_events` が抜き取って出来事の処理が行う。 抜き取った描画 (`history_taken`) では、ほかの操作を選ばない。
+    /// 文字列や数値の入力欄にフォーカスがあるときの「元に戻す」「やり直す」は抜き取らないので、その入力欄の中の
+    /// 取り消し・やり直しになる (ドキュメントの Undo/Redo はしない)。
     /// トランザクションの最中は vox-core が何もしない。 矢印キーの操作 (↑ / ↓ の音高、← / → の開始位置) は、
     /// トランザクションの最中は実行する側で何もしない。
     ///
@@ -1048,7 +1102,7 @@ impl VoxApp {
     /// この前に抜き取ってあり (`take_input_events`)、ここには来ない。
     /// ← / → の行が効く場面 (ボーカル編集のキーが効き、音符を選んでいて、ポップアップが開いていない) では、
     /// そのフレームにどの操作が当たっても、残りの ← / → をすべて取り除く。 場面は、操作を行う前の状態で決める。
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, history_taken: bool) {
         // 確認のダイアログの表示中は、ショートカットを受け付けない
         if self.modal_open() {
             return;
@@ -1061,19 +1115,22 @@ impl VoxApp {
         // 矢印キーは、音符を選んでいるときだけ消費する (f051 のキーと同じく、効かないキーは消費しない)
         let notes_selected = !self.selection.notes.ids().is_empty();
         let action = ctx.input_mut(|input| {
-            let action = ShortcutTable::consume(input, text_edit_focused).or_else(|| {
-                // 条件を満たさないときは呼ばない (ボーカル編集のキーを消費せずに残す)
-                vocal_editor_keys
-                    .then(|| {
-                        ShortcutTable::consume_vocal_editor(
-                            input,
-                            text_edit_focused,
-                            popup_open,
-                            notes_selected,
-                        )
-                    })
-                    .flatten()
-            });
+            let select = |input: &mut egui::InputState| {
+                ShortcutTable::consume(input, text_edit_focused).or_else(|| {
+                    // 条件を満たさないときは呼ばない (ボーカル編集のキーを消費せずに残す)
+                    vocal_editor_keys
+                        .then(|| {
+                            ShortcutTable::consume_vocal_editor(
+                                input,
+                                text_edit_focused,
+                                popup_open,
+                                notes_selected,
+                            )
+                        })
+                        .flatten()
+                })
+            };
+            let action = if history_taken { None } else { select(input) };
             // 選択がなくなる操作 (Esc など) が当たったフレームでも、残りの ← / → は部品に届かせない
             if vocal_editor_keys {
                 ShortcutTable::discard_note_start_presses(input, popup_open, notes_selected);
@@ -1087,8 +1144,6 @@ impl VoxApp {
                     self.flow.save_shortcut = true;
                 }
             }
-            Some(ShortcutAction::Undo) => self.run_edit_action(EditAction::Undo),
-            Some(ShortcutAction::Redo) => self.run_edit_action(EditAction::Redo),
             Some(ShortcutAction::PlayPause) => self.toggle_play_pause(),
             Some(ShortcutAction::SelectAllNotes) => {
                 self.run_edit_action(EditAction::SelectAllNotes)
@@ -1123,7 +1178,8 @@ impl VoxApp {
                 self.run_edit_action(EditAction::MergeNotes)
             }
             Some(ShortcutAction::MuteSelectedNotes) => self.run_edit_action(EditAction::MuteNotes),
-            None => {}
+            // 「元に戻す」「やり直す」は、ここに来る前に抜き取ってある
+            Some(ShortcutAction::Undo | ShortcutAction::Redo) | None => {}
         }
     }
 

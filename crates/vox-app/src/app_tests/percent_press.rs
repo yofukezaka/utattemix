@@ -14,8 +14,8 @@ use super::slider_keys::end_pos;
 use super::*;
 use crate::test_shapes::{SLIDER_ENABLED, assert_slider_look, painted_shapes};
 
-const PERCENT: [Which; 2] = [Which::Rate, Which::Timing];
-const ONE_FRAME: [bool; 2] = [true, false];
+pub(super) const PERCENT: [Which; 2] = [Which::Rate, Which::Timing];
+pub(super) const ONE_FRAME: [bool; 2] = [true, false];
 
 /// もう一方のスライダー。
 fn other(which: Which) -> Which {
@@ -26,22 +26,22 @@ fn other(which: Which) -> Which {
     }
 }
 
-fn moved(pos: Pos2) -> Event {
+pub(super) fn moved(pos: Pos2) -> Event {
     Event::PointerMoved(pos)
 }
 
-fn down(pos: Pos2) -> Event {
+pub(super) fn down(pos: Pos2) -> Event {
     button_event(pos, PointerButton::Primary, true)
 }
 
-fn up(pos: Pos2) -> Event {
+pub(super) fn up(pos: Pos2) -> Event {
     button_event(pos, PointerButton::Primary, false)
 }
 
 /// 押すと値が `value` % になる、部品の縦の中央の位置。 部品の幅は書体で変わるので、つまみの中心が動く範囲
 /// (部品の両端から 8 px 内側) の中の割合で決める。
 #[track_caller]
-fn spot(fixture: &Fixture, which: Which, value: u8) -> Pos2 {
+pub(super) fn spot(fixture: &Fixture, which: Which, value: u8) -> Pos2 {
     let rect = fixture.slider_rect(which);
     let rail = rect.width() - 16.0;
     pos2(
@@ -75,7 +75,7 @@ fn button_with(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
 
 impl Fixture {
     /// `events` を、1 回の描画か、出来事ごとの別の描画に入れる。
-    fn deliver(&mut self, events: Vec<Event>, one_frame: bool) {
+    pub(super) fn deliver(&mut self, events: Vec<Event>, one_frame: bool) {
         if one_frame {
             self.send_events(events);
         } else {
@@ -865,14 +865,16 @@ fn p21_only_the_left_button_changes_the_value() {
 }
 
 #[test]
-fn p21_the_left_drag_survives_a_right_click() {
+fn p21_the_left_drag_survives_a_right_and_a_middle_click() {
     for which in PERCENT {
-        let mut fixture = scene("f215-p21-right", which);
-        let (left, right) = fixture.press_at_the_left_end(which);
-        fixture.send_events(vec![button_event(left, PointerButton::Secondary, true)]);
-        fixture.send_events(vec![button_event(left, PointerButton::Secondary, false)]);
-        fixture.send_events(vec![moved(right)]);
-        assert_eq!(fixture.slider_value(which), 100.0, "{which:?}");
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let mut fixture = scene("f215-p21-survive", which);
+            let (left, right) = fixture.press_at_the_left_end(which);
+            fixture.send_events(vec![button_event(left, button, true)]);
+            fixture.send_events(vec![button_event(left, button, false)]);
+            fixture.send_events(vec![moved(right)]);
+            assert_eq!(fixture.slider_value(which), 100.0, "{which:?} {button:?}");
+        }
     }
 }
 

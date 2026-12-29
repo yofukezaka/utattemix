@@ -60,6 +60,7 @@ mod guide_correction_text;
 mod guide_heading;
 mod guide_manual_step;
 mod guide_status;
+mod history_order;
 mod hover_hints;
 mod inspector;
 mod irreversible_hints;
