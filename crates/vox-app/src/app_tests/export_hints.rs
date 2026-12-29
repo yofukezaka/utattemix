@@ -4,6 +4,9 @@
 //! 行の全体 (間の空きを含む) で説明を出すことは、feature doc
 //! `docs/superpowers/specs/2026-12-29-f218-export-hint-gap.md` の検証項目 H1〜H5 と、実装計画の Review Focus。
 //! 外側の出方、一覧を開いている間の出方、空きを押したときと Tab と読み上げの期待値は、変える前のコードで出た値の literal。
+//!
+//! feature doc `docs/superpowers/specs/2026-12-29-f220-correction-test-gaps.md` の検証項目 T4 (除くのは確認の画面の
+//! ボタンの説明だけ) も確かめる。
 
 use egui::accesskit::Role;
 use egui::{Rect, pos2};
@@ -32,6 +35,8 @@ const DEPTH_HINT: &str = "音の大きさを、どれだけ細かく記録する
 const MONO_HINT: &str = "左右を混ぜて 1 つにします";
 const DITHER_HINT: &str = "とても小さな雑音を混ぜて、小さな音が荒く聞こえるのを防ぎます。 必要のない所には混ぜません。 迷ったらそのままで大丈夫です";
 const FLOAT_REASON: &str = "32 bit float では必要ありません";
+/// `閉じる` の確認の画面の `保存しない` の説明。
+const DISCARD_HINT: &str = "保存していない変更は消えて、元に戻せません";
 
 /// 書き出しの画面の 4 つの部品の、ホバーの行。 それぞれ 2 か所 (名前と欄、ディザは箱と文字) に重ねる。
 #[derive(Debug, PartialEq)]
@@ -65,9 +70,8 @@ fn no_hovers() -> Hovers {
 }
 
 impl Hovers {
-    /// 書き出しの画面の説明と理由だけを残す。 上に重なる画面の部品の説明は除く。
-    fn only_of_the_export_window(mut self) -> Hovers {
-        let own = [RATE_HINT, DEPTH_HINT, MONO_HINT, DITHER_HINT, FLOAT_REASON];
+    /// `閉じる` の確認の画面のボタン (`保存しない`) の説明だけを除く。 その画面は、書き出しの画面の上に重なる。
+    fn without_confirm_button_hints(mut self) -> Hovers {
         let parts = [
             &mut self.rate,
             &mut self.depth,
@@ -75,7 +79,7 @@ impl Hovers {
             &mut self.dither,
         ];
         for lines in parts.into_iter().flatten() {
-            lines.retain(|line| own.contains(&line.as_str()));
+            lines.retain(|line| line != DISCARD_HINT);
         }
         self
     }
@@ -237,11 +241,31 @@ fn j20_the_confirm_dialog_leaves_no_hover() {
         );
         // 確認の画面のボタンが重なる所では、そのボタンの説明が出る
         assert_eq!(
-            fixture.export_hovers().only_of_the_export_window(),
+            fixture.export_hovers().without_confirm_button_hints(),
             no_hovers(),
             "{depth}"
         );
     }
+}
+
+/// f220 の T4 と実装計画の Review Focus 3: 除くのは確認の画面のボタンの説明だけで、同じ位置に一緒に出た書き出しの
+/// 画面の説明と、知らない文は残る。
+#[test]
+fn t4_only_the_hints_of_the_confirm_buttons_are_left_out() {
+    let lines = |texts: &[&str]| -> Vec<String> { texts.iter().map(|t| t.to_string()).collect() };
+    let shown = Hovers {
+        rate: [lines(&[DISCARD_HINT]), lines(&[DISCARD_HINT, RATE_HINT])],
+        depth: [lines(&[DEPTH_HINT]), lines(&[FLOAT_REASON, DISCARD_HINT])],
+        channels: [lines(&["知らない文"]), lines(&[])],
+        dither: [lines(&[DITHER_HINT]), lines(&[MONO_HINT])],
+    };
+    let expected = Hovers {
+        rate: [lines(&[]), lines(&[RATE_HINT])],
+        depth: [lines(&[DEPTH_HINT]), lines(&[FLOAT_REASON])],
+        channels: [lines(&["知らない文"]), lines(&[])],
+        dither: [lines(&[DITHER_HINT]), lines(&[MONO_HINT])],
+    };
+    assert_eq!(shown.without_confirm_button_hints(), expected);
 }
 
 #[test]

@@ -1,11 +1,12 @@
 //! ガイドの ①-3 の強さの欄・結果・知らせと、①-4 の説明の画面のテスト (feature doc
 //! `docs/superpowers/specs/2026-12-28-f203-reduce-explanations.md` の検証項目 J11・J12・J14〜J16・J25 の ①-3・①-4 の分) と、
-//! f211 の検証項目 N3 (補正の強さの欄の並び)。
+//! f211 の検証項目 N3 (補正の強さの欄の並び) と、f210 の検証項目 G5 (右ペインが最小の幅の直し方の文と知らせ。 feature doc
+//! `docs/superpowers/specs/2026-12-29-f210-guide-small-sentences.md`)。
 //!
 //! 期待値は feature doc の literal。
 
 use egui::accesskit::{Role, Toggled};
-use egui::{Color32, Pos2, Shape};
+use egui::{Color32, Pos2, Rect, Shape};
 use egui_kittest::Harness;
 use vox_core::{BeatResolution, Command, KeyMode, MusicalKey, Seconds};
 
@@ -60,6 +61,52 @@ impl Fixture {
             .and_then(|node| node.accesskit_node().description());
         (rect.center(), description)
     }
+
+    /// ①-3 で補正した後に、知らせを 3 つ (キー、テンポか開始位置、解析し直し) 出す。
+    #[track_caller]
+    fn raise_three_notices(&mut self) {
+        let mut record = self.session().document().auto_pitch().cloned();
+        if let Some(record) = &mut record {
+            record.reanalyzed = true;
+        }
+        self.set_record(record);
+        self.set_key(MusicalKey::new(2, KeyMode::Major));
+        assert!(self.session_mut().apply(Command::SetTempoBpm {
+            at: Seconds(0.0),
+            bpm: 100.0,
+            keep_beats: false,
+        }));
+        self.harness.run();
+    }
+}
+
+/// 文 `sentence` が、省かれずに全文を描かれ、右ペインの中にあることを確かめて、描いた範囲を返す。 `wraps` なら 2 行以上に
+/// 折り返すことも求める。
+#[track_caller]
+fn assert_in_full(fixture: &Fixture, sentence: &str, wraps: bool) -> Rect {
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let painted: Vec<_> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == sentence => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(painted.len(), 1, "「{sentence}」を描いた文字が 1 つ");
+    let galley = &painted[0].galley;
+    if wraps {
+        assert!(galley.rows.len() >= 2, "折り返す: {sentence}");
+    }
+    assert!(!galley.elided, "省略しない: {sentence}");
+    let drawn: String = galley.rows.iter().map(|row| row.text()).collect();
+    assert_eq!(drawn, sentence, "全文を描く");
+    let rect = painted[0].visual_bounding_rect();
+    assert!(
+        rect.right() <= side.right() + 1e-3,
+        "「{sentence}」は右ペインの内側"
+    );
+    rect
 }
 
 // ---- J12・J25: 結果、直し方、知らせの順と大きさ ----
@@ -129,18 +176,7 @@ fn j12_the_three_notices_are_small() {
     let result = "音の高さ 1 個、タイミング 1 個を補正しました";
     assert_eq!(fixture.step_sentences(), [result], "前提");
 
-    let mut record = fixture.session().document().auto_pitch().cloned();
-    if let Some(record) = &mut record {
-        record.reanalyzed = true;
-    }
-    fixture.set_record(record);
-    fixture.set_key(MusicalKey::new(2, KeyMode::Major));
-    assert!(fixture.session_mut().apply(Command::SetTempoBpm {
-        at: Seconds(0.0),
-        bpm: 100.0,
-        keep_beats: false,
-    }));
-    fixture.harness.run();
+    fixture.raise_three_notices();
 
     assert_eq!(
         fixture.step_sentences(),
@@ -160,26 +196,8 @@ fn j12_the_long_small_result_wraps_in_the_narrowest_side_pane() {
     let mut fixture = two_vocal_scene("gc-j12-narrow", vec![timed(1, 1100, 1400)]);
     fixture.press_step(APPLY);
     fixture.narrow_side_pane();
-    let side = must(fixture.app().layout().side_pane, "side_pane");
     let result = "音の高さ 21 個、タイミング 1 個を補正しました";
-    let painted: Vec<_> = fixture
-        .shapes()
-        .into_iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(text) if text.galley.text() == result => Some(text),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(painted.len(), 1, "結果の文を描いた文字が 1 つ");
-    let galley = &painted[0].galley;
-    assert!(galley.rows.len() >= 2, "最小の幅では折り返す");
-    assert!(!galley.elided, "省略しない");
-    let drawn: String = galley.rows.iter().map(|row| row.text()).collect();
-    assert_eq!(drawn, result, "全文を描く");
-    assert!(
-        painted[0].visual_bounding_rect().right() <= side.right() + 1e-3,
-        "右ペインの内側"
-    );
+    assert_in_full(&fixture, result, true);
 }
 
 // ---- f210 G5: 右ペインが最小の幅の直し方の文と知らせ ----
@@ -191,30 +209,9 @@ const NEXT_STEP_TITLE: &str = "気になるところを手で直す";
 /// 重ならずに ①-4 の題より上に並ぶことを確かめる。 短い文は、書体 (Yu Gothic UI など) によっては 1 行に入る。
 #[track_caller]
 fn assert_in_full_without_overlap(fixture: &Fixture, sentences: &[(&str, bool)]) {
-    let side = must(fixture.app().layout().side_pane, "side_pane");
     let mut bottom = f32::NEG_INFINITY;
     for (sentence, wraps) in sentences {
-        let painted: Vec<_> = fixture
-            .shapes()
-            .into_iter()
-            .filter_map(|shape| match shape {
-                Shape::Text(text) if text.galley.text() == *sentence => Some(text),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(painted.len(), 1, "「{sentence}」を描いた文字が 1 つ");
-        let galley = &painted[0].galley;
-        if *wraps {
-            assert!(galley.rows.len() >= 2, "折り返す: {sentence}");
-        }
-        assert!(!galley.elided, "省略しない: {sentence}");
-        let drawn: String = galley.rows.iter().map(|row| row.text()).collect();
-        assert_eq!(drawn, *sentence, "全文を描く");
-        let rect = painted[0].visual_bounding_rect();
-        assert!(
-            rect.right() <= side.right() + 1e-3,
-            "「{sentence}」は右ペインの内側"
-        );
+        let rect = assert_in_full(fixture, sentence, *wraps);
         assert!(
             rect.top() >= bottom - 1e-3,
             "「{sentence}」{rect:?} は前の文の下 ({bottom})"
@@ -235,18 +232,7 @@ fn g5_the_fix_of_a_track_and_the_notices_fit_without_overlap_when_narrow() {
     );
     let mut fixture = two_vocal_scene("gc-g5-notices", vec![timed(1, 1100, 1400)]);
     fixture.press_step(APPLY);
-    let mut record = fixture.session().document().auto_pitch().cloned();
-    if let Some(record) = &mut record {
-        record.reanalyzed = true;
-    }
-    fixture.set_record(record);
-    fixture.set_key(MusicalKey::new(2, KeyMode::Major));
-    assert!(fixture.session_mut().apply(Command::SetTempoBpm {
-        at: Seconds(0.0),
-        bpm: 100.0,
-        keep_beats: false,
-    }));
-    fixture.harness.run();
+    fixture.raise_three_notices();
     let result = "音の高さ 21 個、タイミング 1 個を補正しました";
     let named = format!("「cover1」は、{CANNOT_ESTIMATE}");
     let sentences = [
