@@ -140,16 +140,16 @@
 
 ### 以前の feature からの意図した変更
 
-- `crates/vox-app/src/app_tests/disabled_reasons_rest.rs` 176 行、`app_tests/guide.rs` 31 行と 315 行の付近は、② の手順がすべて無効であることを確かめている。 ②-1 を外し、②-2 と ③ は残す
-- 「使い方」の文は変えない。 `app_tests/usage_window.rs` 467 行の付近のテスト (② とオリジナルの語がない) もそのままとする
+- `crates/vox-app/src/app_tests/disabled_reasons_rest.rs` の `h7_every_feature_not_yet_available_says_the_same_sentence` と、`app_tests/guide.rs` の `p8_only_the_open_stage_steps_are_shown_disabled` (手順の題は `STAGES` の表) は、② の手順がすべて無効であることを確かめている。 ②-1 を外し、②-2 と ③ は残す
+- 「使い方」の文は変えない。 `app_tests/usage_window.rs` の `h3_the_unavailable_features_are_not_named` (② とオリジナルの語がない) もそのままとする
 - オリジナル音源を読み込むほかのテストは、分離が始まらないように、分離の口を偽物にするか自動の開始を切る
 
 ### 文書
 
 design doc の `### 文書の更新` の f226 の欄のとおりとする。
 
-- `docs/spec.md` 528 行の ②-1 には、音符に分けることと、キーの差の判定がまだないことを書く
-- `docs/spec.md` 616 行の分離の結果に、オリジナルカラオケを足す
+- `docs/spec.md` の `## ガイド` の段階の表の ②-1 には、音符に分けることと、キーの差の判定がまだないことを書く
+- `docs/spec.md` の `## 自動解析` の表の「ボーカル分離」の行の結果に、オリジナルカラオケを足す
 
 ## 検証項目
 
