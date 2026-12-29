@@ -128,15 +128,7 @@ impl VoxApp {
             .slider_at(ctx, pos)
             .filter(|_| button == PointerButton::Primary);
         // 吹き出しを出しているスライダーの外を押すと、枠が外れるか移る。 同じ描画で付け直しても、吹き出しは出さない
-        if let Some((track, _)) = self.track_volume_key {
-            let framed = KeyedSlider::Volume {
-                track,
-                place: SliderPlace::TrackList,
-            };
-            if pressed.is_none_or(|slider| slider.target != framed) {
-                self.track_volume_key = None;
-            }
-        }
+        self.drop_track_volume_key_unless_on(pressed);
         match pressed {
             Some(slider) => {
                 ctx.memory_mut(|memory| memory.request_focus(slider.id));
@@ -153,6 +145,20 @@ impl VoxApp {
             }
         }
         pressed
+    }
+
+    /// ← / → で出した吹き出し (`track_volume_key`) があり、`slider` がそのトラックの一覧の音量でなければ、吹き出しを
+    /// 捨てる。
+    pub(super) fn drop_track_volume_key_unless_on(&mut self, slider: Option<ShownSlider>) {
+        if let Some((track, _)) = self.track_volume_key {
+            let framed = KeyedSlider::Volume {
+                track,
+                place: SliderPlace::TrackList,
+            };
+            if slider.is_none_or(|slider| slider.target != framed) {
+                self.track_volume_key = None;
+            }
+        }
     }
 
     /// 枠がある間の ← / → の押下。 `plain` は修飾キーなし。 修飾キー付きは何もしない。

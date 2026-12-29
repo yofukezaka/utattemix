@@ -29,7 +29,7 @@ use crate::auto_correction::{
 use crate::auto_correction_section::TIMING_STRENGTH_HINT;
 use crate::availability::{Availability, NOT_YET};
 use crate::messages::shift_text;
-use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row, visible_part};
+use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row};
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
@@ -509,10 +509,9 @@ pub struct GuideOutput {
     pub alignment_requested: bool,
     /// ① の手順 2 の候補で押された、今の位置でない位置。
     pub position_choice: Option<FrameOffset>,
-    /// ① の手順 4 の「揺れ」スライダーの当たり判定。
+    /// ① の手順 4 の「揺れ」スライダー。 当たり判定は見えている部分に切ってあり、① が開いていれば、全部が隠れていても
+    /// `Some` (そのときは正の面積を持たない)。
     pub modulation_slider: Option<ScaleSliderLayout>,
-    /// ① の手順 4 の「揺れ」スライダー (見えている部分に切ってあり、全部が隠れていても ① が開いていれば `Some`)。
-    pub drawn_modulation_slider: Option<ScaleSliderLayout>,
     /// ① の手順 3 で押された `補正する` か `補正を取り消す`。
     pub correction: Option<CorrectionRequest>,
     /// ④-1 の `MIX 音源を書き出す…` が押された。
@@ -584,8 +583,8 @@ pub struct CorrectionView<'a> {
 /// ① の手順 4 は、
 /// 「半音に合わせる」を `view.snap_to_semitone` に、「拍に合わせる」を `view.snap_to_beat` に、合わせる単位を `view.snap_unit` に
 /// 読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
-/// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
-/// `None`)。 ① の手順 3 は `view.correction` の値を出し、押されたボタンを
+/// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (① を開いていなければ `None`。 開いて
+/// いれば、全部が隠れていても `Some`)。 ① の手順 3 は `view.correction` の値を出し、押されたボタンを
 /// `correction` に返す (強さは `view.correction.strength` に読み書きする)。 ④ の手順 1 は `view.export` の値を出し、
 /// `MIX 音源を書き出す…` が押されたら `export_requested`、`フォルダを開く` が押されたら `open_export_folder` が真になる。
 pub fn show(
@@ -709,8 +708,6 @@ pub fn show(
         position_choice,
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
         modulation_slider: slider
-            .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
-        drawn_modulation_slider: slider
             .map(|slider| slider.clipped(scroll.inner_rect.intersect(scroll_rect))),
         correction: correction_request,
         export_requested: export_pressed,

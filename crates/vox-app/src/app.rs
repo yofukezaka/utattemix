@@ -1347,19 +1347,20 @@ impl VoxApp {
                     self.add_shown_slider(volume, sliders.volume);
                     self.add_shown_slider(KeyedSlider::Pan { track }, sliders.pan);
                 }
-                if let Some([modulation, drift]) = scale_sliders.drawn {
-                    self.add_shown_slider(
-                        KeyedSlider::Scale(NoteScaleKind::Modulation),
-                        Some(modulation),
-                    );
-                    self.add_shown_slider(KeyedSlider::Scale(NoteScaleKind::Drift), Some(drift));
-                }
+                self.add_shown_slider(
+                    KeyedSlider::Scale(NoteScaleKind::Modulation),
+                    Some(scale_sliders.modulation),
+                );
+                self.add_shown_slider(
+                    KeyedSlider::Scale(NoteScaleKind::Drift),
+                    Some(scale_sliders.drift),
+                );
                 if let Some([percent, timing]) = correction.sliders {
                     self.add_shown_slider(KeyedSlider::CorrectionPercent, Some(percent));
                     self.add_shown_slider(KeyedSlider::TimingPercent, Some(timing));
                 }
-                self.layout.modulation_slider = scale_sliders.modulation;
-                self.layout.drift_slider = scale_sliders.drift;
+                self.layout.modulation_slider = scale_sliders.modulation.visible();
+                self.layout.drift_slider = scale_sliders.drift.visible();
                 if sliders.relink.is_some() {
                     self.flow.relink = sliders.relink;
                 }
@@ -1472,10 +1473,11 @@ impl VoxApp {
                 } else if output.load_requested {
                     self.guide_load_requested = Some(TrackRole::CoverVocal);
                 }
-                self.layout.modulation_slider = output.modulation_slider;
+                self.layout.modulation_slider =
+                    output.modulation_slider.and_then(SliderLayout::visible);
                 self.add_shown_slider(
                     KeyedSlider::Scale(NoteScaleKind::Modulation),
-                    output.drawn_modulation_slider,
+                    output.modulation_slider,
                 );
                 self.layout.guide = Some(rects.content);
             }
@@ -2031,19 +2033,12 @@ impl VoxApp {
     /// ← / → で出した分は、時間が過ぎるか、そのスライダーの枠がなくなったら (行の縮小を含む) 捨てる。 押している間は、
     /// 押しているスライダーの分だけを出す。
     fn show_track_volume_text(&mut self, ctx: &egui::Context) {
-        if let Some((track, until)) = self.track_volume_key {
-            let framed = KeyedSlider::Volume {
-                track,
-                place: SliderPlace::TrackList,
-            };
-            if ctx.input(|input| input.time) >= until
-                || self
-                    .focused_slider(ctx)
-                    .is_none_or(|slider| slider.target != framed)
-            {
-                self.track_volume_key = None;
-            }
+        if let Some((_, until)) = self.track_volume_key
+            && ctx.input(|input| input.time) >= until
+        {
+            self.track_volume_key = None;
         }
+        self.drop_track_volume_key_unless_on(self.focused_slider(ctx));
         let by_key = self.track_volume_key.map(|(track, _)| track);
         let Some(id) = self.inspector.pressed_track_volume().or(by_key) else {
             return;

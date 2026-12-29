@@ -365,18 +365,16 @@ impl InspectorState {
         );
     }
 
-    /// スライダーの上で押した。 `targets` のうち、押したスライダーがあればその識別子を返す。 フォーカスはここでは渡さず、
+    /// スライダーの上で押した。 `targets` のうち、押したスライダーがあれば、その押しを始める。 フォーカスはここでは渡さず、
     /// アプリの入力処理の `focus_slider_by_press` が渡す。
     /// 対象のトラックは、押した時点で決まる。 残っている前の押しは、新しい押しで置き換える (その時点の値で確定する)。
-    pub fn press(
-        &mut self,
-        pos: Pos2,
-        targets: &[SliderTarget],
-        session: &mut Session,
-    ) -> Option<Id> {
-        let target = targets
+    pub fn press(&mut self, pos: Pos2, targets: &[SliderTarget], session: &mut Session) {
+        let Some(target) = targets
             .iter()
-            .find(|target| target.slider.rect.contains(pos))?;
+            .find(|target| target.slider.rect.contains(pos))
+        else {
+            return;
+        };
         self.commit_pending(session);
         self.cancel_slider(session, CancelKind::Commit);
         self.slider.tool_mut().arm(target);
@@ -385,7 +383,6 @@ impl InspectorState {
             &mut SliderEnv { alt: false },
             ToolEvent::Press(pos),
         );
-        Some(target.slider.id)
     }
 
     /// トラック一覧の音量を押している間の、対象のトラック。
@@ -777,17 +774,22 @@ mod tests {
         let mut state = InspectorState::default();
         assert_eq!(state.pressed_track_volume(), None);
 
-        for (y, id, pressed) in [
-            (12.0, Some(1), None),
-            (112.0, Some(2), Some(TrackId(2))),
+        for (y, target, pressed) in [
+            (12.0, Some((TrackId(1), SliderPlace::Detail)), None),
+            (
+                112.0,
+                Some((TrackId(2), SliderPlace::TrackList)),
+                Some(TrackId(2)),
+            ),
             (60.0, None, None),
         ] {
             let pos = pos2(50.0, y);
-            assert_eq!(
-                state.press(pos, &targets, &mut session),
-                id.map(|track: u64| Id::unique(("slider", track))),
-                "y = {y}"
-            );
+            state.press(pos, &targets, &mut session);
+            // 押した状態になったときだけ、道具が持つ対象を読む
+            let tool = state.slider.tool();
+            let armed = (!matches!(state.slider.state(), ToolState::Idle))
+                .then_some((tool.track, tool.place));
+            assert_eq!(armed, target, "y = {y}");
             assert_eq!(state.pressed_track_volume(), pressed, "y = {y}");
             state.release(pos, false, &mut session);
             assert_eq!(state.pressed_track_volume(), None, "y = {y}: 離した後");

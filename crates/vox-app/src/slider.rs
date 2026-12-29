@@ -69,6 +69,11 @@ impl SliderLayout {
             ..self
         }
     }
+
+    /// 当たり判定が正の面積を持てばこの値、持たなければ (`clipped` で全部が切れた) `None`。
+    pub(crate) fn visible(self) -> Option<Self> {
+        self.rect.is_positive().then_some(self)
+    }
 }
 
 /// 横向きのスライダーを描く。 左端が最小、右端が最大。 部品の応答 (ホバーの文を付ける呼び出し側が使う) と、
