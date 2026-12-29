@@ -48,8 +48,9 @@ pub enum WavExportError<E> {
 /// - `body` は、`WavWriter::write` にサンプルを順に渡す。 途中でやめるときは `WavBodyError::Stopped` を返す。
 /// - `before_replace` は、書き終えて同期した後、置き換える前に 1 回だけ呼ぶ。 `Err` を返すと置き換えない。
 /// - 失敗、やめたとき、panic では、一時ファイルを消し、`dest` を変えない。 消せなかったときは、一時ファイルの
-///   パスとエラーを `on_leftover` に渡す (このクレートはログを持たないので、f146 が `on_leftover` でログに書く)。
+///   パスとエラーを `on_leftover` に渡す (このクレートはログを持たないので、ログに書くのは呼ぶ側)。
 ///   `on_leftover` は panic しないこと (後始末の途中で呼ぶため)。
+/// - 一時ファイルの消し方も呼ぶ側で決めるときは、`export_wav_with_remover` を使う (書き出しのジョブはこちら)。
 ///
 /// # Errors
 ///

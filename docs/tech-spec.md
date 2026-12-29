@@ -32,7 +32,7 @@ vox-app（GUI）
 | vox-analysis | F0推定、音符分割、発音検出、カラオケの発音の強さ、拍・テンポ推定、キー推定、歌い出しの合う位置の計算、DTW同期 | vox-dsp、vox-model、rayon | Phase 2 で作成 |
 | vox-render | ドキュメントから音声を作る。セグメント分割、レンダリング、キャッシュ | vox-dsp、vox-model | Phase 1 で作成 |
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー、書き出し用のミックス（`ExportMixer`。再生と同じミキサーとリサンプラーを、オーディオコールバックの外で動かす）。レンダリング済みバッファを読むだけ | vox-model、vox-dsp、cpal、arc-swap、rtrb、assert_no_alloc | Phase 1 で作成 |
-| vox-io | 音声のデコード、WAV の書き込み（一時ファイルに書いて置き換える `export_wav` と、一時ファイルを消すことを呼ぶ側に任せる `export_wav_with_remover`）、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
+| vox-io | 音声のデコード、WAV の書き込み（一時ファイルに書いて置き換える `export_wav` と、一時ファイルを消すことを呼ぶ側に任せる `export_wav_with_remover`。書き出しのジョブが使うのは後者）、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
 | vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI、書き出し（内容の決定、書き出し専用の列 `ExportContent`・`ExportAudio`、書き出しのジョブ、使用中の音源の一覧。vox-dsp の整数化と vox-io の WAV の書き込みをつなぐ）。ワーカープール（rayon のスレッドプール）を作る | vox-model、vox-dsp、vox-analysis、vox-render、vox-engine、vox-io、rayon | Phase 1 で作成 |
 | vox-app | egui/eframe による GUI。実行ファイル名は `utattemix.exe` (`Cargo.toml` の `[[bin]] name = "utattemix"`。パッケージ名は `vox-app` のまま) | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
 | vox-testkit | テストとベンチマークが使う合成信号（正弦波、倍音を持つ音、グライド、ビブラート、パルス列、乱数波形、無音、フォルマントを持つ母音、打楽器と和音の伴奏）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
@@ -534,7 +534,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 - **始めるまで**：`書き出す…` を押すと、入力中の欄とドラッグの途中の変更を確定し、`prepare_export` で内容を決めてから、`FileDialog::pick_export_file` で保存ダイアログを出す。選んだ名前が `.wav` で終わらなければ後ろに足し、足したときは `ExistingDest::Ask`、足さなかったときは `ExistingDest::Overwrite`（OS の保存ダイアログが確かめている）で `start_export` を呼ぶ。UI スレッドではファイルがあるかを調べない。始まったら、設定画面を閉じて前の結果を消す。`StartExportError::SourceInUse` は「エラー」ウィンドウに出し、設定画面は開いたままにする。
 - **ジョブが知らせる確認とエラー**：終了の途中は、どちらも何も出さない。
   - `ExportOverwriteConfirmNeeded`：`take_returned_export` で内容を受け取り、設定画面を開いて（開いていれば前に出すだけで、選んでいる値は変えない）、`waiting` に置く。`after_poll` が、`continue_after_save` の後、`sync_hold` の前に、ほかの確認も復旧の提案もなく、終了の途中でもなければ `pending` に移す。描画の前に移すので、メニューと設定画面のボタンより先に確認が出る。`waiting` は確認のダイアログ（`confirm_open`）に数えないので、差し替えの保留も、保存に続く「新規」「開く」の待ちも起こさない。`上書きする` は `ExistingDest::Overwrite` で `start_export` を呼び直し、`キャンセル` と Esc は設定画面に戻る。
-  - `ExportFailed` の `SourceInUse`：出来事を受けた時点で設定画面を開き、「エラー」ウィンドウに出す（ほかの確認が閉じるのを待たない）。egui は、同じフレームで前に出した層どうしの前後をそれまでの順のままにするので、`ErrorWindow::raise_over_export_window` が、すぐ次の描画を要求し、設定画面を描いた後の描画で「エラー」ウィンドウを前に出す。
+  - `ExportFailed` の `SourceInUse`：出来事を受けた時点で設定画面を開き、「エラー」ウィンドウに出す（ほかの確認が閉じるのを待たない）。egui は、同じフレームで前に出した層どうしの前後をそれまでの順のままにするので、`ErrorWindow::raise_over_export_window` で前に出すことを予約する。その後の `ErrorWindow` の描画が、1 回目にすぐ次の描画を要求し、設定画面を描いた後の 2 回目の描画で「エラー」ウィンドウを前に出す。
 - **上書きの確認と保存・終了**：上書きの確認は、ほかの確認のダイアログと同じに扱う（出している間はメニューとショートカットを受け付けず、開くジョブの差し替えを保留する）。保存の後に続ける「新規」「開く」は、この確認を閉じるまで待たせる。終了は待たせず、閉じると決めたら確認の途中の書き出しと、確認を待っている書き出しを捨てる（[記録](thoughts/2026-12-25-export-question-after-save.md)）。保存の後に続ける操作の進め方は、次の「保存に続く操作」の項目のとおり。
 - **保存に続く操作**（f187。`crates/vox-app/src/app/project_flow.rs`）：「保存する」を選んだ元の操作（新規、開く、最近使ったプロジェクト、終了）と、保存の最中に選んだ終了を、保存が終わってから進める。
   - **持ち方**：「保存する」を選んだ元の操作は `SaveRequest::then` に持ち（保存の失敗と取りやめで消える）、保存の最中に選んだ終了は `Flow::close_waiting` に持つ（失敗と取りやめでも残る）。保存に成功して進むのを待つ操作は `Flow::after_save` に持ち、`after_poll` が呼ぶ `continue_after_save` だけが進める。続きの操作は 1 つだけ。
