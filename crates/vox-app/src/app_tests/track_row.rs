@@ -1891,6 +1891,150 @@ fn k13_the_key_balloon_is_shown_while_any_of_the_knob_is_in_the_list() {
     }
 }
 
+// ---- f217: 吹き出しの残り時間と、描画しない間の処理の間隔 ----
+
+impl Fixture {
+    /// 最小化中と同じく、描画せずに `logic_pass` だけを 1 回呼ぶ (eframe が最小化中に使う `Context::run_logic` の中で
+    /// 呼ぶ)。 返すのは (アプリが求めた間隔, egui が外へ伝えた間隔のうち最短のもの)。
+    fn hidden_pass(&mut self) -> (Option<Duration>, Option<Duration>) {
+        let ctx = self.harness.ctx.clone();
+        let told = Arc::new(Mutex::new(None::<Duration>));
+        let sink = Arc::clone(&told);
+        ctx.set_request_repaint_callback(move |info| {
+            let mut told = sink.lock().unwrap();
+            *told = Some(told.map_or(info.delay, |delay| delay.min(info.delay)));
+        });
+        let app = self.harness.state_mut();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic_pass(ctx, None));
+        let told = *told.lock().unwrap();
+        (self.app().requested_repaint_after(), told)
+    }
+}
+
+/// アプリが求めた間隔も、egui が外へ伝えた間隔も `millis` ミリ秒。
+fn both_millis(millis: u64) -> (Option<Duration>, Option<Duration>) {
+    let interval = Some(Duration::from_millis(millis));
+    (interval, interval)
+}
+
+#[test]
+fn f217_m1_hidden_passes_use_the_idle_interval() {
+    // 押下から 0.9 秒 (残り 0.1 秒。 何もしていないときの 250 ms より短い) と、0.5 秒 (残り 0.5 秒)
+    for (label, time, drawn_within) in [
+        ("f217-m1-short", 1000.9, 100),
+        ("f217-m1-long", 1000.5, 250),
+    ] {
+        let mut fixture = two_vocals(label);
+        fixture.frame_list_volume(0, -3.0);
+        fixture.frame_at(1000.0);
+        fixture.key_frame(Key::ArrowRight);
+        fixture.frame_at(time);
+        assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "前提: 時刻 {time}");
+        fixture.assert_repaint_within(drawn_within);
+        for pass in 1..=3 {
+            assert_eq!(
+                fixture.hidden_pass(),
+                both_millis(250),
+                "時刻 {time} の {pass} 回目"
+            );
+        }
+    }
+}
+
+#[test]
+fn f217_m2_hidden_passes_keep_the_playing_and_job_intervals() {
+    // 再生中は、吹き出しの有無によらず 0
+    let mut fixture = two_vocals("f217-m2-playing");
+    fixture.frame_list_volume(0, -3.0);
+    fixture.session_mut().play();
+    fixture.frame_at(1000.0);
+    assert!(fixture.session().is_playing(), "前提: 再生中");
+    assert_eq!(fixture.balloon_texts(), no_balloon(), "前提");
+    assert_eq!(fixture.hidden_pass(), both_millis(0), "再生中");
+    fixture.key_frame(Key::ArrowRight);
+    fixture.frame_at(1000.9);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "前提");
+    // 描画の間隔も、残り時間で延びない
+    assert_eq!(
+        fixture.app().requested_repaint_after(),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(fixture.hidden_pass(), both_millis(0), "再生中と吹き出し");
+
+    // ジョブ中は、吹き出しの有無によらず 100 ms
+    let mut fixture = Fixture::stopping("f217-m2-job");
+    let path = fixture.tmp.write("v.wav", &silent_wav(1, &[]));
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.stop(0).wait_arrived();
+    fixture.stop(0).release();
+    fixture.wait_jobs();
+    fixture.settle();
+    fixture.frame_list_volume(0, -3.0);
+    // メニューを操作すると枠が外れるので、2 本目はセッションに直接頼む
+    fixture
+        .session_mut()
+        .start_load(TrackRole::CoverVocal, path);
+    fixture.stop(1).wait_arrived();
+    fixture.frame_at(1000.0);
+    assert_eq!(fixture.balloon_texts(), no_balloon(), "前提");
+    // 直前の描画が残した、すぐに描き直す要求は、描画しない間の 1 回目で egui が外へ 0 として伝える。 先に受けておく
+    fixture.hidden_pass();
+    assert_eq!(fixture.hidden_pass(), both_millis(100), "ジョブ中");
+    fixture.key_frame(Key::ArrowRight);
+    // 残り 50 ms
+    fixture.frame_at(1000.95);
+    assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "前提");
+    fixture.assert_repaint_within(50);
+    fixture.hidden_pass();
+    assert_eq!(
+        fixture.hidden_pass(),
+        both_millis(100),
+        "ジョブ中と吹き出し"
+    );
+    // 描画しないままジョブが終わると、250 ms に戻る
+    fixture.stop(1).release();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fixture.session().has_running_jobs() {
+        fixture.hidden_pass();
+        assert!(Instant::now() < deadline, "ジョブが終わらない");
+        std::thread::yield_now();
+    }
+    assert_eq!(fixture.track_count(), 2, "前提: 読み込めた");
+    assert_eq!(fixture.hidden_pass(), both_millis(250), "ジョブの後");
+}
+
+#[test]
+fn f217_m4_the_text_is_gone_in_the_first_frame_after_a_hidden_second() {
+    let mut fixture = two_vocals("f217-m4");
+    fixture.frame_list_volume(0, -3.0);
+    // 押下から 1.0 秒と 1.5 秒で描画を再開する (描画しない間は egui の時刻が進まないので、再開の描画の時刻で与える)
+    for (pressed, resumed, text) in [(1000.0, 1001.0, "-2.5 dB"), (2000.0, 2001.5, "-2.0 dB")] {
+        fixture.frame_at(pressed);
+        fixture.key_frame(Key::ArrowRight);
+        assert_eq!(fixture.balloon_texts(), [text], "前提");
+        for _ in 0..3 {
+            fixture.hidden_pass();
+        }
+        fixture.frame_at(resumed);
+        assert_eq!(
+            fixture.balloon_texts(),
+            no_balloon(),
+            "時刻 {resumed} の最初の描画"
+        );
+    }
+    // 1 秒の前に再開すると、残りの時間だけ出て消える
+    fixture.frame_at(3000.0);
+    fixture.key_frame(Key::ArrowRight);
+    for _ in 0..3 {
+        fixture.hidden_pass();
+    }
+    fixture.frame_at(3000.9);
+    assert_eq!(fixture.balloon_texts(), ["-1.5 dB"], "最初の描画");
+    fixture.assert_repaint_within(100);
+    fixture.frame_at(3001.0);
+    assert_eq!(fixture.balloon_texts(), no_balloon(), "1.0 秒後");
+}
+
 // ---- T14: 音量の読み上げ ----
 
 #[test]
