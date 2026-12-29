@@ -919,11 +919,23 @@ fn midway_states(midway: Midway, export: bool) -> Vec<Observed> {
 #[test]
 fn s11_the_question_treats_a_drag_and_typing_like_the_save_question() {
     for midway in [Midway::Drag, Midway::Typing] {
-        assert_eq!(
-            midway_states(midway, true),
-            midway_states(midway, false),
-            "{midway:?}"
-        );
+        let states = midway_states(midway, true);
+        assert_eq!(states, midway_states(midway, false), "{midway:?}");
+        // 2 つの経路が「何も起きない」同士で一致しても通らないように、操作が効いて確定したことも確かめる
+        let (first, last) = (&states[0], &states[states.len() - 1]);
+        match midway {
+            Midway::Drag => {
+                assert!(first.in_transaction, "ドラッグの途中: {first:?}");
+                assert!((first.volume_db - -10.0).abs() < 0.001, "{first:?}");
+                assert!(!last.in_transaction, "{last:?}");
+                assert!((last.committed_volume_db - -20.0).abs() < 0.001, "{last:?}");
+            }
+            // 入力の途中は、取引を始めない
+            Midway::Typing => {
+                assert_eq!(first.committed_offset, 0, "{first:?}");
+                assert_eq!(last.committed_offset, 400, "{last:?}");
+            }
+        }
     }
 }
 
