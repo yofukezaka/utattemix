@@ -147,8 +147,9 @@ pub enum SessionEvent {
         path: PathBuf,
         failure: ExportFailure,
     },
-    /// 書き出し先 `path` にファイルがあるか、調べられないので、書き出さなかった。 UI が `take_returned_export` で
-    /// 内容を受け取り、上書きを確認して、「上書きする」なら `start_export` を `ExistingDest::Overwrite` で呼ぶ。
+    /// 書き出し先 `path` にファイルがあるか、あるかを調べられないので、書き出さなかった。 UI が
+    /// `take_returned_export` で内容を受け取り、上書きを確認して、「上書きする」なら `start_export` を
+    /// `ExistingDest::Overwrite` で呼ぶ。
     ExportOverwriteConfirmNeeded { path: PathBuf },
 }
 

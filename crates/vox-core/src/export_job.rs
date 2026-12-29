@@ -46,7 +46,7 @@ const TMP_REMOVAL_WAIT: Duration = Duration::from_millis(500);
 /// 書き出し先に同じ名前のファイルがあるかを、ジョブが調べるか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExistingDest {
-    /// 調べる。 あるか、調べられなければ、書き出さずに、上書きの確認が要ると知らせる。
+    /// 調べる。 ファイルがあるか、あるかを調べられなければ、書き出さずに、上書きの確認が要ると知らせる。
     Ask,
     /// 調べない (上書きしてよいと分かっている)。
     Overwrite,
@@ -125,7 +125,7 @@ pub(crate) enum ExportOutput {
     Completed(Option<u32>),
     Failed(ExportFailure),
     Cancelled,
-    /// 書き出し先のファイルがあるか、調べられないので、書き出さなかった。
+    /// 書き出し先にファイルがあるか、あるかを調べられないので、書き出さなかった。
     OverwriteConfirmNeeded,
 }
 

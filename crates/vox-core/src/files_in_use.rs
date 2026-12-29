@@ -142,8 +142,8 @@ impl FilesInUse {
         self.compare(dest, also, lookup).map(|_| ())
     }
 
-    /// `dest` が、使用中のファイルとも `also` のどれとも違えば、一覧のロックを返す。 場所の正規化はロックの外で
-    /// 行い、その間に一覧が変わったら調べ直す。
+    /// `dest` が、使用中のファイルとも `also` のどれとも違えば、一覧のロックを返す。 場所の正規化はロックの外の
+    /// 別のスレッドで行い、その間に一覧が変わったら調べ直す。 `lookup.cancel` が真になれば、応答を待たずにやめる。
     pub(crate) fn lock_unless_used(
         &self,
         dest: &Path,
