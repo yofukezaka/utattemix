@@ -771,6 +771,7 @@ fn t3_n14_overwriting_with_off_keeps_onsets_splits_merges_and_volumes() {
         "前提"
     );
     assert!(note_of(&fixture, 2).timing.manual.is_some(), "前提");
+    assert_eq!(fixture.value_counts().0, 7, "前提: 高さの補正の値がある");
 
     fixture.open_overwrite();
     fixture.click_button(CONFIRM_OVERWRITE);
@@ -778,6 +779,11 @@ fn t3_n14_overwriting_with_off_keeps_onsets_splits_merges_and_volumes() {
     // 上書きは効いている
     assert_eq!(note_of(&fixture, 1).center.manual, None);
     assert_eq!(note_of(&fixture, 2).timing.manual, None);
+    assert_eq!(
+        fixture.value_counts().0,
+        0,
+        "`しない` の上書きは高さの補正の値を消す"
+    );
     let after = kept_of(&fixture);
     assert_eq!(after.ranges, before.ranges, "発音位置、分割と結合の並び");
     assert_eq!(after.edited, before.edited, "分割・結合と発音位置の印");

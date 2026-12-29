@@ -4,6 +4,9 @@
 //! 行の全体 (間の空きを含む) で説明を出すことは、feature doc
 //! `docs/superpowers/specs/2026-12-29-f218-export-hint-gap.md` の検証項目 H1〜H5 と、実装計画の Review Focus。
 //! 外側の出方、一覧を開いている間の出方、空きを押したときと Tab と読み上げの期待値は、変える前のコードで出た値の literal。
+//!
+//! feature doc `docs/superpowers/specs/2026-12-29-f220-correction-test-gaps.md` の検証項目 T4 (除くのは確認の画面の
+//! ボタンの説明だけ) も確かめる。
 
 use egui::accesskit::Role;
 use egui::{Rect, pos2};
