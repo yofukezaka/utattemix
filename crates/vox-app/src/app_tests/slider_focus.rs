@@ -1285,3 +1285,144 @@ fn k6_escape_in_the_frame_of_a_click_works_in_the_order_of_the_events() {
         fixture.assert_frame_on(which, "Esc、押す、離す");
     }
 }
+
+// ---- f219 L2: 全部が隠れた揺れとふらつき ----
+
+const SCALES: [Which; 3] = [Which::Modulation, Which::Drift, Which::GuideModulation];
+
+impl Fixture {
+    /// `which` (揺れかふらつき) のスライダーの、上の端から `visible` px だけが見える高さにする (負なら、全部が下に隠れて
+    /// 端から離れる)。 「詳細」は「音符」の欄の下の端で、ガイドは領域の下の端で切る。
+    fn cut_scale_slider(&mut self, which: Which, visible: f32) {
+        if which == Which::GuideModulation {
+            let top = self.slider_rect(which).top() - self.guide_area().top();
+            self.fit_guide_height(top + visible);
+        } else {
+            // 中身が 200 px のときは、「音符」の欄が中身の上端から始まる
+            self.fit_side_content_height(200.0);
+            let top = self.slider_rect(which).top() - self.inspector_rect().top();
+            self.fit_side_content_height(top + visible);
+        }
+    }
+
+    /// 全部が見えている `which` のスライダーの識別子。
+    #[track_caller]
+    fn scale_slider_id(&self, which: Which) -> egui::Id {
+        let center = self.slider_rect(which).center();
+        let found = self
+            .app()
+            .layout()
+            .sliders
+            .iter()
+            .find(|slider| slider.visible.contains(center));
+        assert!(found.is_some(), "{which:?} のスライダーを描いている");
+        found.map_or(egui::Id::NULL, |slider| slider.id)
+    }
+
+    /// 描いたスライダー `id` の見えている部分。 描いていなければ失敗する。
+    #[track_caller]
+    fn visible_part_of(&self, id: egui::Id) -> Rect {
+        let found = self
+            .app()
+            .layout()
+            .sliders
+            .iter()
+            .find(|slider| slider.id == id);
+        assert!(found.is_some(), "描いたスライダー {id:?} がある");
+        found.map_or(Rect::NOTHING, |slider| slider.visible)
+    }
+}
+
+#[test]
+fn f219_l2_tab_into_a_hidden_scale_slider_keeps_the_frame() {
+    for which in SCALES {
+        let mut fixture = scene("f219-l2-tab", which);
+        let id = fixture.scale_slider_id(which);
+        let size = fixture.size;
+        fixture.cut_scale_slider(which, -4.0);
+        assert!(
+            !fixture.visible_part_of(id).is_positive(),
+            "前提: {which:?} が隠れている"
+        );
+        for _ in 0..80 {
+            if fixture.focused() == Some(id) {
+                break;
+            }
+            fixture.harness.key_press(Key::Tab);
+            fixture.harness.run();
+        }
+        assert_eq!(fixture.focused(), Some(id), "{which:?}: Tab で移る");
+        let value = fixture.slider_value(which);
+        fixture.send_key(NONE, RIGHT);
+        assert_eq!(fixture.slider_value(which), value, "{which:?}: 値");
+        assert_eq!(timing_of(&fixture, 1), None, "{which:?}: 音符");
+        assert_eq!(fixture.focused(), Some(id), "{which:?}: 枠は残る");
+        fixture.size = size;
+        fixture.harness.set_size(size);
+        fixture.harness.run();
+        fixture.assert_frame_on(which, "見える高さに戻した後");
+    }
+}
+
+#[test]
+fn f219_l2_cutting_a_framed_scale_slider_entirely_out_removes_the_frame() {
+    for which in SCALES {
+        for (visible, keeps) in [(1.0, true), (0.0, false)] {
+            let what = format!("{which:?}: 見えている高さ {visible}");
+            let mut fixture = scene("f219-l2-cut", which);
+            fixture.click_knob(which);
+            fixture.assert_frame_on(which, "前提");
+            let id = fixture.scale_slider_id(which);
+            let size = fixture.size;
+            fixture.cut_scale_slider(which, visible);
+            assert_eq!(fixture.focused() == Some(id), keeps, "{what}");
+            // 切った高さが狙いどおりで、全部が隠れても描いたスライダーに残る
+            let shown = fixture.visible_part_of(id);
+            assert!((shown.height() - visible).abs() < 0.01, "{what}: {shown:?}");
+            fixture.size = size;
+            fixture.harness.set_size(size);
+            fixture.harness.run();
+            if keeps {
+                fixture.assert_frame_on(which, &what);
+            } else {
+                fixture.assert_no_frame(&what);
+            }
+        }
+    }
+}
+
+#[test]
+fn f219_l2_a_press_moves_a_scale_slider_only_where_some_of_it_is_shown() {
+    for which in SCALES {
+        let mut fixture = scene("f219-l2-press", which);
+        let value_of = |fixture: &Fixture| {
+            let note = note_of(fixture, 1);
+            match which {
+                Which::Drift => note.drift_scale.manual,
+                _ => note.modulation_scale.manual,
+            }
+        };
+        let id = fixture.scale_slider_id(which);
+        // 見える高さ 0: 端の線の上も、隠れた所も、押しを受けない
+        fixture.cut_scale_slider(which, 0.0);
+        let rect = fixture.slider_rect(which);
+        // 値が動く範囲 (両端から 8 px 内側) の 4 分の 3 が 150%
+        let x = rect.left() + 8.0 + (rect.width() - 16.0) * 0.75;
+        for y in [rect.top(), rect.center().y] {
+            fixture.press_frame(pos2(x, y));
+            fixture.release_frame(pos2(x, y));
+            fixture.harness.run();
+            assert_eq!(value_of(&fixture), None, "{which:?}: y = {y}");
+            assert_ne!(fixture.focused(), Some(id), "{which:?}: 枠は付かない");
+        }
+        // 見える高さ 1 px: その中を押すと効く
+        fixture.cut_scale_slider(which, 1.0);
+        let rect = fixture.slider_rect(which);
+        let pos = pos2(x, rect.top() + 0.5);
+        fixture.press_frame(pos);
+        fixture.release_frame(pos);
+        fixture.harness.run();
+        assert_eq!(value_of(&fixture), Some(1.5), "{which:?}: 見える部分");
+        assert_eq!(fixture.focused(), Some(id), "{which:?}: 枠が付く");
+    }
+}

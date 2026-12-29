@@ -173,7 +173,7 @@ impl Fixture {
     }
 
     /// ガイドの領域の高さが `target` (px) になるように、ウィンドウの高さを合わせる。
-    fn fit_guide_height(&mut self, target: f32) {
+    pub(super) fn fit_guide_height(&mut self, target: f32) {
         for _ in 0..3 {
             let height = self.guide_area().height();
             self.size.y += target - height;

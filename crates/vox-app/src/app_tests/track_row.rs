@@ -1869,6 +1869,37 @@ fn k13_pressing_a_slider_with_the_mouse_shows_only_the_pressed_balloon() {
     assert_eq!(fixture.balloon_texts(), no_balloon());
 }
 
+// f219 L3: 同じ描画で別の音量を押して、元の行へ押し戻す。 描画の終わりの見直しでは、枠が元の行に戻っているので、
+// 押した時点で捨てないと吹き出しが残る
+#[test]
+fn f219_l3_a_press_on_another_volume_drops_the_key_balloon_at_once() {
+    for other in ["別の行", "「詳細」の同じトラック"] {
+        let mut fixture = two_vocals("f219-l3-bounce");
+        fixture.click_row(0);
+        fixture.show_detail();
+        fixture.frame_list_volume(0, -3.0);
+        let slider = fixture.slider_pos(0, 101.0);
+        let pos = if other == "別の行" {
+            fixture.slider_pos(1, 101.0)
+        } else {
+            fixture.volume_slider_at(0.5)
+        };
+        fixture.frame_at(1000.0);
+        fixture.key_frame(Key::ArrowRight);
+        assert_eq!(fixture.balloon_texts(), ["-2.5 dB"], "{other}: 前提");
+        fixture.frame_with(vec![
+            Event::PointerMoved(pos),
+            primary_button(pos, true),
+            primary_button(pos, false),
+            Event::PointerMoved(slider),
+            primary_button(slider, true),
+            primary_button(slider, false),
+        ]);
+        fixture.harness.run_steps(3);
+        assert_eq!(fixture.balloon_texts(), no_balloon(), "{other}");
+    }
+}
+
 #[test]
 fn k13_the_key_balloon_is_shown_while_any_of_the_knob_is_in_the_list() {
     let mut fixture = Fixture::row_scene("f212-k13-scroll", &["歌ってみたボーカル"; 8]);

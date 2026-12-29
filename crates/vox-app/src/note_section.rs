@@ -72,15 +72,13 @@ pub struct ScaleView {
     pub drift_percent: u32,
 }
 
-/// 描いた 2 つのスライダー。
-#[derive(Debug, Default, Clone, Copy)]
+/// 描いた 2 つのスライダー。 どちらも欄の見えている部分に切ってあり、全部が隠れていれば当たり判定は正の面積を持たない。
+#[derive(Debug, Clone, Copy)]
 pub struct ScaleSliders {
-    /// 揺れの当たり判定。 欄の見えている部分に切ってあり、見えなければ `None`。
-    pub modulation: Option<SliderLayout>,
-    /// ふらつきの当たり判定 (揺れと同じ)。
-    pub drift: Option<SliderLayout>,
-    /// 描いた揺れとふらつきのスライダー (欄の見えている部分に切ってあり、全部が隠れていても含む)。
-    pub drawn: Option<[SliderLayout; 2]>,
+    /// 揺れ。
+    pub modulation: SliderLayout,
+    /// ふらつき。
+    pub drift: SliderLayout,
 }
 
 /// 「音符」の欄を `rect` に描く。 上端に区切りの線を引き、見出し「音符」と、チェックボックス「半音に合わせる」
@@ -89,7 +87,7 @@ pub struct ScaleSliders {
 /// (`draw_curve` を読み書きする。 `draw_curve_availability` が押せなければ無効)、チェックボックス「発音位置を直す」
 /// (`edit_onsets` を読み書きする。 `edit_onsets_availability` が押せなければ無効) を並べる。 「カーブを描く」と「発音位置を直す」は、どちらかを押して ON にしたら、
 /// もう一方を OFF にする。
-/// 背景は `rect` の全体に塗る。 スライダーの当たり判定は、欄の外に切れた部分を除いて返す
+/// 背景は `rect` の全体に塗る。 スライダーの位置は、当たり判定から欄の外に切れた部分を除いて返す
 /// (低い窓で欄が切れたとき、見えないスライダーを押しても動かさず、下の部品に重ならないようにする)。
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -165,14 +163,7 @@ pub fn show(
         *draw_curve = false;
     }
     ScaleSliders {
-        modulation: visible_part(modulation, rect),
-        drift: visible_part(drift, rect),
-        drawn: Some([modulation.clipped(rect), drift.clipped(rect)]),
+        modulation: modulation.clipped(rect),
+        drift: drift.clipped(rect),
     }
-}
-
-/// `slider` の当たり判定を、見える範囲 `visible` に切る。 見える部分がなければ `None`。
-pub(crate) fn visible_part(slider: SliderLayout, visible: Rect) -> Option<SliderLayout> {
-    let clipped = slider.clipped(visible);
-    (clipped.rect.width() > 0.0 && clipped.rect.height() > 0.0).then_some(clipped)
 }
