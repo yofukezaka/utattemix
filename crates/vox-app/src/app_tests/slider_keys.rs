@@ -25,7 +25,7 @@ const WITH_HISTORY: [Which; 6] = [
 impl Fixture {
     /// スライダー `which` の値を `value` (読み上げの値) にする。 揺れとふらつきは、音符 1 の手動値にする。
     #[track_caller]
-    fn set_slider(&mut self, which: Which, value: f64) {
+    pub(super) fn set_slider(&mut self, which: Which, value: f64) {
         let track = self.track_id(0);
         let scale = |kind| Command::SetNoteScale {
             track,
@@ -78,7 +78,7 @@ impl Fixture {
     }
 
     /// 1 回の描画に `events` を入れ、決まった回数だけ描く。
-    fn send_events(&mut self, events: Vec<Event>) {
+    pub(super) fn send_events(&mut self, events: Vec<Event>) {
         self.frame_with(events);
         self.harness.run_steps(3);
     }
@@ -430,7 +430,7 @@ fn k11_a_pending_field_is_committed_first_as_its_own_step() {
 // ---- 1 回の描画にたまった押しと ← / → ----
 
 /// スライダー `which` の部品の左端か右端の内側 (値は下端か上端になる)。
-fn end_pos(fixture: &Fixture, which: Which, right: bool) -> Pos2 {
+pub(super) fn end_pos(fixture: &Fixture, which: Which, right: bool) -> Pos2 {
     let rect: Rect = fixture.slider_rect(which);
     let x = if right {
         rect.right() - 1.0
@@ -445,11 +445,6 @@ fn an_arrow_after_a_click_in_the_same_frame_steps_from_the_clicked_value() {
     for which in ALL {
         for right in [false, true] {
             for split in [false, true] {
-                // 補正率とタイミングの強さの `egui::Slider` は、押して離すのが 1 回の描画に収まるクリックでは
-                // 値が変わらないので、押しを前の描画に分けた場合だけを見る
-                if !split && matches!(which, Which::Rate | Which::Timing) {
-                    continue;
-                }
                 let mut fixture = scene("f212-keys-click", which);
                 let (start, _, _) = middle_steps(which);
                 fixture.set_slider(which, start);
@@ -510,18 +505,27 @@ fn an_arrow_while_the_button_is_down_in_the_same_frame_is_dropped() {
 
 #[test]
 fn an_arrow_between_a_press_and_a_release_in_one_frame_is_dropped() {
-    let mut fixture = scene("f212-keys-held-one", Which::Volume);
-    fixture.set_slider(Which::Volume, -3.0);
-    let history = fixture.history();
-    let pos = end_pos(&fixture, Which::Volume, true);
-    fixture.send_events(vec![
-        Event::PointerMoved(pos),
-        button_event(pos, PointerButton::Primary, true),
-        key_event(NONE, LEFT),
-        button_event(pos, PointerButton::Primary, false),
-    ]);
-    assert_eq!(fixture.track_at(0).volume_db, 6.0);
-    assert_eq!(fixture.history(), history + 1, "押しの 1 回だけ");
+    for which in ALL {
+        let mut fixture = scene("f212-keys-held-one", which);
+        let (start, _, _) = middle_steps(which);
+        fixture.set_slider(which, start);
+        let history = fixture.history();
+        let (max, _, _, _) = end_steps(which);
+        let pos = end_pos(&fixture, which, true);
+        fixture.send_events(vec![
+            Event::PointerMoved(pos),
+            button_event(pos, PointerButton::Primary, true),
+            key_event(NONE, LEFT),
+            button_event(pos, PointerButton::Primary, false),
+        ]);
+        assert_eq!(fixture.slider_value(which), max, "{which:?}");
+        let steps = usize::from(WITH_HISTORY.contains(&which));
+        assert_eq!(
+            fixture.history(),
+            history + steps,
+            "{which:?}: 押しの 1 回だけ"
+        );
+    }
 }
 
 #[test]
@@ -859,7 +863,7 @@ fn k15_an_arrow_before_the_focus_loss_in_the_same_frame_is_still_dropped() {
     assert_eq!(fixture.track_at(0).volume_db, -3.0);
 }
 
-// ---- 離した後に当てる ← / → の対象 ----
+// ---- 離した後の ← / → の対象 ----
 
 /// 補正率の左端を押した (値は 0) 場面。 返す位置は、押している位置。
 fn pressed_rate_at_its_left_end(label: &str) -> (Fixture, Pos2) {
@@ -872,13 +876,11 @@ fn pressed_rate_at_its_left_end(label: &str) -> (Fixture, Pos2) {
 }
 
 #[test]
-fn a_deferred_arrow_goes_to_the_slider_that_had_the_frame() {
+fn an_arrow_after_the_release_goes_to_the_slider_that_had_the_frame() {
     let mut fixture = scene("f212-keys-deferred-other", Which::Rate);
     fixture.set_slider(Which::Timing, 50.0);
-    // 同じ描画の後の押しの位置が、離した方の `egui::Slider` の値にもなるので、2 本の右端 (同じ x) を押す
     let rate = end_pos(&fixture, Which::Rate, true);
-    let timing = end_pos(&fixture, Which::Timing, true);
-    assert_eq!(rate.x, timing.x, "前提: 右端がそろっている");
+    let timing = end_pos(&fixture, Which::Timing, false);
     fixture.press_frame(rate);
     fixture.send_events(vec![
         button_event(rate, PointerButton::Primary, false),
@@ -888,14 +890,13 @@ fn a_deferred_arrow_goes_to_the_slider_that_had_the_frame() {
     ]);
     fixture.send_events(vec![button_event(timing, PointerButton::Primary, false)]);
     assert_eq!(fixture.slider_value(Which::Rate), 99.0);
-    assert_eq!(fixture.slider_value(Which::Timing), 100.0);
+    assert_eq!(fixture.slider_value(Which::Timing), 0.0);
 }
 
 #[test]
-fn a_deferred_arrow_survives_a_later_press_outside() {
+fn an_arrow_after_the_release_survives_a_later_press_outside() {
     let (mut fixture, pos) = pressed_rate_at_its_left_end("f212-keys-deferred-outside");
-    // 同じ描画の後の押しの位置が `egui::Slider` の値になるので、同じ x の、下のステータス表示を押す
-    let outside = pos2(pos.x, fixture.blank_pos().y);
+    let outside = fixture.blank_pos();
     fixture.send_events(vec![
         button_event(pos, PointerButton::Primary, false),
         key_event(NONE, RIGHT),
@@ -905,22 +906,6 @@ fn a_deferred_arrow_survives_a_later_press_outside() {
     fixture.send_events(vec![button_event(outside, PointerButton::Primary, false)]);
     assert_eq!(fixture.slider_value(Which::Rate), 1.0);
     fixture.assert_no_frame("外を押した");
-}
-
-#[test]
-fn a_deferred_arrow_is_dropped_when_its_slider_is_not_shown() {
-    let (mut fixture, pos) = pressed_rate_at_its_left_end("f212-keys-deferred-hidden");
-    // 「ガイド」への切り替えを、同じ描画に入れる
-    fixture
-        .harness
-        .get_by_role_and_label(Role::Button, "ガイド")
-        .click_accesskit();
-    fixture.send_events(vec![
-        button_event(pos, PointerButton::Primary, false),
-        key_event(NONE, RIGHT),
-    ]);
-    fixture.press_button_without_pointer("詳細");
-    assert_eq!(fixture.slider_value(Which::Rate), 0.0);
 }
 
 // ---- K7: 右ペインと関係のない画面の変化では、枠が残る ----

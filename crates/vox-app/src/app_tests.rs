@@ -83,6 +83,7 @@ mod onset_edit;
 mod other_vocal_overlay;
 mod overwrite_manual;
 mod panes;
+mod percent_press;
 mod pitch_centering;
 mod pitch_move;
 mod pitch_position;

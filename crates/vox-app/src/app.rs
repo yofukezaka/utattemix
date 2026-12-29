@@ -19,6 +19,7 @@ mod export_flow;
 mod input;
 mod menu;
 mod note_ops;
+mod percent_press;
 mod project_flow;
 mod slider_focus;
 mod timing_nudge;
@@ -27,6 +28,7 @@ use export_flow::ExportFlow;
 #[cfg(test)]
 pub(crate) use menu::AnalysisAction;
 use menu::EditAction;
+use percent_press::PercentPress;
 use project_flow::{Env, Flow};
 use slider_focus::{KeyedSlider, ShownSlider, SliderFocus};
 
@@ -299,8 +301,8 @@ pub struct VoxApp {
     inspector: InspectorState,
     /// 枠 (キーボードのフォーカス) のあるスライダー。 なければ `None`。
     slider_focus: Option<SliderFocus>,
-    /// この描画の、スライダーを置いた後に当てる ← / → の押下 (対象と向き。 真は →)。 `apply_deferred_slider_arrows`。
-    deferred_slider_arrows: Vec<(KeyedSlider, bool)>,
+    /// 補正率かタイミングの強さを、左のボタンで押している間の状態。 押していなければ `None`。
+    percent_press: Option<PercentPress>,
     /// ← / → で出したトラック一覧の音量の吹き出し (トラックと、消す時刻。 `InputState::time` の秒)。 出していなければ
     /// `None`。
     track_volume_key: Option<(TrackId, f64)>,
@@ -441,7 +443,7 @@ impl VoxApp {
             text_edit_was_focused: false,
             inspector: InspectorState::default(),
             slider_focus: None,
-            deferred_slider_arrows: Vec::new(),
+            percent_press: None,
             track_volume_key: None,
             scale_slider: ToolMachine::new(NoteScaleTool::new()),
             errors: ErrorWindow::default(),
@@ -711,9 +713,9 @@ impl VoxApp {
         // パネルをすべて描いた後に、最前面に描く
         self.show_track_volume_text(&ctx);
 
-        self.apply_deferred_slider_arrows(&ctx);
-        // この描画で置いたスライダーを見て、枠を残すかを決める
+        // この描画で置いたスライダーを見て、枠を残すかと、押している操作を続けるかを決める
         self.review_slider_focus(&ctx);
+        self.review_percent_press();
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
         self.text_edit_was_focused = ctx.text_edit_focused();

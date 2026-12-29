@@ -4,6 +4,7 @@
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
 //! スライダーの枠 (キーボードのフォーカス) は、マウスのボタンを押した時点で渡すか外し、枠がある間の ← / → は、ショートカットと
 //! egui の部品より先に抜き取る (`take_input_events`。 受け渡しと値は `slider_focus`)。
+//! 補正率とタイミングの強さは、押し・動き・離し・Esc を届いた順に受けて値を決める (`percent_press`)。
 //! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
 //! 中ボタンのクリック (押している間の動きが 4 px 未満) は、効く場所 (`middle_click_applies_at`) で押したときだけ、押した位置の時刻へ再生位置を移す。
 //! レーンの左クリックは、再生位置を移したあとに、押したトラックを選ぶ (`select_track_from_lane`)。
@@ -65,6 +66,8 @@ enum InputEvent {
     Release(Pos2, Modifiers),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
     FocusLost,
+    /// Esc の押下 (修飾キーと枠によらない)。 補正率とタイミングの強さの押しを終える (egui のドラッグと同じ)。
+    Escape,
     /// スライダーに枠がある間の Esc の押下 (修飾キーなし)。 枠を外す。
     SliderEscape,
     /// スライダーに枠がある間の ← / → の押下。 `increase` は →、`plain` は修飾キーなし。
@@ -116,24 +119,26 @@ impl VoxApp {
         let released = events
             .iter()
             .any(|event| matches!(event, InputEvent::Release(..)));
-        // 離す出来事が届かないまま、押している印が残らないようにする (描画しない間に離した場合)。 この描画に出来事が
-        // あるボタンは、下のループで届いた順に処理する
-        ctx.input(|i| {
-            self.return_button_guard.forget_missing_releases(|button| {
+        // 離す出来事が届かないまま、押している印と操作が残らないようにする (描画しない間に離した場合)。 この描画に
+        // 出来事があるボタンは、下のループで届いた順に処理する
+        let primary_release_lost = ctx.input(|i| {
+            let held = |button| {
                 i.pointer.button_down(button)
                     || i.events.iter().any(|event| {
                         matches!(event, Event::PointerButton { button: of, .. } if *of == button)
                     })
-            });
+            };
+            self.return_button_guard.forget_missing_releases(held);
+            !held(PointerButton::Primary)
         });
+        if primary_release_lost {
+            self.end_percent_press();
+        }
 
         let project_len = self.project_len_sec();
         let timeline_rects = self.timeline_rects();
         let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
         let x_of = |pos: Pos2| timeline_left.map(|left| f64::from(pos.x - left));
-
-        // このループで、左ボタンを離す出来事か、フォーカスの喪失を過ぎたか
-        let mut release_seen = false;
 
         for event in events {
             match event {
@@ -173,7 +178,13 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Press(pos, modifiers) => {
-                    self.focus_slider_by_press(ctx, pos, PointerButton::Primary);
+                    // 離しが届かないまま残っている補正率・タイミングの強さの押しは、どこを押しても先に終える
+                    self.end_percent_press();
+                    if let Some(slider) =
+                        self.focus_slider_by_press(ctx, pos, PointerButton::Primary)
+                    {
+                        self.begin_percent_press(ctx, slider, pos, modifiers.alt);
+                    }
                     // 左ボタンの操作が挟まった中ボタンの押下は、中クリックにしない
                     self.primary_held = true;
                     self.middle_press = None;
@@ -293,6 +304,7 @@ impl VoxApp {
                     self.send_to_borders(ToolEvent::Move(pos));
                     self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
                     let alt = ctx.input(|i| i.modifiers.alt);
+                    self.move_percent_press(ctx, pos, alt);
                     self.inspector.move_to(pos, alt, &mut self.session);
                     self.scale_slider.handle(
                         &mut self.session,
@@ -314,8 +326,8 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Release(pos, modifiers) => {
-                    release_seen = true;
                     self.primary_held = false;
+                    self.release_percent_press(ctx, pos, modifiers.alt);
                     self.return_button_guard
                         .release(PointerButton::Primary, time);
                     self.send_to_borders(ToolEvent::Release(pos));
@@ -350,8 +362,6 @@ impl VoxApp {
                     }
                 }
                 InputEvent::FocusLost => {
-                    release_seen = true;
-                    self.stop_strength_drag(ctx);
                     self.primary_held = false;
                     self.middle_press = None;
                     self.return_button_guard.focus_lost(time);
@@ -366,8 +376,9 @@ impl VoxApp {
                     }
                 }
                 InputEvent::SliderArrow { increase, plain } => {
-                    self.on_slider_arrow(ctx, increase, plain, release_seen);
+                    self.on_slider_arrow(ctx, increase, plain);
                 }
+                InputEvent::Escape => self.end_percent_press(),
             }
         }
         let focused = self.focused_slider(ctx).map(|slider| slider.id);
@@ -382,6 +393,7 @@ impl VoxApp {
         crate::slider::keep_focus(ctx, focused.filter(|_| released));
         self.reapply_timing_snap(ctx);
         self.reapply_slider_snap(ctx);
+        self.reapply_percent_snap(ctx);
         // ポインターの形は、後に設定したものが勝つので、弱い順に設定する (つかめる形、左右の矢印、十字、パネルの境界、
         // ドラッグしている間の形)
         if let Some(pos) = pos
@@ -485,12 +497,13 @@ impl VoxApp {
                 } => match key {
                     Key::Tab if !modifiers.any() => tab = Some(FocusDirection::Next),
                     Key::Tab if modifiers.shift_only() => tab = Some(FocusDirection::Previous),
-                    // egui は描画の始めに Esc で枠を外すので、枠で出した吹き出しがあるときも知らせる
-                    Key::Escape
-                        if !modifiers.any() && (on_slider || self.track_volume_key.is_some()) =>
-                    {
-                        on_slider = false;
-                        events.push(InputEvent::SliderEscape);
+                    Key::Escape => {
+                        events.push(InputEvent::Escape);
+                        // egui は描画の始めに Esc で枠を外すので、枠で出した吹き出しがあるときも知らせる
+                        if !modifiers.any() && (on_slider || self.track_volume_key.is_some()) {
+                            on_slider = false;
+                            events.push(InputEvent::SliderEscape);
+                        }
                     }
                     Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
                         arrow |= !modifiers.any();
@@ -1019,6 +1032,8 @@ impl VoxApp {
             .cancel(&mut self.session, &mut env, kind);
         self.inspector.cancel_slider(&mut self.session, kind);
         self.cancel_scale_slider(kind);
+        // 値は UI の状態なので、`kind` によらず、今の値のまま終える
+        self.end_percent_press();
         self.send_to_borders(ToolEvent::Cancel(kind));
         self.send_to_note_select(ToolEvent::Cancel(kind), Modifiers::NONE);
     }

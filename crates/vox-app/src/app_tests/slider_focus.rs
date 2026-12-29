@@ -1060,10 +1060,17 @@ fn inputs_piled_up_in_one_frame_work_in_their_order() {
     // 押し、離し、→、→: 2 つともスライダー
     let pos = fixture.knob_pos(Which::Rate);
     let value = fixture.slider_value(Which::Rate);
+    // 押した位置の値になる。 つまみの位置は 50% から 4 px 以内なので、Alt を押して吸い付きを外す
+    let with_alt = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::ALT,
+    };
     fixture.frame_with(vec![
         Event::PointerMoved(pos),
-        button_event(pos, PointerButton::Primary, true),
-        button_event(pos, PointerButton::Primary, false),
+        with_alt(true),
+        with_alt(false),
         key_event(NONE, RIGHT),
         key_event(NONE, RIGHT),
     ]);
@@ -1133,6 +1140,22 @@ fn k4_a_press_just_outside_a_slider_neither_moves_the_value_nor_frames_it() {
             "{which:?}: 外からのドラッグ"
         );
         fixture.assert_no_frame("外からのドラッグ");
+    }
+}
+
+#[test]
+fn k4_a_press_just_outside_a_framed_slider_removes_the_frame() {
+    for which in ALL {
+        for index in 0..4 {
+            let mut fixture = scene("f215-edge-framed", which);
+            fixture.click_knob(which);
+            fixture.assert_frame_on(which, "前提");
+            let value = fixture.slider_value(which);
+            let (side, pos) = edge_points(fixture.slider_rect(which), 2.0)[index];
+            fixture.press_frame(pos);
+            fixture.assert_no_frame(&format!("{which:?} {side}の 2 px 外"));
+            assert_eq!(fixture.slider_value(which), value, "{which:?} {side}");
+        }
     }
 }
 
