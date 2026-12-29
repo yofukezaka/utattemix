@@ -275,8 +275,9 @@ impl ExportWindow {
         theme::hover_text(response, DEPTH_DESCRIPTION);
     }
 
-    /// `モノラル` の説明は、一覧の項目と、`モノラル` を選んでいるときの名前と欄に出す。 `enabled` はウィンドウを
-    /// 操作できるか。 一覧は別の層で、ウィンドウが無効でも重ねられるので、項目の説明はここで止める。
+    /// `モノラル` の説明は、一覧の項目と、`モノラル` を選んでいるときの行 (名前から欄まで。 間の空きを含む) に出す。
+    /// `enabled` はウィンドウを操作できるか。 一覧は別の層で、ウィンドウが無効でも重ねられるので、項目の説明はここで
+    /// 止める。
     fn channels_row(&mut self, ui: &mut egui::Ui, enabled: bool, name_width: f32) {
         let name = |channels| match channels {
             ExportChannels::Stereo => "ステレオ",
