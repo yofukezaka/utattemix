@@ -51,8 +51,12 @@ pub(crate) fn labeled_combo(
     // 名前と欄の間の空きと、名前の文字の上下でも同じ説明を出すため、合わせた矩形の中にポインターがあれば、重なった
     // 扱いにする。 空きに部品は置かないので、押せず、Tab で止まらず、読み上げの部品も増えない。 行の入れ物の応答を
     // 合わせる方法は使えない。 egui は押せる部品の下の入れ物を重なった扱いにしないので、すぐ下のディザから 5 px 以内に
-    // なる行の下端で、ディザの説明が出る
-    if ui.rect_contains_pointer(row.rect) {
+    // なる行の下端で、ディザの説明が出る。
+    // `flags` と `Flags` は、egui が非公開扱い (`#[doc(hidden)]`) にしている API。
+    // ボタンを押している間は立てない。 egui は押している間、押された部品のほかを重なった扱いから外すが、
+    // `rect_contains_pointer` は押しを見ないので、そのままでは、説明が出る前に押して待つと説明が出る。 すでに出ている
+    // 説明は、行の矩形の中にある間は egui が残す
+    if ui.rect_contains_pointer(row.rect) && !ui.input(|i| i.pointer.any_down()) {
         row.flags |= Flags::HOVERED;
     }
     row

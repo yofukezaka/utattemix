@@ -369,6 +369,11 @@ impl Fixture {
     /// ポインターを外さずに `pos` へ動かして待ち、`before` より増えた 12 px の文を行に分けて返す。
     fn moved_lines(&mut self, before: &[String], pos: Pos2) -> Vec<String> {
         self.hover_and_wait(pos);
+        self.added_lines(before)
+    }
+
+    /// いま描いている 12 px の文のうち、`before` より増えた文を行に分けて返す。
+    fn added_lines(&self, before: &[String]) -> Vec<String> {
         let mut before = before.to_vec();
         let mut added = Vec::new();
         for text in small_texts(&self.harness) {
@@ -407,6 +412,7 @@ fn h1_the_whole_row_shows_the_same_hint() {
             ("名前の左端の内側", row.at(label.left() + 1.0)),
             ("名前の上", pos2(label.center().x, combo.top() + 1.0)),
             ("名前の下", pos2(label.center().x, combo.bottom() - 1.0)),
+            ("名前の下の端", pos2(label.center().x, combo.bottom() - 0.5)),
             ("欄の中央", combo.center()),
             ("欄の右端の内側", row.at(combo.right() - 1.0)),
         ];
@@ -886,4 +892,64 @@ fn h5_the_gap_adds_no_tab_stop_and_no_part() {
     ]
     .map(|(role, name)| Some((role, name.to_string())));
     assert_eq!(stops, expected, "Tab で止まる部品");
+}
+
+/// ボタンを押したまま 60 フレーム待つ。
+fn hold(fixture: &mut Fixture, pos: Pos2) {
+    fixture.harness.drag_at(pos);
+    for _ in 0..60 {
+        fixture.harness.step();
+    }
+}
+
+/// ボタンを離し、欄の上で離して開いた一覧を閉じる。
+fn release(fixture: &mut Fixture, pos: Pos2) {
+    fixture.harness.drop_at(pos);
+    fixture.harness.run_steps(3);
+    fixture.harness.key_press(egui::Key::Escape);
+    fixture.harness.run_steps(3);
+}
+
+/// `モノラル` の行の、名前、空き、欄の点。
+fn name_gap_and_combo(fixture: &Fixture) -> [(&'static str, Pos2); 3] {
+    let row = fixture.export_row(CHANNELS);
+    [
+        ("名前", row.label.center()),
+        ("空き", row.past_column()),
+        ("欄", row.combo.center()),
+    ]
+}
+
+/// 説明が出る前にボタンを押し、動かさずに待っても、説明は出ない (変える前と同じ)。
+#[test]
+fn h5_a_press_held_before_the_hint_shows_nothing() {
+    let mut fixture = mono_scene("eh-h5-press");
+    for (what, pos) in name_gap_and_combo(&fixture) {
+        let before = fixture.small_texts_without_pointer();
+        fixture.harness.hover_at(pos);
+        hold(&mut fixture, pos);
+        assert_eq!(fixture.added_lines(&before), Vec::<String>::new(), "{what}");
+        release(&mut fixture, pos);
+    }
+}
+
+/// すでに出ている説明は、ボタンを押しても残る。
+#[test]
+fn h5_a_shown_hint_stays_while_the_button_is_held() {
+    let mut fixture = mono_scene("eh-h5-shown");
+    for (what, pos) in name_gap_and_combo(&fixture) {
+        let before = fixture.small_texts_without_pointer();
+        assert_eq!(
+            fixture.moved_lines(&before, pos),
+            [MONO_HINT],
+            "{what}: 押す前"
+        );
+        hold(&mut fixture, pos);
+        assert_eq!(
+            fixture.added_lines(&before),
+            [MONO_HINT],
+            "{what}: 押している間"
+        );
+        release(&mut fixture, pos);
+    }
 }
