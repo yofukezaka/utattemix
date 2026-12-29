@@ -58,7 +58,7 @@ pub(super) fn with_tempo(label: &str, notes: Vec<Note>, ranges: &[(usize, usize)
 
 /// 1100〜1400 ms (52800 フレームから 14400 フレーム)、中心 6040 セントの音符 1 つ。 8 分の線では 48000 (100 ms 前)、
 /// 16 分の線では 54000 (25 ms 後ろ) が最も近い。 補正前の中心の半音は 6000。
-fn off_line_scene(label: &str) -> Fixture {
+pub(super) fn off_line_scene(label: &str) -> Fixture {
     let mut fixture = with_tempo(
         label,
         vec![note(1, 52_800, 14_400, 6040.0, 1.0)],

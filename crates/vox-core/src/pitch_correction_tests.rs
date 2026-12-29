@@ -3017,6 +3017,80 @@ fn off_clears_a_track_without_its_source() {
     assert_eq!(off.auto_pitch(), None);
 }
 
+/// f220 の T1: 音源が登録簿にないトラックでも、`Off` は渡されたタイミングの値を書き、記録のキーを今のキーにする。
+#[test]
+fn t1_off_writes_the_timing_and_the_key_of_a_track_without_its_source() {
+    let value = Some(OutputSpan {
+        start: TrackFrame(10_200),
+        len: FrameCount(4800),
+    });
+    let timing = || TimingCorrection {
+        quantizes: vec![(NoteId(1), value)],
+        record: TimingRecordChange::Keep,
+    };
+    // 記録の前のキー (イ短調) は、曲の今のキー (ハ長調) と違う
+    let doc = mixed_source_doc(hash(1)).with_auto_pitch(record(
+        &[(T1, Some(a_minor())), (T2, Some(a_minor()))],
+        false,
+    ));
+    let command = Command::ApplyPitchCorrection {
+        pitch: PitchStrength::Off,
+        timings: vec![(T1, timing()), (T2, timing())],
+    };
+    let off = applied(&command, &doc);
+    for track in [T1, T2] {
+        assert_eq!(note_of(&off, track, 1).timing.quantize, value, "{track:?}");
+    }
+    assert_eq!(
+        off.auto_pitch(),
+        record(&[(T1, Some(c_major())), (T2, Some(c_major()))], false).as_ref()
+    );
+}
+
+/// f220 の T2: `Off` は、長さ 0 の値と、同じ音符が 2 回ある値を拒んで、何も変えない。
+#[test]
+fn t2_off_refuses_bad_timing_values() {
+    let span = |len| {
+        Some(OutputSpan {
+            start: TrackFrame(10_200),
+            len: FrameCount(len),
+        })
+    };
+    // 値を持つ音符にする (拒まなければ、`Off` が高さの値を消して曲が変わる)
+    let notes = vec![
+        with_auto(note(1, 6040.0), Some(6020.0)),
+        with_auto(note(2, 6040.0), Some(6020.0)),
+    ];
+    let doc = build_doc(hash(1), vec![cover(vec![notes])]).with_key(Some(c_major()));
+    let off = |quantizes| Command::ApplyPitchCorrection {
+        pitch: PitchStrength::Off,
+        timings: vec![(
+            T1,
+            TimingCorrection {
+                quantizes,
+                record: TimingRecordChange::Keep,
+            },
+        )],
+    };
+
+    rejected(&off(vec![(NoteId(1), span(0))]), &doc);
+    rejected(
+        &off(vec![(NoteId(1), span(4800)), (NoteId(1), span(4800))]),
+        &doc,
+    );
+    // 正しい値が混ざっていても、正しい分も書かない
+    rejected(
+        &off(vec![(NoteId(1), span(4800)), (NoteId(2), span(0))]),
+        &doc,
+    );
+
+    // 対照: 長さ 1 の値と、同じ音符が 1 回だけの値は受ける
+    for len in [1, 4800] {
+        let new = applied(&off(vec![(NoteId(1), span(len))]), &doc);
+        assert_eq!(note_of(&new, T1, 1).timing.quantize, span(len), "{len}");
+    }
+}
+
 #[test]
 fn overwrite_off_leaves_a_track_without_its_source() {
     let timing = TimingRecord::new(

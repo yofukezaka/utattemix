@@ -467,6 +467,21 @@ fn a_non_finite_amount_or_strength_has_no_plan() {
     }
 }
 
+/// f220 の T2: `しない` でも、有限でないタイミングの強さでは計画を作らない。 選んだ音符の計画には `しない` がないので、
+/// 補正率を渡して強さだけを変える。
+#[test]
+fn t2_a_non_finite_timing_strength_with_off_has_no_plan() {
+    let song = Song::new("cp-t2-off", vec![apart_notes()]);
+    let off = |strength| song.plan_pitch(PitchStrength::Off, strength, Sixteenth);
+    let notes = |strength| song.plan_notes_with(VOCAL, &[1], 1.0, strength, Sixteenth);
+    assert!(off(1.0).is_some(), "対照");
+    assert!(notes(1.0).is_some(), "対照");
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(off(bad), None, "{bad}");
+        assert_eq!(notes(bad), None, "{bad}");
+    }
+}
+
 // ---- V2: かけ直し ----
 
 #[test]

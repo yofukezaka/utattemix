@@ -2,6 +2,9 @@
 //! `docs/superpowers/specs/2026-12-29-f211-correction-strength-off.md` の検証項目 N4・N5・N7〜N15)。 コマンドが値と記録を
 //! どう書くかは `vox-core` のテストが確かめる。
 //!
+//! feature doc `docs/superpowers/specs/2026-12-29-f220-correction-test-gaps.md` の検証項目 T3 (`しない` の上書きで残るもの)
+//! も確かめる。
+//!
 //! 場面は `app_tests/timing_correction.rs` と同じ (48000 Hz、100 px/秒、120 BPM。 8 分の線は 12000 フレームおき)。
 //! 期待値は feature doc と design doc の literal。
 
@@ -10,7 +13,7 @@ use std::sync::Arc;
 use egui::accesskit::{Role, Toggled};
 use vox_core::{
     AutoPitchRecord, BeatResolution, Command, FrameOffset, KeyChoice, KeyMode, MusicalKey, Note,
-    Pyin, SourceHash, TrackCorrection, TrackKey,
+    NoteId, Pyin, SourceFrame, SourceHash, TrackCorrection, TrackKey,
 };
 
 use super::auto_correction::{APPLY, APPLY_ITEM, CLEAR, Kind, plain};
@@ -20,9 +23,10 @@ use super::disabled_reasons_notes::{Shown, blocked, open};
 use super::guide::must_part;
 use super::guide::two_note_wav;
 use super::time_map_view::quantized;
-use super::timing_correction::{auto_of, quantize_of, two_vocal_scene, with_tempo, without_tempo};
+use super::timing_correction::{
+    auto_of, off_line_scene, quantize_of, two_vocal_scene, with_tempo, without_tempo,
+};
 use super::timing_drag::{hand, note_of, timed};
-use super::vocal_editor::note;
 use super::*;
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength, TimingStrength};
 
@@ -46,17 +50,6 @@ const STEP_NUMBER: u8 = 3;
 
 fn d_major() -> Option<MusicalKey> {
     MusicalKey::new(2, KeyMode::Major)
-}
-
-/// 1100〜1400 ms の音符 1 つ。 8 分の線では 100 ms 前の 48000 が最も近い。
-fn off_line(label: &str) -> Fixture {
-    let mut fixture = with_tempo(
-        label,
-        vec![note(1, 52_800, 14_400, 6040.0, 1.0)],
-        &[(1100, 1400)],
-    );
-    fixture.set_resolution(BeatResolution::Eighth);
-    fixture
 }
 
 /// 2 つのボーカル (トラック 0 は 20 個、トラック 1 は 1 個) の場面で、細かさを 16 分にしてどちらも推定できるようにしたもの。
@@ -247,7 +240,7 @@ fn n8_without_a_tempo_there_is_only_the_fix_sentence_and_the_old_values_are_gone
 
 #[test]
 fn n8_when_no_track_can_be_estimated_there_is_only_the_fix_sentence() {
-    let mut fixture = off_line("co-n8-cannot");
+    let mut fixture = off_line_scene("co-n8-cannot");
     fixture.press_step(APPLY);
     assert_eq!(fixture.value_counts(), (1, 1), "前提");
     fixture.set_resolution(BeatResolution::Auto);
@@ -296,7 +289,7 @@ fn n8_the_hover_names_only_the_positions_moved_by_hand() {
 
 /// `しない` で補正して、タイミングの値だけを持つ版にした場面。
 fn timing_only_done(label: &str) -> Fixture {
-    let mut fixture = off_line(label);
+    let mut fixture = off_line_scene(label);
     fixture.apply_without_pitch();
     assert_eq!(fixture.value_counts(), (0, 1), "前提");
     fixture
@@ -304,7 +297,7 @@ fn timing_only_done(label: &str) -> Fixture {
 
 #[test]
 fn n9_a_timing_value_alone_marks_the_step_done_until_cleared_or_undone() {
-    let mut fixture = off_line("co-n9");
+    let mut fixture = off_line_scene("co-n9");
     assert!(!fixture.step_is_done());
     fixture.apply_without_pitch();
     assert!(fixture.step_is_done());
@@ -426,7 +419,7 @@ fn n11_no_key_notice_after_off_while_the_other_notices_appear() {
 #[test]
 fn n11_the_key_notice_appears_after_any_other_strength() {
     for item in ["弱", "中", "強"] {
-        let mut fixture = off_line("co-n11-other");
+        let mut fixture = off_line_scene("co-n11-other");
         fixture.choose_correction(item);
         fixture.press_step(APPLY);
         fixture.set_key(d_major());
@@ -457,7 +450,7 @@ fn n9_n11_the_mark_and_the_notices_are_the_same_after_saving_and_reopening() {
 
 /// (`しない` か `中`) で補正し、曲のキーを変えてから、音符を `選択を補正` した後の知らせ。
 fn sentences_after_selected(label: &str, item: &str) -> Vec<String> {
-    let mut fixture = off_line(label);
+    let mut fixture = off_line_scene(label);
     fixture.choose_correction(item);
     fixture.press_step(APPLY);
     fixture.set_key(d_major());
@@ -484,7 +477,7 @@ fn n12_correcting_selected_notes_shows_the_key_notice_only_if_values_were_there(
 
 #[test]
 fn n13_both_off_blocks_apply_with_a_reason_and_either_one_opens_it() {
-    let mut fixture = off_line("co-n13");
+    let mut fixture = off_line_scene("co-n13");
     fixture.choose_both_off();
     assert_eq!(
         fixture.apply_shown(),
@@ -637,6 +630,160 @@ fn n14_overwriting_leaves_the_notes_of_a_source_that_is_not_registered() {
         );
         assert!(!fixture.step_is_done(), "{item}");
     }
+}
+
+// ---- f220 T3: `しない` の上書きで残るもの ----
+
+/// 手で直した高さ (音符 1) と位置 (音符 2) のほかに、上書きで残るものを持つ場面。 残るのは、音符 1 の音量 (-3 dB)、
+/// 無音の音符 3、結合した音符 4 と 5、分割した音符 6、発音位置を 7050 ms へ直した音符 7、トラックの音量 (-6 dB)。
+/// 分割、結合、発音位置の修正、トラックの音量は、画面の操作と同じコマンドで作る。 音符ごとの音量を変えるコマンドは
+/// まだないので、解析結果に直接持たせる。
+fn kept_edits_scene(label: &str) -> Fixture {
+    let mut first = timed(1, 1100, 1400);
+    first.center.manual = Some(vox_core::Cents(6200.0));
+    first.gain_db.manual = Some(-3.0);
+    let second = hand(timed(2, 2100, 2400), 2150, 300);
+    let mut third = timed(3, 3000, 3300);
+    third.muted = true;
+    let notes = vec![
+        first,
+        second,
+        third,
+        timed(4, 4000, 4300),
+        timed(5, 4300, 4600),
+        timed(6, 5000, 5600),
+        timed(7, 7000, 7300),
+    ];
+    let voiced = [
+        (1100, 1400),
+        (2100, 2400),
+        (3000, 3300),
+        (4000, 4600),
+        (5000, 5600),
+        (7000, 7300),
+    ];
+    let mut fixture = with_tempo(label, notes, &voiced);
+    fixture.set_resolution(BeatResolution::Eighth);
+    let track = fixture.track_id(0);
+    for command in [
+        Command::MergeNotes {
+            track,
+            notes: vec![NoteId(4), NoteId(5)],
+            timings: Vec::new(),
+            quantizes: Vec::new(),
+            settled: Vec::new(),
+        },
+        Command::SplitNote {
+            track,
+            note: NoteId(6),
+            at: SourceFrame(254_400),
+            timings: None,
+            quantizes: None,
+            settled: Vec::new(),
+        },
+        Command::MoveNoteOnset {
+            track,
+            note: NoteId(7),
+            at: SourceFrame(338_400),
+            timings: Vec::new(),
+            quantizes: Vec::new(),
+            settled: Vec::new(),
+        },
+        Command::SetVolume { track, db: -6.0 },
+    ] {
+        assert!(fixture.session_mut().apply(command.clone()), "{command:?}");
+    }
+    fixture.harness.run();
+    fixture
+}
+
+/// 上書きで変わらないもの。 音符の並び順の値。
+struct Kept {
+    /// (識別子, 元音源の始まり, 終わり)。 発音位置の修正と、分割・結合の並び。
+    ranges: Vec<(u64, u64, u64)>,
+    /// 分割・結合と発音位置の修正の印。
+    edited: Vec<bool>,
+    note_gains: Vec<Option<f64>>,
+    track_volume: f64,
+    muted: Vec<bool>,
+}
+
+fn kept_of(fixture: &Fixture) -> Kept {
+    let track = fixture.track_at(0);
+    let notes: Vec<Note> = track
+        .analysis
+        .iter()
+        .flat_map(|analysis| analysis.phrases.iter())
+        .flat_map(|phrase| phrase.notes().iter().cloned())
+        .collect();
+    Kept {
+        ranges: notes
+            .iter()
+            .map(|note| (note.id.0, note.src.start.0, note.src.end.0))
+            .collect(),
+        edited: notes.iter().map(|note| note.boundaries_edited).collect(),
+        note_gains: notes.iter().map(|note| note.gain_db.manual).collect(),
+        track_volume: track.volume_db,
+        muted: notes.iter().map(|note| note.muted).collect(),
+    }
+}
+
+#[test]
+fn t3_n14_overwriting_with_off_keeps_onsets_splits_merges_and_volumes() {
+    let mut fixture = kept_edits_scene("co-t3");
+    fixture.press_step(APPLY);
+    fixture.choose_correction("しない");
+
+    // 前提: 残るものは、どれも既定値でない
+    let before = kept_of(&fixture);
+    assert_eq!(
+        before.ranges,
+        [
+            (1, 52_800, 67_200),
+            (2, 100_800, 115_200),
+            (3, 144_000, 158_400),
+            (4, 192_000, 220_800),
+            (6, 240_000, 254_400),
+            (100, 254_400, 268_800),
+            (7, 338_400, 350_400),
+        ],
+        "前提: 結合、分割、発音位置の修正"
+    );
+    assert_eq!(
+        before.edited,
+        [false, false, false, true, true, true, true],
+        "前提"
+    );
+    assert_eq!(
+        before.note_gains,
+        [Some(-3.0), None, None, None, None, None, None],
+        "前提"
+    );
+    assert_eq!(before.track_volume, -6.0, "前提");
+    assert_eq!(
+        before.muted,
+        [false, false, true, false, false, false, false],
+        "前提"
+    );
+    assert_eq!(
+        note_of(&fixture, 1).center.manual,
+        Some(vox_core::Cents(6200.0)),
+        "前提"
+    );
+    assert!(note_of(&fixture, 2).timing.manual.is_some(), "前提");
+
+    fixture.open_overwrite();
+    fixture.click_button(CONFIRM_OVERWRITE);
+
+    // 上書きは効いている
+    assert_eq!(note_of(&fixture, 1).center.manual, None);
+    assert_eq!(note_of(&fixture, 2).timing.manual, None);
+    let after = kept_of(&fixture);
+    assert_eq!(after.ranges, before.ranges, "発音位置、分割と結合の並び");
+    assert_eq!(after.edited, before.edited, "分割・結合と発音位置の印");
+    assert_eq!(after.note_gains, before.note_gains, "音符の音量");
+    assert_eq!(after.track_volume, before.track_volume, "トラックの音量");
+    assert_eq!(after.muted, before.muted, "無音");
 }
 
 // ---- N15: 確認の画面の理由 ----
