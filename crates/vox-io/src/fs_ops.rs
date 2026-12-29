@@ -100,6 +100,17 @@ pub trait FileOps: Send + Sync {
         RealFileOps.exists(path)
     }
 
+    /// ファイルかフォルダがあるかを調べる。 `exists` と違い、調べられなければ `Err` を返す。
+    fn try_exists(&self, path: &Path) -> io::Result<bool> {
+        RealFileOps.try_exists(path)
+    }
+
+    /// リンクやジャンクションをたどった先の場所を返す (`std::fs::canonicalize`。 Windows では `\\?\` が付く)。
+    /// ファイルもフォルダもなければ `NotFound`。 ネットワークの場所では、応答が遅いことがある。
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        RealFileOps.canonicalize(path)
+    }
+
     /// フォルダの直下のエントリ (ファイルとフォルダ) のパスを、順序を決めずに返す。
     /// フォルダがなければ `NotFound`、フォルダでなければそれ以外のエラーで失敗する。
     fn list_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -185,6 +196,14 @@ impl FileOps for RealFileOps {
 
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+
+    fn try_exists(&self, path: &Path) -> io::Result<bool> {
+        path.try_exists()
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(path)
     }
 
     fn list_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -571,6 +590,54 @@ mod tests {
     fn probe_lock_fails_on_a_folder() {
         let tmp = TempDir::new("fsops-probe-lock-dir");
         assert!(RealFileOps.probe_lock(tmp.path()).is_err());
+    }
+
+    /// 何も差し替えない実装。 既定のメソッドだけが動く。
+    struct NothingOverridden;
+    impl FileOps for NothingOverridden {}
+
+    #[cfg(windows)]
+    #[test]
+    fn canonicalize_follows_links_and_reports_not_found() {
+        let tmp = TempDir::new("fsops-canonicalize");
+        let target = tmp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("a.bin"), [6u8]).unwrap();
+        let link = tmp.path().join("link");
+        assert!(make_junction(&link, &target), "ジャンクションを作れる");
+
+        let resolved = NothingOverridden.canonicalize(&link.join("a.bin")).unwrap();
+        let folder_name = resolved.parent().and_then(Path::file_name);
+        assert_eq!(folder_name.and_then(|name| name.to_str()), Some("target"));
+        assert_eq!(
+            resolved.file_name().and_then(|name| name.to_str()),
+            Some("a.bin")
+        );
+
+        assert_eq!(
+            NothingOverridden
+                .canonicalize(&tmp.path().join("missing.bin"))
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn try_exists_tells_present_missing_and_unknown_apart() {
+        let tmp = TempDir::new("fsops-try-exists");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [1u8]).unwrap();
+        let ops = NothingOverridden;
+        assert_eq!(ops.try_exists(&path).ok(), Some(true), "あるファイル");
+        assert_eq!(ops.try_exists(tmp.path()).ok(), Some(true), "あるフォルダ");
+        assert_eq!(
+            ops.try_exists(&tmp.path().join("missing.bin")).ok(),
+            Some(false),
+            "ないファイル"
+        );
+        // NUL を含むパスは、有無を調べられない
+        assert!(ops.try_exists(Path::new("a\0b")).is_err());
     }
 
     /// 既定のメソッドが `RealFileOps` に委ねる (差し替えた操作だけが変わる)。

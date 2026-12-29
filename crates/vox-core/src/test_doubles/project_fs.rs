@@ -1,10 +1,11 @@
-//! プロジェクトの保存・開くのファイル操作の偽物。 テストが再開するまで止める・指定した操作を失敗させる。
+//! プロジェクトの保存・開くのファイル操作の偽物。 テストが再開するまで止める・指定した操作を失敗か panic させる。
 //! vox-io のテスト補助は使わず、vox-io の公開 API だけで作る。
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 
 use vox_io::{FileOps, FileStamp, ReadSeek, RealFileOps};
 
@@ -22,8 +23,12 @@ pub enum Op {
     /// リネーム (名前は元の名前で照合する)。
     Rename,
     RemoveFile,
-    /// ファイルがあるかの確認 (失敗の規則は効かず、止める規則だけが効く)。
+    /// ファイルがあるかの確認 (失敗の規則は効かず、止める規則と panic の規則が効く)。
     Exists,
+    /// 調べられないときに失敗する、ファイルがあるかの確認。
+    TryExists,
+    /// リンクをたどった先の場所の問い合わせ。
+    Canonicalize,
 }
 
 /// 照合するパス。 区切り文字を含まなければファイル名の一致、含めばパスの末尾の一致。 `*` を 1 つ含めば、
@@ -45,6 +50,8 @@ enum Action {
     Fail(io::ErrorKind),
     /// 最初の 1 回だけ、止まる。
     Stop(Arc<StopSignal>),
+    /// 呼ばれるたびに panic する。
+    Panic,
 }
 
 struct Rule {
@@ -69,13 +76,20 @@ struct WriteFailure {
     kind: io::ErrorKind,
 }
 
-/// 規則に従って、止まる・失敗する偽のファイル操作。 規則のない操作は実ファイルに委ねる。
+/// 呼ばれた操作 1 回分の記録。
+struct Call {
+    op: Op,
+    path: PathBuf,
+    thread: ThreadId,
+}
+
+/// 規則に従って、止まる・失敗する・panic する偽のファイル操作。 規則のない操作は実ファイルに委ねる。
 /// 相対パスは `base` の下のパスとして読む (登録簿に相対パスのソースを作るため)。
 pub struct ScriptFs {
     rules: Mutex<Vec<Rule>>,
     read_stops: Mutex<Vec<Arc<ReadStop>>>,
     write_failures: Mutex<Vec<WriteFailure>>,
-    calls: Mutex<Vec<(Op, PathBuf)>>,
+    calls: Mutex<Vec<Call>>,
     base: Option<PathBuf>,
 }
 
@@ -123,6 +137,16 @@ impl ScriptFs {
         handle
     }
 
+    /// `op` で `pattern` に合うパスの操作を、呼ばれるたびに panic させる。
+    pub fn panic(&self, op: Op, pattern: &str) {
+        self.rules.lock().unwrap().push(Rule {
+            op,
+            pattern: pattern.to_string(),
+            action: Action::Panic,
+            remaining: AtomicU64::new(u64::MAX),
+        });
+    }
+
     /// `pattern` に合うファイルの最初の読み取りを、`bytes` バイト読んだ後で止める。
     pub fn stop_read_after(&self, pattern: &str, bytes: u64) -> Arc<StopHandle> {
         let (signal, handle) = StopSignal::new();
@@ -143,14 +167,25 @@ impl ScriptFs {
         });
     }
 
-    /// `op` で `pattern` に合うパスの操作が呼ばれた回数 (規則で失敗・停止したものを含む)。
+    /// `op` で `pattern` に合うパスの操作が呼ばれた回数 (規則で失敗・停止・panic したものを含む)。
     pub fn count(&self, op: Op, pattern: &str) -> usize {
         self.calls
             .lock()
             .unwrap()
             .iter()
-            .filter(|(called, path)| *called == op && path_matches(path, pattern))
+            .filter(|call| call.op == op && path_matches(&call.path, pattern))
             .count()
+    }
+
+    /// `op` で `pattern` に合うパスの操作を呼んだスレッドを、呼ばれた順に返す (呼び出し 1 回につき 1 つ)。
+    pub fn called_from(&self, op: Op, pattern: &str) -> Vec<ThreadId> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.op == op && path_matches(&call.path, pattern))
+            .map(|call| call.thread)
+            .collect()
     }
 
     fn resolve(&self, path: &Path) -> PathBuf {
@@ -160,12 +195,17 @@ impl ScriptFs {
         }
     }
 
-    /// 操作を記録し、規則があれば失敗させるか止める。
+    /// 操作を記録し、規則があれば失敗させるか、止めるか、panic させる。
     #[track_caller]
     fn apply(&self, op: Op, path: &Path) -> io::Result<()> {
-        self.calls.lock().unwrap().push((op, path.to_path_buf()));
+        self.calls.lock().unwrap().push(Call {
+            op,
+            path: path.to_path_buf(),
+            thread: std::thread::current().id(),
+        });
         let mut stop = None;
         let mut failure = None;
+        let mut panics = false;
         {
             let rules = self.rules.lock().unwrap();
             for rule in rules.iter() {
@@ -184,10 +224,13 @@ impl ScriptFs {
                         failure = Some(*kind);
                     }
                     Action::Stop(signal) => stop = Some(Arc::clone(signal)),
+                    Action::Panic => panics = true,
                 }
                 break;
             }
         }
+        // 規則の表のロックを持ったまま panic すると、ほかの操作も使えなくなる
+        assert!(!panics, "偽のファイル操作の panic (テスト): {op:?}");
         // 止まる間は、規則の表のロックを持たない
         if let Some(signal) = stop {
             signal.fire();
@@ -314,10 +357,21 @@ impl FileOps for ScriptFs {
         let _ = self.apply(Op::Exists, path);
         RealFileOps.exists(path)
     }
+
+    fn try_exists(&self, path: &Path) -> io::Result<bool> {
+        self.apply(Op::TryExists, path)?;
+        RealFileOps.try_exists(&self.resolve(path))
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.apply(Op::Canonicalize, path)?;
+        RealFileOps.canonicalize(&self.resolve(path))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
@@ -414,6 +468,119 @@ mod tests {
         assert_eq!(done_rx.recv_timeout(Duration::from_secs(30)), Ok(true));
     }
 
+    /// `canonicalize` の結果の、ファイル名かエラーの種類。
+    fn resolved_name(fs: &ScriptFs, path: &Path) -> Result<String, io::ErrorKind> {
+        fs.canonicalize(path)
+            .map(|resolved| {
+                resolved
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+            })
+            .map_err(|error| error.kind())
+    }
+
+    #[test]
+    fn canonicalize_and_try_exists_fail_by_rule_and_are_counted() {
+        let (tmp, path) = folder_with_a_file("script-fs-query-fail");
+        let fs = ScriptFs::new();
+        fs.fail(
+            Op::Canonicalize,
+            "a.bin",
+            io::ErrorKind::PermissionDenied,
+            1,
+        );
+        fs.fail(Op::TryExists, "a.bin", io::ErrorKind::TimedOut, 1);
+
+        assert_eq!(
+            resolved_name(&fs, &path),
+            Err(io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(resolved_name(&fs, &path), Ok("a.bin".to_string()));
+        assert_eq!(
+            fs.try_exists(&path).map_err(|error| error.kind()),
+            Err(io::ErrorKind::TimedOut)
+        );
+        assert_eq!(fs.try_exists(&path).map_err(|error| error.kind()), Ok(true));
+        assert_eq!(
+            fs.try_exists(&tmp.path().join("none.bin"))
+                .map_err(|error| error.kind()),
+            Ok(false)
+        );
+        assert_eq!(fs.count(Op::Canonicalize, "a.bin"), 2);
+        assert_eq!(fs.count(Op::TryExists, "*.bin"), 3);
+    }
+
+    #[test]
+    fn canonicalize_and_try_exists_can_stop() {
+        let (_tmp, path) = folder_with_a_file("script-fs-query-stop");
+        for op in [Op::Canonicalize, Op::TryExists] {
+            let fs = ScriptFs::new();
+            let stop = fs.stop(op, "a.bin");
+            let (done_tx, done_rx) = channel();
+            let asked = path.clone();
+            std::thread::spawn(move || {
+                let found = match op {
+                    Op::Canonicalize => fs.canonicalize(&asked).is_ok(),
+                    _ => fs.try_exists(&asked).is_ok_and(|exists| exists),
+                };
+                done_tx.send(found)
+            });
+            assert!(
+                done_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+                "{op:?}: 再開の前に終わった"
+            );
+            stop.wait_arrived();
+            stop.release();
+            assert_eq!(
+                done_rx.recv_timeout(Duration::from_secs(30)),
+                Ok(true),
+                "{op:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonicalize_and_try_exists_can_panic() {
+        let (_tmp, path) = folder_with_a_file("script-fs-query-panic");
+        for op in [Op::Canonicalize, Op::TryExists] {
+            let fs = ScriptFs::new();
+            fs.panic(op, "a.bin");
+            let ask = || match op {
+                Op::Canonicalize => fs.canonicalize(&path).is_ok(),
+                _ => fs.try_exists(&path).is_ok(),
+            };
+            // 1 回だけでなく、呼ばれるたびに panic する
+            for _ in 0..2 {
+                let outcome = catch_unwind(AssertUnwindSafe(&ask));
+                assert!(outcome.is_err(), "{op:?}: panic しない: {outcome:?}");
+            }
+            assert_eq!(fs.count(op, "a.bin"), 2, "{op:?}");
+            // panic の後も、ほかの操作は使える
+            assert!(fs.open_read(&path).is_ok(), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn called_from_lists_the_thread_of_every_call() {
+        let (_tmp, path) = folder_with_a_file("script-fs-called-from");
+        let fs = ScriptFs::new();
+        let here = std::thread::current().id();
+        let _ = fs.canonicalize(&path);
+        let there = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _ = fs.canonicalize(&path);
+                    std::thread::current().id()
+                })
+                .join()
+                .unwrap()
+        });
+        let _ = fs.try_exists(&path);
+        assert_eq!(fs.called_from(Op::Canonicalize, "a.bin"), [here, there]);
+        assert_eq!(fs.called_from(Op::TryExists, "a.bin"), [here]);
+        assert_eq!(fs.called_from(Op::Canonicalize, "b.bin"), []);
+    }
+
     #[test]
     fn patterns_match_a_name_a_path_end_or_a_wildcard() {
         let path = Path::new("root\\dir\\a.bin");
@@ -433,5 +600,14 @@ mod tests {
             .and_then(|mut reader| reader.read_to_end(&mut read));
         assert_eq!(result.map_err(|error| error.kind()), Ok(BYTES.len()));
         assert_eq!(read, BYTES);
+        assert_eq!(
+            resolved_name(&fs, Path::new("a.bin")),
+            Ok("a.bin".to_string())
+        );
+        assert_eq!(
+            fs.try_exists(Path::new("a.bin"))
+                .map_err(|error| error.kind()),
+            Ok(true)
+        );
     }
 }
