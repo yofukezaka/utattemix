@@ -80,6 +80,8 @@ pub(crate) enum JobOutcome {
     Failed(String),
     /// 本体が自分でキャンセルを返した。
     Cancelled,
+    /// 完了でも失敗でもなく終わった (結果は反映する)。 文字列はログの `reason`。
+    Stopped(String),
 }
 
 /// 段階の列から進捗の整数を求める既定の式。 `Σ(重み × 割合) × 100 ÷ Σ重み` の小数部を切り捨てる。 全段階の割合が
@@ -278,6 +280,11 @@ impl JobContext {
     /// キャンセルが要求されたか。
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// キャンセルの旗。 ジョブが作るスレッドと共有する。
+    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 
     fn lock_stages(&self) -> std::sync::MutexGuard<'_, Vec<StageProgress>> {
@@ -649,6 +656,12 @@ impl JobHost {
         let _ = self.sender.send(JobDone { id, output });
     }
 
+    /// 届いて、まだ受け取っていない結果の数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn delivered_count(&self) -> usize {
+        self.receiver.len()
+    }
+
     /// 次の 1 回だけ、スレッドの作成を失敗させる (テスト用)。
     #[cfg(test)]
     pub(crate) fn fail_next_spawn(&mut self) {
@@ -696,6 +709,11 @@ pub(crate) fn handle_done(
         }
         JobOutcome::Cancelled => {
             tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
+        }
+        JobOutcome::Stopped(reason) => {
+            tracing::info!(
+                kind = %kind, job, path = %job_path.display(), reason = %reason, "job stopped"
+            );
         }
     }
     if outcome == JobOutcome::Cancelled {

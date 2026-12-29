@@ -75,7 +75,7 @@ pub use pitch_marks_file::{
     decode_pitch_marks, encode_pitch_marks, pitch_marks_file_name, pitch_marks_hash,
 };
 pub use progress::{Flow, LoadObserver, Stage, percent, percent_of};
-pub use wav_export::{WavBodyError, WavExportError, export_wav};
+pub use wav_export::{WavBodyError, WavExportError, export_wav, export_wav_with_remover};
 pub use wav_write::{
     WAV_MAX_FILE_SIZE, WavFormat, WavSamples, WavSpec, WavWriteStopped, WavWriter,
 };

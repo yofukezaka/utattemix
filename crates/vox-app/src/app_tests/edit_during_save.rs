@@ -185,6 +185,7 @@ impl Fixture {
                 let dest = self.tmp.path().join("mix");
                 self.dialog.push_export(Some(dest));
                 self.press_export_button("書き出す…");
+                self.wait_for_overwrite_question("mix.wav");
             }
             Dialog::ManualOverwrite => self.open_overwrite(),
         }

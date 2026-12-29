@@ -229,6 +229,16 @@ fn leave_leftover(mut session: Session, clock: &FakeClock, spec: &Spec) -> PathB
     folder
 }
 
+/// 残ったセッションが 1 つあって、復旧の提案が出ている画面 (ほかの画面との重なりを確かめるテストが使う)。
+pub(super) fn proposal_scene(label: &str) -> AutoFixture {
+    let opts = Opts::new().before(|tmp, root| {
+        make_leftover(tmp, root, &Spec::new(1_000, 1_000));
+    });
+    let fixture = AutoFixture::start(label, opts);
+    assert!(fixture.proposal_shown(), "復旧の提案が出ている");
+    fixture
+}
+
 /// フォルダの直下のファイルの全バイト (`session.lock` を除く)。
 fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     std::fs::read_dir(dir)

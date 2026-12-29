@@ -6,6 +6,7 @@
 //! 「実装計画で決めたこと」の literal。
 
 use std::collections::BTreeMap;
+use std::thread::ThreadId;
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Rect};
@@ -29,13 +30,13 @@ use crate::export_window::{BitDepth, ExportView, ExportWindow};
 use crate::guide::{CoverVocalStep, ExportStep, GuideStage, KaraokeStep};
 use crate::test_shapes::text_styles;
 
-const TITLE: &str = "MIX 音源を書き出す";
+pub(super) const TITLE: &str = "MIX 音源を書き出す";
 const MENU: &str = "MIX 音源を書き出す…";
-const EXPORT: &str = "書き出す…";
+pub(super) const EXPORT: &str = "書き出す…";
 const CLOSE: &str = "閉じる";
 const RANGE: &str = "範囲";
 const RATE: &str = "サンプルレート";
-const DEPTH: &str = "ビット深度";
+pub(super) const DEPTH: &str = "ビット深度";
 const CHANNELS: &str = "チャンネル";
 const DITHER: &str = "小さな音のざらつきを抑える（ディザ）";
 
@@ -141,7 +142,7 @@ impl Fixture {
 
     /// コンボボックス `combo` に選ばれている文言。
     #[track_caller]
-    fn selected(&self, combo: &str) -> String {
+    pub(super) fn selected(&self, combo: &str) -> String {
         let text = self.combo_text(combo);
         assert!(text.is_some(), "「{combo}」の選択がある");
         text.unwrap_or_default()
@@ -937,17 +938,17 @@ fn a_list_opened_before_the_window_is_disabled_cannot_change_the_value() {
 
 // ---- 書き出しの開始と上書きの確認 ----
 
-const OFFSET_SAMPLES: &str = "サンプル数";
-const OVERWRITE: &str = "上書きする";
-const CANCEL: &str = "キャンセル";
+pub(super) const OFFSET_SAMPLES: &str = "サンプル数";
+pub(super) const OVERWRITE: &str = "上書きする";
+pub(super) const CANCEL: &str = "キャンセル";
 
 const ALREADY_RUNNING: &str = "書き出しの途中です。 終わるまで、次の書き出しは始められません。";
 
-fn overwrite_question(name: &str) -> String {
+pub(super) fn overwrite_question(name: &str) -> String {
     format!("「{name}」はすでにあります。 上書きしますか？")
 }
 
-fn source_in_use(dest: &Path) -> String {
+pub(super) fn source_in_use(dest: &Path) -> String {
     format!(
         "「{}」は、Utattemix で使っている音源です。 元の音源を守るため、上書きできません。 別の名前を付けてください。",
         dest.display()
@@ -955,21 +956,21 @@ fn source_in_use(dest: &Path) -> String {
 }
 
 /// 書き出した WAV の見出しと、24 bit のサンプル (チャンネルを交互に並べた整数)。
-struct Written {
+pub(super) struct Written {
     channels: u16,
     rate: u32,
-    bits: u16,
+    pub(super) bits: u16,
     samples: Vec<i32>,
 }
 
 impl Written {
-    fn frames(&self) -> usize {
+    pub(super) fn frames(&self) -> usize {
         self.samples.len() / usize::from(self.channels)
     }
 }
 
 #[track_caller]
-fn read_wav(path: &Path) -> Written {
+pub(super) fn read_wav(path: &Path) -> Written {
     let bytes = std::fs::read(path);
     assert!(bytes.is_ok(), "{} を読める", path.display());
     let bytes = bytes.unwrap_or_default();
@@ -1005,7 +1006,7 @@ fn read_wav(path: &Path) -> Written {
 }
 
 /// フォルダの直下のファイル (フォルダは除く) の名前。
-fn top_files(dir: &Path) -> Vec<String> {
+pub(super) fn top_files(dir: &Path) -> Vec<String> {
     file_names(dir)
         .into_iter()
         .filter(|name| dir.join(name).is_file())
@@ -1020,15 +1021,69 @@ fn is_export_tmp(path: &Path) -> bool {
     })
 }
 
-/// 書き出しの一時ファイルの作成と置き換えだけを、失敗させる・止める偽のファイル操作。
+/// 書き出しの一時ファイルの作成と置き換え、場所の問い合わせを、失敗させる・止める偽のファイル操作。
+/// 止める規則は、`StopSignal` の最初の呼び出しだけに効く。
 #[derive(Default)]
-struct ExportFs {
+pub(super) struct ExportFs {
     fail_create: AtomicBool,
     fail_rename: AtomicBool,
-    stop_create: Mutex<Option<Arc<StopSignal>>>,
+    pub(super) stop_create: Mutex<Option<Arc<StopSignal>>>,
+    /// `try_exists` を失敗させる。
+    pub(super) fail_try_exists: AtomicBool,
+    pub(super) stop_try_exists: Mutex<Option<Arc<StopSignal>>>,
+    /// `canonicalize` を失敗させる。
+    pub(super) fail_canonicalize: AtomicBool,
+    /// `canonicalize` を panic させる。
+    pub(super) panic_canonicalize: AtomicBool,
+    /// この名前のファイルの `canonicalize` を止める。
+    pub(super) stop_canonicalize: Mutex<Option<(String, Arc<StopSignal>)>>,
+    /// `try_exists` と `canonicalize` を呼んだパスと、呼んだスレッド。
+    queries: Mutex<Vec<(PathBuf, ThreadId)>>,
+}
+
+impl ExportFs {
+    /// `try_exists` と `canonicalize` を呼んだパスと、呼んだスレッドを、呼ばれた順に返す。
+    pub(super) fn queries(&self) -> Vec<(PathBuf, ThreadId)> {
+        self.queries.lock().unwrap().clone()
+    }
+
+    fn record_query(&self, path: &Path) {
+        let query = (path.to_path_buf(), std::thread::current().id());
+        self.queries.lock().unwrap().push(query);
+    }
 }
 
 impl FileOps for ExportFs {
+    fn try_exists(&self, path: &Path) -> io::Result<bool> {
+        self.record_query(path);
+        let stop = self.stop_try_exists.lock().unwrap().clone();
+        if let Some(stop) = stop {
+            stop.fire();
+        }
+        if self.fail_try_exists.load(Ordering::SeqCst) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        RealFileOps.try_exists(path)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.record_query(path);
+        let stop = self.stop_canonicalize.lock().unwrap().clone();
+        if let Some((name, stop)) = stop
+            && path.file_name().is_some_and(|file| file == name.as_str())
+        {
+            stop.fire();
+        }
+        assert!(
+            !self.panic_canonicalize.load(Ordering::SeqCst),
+            "場所の問い合わせの panic (テスト)"
+        );
+        if self.fail_canonicalize.load(Ordering::SeqCst) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        RealFileOps.canonicalize(path)
+    }
+
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         if is_export_tmp(path) {
             let stop = self.stop_create.lock().unwrap().clone();
@@ -1053,7 +1108,7 @@ impl FileOps for ExportFs {
 impl Fixture {
     /// 書き出し先のダイアログの答えに `answer` を積んで、`書き出す…` を押す。
     #[track_caller]
-    fn export_to(&mut self, answer: Option<PathBuf>) {
+    pub(super) fn export_to(&mut self, answer: Option<PathBuf>) {
         self.dialog.push_export(answer);
         self.press_export_button(EXPORT);
     }
@@ -1071,8 +1126,17 @@ impl Fixture {
         self.harness.run_steps(3);
     }
 
+    /// `name` のファイルの上書きの確認が出るまで描く。
+    #[track_caller]
+    pub(super) fn wait_for_overwrite_question(&mut self, name: &str) {
+        self.step_until(
+            &format!("{name} の上書きの確認が出ない"),
+            |fixture| fixture.asks_to_overwrite(name),
+        );
+    }
+
     /// 上書きの確認が `name` のファイルについて出ているか。
-    fn asks_to_overwrite(&self, name: &str) -> bool {
+    pub(super) fn asks_to_overwrite(&self, name: &str) -> bool {
         self.has_label(&overwrite_question(name))
     }
 
@@ -1175,7 +1239,7 @@ fn v6_the_content_does_not_change_while_the_overwrite_question_is_open() {
     fixture.open_export();
     let mix = fixture.tmp.write("mix.wav", b"old");
     fixture.export_to(Some(fixture.tmp.path().join("mix")));
-    assert!(fixture.asks_to_overwrite("mix.wav"));
+    fixture.wait_for_overwrite_question("mix.wav");
 
     let track = fixture.track_id(0);
     fixture.edit_and_draw(Command::SetVolume { track, db: -20.0 });
@@ -1210,7 +1274,7 @@ fn v10_a_missing_extension_is_added_and_an_existing_file_is_confirmed() {
     // `キャンセル` と Esc は、中身を変えず、設定画面に戻る
     for by_escape in [false, true] {
         fixture.export_to(Some(dir.join("mix")));
-        assert!(fixture.asks_to_overwrite("mix.wav"), "Esc: {by_escape}");
+        fixture.wait_for_overwrite_question("mix.wav");
         if by_escape {
             fixture.harness.key_press(Key::Escape);
             fixture.harness.run();
@@ -1224,6 +1288,7 @@ fn v10_a_missing_extension_is_added_and_an_existing_file_is_confirmed() {
     }
 
     fixture.export_to(Some(dir.join("mix")));
+    fixture.wait_for_overwrite_question("mix.wav");
     fixture.click_button(OVERWRITE);
     fixture.wait_jobs();
     assert_eq!(read_wav(&mix).frames(), 100);
@@ -1263,7 +1328,7 @@ fn a_destination_that_cannot_be_checked_is_confirmed() {
     fixture.open_export();
     // Windows のファイル名に使えない文字があると、あるかを調べるとエラーになる
     fixture.export_to(Some(fixture.tmp.path().join("a|b")));
-    assert!(fixture.asks_to_overwrite("a|b.wav"));
+    fixture.wait_for_overwrite_question("a|b.wav");
     assert!(!fixture.session().has_running_jobs());
 }
 
@@ -1283,7 +1348,8 @@ fn the_question_holds_a_project_replacement() {
     fixture.open_export();
     fixture.tmp.write("mix.wav", b"old");
     fixture.export_to(Some(fixture.tmp.path().join("mix")));
-    assert!(fixture.asks_to_overwrite("mix.wav"));
+    // 開くジョブは止まったままなので、ジョブの完了は待てない
+    fixture.wait_for_overwrite_question("mix.wav");
     stop.release();
     fixture.wait_jobs();
     fixture.harness.run_steps(3);
@@ -1309,7 +1375,7 @@ fn closing_discards_the_overwrite_question() {
     fixture.open_export();
     let mix = fixture.tmp.write("mix.wav", b"old");
     fixture.export_to(Some(fixture.tmp.path().join("mix")));
-    assert!(fixture.asks_to_overwrite("mix.wav"));
+    fixture.wait_for_overwrite_question("mix.wav");
 
     stop.release();
     fixture.wait_saved();
@@ -1366,9 +1432,9 @@ fn v11_a_source_in_use_is_refused() {
     assert!(!fixture.session().has_running_jobs());
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
 
-    // 上書きの確認を通っても、同じく断る
+    // `.wav` を足した名前でも、上書きの確認を挟まずに、同じく断る
     fixture.export_to(Some(fixture.tmp.path().join("v")));
-    fixture.click_button(OVERWRITE);
+    assert!(!fixture.asks_to_overwrite("v.wav"));
     assert_eq!(
         fixture.error_messages(),
         [source_in_use(&source), source_in_use(&source)]
@@ -1555,18 +1621,18 @@ fn the_selection_stays_chosen_after_closing_and_reopening() {
 
 // ---- ④-1、ステータス表示、結果 ----
 
-const EXPORT_STAGE: &str = "⏵ ④ 書き出し";
+pub(super) const EXPORT_STAGE: &str = "⏵ ④ 書き出し";
 const STEP_TITLE: &str = "MIX 音源を書き出す";
 const OPEN_FOLDER: &str = "フォルダを開く";
 const EXPORTING: &str = "書き出しています";
 
 /// ④-1 の結果の文。 ステータス表示は、これに句点を足した文になる。
-fn written_summary(name: &str) -> String {
+pub(super) fn written_summary(name: &str) -> String {
     format!("「{name}」に書き出しました")
 }
 
 /// 書き出しのファイル操作を差し替えた画面。 長さ 100 フレームの歌ってみたボーカルを読み込み、④ を開く。
-fn export_stage_fixture(label: &str) -> (Fixture, Arc<ExportFs>) {
+pub(super) fn export_stage_fixture(label: &str) -> (Fixture, Arc<ExportFs>) {
     let fs = Arc::new(ExportFs::default());
     let files = Arc::clone(&fs);
     let mut fixture = Fixture::with_config(label, move |config, _| config.fs = files);
@@ -1616,7 +1682,7 @@ impl Fixture {
     /// 結果の行 (`「` で始まる行) が、④-1 は `expected` だけ、ステータス表示は `expected` に句点を足した文だけ
     /// であること。 `None` なら、どちらにもなく、`フォルダを開く` もないこと。
     #[track_caller]
-    fn assert_result(&self, expected: Option<&str>, what: &str) {
+    pub(super) fn assert_result(&self, expected: Option<&str>, what: &str) {
         let guide: Vec<String> = self
             .export_step_texts()
             .into_iter()
@@ -1640,7 +1706,7 @@ impl Fixture {
 
     /// (④-1 の進み具合の行, ステータス表示の書き出し中の行)。
     #[track_caller]
-    fn progress_rows(&self) -> (Vec<String>, Vec<String>) {
+    pub(super) fn progress_rows(&self) -> (Vec<String>, Vec<String>) {
         let guide = self
             .export_step_texts()
             .into_iter()
@@ -2206,7 +2272,7 @@ fn asking_to_overwrite_while_saving(
     fixture.open_export();
     let mix = fixture.tmp.write("mix.wav", b"old");
     fixture.export_to(Some(fixture.tmp.path().join("mix")));
-    assert!(fixture.asks_to_overwrite("mix.wav"));
+    fixture.wait_for_overwrite_question("mix.wav");
     (fixture, stop, mix)
 }
 
@@ -2313,7 +2379,7 @@ fn a_close_chosen_while_saving_drops_the_new_project_waiting_for_the_question() 
     fixture.open_export();
     fixture.tmp.write("mix.wav", b"old");
     fixture.export_to(Some(fixture.tmp.path().join("mix")));
-    assert!(fixture.asks_to_overwrite("mix.wav"));
+    fixture.wait_for_overwrite_question("mix.wav");
 
     stop.release();
     fixture.wait_saved();

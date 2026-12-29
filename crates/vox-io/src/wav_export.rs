@@ -48,8 +48,9 @@ pub enum WavExportError<E> {
 /// - `body` は、`WavWriter::write` にサンプルを順に渡す。 途中でやめるときは `WavBodyError::Stopped` を返す。
 /// - `before_replace` は、書き終えて同期した後、置き換える前に 1 回だけ呼ぶ。 `Err` を返すと置き換えない。
 /// - 失敗、やめたとき、panic では、一時ファイルを消し、`dest` を変えない。 消せなかったときは、一時ファイルの
-///   パスとエラーを `on_leftover` に渡す (このクレートはログを持たないので、f146 が `on_leftover` でログに書く)。
+///   パスとエラーを `on_leftover` に渡す (このクレートはログを持たないので、ログに書くのは呼ぶ側)。
 ///   `on_leftover` は panic しないこと (後始末の途中で呼ぶため)。
+/// - 一時ファイルの消し方も呼ぶ側で決めるときは、`export_wav_with_remover` を使う (書き出しのジョブはこちら)。
 ///
 /// # Errors
 ///
@@ -67,15 +68,44 @@ pub fn export_wav<E>(
     before_replace: impl FnOnce() -> Result<(), E>,
     on_leftover: &dyn Fn(&Path, &io::Error),
 ) -> Result<(), WavExportError<E>> {
+    let remove_tmp = |path: &Path| {
+        if let Err(error) = fs.remove_file(path) {
+            on_leftover(path, &error);
+        }
+    };
+    export_wav_with_remover(fs, dest, spec, body, before_replace, &remove_tmp)
+}
+
+/// `export_wav` と同じ順で書き、一時ファイルを消すことだけを呼ぶ側に任せる。 応答しない書き出し先では
+/// 削除も止まるので、呼ぶ側が消し方を決める。
+///
+/// `remove_tmp` は、置き換えに成功しないまま抜けるとき (失敗、やめたとき、panic) に、一時ファイルのパスで
+/// 1 回だけ呼ぶ。 呼ぶ時点で、書き込み口は閉じている。 一時ファイルを作れなかったときは呼ばない。
+/// この関数自身は一時ファイルを消さない。 `remove_tmp` は panic しないこと (後始末の途中で呼ぶため)。
+///
+/// # Errors
+///
+/// `export_wav` と同じ。
+///
+/// # Panics
+///
+/// `export_wav` と同じ。
+pub fn export_wav_with_remover<E>(
+    fs: &dyn FileOps,
+    dest: &Path,
+    spec: &WavSpec,
+    body: impl FnOnce(&mut WavWriter<'_>) -> Result<(), WavBodyError<E>>,
+    before_replace: impl FnOnce() -> Result<(), E>,
+    remove_tmp: &dyn Fn(&Path),
+) -> Result<(), WavExportError<E>> {
     assert!(spec.channels > 0, "チャンネル数は 1 以上");
     let file_size = spec.file_size().ok_or(WavExportError::TooLarge)?;
 
     let (path, out) = create_tmp(fs, dest).map_err(WavExportError::Write)?;
-    // ここから、置き換えに成功するまでは、どこで抜けても (panic を含む) 一時ファイルを消す
+    // ここから、置き換えに成功するまでは、どこで抜けても (panic を含む) 一時ファイルを `remove_tmp` に渡す
     let mut tmp = TmpFile {
-        fs,
         path,
-        on_leftover,
+        remove_tmp,
         renamed: false,
     };
     // 出力は `write_contents` の中で閉じるので、`tmp` が消すときには閉じている
@@ -143,20 +173,17 @@ fn create_tmp(fs: &dyn FileOps, dest: &Path) -> io::Result<(PathBuf, Box<dyn Wri
     }
 }
 
-/// 作った一時ファイル。 破棄するとき、置き換えていなければ消す。
+/// 作った一時ファイル。 破棄するとき、置き換えていなければ `remove_tmp` に渡す。
 struct TmpFile<'a> {
-    fs: &'a dyn FileOps,
     path: PathBuf,
-    on_leftover: &'a dyn Fn(&Path, &io::Error),
+    remove_tmp: &'a dyn Fn(&Path),
     renamed: bool,
 }
 
 impl Drop for TmpFile<'_> {
     fn drop(&mut self) {
-        if !self.renamed
-            && let Err(error) = self.fs.remove_file(&self.path)
-        {
-            (self.on_leftover)(&self.path, &error);
+        if !self.renamed {
+            (self.remove_tmp)(&self.path);
         }
     }
 }

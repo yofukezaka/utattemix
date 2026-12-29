@@ -52,6 +52,7 @@ mod drop_load;
 mod edit_during_save;
 mod export;
 mod export_hints;
+mod export_no_freeze;
 mod extended_source;
 mod fonts_layout;
 mod grab_cursor;

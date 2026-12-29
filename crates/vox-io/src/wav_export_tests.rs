@@ -13,7 +13,7 @@ use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder};
 use crate::error::SinkError;
 use crate::fs_ops::{FileOps, RealFileOps};
 use crate::test_support::TempDir;
-use crate::wav_export::{WavBodyError, WavExportError, export_wav};
+use crate::wav_export::{WavBodyError, WavExportError, export_wav, export_wav_with_remover};
 use crate::wav_write::{WavFormat, WavSamples, WavSpec};
 
 const OLD: &[u8] = b"old content";
@@ -790,6 +790,182 @@ fn a_successful_export_neither_removes_nor_reports() {
     );
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(fs_ops.calls().last(), Some(&"rename"));
+}
+
+// ---- 一時ファイルを消す口 ----
+
+/// 消す口に渡されたパス。 呼ばれた順を `fs_ops` の記録にも残す。
+fn recording_remover<'a>(
+    fs_ops: &'a TestFs,
+    handed: &'a RefCell<Vec<PathBuf>>,
+) -> impl Fn(&Path) + 'a {
+    move |path: &Path| {
+        fs_ops.record("remove_tmp");
+        handed.borrow_mut().push(path.to_path_buf());
+    }
+}
+
+/// 一時ファイルが消す口に 1 回だけ渡り、この関数自身は消さず、`out.wav` が変わらない。
+#[track_caller]
+fn assert_handed_over(
+    context: &str,
+    dir: &TempDir,
+    dest: &Path,
+    fs_ops: &TestFs,
+    handed: &RefCell<Vec<PathBuf>>,
+    previous_call: &str,
+) {
+    let created = fs_ops.created();
+    assert_eq!(created.len(), 1, "{context}");
+    assert_eq!(*handed.borrow(), created, "{context}: 1 回だけ渡す");
+    let calls = fs_ops.calls();
+    assert_eq!(
+        calls[calls.len().saturating_sub(2)..],
+        [previous_call, "remove_tmp"],
+        "{context}"
+    );
+    assert!(!calls.contains(&"remove"), "{context}: 自分では消さない");
+    assert!(created[0].exists(), "{context}: 一時ファイルが残る");
+    assert_eq!(names(dir.path()).len(), 2, "{context}");
+    assert_eq!(fs::read(dest).ok().as_deref(), Some(OLD), "{context}");
+}
+
+#[test]
+fn stopping_before_the_replace_hands_the_temporary_file_to_the_remover() {
+    let (dir, dest) = dir_with_old("wav-remover-stop");
+    let fs_ops = TestFs::default();
+    let handed = RefCell::new(Vec::new());
+    let result = export_wav_with_remover(
+        &fs_ops,
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        |writer| {
+            writer.write(WavSamples::Int(&[5]))?;
+            Ok(())
+        },
+        || Err("cancelled before replace"),
+        &recording_remover(&fs_ops, &handed),
+    );
+    assert!(
+        matches!(
+            result,
+            Err(WavExportError::Stopped("cancelled before replace"))
+        ),
+        "{result:?}"
+    );
+    assert_handed_over("置き換えの前", &dir, &dest, &fs_ops, &handed, "sync");
+}
+
+#[test]
+fn a_failure_hands_the_closed_temporary_file_to_the_remover() {
+    // body がやめる
+    let (dir, dest) = dir_with_old("wav-remover-body");
+    let fs_ops = TestFs::default();
+    let handed = RefCell::new(Vec::new());
+    let result = export_wav_with_remover(
+        &fs_ops,
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        |_| Err(WavBodyError::Stopped("stop in body")),
+        || Ok(()),
+        &recording_remover(&fs_ops, &handed),
+    );
+    assert!(
+        matches!(result, Err(WavExportError::Stopped("stop in body"))),
+        "{result:?}"
+    );
+    assert_handed_over("body でやめる", &dir, &dest, &fs_ops, &handed, "close");
+
+    // 書き込みの失敗
+    let (dir, dest) = dir_with_old("wav-remover-write");
+    let fs_ops = TestFs {
+        fail_write_number: Some(1),
+        ..TestFs::default()
+    };
+    let handed = RefCell::new(Vec::new());
+    let samples = big_samples();
+    let result: Result<(), WavExportError<&str>> = export_wav_with_remover(
+        &fs_ops,
+        &dest,
+        &big_spec(),
+        |writer| {
+            writer.write(WavSamples::Int(&samples))?;
+            Ok(())
+        },
+        || Ok(()),
+        &recording_remover(&fs_ops, &handed),
+    );
+    assert!(
+        matches!(result, Err(WavExportError::Write(_))),
+        "{result:?}"
+    );
+    assert_handed_over("書き込みの失敗", &dir, &dest, &fs_ops, &handed, "close");
+
+    // 置き換えの失敗
+    let (dir, dest) = dir_with_old("wav-remover-rename");
+    let fs_ops = TestFs {
+        rename_error: Some(io::ErrorKind::PermissionDenied),
+        ..TestFs::default()
+    };
+    let handed = RefCell::new(Vec::new());
+    let result: Result<(), WavExportError<&str>> = export_wav_with_remover(
+        &fs_ops,
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        |writer| {
+            writer.write(WavSamples::Int(&[5]))?;
+            Ok(())
+        },
+        || Ok(()),
+        &recording_remover(&fs_ops, &handed),
+    );
+    assert!(
+        matches!(result, Err(WavExportError::Replace(_))),
+        "{result:?}"
+    );
+    assert_handed_over("置き換えの失敗", &dir, &dest, &fs_ops, &handed, "rename");
+}
+
+#[test]
+fn a_panic_hands_the_closed_temporary_file_to_the_remover() {
+    let (dir, dest) = dir_with_old("wav-remover-panic");
+    let fs_ops = TestFs::default();
+    let handed = RefCell::new(Vec::new());
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        export_wav_with_remover::<&str>(
+            &fs_ops,
+            &dest,
+            &spec(WavFormat::Int16, 1, 1),
+            |_| panic!("boom in body"),
+            || Ok(()),
+            &recording_remover(&fs_ops, &handed),
+        )
+    }));
+    assert!(outcome.is_err(), "panic が伝わる: {outcome:?}");
+    assert_handed_over("body の panic", &dir, &dest, &fs_ops, &handed, "close");
+}
+
+#[test]
+fn a_successful_export_does_not_call_the_remover() {
+    let (dir, dest) = dir_with_old("wav-remover-success");
+    let fs_ops = TestFs::default();
+    let handed = RefCell::new(Vec::new());
+    let result: Result<(), WavExportError<&str>> = export_wav_with_remover(
+        &fs_ops,
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        |writer| {
+            writer.write(WavSamples::Int(&[7]))?;
+            Ok(())
+        },
+        || Ok(()),
+        &recording_remover(&fs_ops, &handed),
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(*handed.borrow(), Vec::<PathBuf>::new());
+    assert_eq!(fs_ops.calls().last(), Some(&"rename"));
+    assert_eq!(names(dir.path()), ["out.wav"]);
+    assert_eq!(fs::metadata(&dest).ok().map(|m| m.len()), Some(46));
 }
 
 // ---- 失敗を無視する body ----

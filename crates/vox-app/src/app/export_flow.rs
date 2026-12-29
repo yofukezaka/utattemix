@@ -1,17 +1,19 @@
 //! 書き出しの流れ。 設定画面 (`export_window.rs`) に渡す値を作り、選んだ範囲がなくなったら曲全体に戻し、
-//! `書き出す…` が押されたら書き出し先を決めて始める。 終わった書き出しの結果の文と、`フォルダを開く` も扱う。
+//! `書き出す…` が押されたら書き出し先を決めて始める。 ジョブが裏で調べて知らせる上書きの確認と、使用中の音源の
+//! 失敗は、設定画面を開き直して出す。 終わった書き出しの結果の文と、`フォルダを開く` も扱う。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use vox_core::{PreparedExport, Seconds, StartExportError, TrackId};
+use vox_core::{ExistingDest, ExportFailure, PreparedExport, Seconds, StartExportError, TrackId};
 
 use super::VoxApp;
 use super::project_flow::Env;
 use crate::export_messages::{
-    analyzing_message, default_export_name, export_result_message, export_result_summary,
-    open_folder_failed_message, refusal_messages, source_in_use_message, with_wav_extension,
+    analyzing_message, default_export_name, export_failure_message, export_result_message,
+    export_result_summary, open_folder_failed_message, refusal_messages, source_in_use_message,
+    with_wav_extension,
 };
 use crate::export_window::{ExportView, ExportWindow, RangeChoice};
 
@@ -21,6 +23,9 @@ pub(super) struct ExportFlow {
     pub(super) window: ExportWindow,
     /// 上書きの確認を出している書き出し。
     pub(super) pending: Option<PendingExport>,
+    /// 上書きの確認が要ると分かり、確認を出す順番を待っている書き出し。 まだ出ていないので、確認を出している間の扱い
+    /// (`confirm_open`) には数えない。
+    pub(super) waiting: Option<PendingExport>,
     /// 終わった書き出しの結果。 次の書き出しの開始と、ドキュメントの差し替えで消す。
     pub(super) result: Option<ExportResult>,
 }
@@ -103,20 +108,22 @@ impl VoxApp {
             return;
         };
         let (dest, appended) = with_wav_extension(picked);
-        let pending = PendingExport { prepared, dest };
-        // 足した名前は、OS のダイアログが確かめていない。 あるかを調べられないときは、あるものとして確かめる
-        if appended && pending.dest.try_exists().unwrap_or(true) {
-            self.export.pending = Some(pending);
-            self.sync_hold();
+        // 足した名前は、OS のダイアログが確かめていないので、ジョブに有無を調べさせる。 UI スレッドでは、応答しない
+        // 場所で止まるので調べない
+        let existing = if appended {
+            ExistingDest::Ask
         } else {
-            self.start_export(pending);
-        }
+            ExistingDest::Overwrite
+        };
+        self.start_export(PendingExport { prepared, dest }, existing);
     }
 
-    /// 決めた内容を書き出し始める。 始まったら、設定画面を閉じ、前の書き出しの結果を消す。
-    pub(super) fn start_export(&mut self, pending: PendingExport) {
+    /// 決めた内容を書き出し始める。 始まったら、設定画面を閉じ、前の書き出しの結果を消す。 `existing` は、書き出し先の
+    /// ファイルがあるかをジョブが調べるかを決める (上書きの確認で `上書きする` を選んだ後は調べない)。 使っている音源と
+    /// 絶対パスが同じならその場で断り、ほかの書き方の場所と、始めた後の使用中は、ジョブの結果で知らせる。
+    pub(super) fn start_export(&mut self, pending: PendingExport, existing: ExistingDest) {
         let PendingExport { prepared, dest } = pending;
-        match self.session.start_export(prepared, dest.clone()) {
+        match self.session.start_export(prepared, dest.clone(), existing) {
             Ok(_) => {
                 self.export.window.close();
                 self.export.result = None;
@@ -128,6 +135,53 @@ impl VoxApp {
             // 設定画面に理由が出る
             Err(StartExportError::AlreadyRunning) => {}
         }
+    }
+
+    /// ジョブが、書き出し先にファイルがあるか、あるかを調べられないので、上書きの確認が要ると知らせたとき。 設定画面を
+    /// 開き (開いていれば前に出すだけで、選んだ値は変えない)、確認を出す順番を待たせる。 終了の途中は何もしない。
+    pub(super) fn queue_export_overwrite_question(&mut self, ctx: &egui::Context, dest: PathBuf) {
+        if self.shutting_down() {
+            return;
+        }
+        let Some(prepared) = self.session.take_returned_export() else {
+            return;
+        };
+        self.export.window.open(ctx);
+        self.export.waiting = Some(PendingExport { prepared, dest });
+    }
+
+    /// 順番を待っている上書きの確認を、ほかの確認も復旧の提案もなく、終了の途中でもなければ出す。 描画の前に呼ぶので、
+    /// メニューと設定画面のボタンより先に確認が出る。
+    pub(super) fn show_waiting_export_question(&mut self) {
+        if !self.modal_open()
+            && let Some(waiting) = self.export.waiting.take()
+        {
+            self.export.pending = Some(waiting);
+        }
+    }
+
+    /// 書き出しの失敗を「エラー」ウィンドウに出す。 使用中の音源だったときは、設定画面を開き直し、エラーをその前に
+    /// 出す (終了の途中は何も出さない)。
+    pub(super) fn show_export_failure(
+        &mut self,
+        ctx: &egui::Context,
+        dest: &Path,
+        failure: &ExportFailure,
+    ) {
+        if *failure == ExportFailure::SourceInUse {
+            if self.shutting_down() {
+                return;
+            }
+            self.export.window.open(ctx);
+            self.errors.raise_over_export_window();
+        }
+        self.errors.push(export_failure_message(dest, failure));
+    }
+
+    /// 上書きの確認を出している書き出しと、確認を待っている書き出しを捨てる (終了するとき)。
+    pub(super) fn discard_export_questions(&mut self) {
+        self.export.pending = None;
+        self.export.waiting = None;
     }
 
     /// ④-1 の結果の文 (最後の句点なし)。 終わった書き出しがなければ `None`。
