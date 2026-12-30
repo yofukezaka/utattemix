@@ -38,7 +38,7 @@
 | DLL の許諾文 | `licenses/` に、部品ごとの文を `種類: DLL` の見出しで置く。 `含むもの:` の DLL の版が JSON の版と違うと失敗する |
 | 直すテスト | `scripts/test-package.ps1`、`scripts/test-license-notices.ps1`、`crates/vox-app/tests/license_notices.rs`。 新しく `scripts/test-package-dlls.ps1`。 `scripts/test-release-workflow.ps1` は `release.yml` を変えないので直さない |
 | 実機での確認の手順と記録の置き場所 | 手順は `docs/release.md`、結果は Issue #512 のコメントと新しい ADR |
-| ADR の番号 | 0063 (0060 は #496、0061 は使用済み、0062 は並走する #467 のために空ける)。 マージの直前に確かめ直す |
+| ADR の番号 | 0064 (0060 は #496、0061 は使用済み、0062 は並走する #467 のために空ける)。 マージの直前に確かめ直す |
 
 `vox-separator.exe` は今、コンソールの形でビルドされる。 T1 を満たすため、`crates/vox-separator/src/main.rs` に `utattemix.exe` と同じ `windows_subsystem` の指定を足す。 f248 の「対象」に `crates/` はないが、検証項目が求める最小の変更である。
 
@@ -156,10 +156,10 @@ JSON の `onnxruntime.dll` の URL は `https://github.com/yofukezaka/utattemix/
 ### Task 5: 文書
 
 **Files:**
-- Create: `docs/adr/0063-separator-package.md`
+- Create: `docs/adr/0064-separator-package.md`
 - Modify: `docs/adr/0051-license-notices.md`、`docs/adr/0052-release-distribution.md`、`docs/adr/0058-onnxruntime-webgpu.md` (新しい ADR への参照だけ)、`docs/release.md`、`packaging/readme.txt`、`docs/tech-spec.md` (分離の開発の手順、C ランタイム、配布)、`docs/tech-stack.md`、`scripts/test-package.ps1` (P5 の文)
 
-- [ ] **Step 1:** ADR 0063 を、`docs/adr/README.md` の形で書く。 決定は、ZIP の 7 つの項目、許す DLL の足し方の例外 (`dxcompiler.dll` の UCRT)、DLL の版と SHA-256 の置き場所、`onnxruntime.dll` の作り方と置き場所、許諾文の集め方。 確かめていないことも書く。 実機の結果と置き場所の決定は、決まってから書き足す
+- [ ] **Step 1:** ADR 0064 を、`docs/adr/README.md` の形で書く。 決定は、ZIP の 7 つの項目、許す DLL の足し方の例外 (`dxcompiler.dll` の UCRT)、DLL の版と SHA-256 の置き場所、`onnxruntime.dll` の作り方と置き場所、許諾文の集め方。 確かめていないことも書く。 実機の結果と置き場所の決定は、決まってから書き足す
 - [ ] **Step 2:** `docs/release.md` に足す。 節 4 に、DLL の取り寄せ、`test-package-dlls.ps1`、DLL を作り直すときの手順。 節 5 に、DLL を足した ZIP で分離を確かめる項目。 モデルを手で置き、`vox-separator.exe` を PowerShell から動かすコマンド、3 つの組、環境の決まり、記録の形を書く。 画面からの分離は f226 が足すので書かない
 - [ ] **Step 3:** `packaging/readme.txt` のライセンスの節を「実行ファイルなどには Microsoft のプログラムの一部が入っていて、」に直す。 始め方の 4 の後に「フォルダの中のほかのファイルは、アプリが使います。 消したり、別の場所へ動かしたりしないでください。」を足す。 P5 で確かめる
 - [ ] **Step 4:** `docs/tech-spec.md` の開発の手順は、`pwsh scripts/get-package-dlls.ps1 -Destination target\debug` に替える
