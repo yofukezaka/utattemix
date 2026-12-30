@@ -51,6 +51,8 @@ impl AnalysisProgress for StageProgress<'_> {
 /// テストで使う進捗。 報告は捨てる。
 #[cfg(test)]
 pub(crate) mod test_support {
+    use std::cell::{Cell, RefCell};
+
     use crate::AnalysisProgress;
 
     /// キャンセルを要求しない進捗。
@@ -72,6 +74,34 @@ pub(crate) mod test_support {
 
         fn is_cancelled(&self) -> bool {
             true
+        }
+    }
+
+    /// 報告を記録する。 キャンセルは要求しない。
+    #[derive(Default)]
+    pub(crate) struct Recording(pub(crate) RefCell<Vec<f64>>);
+
+    impl AnalysisProgress for Recording {
+        fn report(&self, fraction: f64) {
+            self.0.borrow_mut().push(fraction);
+        }
+
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    /// 最初の報告の後に、キャンセルを要求する。
+    #[derive(Default)]
+    pub(crate) struct CancelAfterReport(Cell<bool>);
+
+    impl AnalysisProgress for CancelAfterReport {
+        fn report(&self, _fraction: f64) {
+            self.0.set(true);
+        }
+
+        fn is_cancelled(&self) -> bool {
+            self.0.get()
         }
     }
 }

@@ -3,6 +3,8 @@
 #[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod chroma;
 #[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
+mod parallel;
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod tuning;
 #[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod windows;

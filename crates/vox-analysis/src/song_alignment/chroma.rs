@@ -1,12 +1,12 @@
 //! 音高クラス (12 の音名ごとの強さ) の、0.1 秒ごとの列。
 
-use rayon::prelude::*;
 use vox_dsp::Stft;
 
 use crate::AnalysisProgress;
 use crate::karaoke::KARAOKE_SAMPLE_RATE;
-use crate::key::{band_bins_in, note_peaks_in};
+use crate::key::{Frame, frame_in};
 
+use super::parallel::map_in_chunks;
 use super::tuning::{
     CHROMA_BAND_FLOOR_RATIO, CHROMA_HIGHEST_NOTE, CHROMA_HOP_SAMPLES, CHROMA_LEVEL_GATE_RATIO,
     CHROMA_LOWEST_NOTE, CHROMA_WINDOW_SAMPLES,
@@ -25,17 +25,6 @@ const STFT_HOP_SAMPLES: usize = CHROMA_HOP_SAMPLES / 2;
 pub(crate) struct Chroma {
     pub(crate) frames: Vec<[f32; 12]>,
     pub(crate) active: Vec<bool>,
-}
-
-/// 1 フレームのスペクトルから取った値。
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct RawFrame {
-    /// 数える音域のビンの二乗和の平方根。
-    level: f64,
-    /// 全ビンの二乗和の平方根。
-    full_level: f64,
-    /// 音名 (0 = C) ごとの、半音の山の振幅の和。
-    classes: [f64; 12],
 }
 
 /// 12 kHz の PCM の音高クラスの列を求める。 キャンセルなら `None`。
@@ -61,53 +50,20 @@ pub(crate) fn chroma_of(pcm_12k: &[f32], progress: &dyn AnalysisProgress) -> Opt
     Some(normalize(&raw))
 }
 
-/// 添字ごとの写像を、`chunk` 個ずつ並列に行う。 区切りごとにキャンセルを確かめ、進捗を報告する。
-/// 結果は添字の順なので、スレッドの数によらない。 キャンセルなら `None`。
-pub(super) fn map_in_chunks<S, T: Send>(
-    count: usize,
-    chunk: usize,
-    progress: &dyn AnalysisProgress,
-    init: impl Fn() -> S + Sync + Send,
-    map: impl Fn(&mut S, usize) -> T + Sync + Send,
-) -> Option<Vec<T>> {
-    let mut results = Vec::with_capacity(count);
-    for first in (0..count).step_by(chunk) {
-        if progress.is_cancelled() {
-            return None;
-        }
-        let end = (first + chunk).min(count);
-        results.par_extend((first..end).into_par_iter().map_init(&init, &map));
-        progress.report(end as f64 / count as f64);
-    }
-    // 最後の区切りの計算の間の要求も受ける
-    if progress.is_cancelled() {
-        return None;
-    }
-    progress.report(1.0);
-    Some(results)
-}
-
 /// 1 フレームの振幅スペクトルから、フレームの値を求める。
-fn raw_frame(magnitudes: &[f64]) -> RawFrame {
+fn raw_frame(magnitudes: &[f64]) -> Frame {
     let bin_hertz = f64::from(KARAOKE_SAMPLE_RATE) / CHROMA_WINDOW_SAMPLES as f64;
-    let root_sum_square = |values: &[f64]| values.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let band = band_bins_in(bin_hertz, CHROMA_LOWEST_NOTE, CHROMA_HIGHEST_NOTE);
-    let peaks: [f64; SEMITONES] = note_peaks_in(magnitudes, bin_hertz, CHROMA_LOWEST_NOTE);
-    let mut classes = [0.0; 12];
-    // MIDI ノート番号を 12 で割った余りが音名
-    for (note, peak) in (usize::from(CHROMA_LOWEST_NOTE)..).zip(peaks) {
-        classes[note % 12] += peak;
-    }
-    RawFrame {
-        level: root_sum_square(&magnitudes[band]),
-        full_level: root_sum_square(magnitudes),
-        classes,
-    }
+    frame_in::<SEMITONES>(
+        magnitudes,
+        bin_hertz,
+        CHROMA_LOWEST_NOTE,
+        CHROMA_HIGHEST_NOTE,
+    )
 }
 
 /// フレームの値の列から、音高クラスの列を作る。 音名の値の平方根を取り、平均を引き、長さ 1 にそろえる。
 /// 無音のフレームは、すべて 0。
-fn normalize(raw: &[RawFrame]) -> Chroma {
+fn normalize(raw: &[Frame]) -> Chroma {
     let loudest = raw.iter().map(|frame| frame.level).fold(0.0, f64::max);
     let (frames, active) = raw
         .iter()
@@ -130,10 +86,8 @@ fn normalize(raw: &[RawFrame]) -> Chroma {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-
     use super::*;
-    use crate::progress::test_support::{Cancelled, NoProgress};
+    use crate::progress::test_support::{CancelAfterReport, Cancelled, NoProgress, Recording};
 
     fn chroma(pcm: &[f32]) -> Chroma {
         chroma_of(pcm, &NoProgress).unwrap_or_default()
@@ -265,8 +219,8 @@ mod tests {
         );
     }
 
-    fn raw(level: f64, full_level: f64, classes: [f64; 12]) -> RawFrame {
-        RawFrame {
+    fn raw(level: f64, full_level: f64, classes: [f64; 12]) -> Frame {
+        Frame {
             level,
             full_level,
             classes,
@@ -304,38 +258,12 @@ mod tests {
         assert_eq!(found.frames.get(3), Some(&[0.0; 12]));
     }
 
-    /// 報告を記録し、`cancel_after_report` なら、報告の後はキャンセルを要求する。
-    struct Recording {
-        reports: RefCell<Vec<f64>>,
-        cancelled: Cell<bool>,
-        cancel_after_report: bool,
-    }
-
-    impl AnalysisProgress for Recording {
-        fn report(&self, fraction: f64) {
-            self.reports.borrow_mut().push(fraction);
-            self.cancelled.set(self.cancel_after_report);
-        }
-
-        fn is_cancelled(&self) -> bool {
-            self.cancelled.get()
-        }
-    }
-
-    fn recording(cancel_after_report: bool) -> Recording {
-        Recording {
-            reports: RefCell::new(Vec::new()),
-            cancelled: Cell::new(false),
-            cancel_after_report,
-        }
-    }
-
     #[test]
     fn progress_does_not_decrease_and_ends_at_one() {
         for length in [0, 120_000, 600_000] {
-            let progress = recording(false);
+            let progress = Recording::default();
             let _ = chroma_of(&vec![0.0; length], &progress);
-            let reports = progress.reports.into_inner();
+            let reports = progress.0.into_inner();
             assert_eq!(reports.last(), Some(&1.0), "{length}: {reports:?}");
             assert!(
                 reports.windows(2).all(|pair| pair[0] <= pair[1]),
@@ -348,6 +276,7 @@ mod tests {
     fn a_cancelled_computation_returns_none() {
         assert_eq!(chroma_of(&[0.0; 12_000], &Cancelled), None);
         // 最後の区切りの計算の間の要求も受ける
-        assert_eq!(chroma_of(&[0.0; 12_000], &recording(true)), None);
+        let during = CancelAfterReport::default();
+        assert_eq!(chroma_of(&[0.0; 12_000], &during), None);
     }
 }

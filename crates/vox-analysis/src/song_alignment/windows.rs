@@ -2,7 +2,8 @@
 
 use crate::AnalysisProgress;
 
-use super::chroma::{Chroma, map_in_chunks};
+use super::chroma::Chroma;
+use super::parallel::map_in_chunks;
 use super::tuning::{
     CANDIDATE_MAX, CANDIDATE_RELATIVE_MIN, CANDIDATE_SCORE_MIN, CHROMA_FRAME_SECONDS,
     COARSE_FRAMES, RATIO_LIMIT, RATIO_STEPS, WINDOW_FRAMES, WINDOW_HOP_FRAMES,
@@ -268,10 +269,8 @@ fn coarse(chroma: &Chroma) -> Chroma {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use super::*;
-    use crate::progress::test_support::{Cancelled, NoProgress};
+    use crate::progress::test_support::{CancelAfterReport, Cancelled, NoProgress, Recording};
     use crate::song_alignment::chroma::chroma_of;
 
     /// 平均を引いて、長さを 1 にする。
@@ -445,6 +444,25 @@ mod tests {
         };
         assert!(best(5).is_some_and(|c| c.score >= 0.99), "{:?}", best(5));
         assert!(best(7).is_none_or(|c| c.score < 0.5), "{:?}", best(7));
+    }
+
+    #[test]
+    fn the_middle_of_each_window_frame_decides_its_karaoke_frame() {
+        // 中央がカラオケのフレーム 20、比 1.25 のとき、窓のフレーム i の真ん中 (i + 0.5) は、
+        // 下のフレームに入る
+        let window = random_chroma(18, 10);
+        let mut karaoke = vec![[0.0; 12]; 40];
+        let positions = [14, 15, 16, 18, 19, 20, 21, 23, 24, 25];
+        for (frame, position) in window.frames.iter().zip(positions) {
+            karaoke[position] = *frame;
+        }
+        let found = search_positions(&window.frames, &karaoke, 0);
+        // 添字 27 は、中央がフレーム 20 の位置 (窓の届くフレームは 7)
+        assert!(
+            found.get(27).is_some_and(|(sum, _)| *sum > 9.99),
+            "{:?}",
+            found.get(27)
+        );
     }
 
     #[test]
@@ -637,31 +655,18 @@ mod tests {
         assert_eq!(rotation_of(&short, &empty), Some(0));
     }
 
-    /// 最初の報告の後に、キャンセルを要求する。
-    struct CancelAfterReport(Cell<bool>);
-
-    impl AnalysisProgress for CancelAfterReport {
-        fn report(&self, _fraction: f64) {
-            self.0.set(true);
-        }
-
-        fn is_cancelled(&self) -> bool {
-            self.0.get()
-        }
-    }
-
     #[test]
     fn a_cancelled_search_returns_none() {
         let song = random_chroma(14, 200);
         let windows = windows_of(200);
-        let during = CancelAfterReport(Cell::new(false));
         assert_eq!(choose_rotation(&song, &song, &windows, &Cancelled), None);
+        let during = CancelAfterReport::default();
         assert_eq!(choose_rotation(&song, &song, &windows, &during), None);
         assert_eq!(
             window_candidates(&song, &song, &windows, 0, 0.5, &Cancelled),
             None
         );
-        during.0.set(false);
+        let during = CancelAfterReport::default();
         assert_eq!(
             window_candidates(&song, &song, &windows, 0, 0.5, &during),
             None
@@ -670,23 +675,11 @@ mod tests {
 
     #[test]
     fn progress_of_the_searches_does_not_decrease_and_ends_at_one() {
-        struct Recording(std::cell::RefCell<Vec<f64>>);
-
-        impl AnalysisProgress for Recording {
-            fn report(&self, fraction: f64) {
-                self.0.borrow_mut().push(fraction);
-            }
-
-            fn is_cancelled(&self) -> bool {
-                false
-            }
-        }
-
         let song = random_chroma(15, 1000);
         let windows = windows_of(1000);
-        let rotation = Recording(Default::default());
+        let rotation = Recording::default();
         let _ = choose_rotation(&song, &song, &windows, &rotation);
-        let candidates = Recording(Default::default());
+        let candidates = Recording::default();
         let _ = window_candidates(&song, &song, &windows, 0, 0.5, &candidates);
         for reports in [rotation.0.into_inner(), candidates.0.into_inner()] {
             assert_eq!(reports.last(), Some(&1.0), "{reports:?}");
