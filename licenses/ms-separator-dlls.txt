@@ -1,0 +1,9 @@
+対象: ボーカルの分離に使う DLL の中の Microsoft の部分
+確かめた場所: docs/adr/0058-onnxruntime-webgpu.md の「配る DLL の再配布」と、docs/adr/0052-release-distribution.md の「条件と出典」
+確かめた日: 2026-12-30
+---
+ボーカルの分離に使う部品について
+
+「onnxruntime.dll」にも、Microsoft の C と C++ のランタイムの一部が入っています。 「dxcompiler.dll」は Microsoft が配っている部品で、Microsoft の条件が当たる可能性があります。
+
+この 2 つの Microsoft の部分にも、上に書いた「しないでください」の 4 つと、Microsoft の定める条件が当てはまります。
