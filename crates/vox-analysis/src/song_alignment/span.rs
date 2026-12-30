@@ -82,7 +82,7 @@ fn snap_to_sound(mut span: Range<usize>, song: &Chroma) -> Range<usize> {
 
 /// 一番長い範囲の添字。 一番長いものとの差が `SAME_LENGTH_FRAMES` 以内の範囲は同じ長さとみなし、
 /// 原曲で先のものを選ぶ。
-pub(crate) fn choose_longest(spans: &[Range<usize>]) -> Option<usize> {
+fn choose_longest(spans: &[Range<usize>]) -> Option<usize> {
     let longest = spans.iter().map(ExactSizeIterator::len).max()?;
     spans
         .iter()
@@ -90,6 +90,17 @@ pub(crate) fn choose_longest(spans: &[Range<usize>]) -> Option<usize> {
         .filter(|(_, span)| span.len() + SAME_LENGTH_FRAMES >= longest)
         .min_by_key(|(_, span)| span.start)
         .map(|(index, _)| index)
+}
+
+/// 合わない理由のない続き (`rejected` が偽) の中で、`choose_longest` が選ぶものの添字。 そういう続きが
+/// なければ、すべての続きの中で選ぶ。
+pub(crate) fn choose_chain(spans: &[Range<usize>], rejected: &[bool]) -> Option<usize> {
+    let mut among: Vec<usize> = (0..spans.len()).filter(|&index| !rejected[index]).collect();
+    if among.is_empty() {
+        among = (0..spans.len()).collect();
+    }
+    let left: Vec<Range<usize>> = among.iter().map(|&index| spans[index].clone()).collect();
+    choose_longest(&left).map(|index| among[index])
 }
 
 /// 範囲が、原曲かカラオケの鳴っている時間の一部だけか。
@@ -273,6 +284,23 @@ mod tests {
         // 差は、一番長いものと比べる
         assert_eq!(choose_longest(&[0..600, 700..1310, 1400..2020]), Some(1));
         assert_eq!(choose_longest(&[]), None);
+    }
+
+    #[test]
+    fn a_rejected_chain_is_passed_over_for_a_shorter_one() {
+        let spans = [0..900, 1000..1400];
+        assert_eq!(choose_chain(&spans, &[false, false]), Some(0));
+        assert_eq!(choose_chain(&spans, &[true, false]), Some(1));
+        // すべて合わなければ、一番長いもの
+        assert_eq!(choose_chain(&spans, &[true, true]), Some(0));
+        assert_eq!(choose_chain(&[], &[]), None);
+    }
+
+    #[test]
+    fn the_chains_left_are_compared_as_the_longest_ones_are() {
+        // 残りの中で、長さの差が 10 フレーム以内なら原曲で先のもの
+        let spans = [1000..1610, 0..600, 0..900];
+        assert_eq!(choose_chain(&spans, &[false, false, true]), Some(1));
     }
 
     /// 原曲の範囲 `span` の、ずれ `offset` 秒の続きが一部だけか。

@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use crate::stats::median;
+
 use super::ROUNDING;
 use super::tuning::{
     CHAIN_MAX, CHROMA_FRAME_SECONDS, COMPETITOR_OVERLAP_RATIO, COMPETITOR_SCORE_FACTOR,
@@ -288,23 +290,16 @@ pub(crate) fn closest_competitor(
     });
     let shared = start.max(first)..=window.min(last);
     let chosen_sum: f64 = own[shared.clone()].iter().sum();
-    let differences = windows[shared]
+    let differences: Vec<f64> = windows[shared]
         .iter()
         .map(|w| competitor.position_at(windows, w.center) - chosen.position_at(windows, w.center))
         .collect();
     Some(Competitor {
-        position_difference: median(differences),
+        position_difference: median(&differences),
         margin: chosen_sum / path.sum - 1.0,
         // ちょうど 10% 高いときは、丸めの誤差があっても勝ちにしない
         wins: chosen_sum < COMPETITOR_SCORE_FACTOR * path.sum - ROUNDING,
     })
-}
-
-/// 空でない列の中央値。 偶数個なら、中の 2 つの平均。
-fn median(mut values: Vec<f64>) -> f64 {
-    values.sort_by(f64::total_cmp);
-    let half = values.len() / 2;
-    (values[half] + values[(values.len() - 1) / 2]) / 2.0
 }
 
 #[cfg(test)]

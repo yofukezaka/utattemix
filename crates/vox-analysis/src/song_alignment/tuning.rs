@@ -99,7 +99,8 @@ pub(super) const REFINE_NEIGHBOR_POINTS: usize = 4;
 /// 引かない。 f232 の初期値。
 ///
 /// 限界: 速さの比がなだらかに変わる曲では、線は正しい点から外れる。 変化が 120 秒で約 6% を超えると、
-/// どの線からも `REFINE_LINE_TOLERANCE_SECONDS` を超えて外れ、正しい点も落ちる。
+/// どの線からも `REFINE_LINE_TOLERANCE_SECONDS` を超えて外れ、正しい点も落ちる。 また、隣り合う 2 点が
+/// 同じ向きに約 20〜40 ms 外れると、互いを含む線の近くになり、落ちずに残る。
 pub(super) const REFINE_SIDE_POINTS: usize = 3;
 /// 山の相関がこれに満たない点は使わない。 f232 の初期値。
 pub(super) const REFINE_CORRELATION_MIN: f64 = 0.2;

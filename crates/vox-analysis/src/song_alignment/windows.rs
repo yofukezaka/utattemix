@@ -2,6 +2,7 @@
 
 use crate::AnalysisProgress;
 
+use super::ROUNDING;
 use super::chroma::Chroma;
 use super::parallel::map_in_chunks;
 use super::tuning::{
@@ -12,8 +13,6 @@ use super::tuning::{
 
 /// 探索を区切る窓の数。 区切りごとにキャンセルを確かめ、進捗を報告する。
 const CHUNK_WINDOWS: usize = 8;
-/// 候補の間隔を比べるときの、位置の丸めの誤差の許し (秒)。
-const POSITION_ROUNDING: f64 = 1e-9;
 
 /// 原曲の窓。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -238,7 +237,7 @@ fn select_candidates(mut all: Vec<Candidate>, beat_seconds: f64) -> Vec<Candidat
             break;
         }
         let apart = |other: &Candidate| {
-            (other.position - candidate.position).abs() >= beat_seconds - POSITION_ROUNDING
+            (other.position - candidate.position).abs() >= beat_seconds - ROUNDING
         };
         if chosen.iter().all(apart) {
             chosen.push(candidate);

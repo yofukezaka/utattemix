@@ -11,10 +11,10 @@ use crate::progress::{OverallProgress, StageProgress};
 use crate::stats::median;
 use crate::tempo::beat_seconds;
 
-use chains::{Chain, closest_competitor, longest_chains};
+use chains::{Chain, Competitor, closest_competitor, longest_chains};
 use chroma::{Chroma, chroma_of};
 use refine::{MatchedPoint, refine_points};
-use span::{choose_longest, is_partial, matched_span};
+use span::{choose_chain, is_partial, matched_span};
 use time_points::{TimeRelation, time_relation};
 use tuning::{
     BEAT_SECONDS_DEFAULT, BEAT_SECONDS_MAX, BEAT_SECONDS_MIN, CHROMA_END, CHROMA_FRAME_SECONDS,
@@ -153,6 +153,10 @@ pub fn align_songs_with_details(
         &overall,
         &mut details,
     )?;
+    // どの道でも、最後の報告の前の要求を受ける
+    if overall.is_cancelled() {
+        return None;
+    }
     overall.report(1.0);
     let alignment = match found {
         Ok(songs) => SongAlignment::Aligned(songs),
@@ -217,26 +221,38 @@ fn compare(
     )?;
 
     let chains = longest_chains(&candidates, &windows, beat);
-    let spans: Vec<Range<usize>> = chains
+    // 続きごとの、合う範囲と競合
+    let (spans, competitors): (Vec<Range<usize>>, Vec<Option<Competitor>>) = chains
         .iter()
-        .map(|chain| matched_span(chain, &windows, &song_chroma, &karaoke_chroma, rotation))
+        .map(|chain| {
+            let span = matched_span(chain, &windows, &song_chroma, &karaoke_chroma, rotation);
+            // 短い続きは、競合を調べるまでもなく合わない。 範囲の外の窓 (カラオケにない所にはみ出す窓)
+            // は、どの位置でも度合いが低く、差が出ないので、競合とは範囲の中の窓で比べる
+            let competitor = rejection(&span, None)
+                .is_none()
+                .then(|| {
+                    let inside = chain.within(&windows, &span);
+                    closest_competitor(&inside, &candidates, &windows, beat)
+                })
+                .flatten();
+            (span, competitor)
+        })
+        .unzip();
+    let rejections: Vec<Option<SongMismatch>> = spans
+        .iter()
+        .zip(&competitors)
+        .map(|(span, competitor)| rejection(span, competitor.as_ref()))
         .collect();
-    let Some(chosen) = choose_longest(&spans) else {
+    // 長いだけで競合に負ける続きに、合う続きが隠れないように、合わない理由のないものから選ぶ
+    let rejected: Vec<bool> = rejections.iter().map(Option::is_some).collect();
+    let Some(chosen) = choose_chain(&spans, &rejected) else {
         return Some(Err(SongMismatch::NoCandidate));
     };
-    let (chain, span) = (&chains[chosen], &spans[chosen]);
+    let (chain, span, competitor) = (&chains[chosen], &spans[chosen], competitors[chosen]);
     let seconds_of = |frame: usize| frame as f64 * CHROMA_FRAME_SECONDS;
     let span_seconds = seconds_of(span.start)..seconds_of(span.end);
     details.span = Some((Seconds(span_seconds.start), Seconds(span_seconds.end)));
     details.ratio_range = range_of(chain.nodes.iter().map(|node| node.ratio));
-    if span.len() < MIN_MATCH_FRAMES {
-        return Some(Err(SongMismatch::ShortMatch));
-    }
-
-    // 範囲の外の窓 (カラオケにない所にはみ出す窓) は、どの位置でも度合いが低く、差が出ないので、
-    // 競合とは範囲の中の窓で比べる
-    let inside = chain.within(&windows, span);
-    let competitor = closest_competitor(&inside, &candidates, &windows, beat);
     // 相対の位置が決まる前は、続きの候補のずれの中央値で競合の位置を表す
     let chain_position = median(&offsets_of(chain, &windows));
     let competitor_at = |position: f64| {
@@ -246,8 +262,8 @@ fn compare(
         })
     };
     details.competitor = competitor_at(chain_position);
-    if competitor.is_some_and(|found| found.wins) {
-        return Some(Err(SongMismatch::Ambiguous));
+    if let Some(reason) = rejections[chosen] {
+        return Some(Err(reason));
     }
 
     let song_envelope = envelope_of(&song_12k, &stage(WINDOW_END, SONG_ENVELOPE_END))?;
@@ -280,6 +296,17 @@ fn compare(
     }))
 }
 
+/// 続きの範囲の長さと競合から決まる「合わない」の理由。 合うなら `None`。
+fn rejection(span: &Range<usize>, competitor: Option<&Competitor>) -> Option<SongMismatch> {
+    if span.len() < MIN_MATCH_FRAMES {
+        Some(SongMismatch::ShortMatch)
+    } else if competitor.is_some_and(|found| found.wins) {
+        Some(SongMismatch::Ambiguous)
+    } else {
+        None
+    }
+}
+
 /// 続きの候補ごとの、「カラオケの秒 − 原曲の秒」。
 fn offsets_of(chain: &Chain, windows: &[Window]) -> Vec<f64> {
     chain
@@ -309,4 +336,39 @@ const ROUNDING: f64 = 1e-9;
 fn ratio_in_range(ratio: f64) -> bool {
     let limit = tuning::RATIO_LIMIT;
     (limit.recip() - ROUNDING..=limit + ROUNDING).contains(&ratio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn competitor(wins: bool) -> Competitor {
+        Competitor {
+            position_difference: 8.0,
+            margin: 0.0,
+            wins,
+        }
+    }
+
+    #[test]
+    fn a_span_of_300_frames_is_long_enough_and_299_is_not() {
+        assert_eq!(rejection(&(100..400), None), None);
+        assert_eq!(rejection(&(100..399), None), Some(SongMismatch::ShortMatch));
+    }
+
+    #[test]
+    fn a_long_span_is_ambiguous_only_when_the_competitor_wins() {
+        let lost = competitor(false);
+        let won = competitor(true);
+        assert_eq!(rejection(&(0..300), Some(&lost)), None);
+        assert_eq!(
+            rejection(&(0..300), Some(&won)),
+            Some(SongMismatch::Ambiguous)
+        );
+        // 短ければ、競合より先に短いとする
+        assert_eq!(
+            rejection(&(0..299), Some(&won)),
+            Some(SongMismatch::ShortMatch)
+        );
+    }
 }

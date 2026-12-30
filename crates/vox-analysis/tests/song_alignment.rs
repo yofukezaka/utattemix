@@ -405,16 +405,126 @@ fn a_loop_of_four_bars_does_not_align_because_it_is_ambiguous() {
 
 #[test]
 fn a_common_part_of_26_seconds_is_too_little_and_36_seconds_is_enough() {
-    // 原曲の 20 秒からの `common` 秒が、カラオケの 12 秒からにある
-    let karaoke = |common: f64| {
-        joined(&[
-            &backing(RATE, 11, 12.0, BPM, 0),
-            &BACKING[at(20.0)..at(20.0 + common)],
-            &backing(RATE, 12, 20.0, BPM, 0),
-        ])
-    };
-    assert_not_aligned(&align(&ORIGINAL, &karaoke(26.0)), &NO_MATCH);
-    assert_same_tempo(&align(&ORIGINAL, &karaoke(36.0)), -8.0, true);
+    // 範囲は共通の部分より少し長くなるので、26 秒は範囲の短さで外れる組 (種 13、14) で確かめる
+    let short = common_part(26.0, 13, 14);
+    assert_not_aligned(&align(&ORIGINAL, &short), &[SongMismatch::ShortMatch]);
+    assert_same_tempo(&align(&ORIGINAL, &common_part(36.0, 11, 12)), -8.0, true);
+}
+
+/// 原曲 (`ORIGINAL`) の 20 秒からの `common` 秒が 12 秒からにある、ほかは無関係な音 (種 `before`、
+/// `after`) のカラオケ。
+fn common_part(common: f64, before: u64, after: u64) -> Vec<f32> {
+    joined(&[
+        &backing(RATE, before, 12.0, BPM, 0),
+        &BACKING[at(20.0)..at(20.0 + common)],
+        &backing(RATE, after, 20.0, BPM, 0),
+    ])
+}
+
+#[test]
+fn wrong_candidates_at_the_ends_of_a_chain_do_not_lose_the_points_in_the_middle() {
+    for common in [34.0, 36.0] {
+        let result = align(&ORIGINAL, &common_part(common, 21, 22));
+        assert_same_tempo(&result, -8.0, true);
+    }
+}
+
+/// 長さ 240 秒の、種 1 の伴奏と、その原曲。
+static LONG_BACKING: LazyLock<Vec<f32>> = LazyLock::new(|| backing(RATE, 1, 240.0, BPM, 0));
+static LONG_ORIGINAL: LazyLock<Vec<f32>> = LazyLock::new(|| with_melody(RATE, &LONG_BACKING));
+
+#[test]
+fn a_common_part_of_about_a_minute_in_a_long_song_is_aligned() {
+    // 原曲の 80 秒からの `common` 秒が、240 秒のカラオケの 40 秒からにある
+    let other = backing(RATE, 11, 240.0, BPM, 0);
+    for common in [48.0, 56.0, 64.0] {
+        let karaoke = joined(&[
+            &other[..at(40.0)],
+            &LONG_BACKING[at(80.0)..at(80.0 + common)],
+            &other[at(40.0 + common)..],
+        ]);
+        assert_same_tempo(&align(&LONG_ORIGINAL, &karaoke), -40.0, true);
+    }
+}
+
+#[test]
+fn a_short_version_of_a_long_song_is_aligned_to_its_longer_front() {
+    // 後ろの 32 秒を、原曲の 64、180、208 秒から取る
+    for back in [64.0, 180.0, 208.0] {
+        let karaoke = joined(&[
+            &LONG_BACKING[..at(56.0)],
+            &LONG_BACKING[at(back)..at(back + 32.0)],
+        ]);
+        assert_same_tempo(&align(&LONG_ORIGINAL, &karaoke), 0.0, true);
+    }
+}
+
+#[test]
+fn a_different_long_song_does_not_align() {
+    let karaoke = backing(RATE, 11, 240.0, BPM, 0);
+    assert_not_aligned(&align(&LONG_ORIGINAL, &karaoke), &NO_MATCH);
+}
+
+/// (和音の種、小節の数) の区間を順に並べた伴奏。 同じ種の区間は、同じ和音の列になる。
+fn arranged(sections: &[(u64, usize)]) -> Vec<f32> {
+    let list: Vec<Vec<f64>> = sections
+        .iter()
+        .flat_map(|&(seed, bars)| chords(seed, 0).into_iter().take(bars))
+        .collect();
+    let mut spec = AccompanimentSpec::new(RATE, 2.0 * list.len() as f64, BPM);
+    spec.chords = list;
+    spec.chord_gain = 3.0;
+    accompaniment(&spec).pcm
+}
+
+#[test]
+fn a_repeated_section_never_puts_the_song_a_beat_or_a_bar_off() {
+    let (a, b, c) = ((1, 16), (2, 8), (3, 12));
+    let (verse, chorus, bridge) = ((4, 12), (5, 8), (6, 8));
+    // (原曲の区間、1 区間を省いたカラオケの区間、和音が正しく重なる相対の位置)
+    let cases: [(&[_], &[_], &[f64]); 2] = [
+        (&[a, b, a, c], &[a, a, c], &[0.0, -16.0, 32.0, -48.0]),
+        (
+            &[verse, chorus, verse, chorus, bridge],
+            &[verse, chorus, bridge],
+            &[0.0, -40.0],
+        ),
+    ];
+    for (song, karaoke, positions) in cases {
+        let song = with_melody(RATE, &arranged(song));
+        let result = align(&song, &arranged(karaoke));
+        assert!(
+            match &result {
+                Some((SongAlignment::Aligned(songs), _)) =>
+                    positions
+                        .iter()
+                        .any(|position| (songs.position.0 - position).abs() <= 0.01),
+                Some((SongAlignment::NotAligned, _)) => true,
+                None => false,
+            },
+            "{positions:?}: {result:?}"
+        );
+    }
+}
+
+/// 最初の確認の後から、キャンセルを要求する進捗。
+#[derive(Default)]
+struct CancelAfterFirstCheck(std::cell::Cell<bool>);
+
+impl vox_analysis::AnalysisProgress for CancelAfterFirstCheck {
+    fn report(&self, _fraction: f64) {}
+
+    fn is_cancelled(&self) -> bool {
+        self.0.replace(true)
+    }
+}
+
+#[test]
+fn a_cancel_asked_before_the_last_report_returns_none() {
+    // 短すぎる音は、途中の段を通らないので、最後の確認だけが受ける
+    let progress = CancelAfterFirstCheck::default();
+    let result = align_songs(&[], RATE, &[], RATE, &progress);
+    assert_eq!(result, None);
 }
 
 #[test]

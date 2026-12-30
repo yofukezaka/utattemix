@@ -23,8 +23,8 @@ pub(crate) struct MatchedPoint {
 /// 原曲の `span_seconds` の中に点を置き、点ごとのカラオケの時刻を、発音の強さを重ねて求める。
 ///
 /// `predict` は、原曲の秒に当たるカラオケの秒の見込み。 1 回目は見込みに沿って広く探し、2 回目は
-/// 1 回目の答えから引き直した線 (`neighbor_lines`) に沿って、点ごとに狭く合わせ直し、相関が最も高い
-/// 答えを採る。 合わない点は返さないので、点の数は
+/// 1 回目の答えから引き直した線 (`neighbor_lines`) と、その点の 1 回目の答えに沿って、点ごとに狭く
+/// 合わせ直し、相関が最も高い答えを採る。 合わない点は返さないので、点の数は
 /// 置いた数より少ないことがある。 返す点は `song` も `karaoke` も増える。
 pub(crate) fn refine_points(
     song: &OnsetEnvelope,
@@ -63,18 +63,16 @@ pub(crate) fn refine_points(
                 let lag = accepted_lag(&column, reach)?;
                 Some((column[peak_of(&column).0], predicted(point.song) + lag))
             };
-            let lines = neighbor_lines(&first, index);
-            let best = if lines.is_empty() {
-                // 線を引けないときは、自分の 1 回目のずれだけ見込みを動かす
-                let offset = point.karaoke - predict(point.song);
-                matched(&|seconds| predict(seconds) + offset)
-            } else {
-                lines
-                    .iter()
-                    .filter_map(|line| matched(&|seconds| line.at(seconds)))
-                    // 相関が同じなら、先の線
-                    .reduce(|best, next| if next.0 > best.0 { next } else { best })
-            };
+            // 自分の 1 回目のずれだけ動かした見込みも、常に試す。 端の誤った点に線が引かれても、
+            // 正しい 1 回目の答えを失わないため
+            let offset = point.karaoke - predict(point.song);
+            let own = matched(&|seconds| predict(seconds) + offset);
+            let best = neighbor_lines(&first, index)
+                .iter()
+                .filter_map(|line| matched(&|seconds| line.at(seconds)))
+                .chain(own)
+                // 相関が同じなら、先の見込み (線が先)
+                .reduce(|best, next| if next.0 > best.0 { next } else { best });
             best.map(|(_, karaoke)| MatchedPoint {
                 song: point.song,
                 karaoke,
@@ -389,6 +387,39 @@ mod tests {
         // 見込みの傾きが 0.6% 大きく、誤りは点ごとに −0.156〜+0.156 秒
         let found = refine_points(&song, &karaoke, 0.0..60.0, &|s| 1.006 * s + 1.054);
         assert_eq!(songs(&found), POINTS);
+        assert_on_line(&found, 1.0, 1.234, 0.003);
+    }
+
+    #[test]
+    fn a_right_first_answer_is_kept_when_the_lines_are_pulled_by_wrong_ends() {
+        let times = click_times(1, 40.0);
+        let song = clicks(&times, 40.0);
+        let karaoke = clicks(&moved(&times, 1.0, 1.234), 42.0);
+        // 見込みは中ほどが正しく、端が 0.18〜0.63 秒ずれる。 端の 1 回目の答えは見込みのままになり、
+        // そこから引く線は、中ほどの点でも 60 ms を超えて外れる
+        let errors = [
+            (4.0, 0.63),
+            (9.0, 0.18),
+            (14.0, 0.0),
+            (24.0, 0.0),
+            (29.0, -0.36),
+            (31.0, -0.6),
+        ];
+        let predict = |seconds: f64| {
+            let error = errors
+                .windows(2)
+                .find(|pair| seconds <= pair[1].0)
+                .map_or(-0.6, |pair| {
+                    let ((from, a), (to, b)) = (pair[0], pair[1]);
+                    a + (b - a) * ((seconds - from) / (to - from)).max(0.0)
+                });
+            seconds + 1.234 + error
+        };
+        let found = refine_points(&song, &karaoke, 0.0..35.0, &predict);
+        let kept = songs(&found);
+        for expected in [14.0, 19.0, 24.0] {
+            assert!(kept.contains(&expected), "{expected}: {found:?}");
+        }
         assert_on_line(&found, 1.0, 1.234, 0.003);
     }
 
