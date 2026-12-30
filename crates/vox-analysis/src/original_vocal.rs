@@ -35,7 +35,7 @@ pub enum VocalPlacement {
 /// 測定用の内訳。 比べる前に「合わない」と決まれば、すべて `None`。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct VocalPlacementDetails {
-    /// 一番高い山の位置。
+    /// 一番高い山の位置。 一番高い山の高さが 0 なら `None`。
     pub best: Option<Seconds>,
     /// 一番高い山から離れた所の、2 番目の山の位置。 2 番目の山の高さが 0 なら `None`。
     pub second: Option<Seconds>,

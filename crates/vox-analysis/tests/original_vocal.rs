@@ -156,6 +156,23 @@ fn a_mostly_silent_vocal_file_is_placed() {
 }
 
 #[test]
+fn a_short_inverted_vocal_is_placed_late_in_a_ten_minute_song() {
+    let voice = melody(RATE, 7, 6.0);
+    let song = song(RATE, 600.0, &voice, 434.0);
+    let inverted: Vec<f32> = voice.iter().map(|x| -x).collect();
+    let result = align(&song, RATE, &inverted, RATE);
+    assert_placed(result, 434.0);
+    // 負の山の横の、正の山ではなく、声の頭のサンプルに合う
+    assert!(
+        matches!(
+            result,
+            Some((VocalPlacement::Placed(at), _)) if (at.0 - 434.0).abs() < 1e-9
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn an_unrelated_vocal_is_not_placed() {
     let song = song(RATE, 40.0, &melody(RATE, 1, 20.0), 7.25);
     for seed in [101, 102, 103] {
