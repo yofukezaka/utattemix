@@ -111,7 +111,21 @@ fn job(intake: &GeneratedIntake, wav: &Path) -> PlaceJob {
 
 /// `wav` を、印 `generated_mark` で置く。
 pub(crate) fn place(session: &mut Session, intake: &GeneratedIntake, wav: &Path) -> PlaceResult {
-    let slot = start_place(session, job(intake, wav));
+    place_marked(session, intake, wav, generated_mark())
+}
+
+/// `wav` を、印 `mark` で置く。
+pub(crate) fn place_marked(
+    session: &mut Session,
+    intake: &GeneratedIntake,
+    wav: &Path,
+    mark: GeneratedFrom,
+) -> PlaceResult {
+    let job = PlaceJob {
+        mark,
+        ..job(intake, wav)
+    };
+    let slot = start_place(session, job);
     finish_place(session, &slot)
 }
 

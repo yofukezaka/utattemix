@@ -15,6 +15,7 @@ use crate::analysis_result::merge_analysis;
 use crate::note_edit;
 use crate::pitch_correction::{self, ManualEdits, PitchStrength};
 use crate::registry::SourceRegistry;
+use crate::separation_result;
 use crate::tempo_edit;
 
 /// 音符の倍率の種類。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`)。
@@ -371,14 +372,22 @@ pub enum Command {
         track: TrackId,
         key: TrackKey,
     },
+    /// 分離の結果を反映する。 `track` と `source` は分離を始めたときのオリジナル音源のトラックと音源で、組が版になければ
+    /// 拒む。 役割ごとに、前の結果のトラックは音源だけを替え、なければオリジナル音源と同じ開始位置のトラックを加える。
+    ApplySeparation {
+        track: TrackId,
+        source: SourceHash,
+        vocals: SourceHash,
+        instrumental: SourceHash,
+    },
 }
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
     /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドと上書きの 2 つのコマンド、
     /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更、
-    /// 開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動 (`AlignVocalOffset`) は
-    /// `None` (トランザクションが受けない)。
+    /// 開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動 (`AlignVocalOffset`)、
+    /// 分離の結果の反映 (`ApplySeparation`) は `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -407,7 +416,8 @@ impl Command {
             | Command::SetTrackKey { .. }
             | Command::AlignVocalOffset { .. }
             | Command::ResetNoteTimings { .. }
-            | Command::ResetNotesToAnalysis { .. } => None,
+            | Command::ResetNotesToAnalysis { .. }
+            | Command::ApplySeparation { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -432,7 +442,8 @@ impl Command {
             Command::AddTrack { .. }
             | Command::ApplyAnalysis { .. }
             | Command::ApplyKaraokeAnalysis { .. }
-            | Command::AlignVocalOffset { .. } => false,
+            | Command::AlignVocalOffset { .. }
+            | Command::ApplySeparation { .. } => false,
             Command::RemoveTrack { .. }
             | Command::SetName { .. }
             | Command::SetVolume { .. }
@@ -734,6 +745,19 @@ impl Command {
                 }
                 change(doc, *track, |t| t.key = *key)
             }
+            Command::ApplySeparation {
+                track,
+                source,
+                vocals,
+                instrumental,
+            } => separation_result::apply_separation(
+                doc,
+                registry,
+                *track,
+                *source,
+                *vocals,
+                *instrumental,
+            ),
         }
     }
 }
