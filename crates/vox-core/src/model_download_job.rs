@@ -136,7 +136,10 @@ fn next(ctx: &JobContext, receiver: &Receiver<Message>) -> Result<Received, Stop
             Ok(message) => return message.map_err(Stop::from),
             Err(RecvTimeoutError::Timeout) => {}
             // 最後まで送らずに終わるのは、補助スレッドの panic だけ
-            Err(RecvTimeoutError::Disconnected) => return Err(bad_response()),
+            Err(RecvTimeoutError::Disconnected) => {
+                tracing::warn!("model download fetch thread ended without a result");
+                return Err(bad_response());
+            }
         }
     }
 }
@@ -205,7 +208,10 @@ impl ModelDownloadJob {
             .spawn(logging::inherit(move || {
                 fetch(&*transport, &url, &sender);
             }))
-            .map_err(|_| bad_response())?;
+            .map_err(|error| {
+                tracing::warn!(error = %error, "model download fetch thread not started");
+                bad_response()
+            })?;
 
         let Received::Response(content_length) = next(ctx, &receiver)? else {
             return Err(bad_response());

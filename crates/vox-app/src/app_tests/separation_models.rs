@@ -13,6 +13,7 @@ use vox_core::{
 };
 
 use super::autosave::stopped_write_scene_with;
+use super::fonts_layout::SCALES;
 use super::project::accepts_close;
 use super::*;
 use crate::separation_models_window::ModelWaitOutcome;
@@ -369,7 +370,7 @@ fn t1_the_remove_button_has_its_hint_and_the_app_stays_usable() {
 }
 
 #[test]
-fn the_window_is_480_px_wide_with_indented_rows_and_12_px_between_the_groups() {
+fn the_window_is_560_px_wide_with_indented_rows_and_12_px_between_the_groups() {
     let mut models = Models::with_gpu("f225-layout", GIGABYTE_8);
     models.open_ready();
     let frames: Vec<f32> = models
@@ -384,8 +385,8 @@ fn the_window_is_480_px_wide_with_indented_rows_and_12_px_between_the_groups() {
             _ => None,
         })
         .collect();
-    // 中身 480、余白 24 と線 1 が左右
-    assert_eq!(frames, [530.0]);
+    // 中身 560、余白 24 と線 1 が左右
+    assert_eq!(frames, [610.0]);
 
     let labels = window_labels(&models.harness, TITLE);
     let row = |text: &str| {
@@ -411,6 +412,51 @@ fn the_window_is_480_px_wide_with_indented_rows_and_12_px_between_the_groups() {
         download.top() - row("ダウンロード元: huggingface.co/test/small-full").bottom(),
         12.0
     );
+}
+
+#[test]
+fn the_download_source_of_the_distilled_model_is_one_line_in_a_window_that_fits_the_screen() {
+    // 初回のウィンドウの内側の大きさ
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+    for pixels_per_point in SCALES {
+        let mut fixture = Fixture::launch_built(
+            "f225-one-line",
+            with_app_fonts(Harness::builder().with_pixels_per_point(pixels_per_point)),
+            screen.size(),
+            |config, _| {
+                config.separation_models = SEPARATION_MODELS;
+                config.model_transport = FakeTransport::new();
+                config.vocal_separator = FakeSeparator::with_gpu(GIGABYTE_8);
+            },
+            |_, _| {},
+            |app| app,
+            None,
+        );
+        fixture.click_label("設定");
+        fixture.press("ボーカル分離のモデル…");
+        fixture.wait_jobs();
+
+        let labels = window_labels(&fixture.harness, TITLE);
+        let height = |text: &str| {
+            let row = labels.iter().find(|(label, _)| label == text);
+            must(row.map(|row| row.1), text).height()
+        };
+        assert_eq!(
+            height(
+                "ダウンロード元: huggingface.co/musetric/mel-band-roformer-duality-student-onnx"
+            ),
+            height("作者: musetric"),
+            "{pixels_per_point}"
+        );
+        let window = fixture
+            .harness
+            .get_by_role_and_label(Role::Window, TITLE)
+            .rect();
+        assert!(
+            screen.contains_rect(window),
+            "{pixels_per_point}: {window:?}"
+        );
+    }
 }
 
 // ---- T2: 選んでダウンロードする ----
@@ -619,6 +665,33 @@ fn t6_nothing_is_requested_without_pressing_download() {
     models.close_window();
     models.open_ready();
     assert_eq!(models.requested(), Vec::<String>::new());
+}
+
+#[test]
+fn t6_editing_undo_and_playback_work_while_downloading() {
+    let mut models = Models::with_gpu("f225-t6-use", GIGABYTE_8);
+    let path = models.tmp.write("sine.wav", &l1_wav());
+    models.load(&path);
+    models.open_ready();
+    let stop = models.stop_at_the_second_file();
+
+    models.harness.get_by_label("「sine」をミュート").click();
+    models.harness.run_steps(3);
+    assert!(models.track_at(0).mute);
+    models.harness.key_press_modifiers(CTRL, Key::Z);
+    models.harness.run_steps(3);
+    assert!(!models.track_at(0).mute);
+    models.harness.key_press(Key::Space);
+    models.harness.run_steps(3);
+    assert!(models.session().is_playing());
+    models.harness.key_press(Key::Space);
+    models.harness.run_steps(3);
+    assert!(!models.session().is_playing());
+    assert!(models.has_label("ダウンロードしています… 42%"), "まだ途中");
+
+    stop.release();
+    models.wait_jobs();
+    assert_eq!(models.downloaded_count(), 1);
 }
 
 #[test]

@@ -13,8 +13,8 @@ use crate::widgets::{MARK_GAP, MARK_SIZE};
 
 /// ウィンドウの題。
 const TITLE: &str = "ボーカル分離のモデル";
-/// 中身の幅 (px)。
-const CONTENT_WIDTH: f32 = 480.0;
+/// 中身の幅 (px)。 蒸留版の `ダウンロード元` の行 (約 520 px に字下げ 24 px) を 1 行に収め、書体の差の余裕を持たせる。
+const CONTENT_WIDTH: f32 = 560.0;
 /// まとまりの間 (px)。
 const GROUP_GAP: f32 = 12.0;
 /// モデルの名前より下の行の字下げ (px)。 ラジオボタンの文字の左端にそろえる。

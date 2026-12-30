@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use std::ptr::{NonNull, null, null_mut};
 
 use windows_sys::Win32::Networking::WinHttp::{
+    ERROR_WINHTTP_INVALID_SERVER_RESPONSE, ERROR_WINHTTP_REDIRECT_FAILED,
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
     WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE,
     WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
@@ -96,11 +97,27 @@ impl Drop for Handle {
     }
 }
 
+/// `WinHttpReceiveResponse` の失敗の番号の読み方。
+fn receive_error(code: Option<i32>) -> TransportError {
+    match code.and_then(|code| u32::try_from(code).ok()) {
+        Some(ERROR_WINHTTP_REDIRECT_FAILED | ERROR_WINHTTP_INVALID_SERVER_RESPONSE) => {
+            TransportError::BadResponse
+        }
+        _ => TransportError::Connection,
+    }
+}
+
 /// 失敗した呼び出しの直後に呼び、原因を残す。
 fn failed(operation: &'static str) -> TransportError {
+    log_failure(operation);
+    TransportError::Connection
+}
+
+/// 失敗した呼び出しの直後に呼び、原因を残して返す。 エラー番号は、ほかの API を呼ぶ前に取る。
+fn log_failure(operation: &'static str) -> io::Error {
     let error = io::Error::last_os_error();
     tracing::warn!(operation = %operation, error = %error, "winhttp failed");
-    TransportError::Connection
+    error
 }
 
 fn check(done: BOOL, operation: &'static str) -> Result<(), TransportError> {
@@ -181,7 +198,10 @@ impl Request {
         check(done, "send request")?;
         // SAFETY: ハンドルは開いている。 予約の引数は null
         let done = unsafe { WinHttpReceiveResponse(request.raw(), null_mut()) };
-        check(done, "receive response")?;
+        if done == 0 {
+            let error = log_failure("receive response");
+            return Err(receive_error(error.raw_os_error()));
+        }
         Ok(Request {
             request,
             _connect: connect,
@@ -281,6 +301,25 @@ mod tests {
                 Err(TransportError::BadResponse),
                 "{status}"
             );
+        }
+    }
+
+    #[test]
+    fn winhttp_reads_the_error_number_of_a_failed_response() {
+        let table = [
+            // リダイレクトに失敗した
+            (12156, TransportError::BadResponse),
+            // 応答が壊れている
+            (12152, TransportError::BadResponse),
+            // 名前を解決できない
+            (12007, TransportError::Connection),
+            // 時間切れ
+            (12002, TransportError::Connection),
+            // 証明書
+            (12175, TransportError::Connection),
+        ];
+        for (code, expected) in table {
+            assert_eq!(receive_error(Some(code)), expected, "{code}");
         }
     }
 
