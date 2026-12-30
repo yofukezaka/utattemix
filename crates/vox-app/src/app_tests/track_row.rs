@@ -1304,7 +1304,7 @@ fn t6_the_detail_slider_and_the_list_slider_change_only_their_own_track() {
 }
 
 #[test]
-fn t6_losing_the_focus_commits_the_drag_and_replacing_the_project_discards_it() {
+fn t6_losing_the_focus_commits_the_drag_and_replacing_the_project_asks_and_leaves_it_alone() {
     let mut fixture = two_vocals("f209-volume-focus");
     let history = fixture.history();
     let start = fixture.slider_pos(0, 101.0);

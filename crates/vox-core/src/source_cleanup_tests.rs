@@ -554,6 +554,41 @@ fn f223_an_opened_project_is_not_swapped_in_while_the_project_is_cleaned() {
 }
 
 #[test]
+fn replace_now_does_nothing_while_the_project_is_cleaned() {
+    let fs = ScriptFs::new();
+    let mut rig = rig_with(&fs);
+    rig.add_track(&[0.25]);
+    rig.add_track(&[0.5]);
+    let a = rig.dir("a.voxproj");
+    rig.save(&a);
+    let g = generated_project();
+    put(&a.join("sources"), &junk_first());
+    let cleanup = fs.stop(Op::RemoveFile, &junk_first());
+    rig.start_save(&a, false);
+    finish_save(&mut rig);
+    cleanup.wait_arrived();
+    rig.session.hold_replacement(true);
+    rig.start_open(&g.project);
+    poll_while(
+        &mut rig.session,
+        "開くジョブが終わらない",
+        |session| !session.has_pending_replacement(),
+    );
+
+    assert!(!rig.session.can_replace_now());
+    assert_eq!(rig.session.replace_now(), vec![]);
+    assert!(rig.session.has_pending_replacement(), "中身は残す");
+    assert_eq!(rig.track_count(), 2);
+
+    cleanup.release();
+    wait_cleanups(&mut rig.session);
+    assert!(rig.session.can_replace_now());
+    let events = rig.session.replace_now();
+    assert_eq!(project_events(&events), vec![opened(&g.project)]);
+    assert_eq!(rig.track_count(), 1);
+}
+
+#[test]
 fn f223_a_file_of_the_project_being_opened_is_not_removed() {
     let fs = ScriptFs::new();
     let mut rig = rig_with(&fs);

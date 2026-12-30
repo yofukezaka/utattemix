@@ -395,7 +395,9 @@ impl VoxApp {
         }
     }
 
-    pub fn with_parts(session: Session, dialog: Box<dyn FileDialog>) -> Self {
+    pub fn with_parts(mut session: Session, dialog: Box<dyn FileDialog>) -> Self {
+        // 開き終えても `poll` には差し替えさせない。 残った変更を確かめてから切り替える (`advance_switch`)
+        session.hold_replacement(true);
         Self {
             session,
             dialog,

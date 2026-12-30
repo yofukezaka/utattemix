@@ -529,9 +529,36 @@ impl AutoFixture {
     }
 }
 
+impl Fixture {
+    /// 元のプロジェクトが `song.voxproj` の復旧で、切り替えの確認が出るのを待ち、「保存しない」で答える。
+    pub(super) fn answer_the_switch_of_song_by_discarding(&mut self) {
+        self.step_until("切り替えの確認が出ない", |f| {
+            f.has_label("「song.voxproj」に切り替える前に、今のプロジェクトの変更を保存しますか?")
+        });
+        self.click_button("保存しない");
+    }
+}
+
 /// 一時フォルダの `song.voxproj` (実在しなくてよい) を `project_path` にした、A8 の残ったセッションの内容。
 fn song_spec(tmp: &TempDir, saved_at: i64) -> Spec {
     Spec::new(saved_at as u64 * 1000, saved_at).path(tmp.path().join("song.voxproj"))
+}
+
+/// `recovering_scene` と同じで、残ったセッションは一度も保存していない。
+pub(super) fn untitled_recovering_scene(
+    label: &str,
+) -> (AutoFixture, Arc<ScriptFs>, Arc<StopHandle>) {
+    let source_fs = ScriptFs::new();
+    let opts = Opts::new().source_fs(&source_fs).before(|tmp, root| {
+        make_leftover(tmp, root, &Spec::new(1_000, 1_000));
+    });
+    let mut fixture = AutoFixture::start(label, opts);
+    fixture.harness.run();
+    let stop = fixture.guard(source_fs.stop(SrcOp::OpenRead, "sine.wav"));
+    fixture.recover();
+    stop.wait_arrived();
+    fixture.harness.run();
+    (fixture, source_fs, stop)
 }
 
 // ---- U1、U2、A6: 起動と描画の要求 ----
@@ -2442,6 +2469,8 @@ fn a38_closing_while_a_forced_autosave_waits_does_not_start_it() {
     fixture.at(s(80));
     write_stop.wait_arrived();
     open_stop.release();
+    // 復旧の途中で音源を読み込んだので、切り替える前に確認が出る
+    fixture.answer_the_switch_of_song_by_discarding();
     fixture.step_until("開くジョブが終わらない", |f| {
         f.session().recovery_in_progress() && !f.session().is_opening()
     });
@@ -2598,6 +2627,8 @@ fn a31_start(label: &str) -> (AutoFixture, PathBuf, PathBuf, Arc<StopHandle>) {
     fixture.at(s(80));
     write_stop.wait_arrived();
     open_stop.release();
+    // 復旧の途中で音源を読み込んだので、切り替える前に確認が出る
+    fixture.answer_the_switch_of_song_by_discarding();
     fixture.step_until("開くジョブが終わらない", |f| {
         !f.session().is_opening()
     });

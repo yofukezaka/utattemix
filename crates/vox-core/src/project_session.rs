@@ -339,6 +339,16 @@ pub(crate) enum OpenOutput {
     Aborted,
 }
 
+/// 開くジョブを始めた内容。 読み直しは、同じ内容で始め直す。
+pub(crate) struct OpenRequest {
+    /// 開くフォルダ。
+    pub(crate) dir: PathBuf,
+    /// 中に置く音源を探すフォルダ (`sources\` の親)。 先のものから探す。
+    pub(crate) source_dirs: Vec<PathBuf>,
+    /// ステータス表示の行の名前。
+    pub(crate) name: String,
+}
+
 /// プロジェクトを開くジョブ。 `dir` は開くフォルダ、`name` はステータス表示の行の名前。
 pub(crate) struct OpenJob {
     dir: PathBuf,
@@ -369,6 +379,15 @@ impl OpenJob {
             env,
             migrations,
             files_in_use: files_in_use.clone(),
+        }
+    }
+
+    /// このジョブを始めた内容。
+    pub(crate) fn request(&self) -> OpenRequest {
+        OpenRequest {
+            dir: self.dir.clone(),
+            source_dirs: self.source_dirs.clone(),
+            name: self.name.clone(),
         }
     }
 
@@ -583,7 +602,9 @@ impl JobDefinition for OpenJob {
     ) {
         let dir = self.dir.clone();
         match output {
-            OpenOutput::Opened(bundle) => session.stage_opened_project(id, bundle, dir),
+            OpenOutput::Opened(bundle) => {
+                session.stage_opened_project(id, bundle, self.request());
+            }
             // アプリより新しい版のときだけ、復旧の元のセッションのフォルダを残す
             OpenOutput::Failed(failure) => {
                 let keep_folder = failure == ProjectOpenFailure::NewerVersion;

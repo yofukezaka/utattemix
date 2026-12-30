@@ -1377,7 +1377,7 @@ fn replace_during_a_border_drag(
     fixture.hover(from + moved);
     assert_close(width(fixture.app()), expected, "動かした幅");
 
-    fixture.replace_by_opening_a_project("a.wav");
+    fixture.replace_without_asking("a.wav");
     assert_eq!(fixture.track_count(), 1, "差し替わった");
     assert_close(width(fixture.app()), expected, "差し替えの時点の幅のまま");
 

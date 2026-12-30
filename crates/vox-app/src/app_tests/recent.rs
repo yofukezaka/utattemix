@@ -171,7 +171,7 @@ fn fixture_with_recent(
 impl Fixture {
     /// 「ファイル」>「最近使ったプロジェクト」を開く。
     #[track_caller]
-    fn open_recent_menu(&mut self) {
+    pub(super) fn open_recent_menu(&mut self) {
         self.open_menu(&["ファイル", SUBMENU]);
     }
 
@@ -196,7 +196,7 @@ impl Fixture {
             .collect()
     }
 
-    fn submenu_disabled(&self) -> Vec<String> {
+    pub(super) fn submenu_disabled(&self) -> Vec<String> {
         self.submenu_items()
             .into_iter()
             .filter(|item| item.disabled)
