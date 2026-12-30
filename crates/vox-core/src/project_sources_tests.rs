@@ -14,7 +14,8 @@ use vox_testkit::wav_f32;
 
 use crate::project_tests::{
     Rig, RigOptions, generated_mark, generated_mark_json, opened, project_events, read_json,
-    registered_generated_mark, save_failed, saved, saved_generated_mark, write_generated_mark,
+    registered_generated_mark, rewrite_json, save_failed, saved, saved_generated_mark,
+    write_generated_mark,
 };
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_support::{L1_SAMPLES, WAIT_LIMIT, blake3_hex, l1_wav, load_and_wait};
@@ -23,41 +24,41 @@ use crate::{Command, JobKind, MissingKind, SaveError, Seconds, SessionEvent, Tra
 // ---- 治具 ----
 
 /// `bytes` の内容の、中に置く音源のファイルの名前。
-fn file_name(bytes: &[u8]) -> String {
+pub(crate) fn file_name(bytes: &[u8]) -> String {
     format!("{}.wav", blake3_hex(bytes))
 }
 
 /// `dir` の中に置く、`bytes` の内容の音源の場所。
-fn source_in(dir: &Path, bytes: &[u8]) -> PathBuf {
+pub(crate) fn source_in(dir: &Path, bytes: &[u8]) -> PathBuf {
     dir.join("sources").join(file_name(bytes))
 }
 
-fn put_source(dir: &Path, bytes: &[u8]) {
+pub(crate) fn put_source(dir: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(dir.join("sources")).unwrap();
     std::fs::write(source_in(dir, bytes), bytes).unwrap();
 }
 
 /// `l1_wav` と大きさが同じで、最後の 1 バイトだけが違う内容。
-fn corrupted() -> Vec<u8> {
+pub(crate) fn corrupted() -> Vec<u8> {
     let mut bytes = l1_wav();
     *bytes.last_mut().unwrap() ^= 1;
     bytes
 }
 
 /// `l1_wav` の音源に印があり、そのファイルが `sources\` だけにあるプロジェクト。
-struct Generated {
-    writer: Rig,
-    project: PathBuf,
-    hash: SourceHash,
+pub(crate) struct Generated {
+    pub(crate) writer: Rig,
+    pub(crate) project: PathBuf,
+    pub(crate) hash: SourceHash,
 }
 
 /// `l1_wav` のトラック 1 本のプロジェクトを作る。
-fn generated_project() -> Generated {
+pub(crate) fn generated_project() -> Generated {
     generated_project_with(false)
 }
 
 /// `second` が真なら、印のない別の音源 (0.25 の 1 サンプル) のトラックが続く。
-fn generated_project_with(second: bool) -> Generated {
+pub(crate) fn generated_project_with(second: bool) -> Generated {
     let mut writer = Rig::new();
     let (original, _) = writer.add_file("a.wav", &l1_wav());
     let hash = writer.session.document().tracks()[0].source;
@@ -78,7 +79,7 @@ fn generated_project_with(second: bool) -> Generated {
 }
 
 /// `fs` を使うセッション。
-fn rig_with(fs: &Arc<ScriptFs>) -> Rig {
+pub(crate) fn rig_with(fs: &Arc<ScriptFs>) -> Rig {
     Rig::with(RigOptions {
         fs: Some(fs.clone()),
         ..RigOptions::default()
@@ -94,7 +95,7 @@ fn open_new(project: &Path) -> Rig {
 }
 
 /// 登録簿の `hash` の読む場所。
-fn place_of(rig: &Rig, hash: &SourceHash) -> PathBuf {
+pub(crate) fn place_of(rig: &Rig, hash: &SourceHash) -> PathBuf {
     rig.session
         .registry()
         .get(hash)
@@ -104,7 +105,7 @@ fn place_of(rig: &Rig, hash: &SourceHash) -> PathBuf {
 }
 
 /// 1 本目のトラックだけを先頭から再生して、左の 4 フレームを読む。
-fn sound(rig: &mut Rig) -> Vec<f32> {
+pub(crate) fn sound(rig: &mut Rig) -> Vec<f32> {
     rig.session.stop();
     rig.session.seek(Seconds(0.0));
     if rig.track_count() > 1 {
@@ -119,7 +120,7 @@ fn sound(rig: &mut Rig) -> Vec<f32> {
 }
 
 /// 再リンクして、ジョブが終わるのを待つ。
-fn relink(rig: &mut Rig, hash: SourceHash, path: &Path) {
+pub(crate) fn relink(rig: &mut Rig, hash: SourceHash, path: &Path) {
     let started = rig.session.start_relink(hash, path.to_path_buf());
     assert!(started.is_some(), "再リンクのジョブを始められる");
     let deadline = Instant::now() + WAIT_LIMIT;
@@ -769,4 +770,46 @@ fn f223_t12_a_source_without_a_mark_is_not_copied() {
     assert!(!out.join("sources").exists());
     assert_eq!(place_of(&rig, &hash), path);
     assert_eq!(saved_path(&out, &hash), json!(path.to_str().unwrap()));
+}
+
+#[test]
+fn f223_the_place_in_the_destination_is_made_absolute() {
+    let g = generated_project();
+    let mut rig = open_new(&g.project);
+    let roundabout = rig.dir("nowhere").join("..").join("out.voxproj");
+
+    rig.save(&roundabout);
+
+    assert_eq!(
+        place_of(&rig, &g.hash),
+        source_in(&rig.dir("out.voxproj"), &l1_wav())
+    );
+}
+
+#[test]
+fn f223_the_path_in_project_json_is_not_used_for_a_generated_source() {
+    for in_sources in [true, false] {
+        let g = generated_project();
+        let place = source_in(&g.project, &l1_wav());
+        // `path` の場所には、正しい内容のファイルがある
+        let original = g.writer.tmp.write("original.wav", &l1_wav());
+        rewrite_json(&g.project, "project.json", |project| {
+            project["sources"][0]["path"] = json!(original.to_str().unwrap());
+        });
+        if !in_sources {
+            std::fs::remove_file(&place).unwrap();
+        }
+
+        let rig = open_new(&g.project);
+
+        let missing = (!in_sources).then(|| MissingKind::NotFound {
+            path: place.clone(),
+        });
+        assert_eq!(
+            rig.session.registry().missing(&g.hash),
+            missing.as_ref(),
+            "{in_sources}"
+        );
+        assert_eq!(place_of(&rig, &g.hash), place, "{in_sources}");
+    }
 }

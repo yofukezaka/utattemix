@@ -55,6 +55,9 @@ pub(crate) struct OpenedBundle {
     pub(crate) vocal_alignments: VocalAlignmentStore,
     /// 開くプロジェクトの音源を使用中にする印。 `install` が登録の一覧を替えるまで持つ。
     pub(crate) reading: Vec<ReadingGuard>,
+    /// 中に置く音源のうち、先頭の候補が「ない」とハッシュの違い以外で失敗して、どの候補からも用意できなかったものがあるか。
+    /// 復旧では、先頭の候補は元のセッションのファイル。
+    pub(crate) unread_in_first_dir: bool,
 }
 
 // ---- 同じフォルダの排他 ----
@@ -101,6 +104,16 @@ impl Drop for FolderGuard {
         drop(held);
         FOLDER_LOCKS.released.notify_all();
     }
+}
+
+/// `dir` の排他を、どれかのワーカーが持っているか (テスト用)。
+#[cfg(test)]
+pub(crate) fn is_folder_locked(dir: &Path) -> bool {
+    FOLDER_LOCKS
+        .held
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&folder_key(dir))
 }
 
 // ---- 保存 ----
@@ -464,6 +477,7 @@ impl JobDefinition for OpenJob {
         ctx.report(0, 1.0);
 
         let mut registry = SourceRegistry::new();
+        let mut unread_in_first_dir = false;
         for (index, source) in sources.iter().enumerate() {
             if ctx.is_cancelled() {
                 return OpenOutput::Cancelled;
@@ -472,8 +486,9 @@ impl JobDefinition for OpenJob {
             let candidates = Self::candidates(source, &source_dirs);
             // どれも使えないときの理由。 ファイルがない以外の理由は、最初の候補のものを使う
             let mut failure = None;
+            let mut first_unread = false;
             let mut ready = None;
-            for path in &candidates {
+            for (order, path) in candidates.iter().enumerate() {
                 // 絶対パスでないパスは、ファイルを探さずに、ファイルがない場合と同じ参照切れにする
                 if !path.is_absolute() {
                     continue;
@@ -497,6 +512,7 @@ impl JobDefinition for OpenJob {
                     }
                     Err(LoadError::NotFound { .. }) => {}
                     Err(_) => {
+                        first_unread |= order == 0 && source.generated.is_some();
                         failure
                             .get_or_insert_with(|| MissingKind::Unreadable { path: path.clone() });
                     }
@@ -509,6 +525,7 @@ impl JobDefinition for OpenJob {
                     registry.register(info, pcm, peaks);
                 }
                 None => {
+                    unread_in_first_dir |= first_unread;
                     // 参照切れの読む場所は、先頭の候補
                     let mut missing = source.clone();
                     if let Some(first) = candidates.into_iter().next() {
@@ -534,6 +551,7 @@ impl JobDefinition for OpenJob {
             pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
             vocal_alignments: VocalAlignmentStore::from_load(opened.project.vocal_alignments),
             reading,
+            unread_in_first_dir,
         };
         ctx.finish();
         OpenOutput::Opened(Box::new(bundle))

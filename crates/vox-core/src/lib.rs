@@ -100,6 +100,8 @@ mod playback;
 mod playback_tests;
 mod project_session;
 #[cfg(test)]
+mod project_sources_recovery_tests;
+#[cfg(test)]
 mod project_sources_tests;
 #[cfg(test)]
 mod project_test_support;

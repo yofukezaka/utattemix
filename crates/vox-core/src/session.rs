@@ -247,6 +247,8 @@ fn autosave_snapshot(
     relink_count: u64,
     saved_at: i64,
     schema_version: u32,
+    source_fs: &Arc<dyn FileOps>,
+    origin: Option<&Path>,
 ) -> AutosaveSnapshot {
     AutosaveSnapshot {
         version: history.current_id(),
@@ -257,6 +259,9 @@ fn autosave_snapshot(
         pitch_marks: pitch_marks.referenced_by(history.versions()),
         vocal_alignments: vocal_alignments.referenced_by(history.versions()),
         registry_sources: registry.all_sources(),
+        sources: generated_sources(history.versions(), registry),
+        source_fs: Arc::clone(source_fs),
+        origin: origin.map(Path::to_path_buf),
         view,
         project_path: project_path
             .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())),
@@ -382,6 +387,9 @@ pub struct Session {
     autosave_view: ViewSettings,
     /// 復旧の最中の状態 (開くジョブから、元のセッションのフォルダの扱いが決まるまで)。
     recovery: Option<Recovery>,
+    /// 強制の自動保存が終わって消すことにした元のセッションのフォルダ。 保存の最中は、保存が元のセッションの音源を
+    /// 読むことがあるので、ここに持って待つ。
+    retired_origin: Option<SessionDir>,
     /// 復旧した後で「最後に保存した版」を持たない状態か。 この間は、どの版でも未保存の変更あり。 次にプロジェクトの
     /// 保存に成功したとき、または開くジョブ (復旧を除く) の完了か新規プロジェクトで差し替えたときに終わる。
     recovered_dirty: bool,
@@ -417,6 +425,8 @@ struct Recovery {
     leftover: LeftoverSession,
     dir: SessionDir,
     phase: RecoveryPhase,
+    /// 元のセッションの音源を用意できなかったので、強制の自動保存が成功しても元のセッションのフォルダを残す。
+    keep_original: bool,
 }
 
 /// 完了した開くジョブの中身と、開いたフォルダ。
@@ -517,6 +527,7 @@ impl Session {
             autosave: None,
             autosave_view: ViewSettings::default(),
             recovery: None,
+            retired_origin: None,
             recovered_dirty: false,
             recent_projects,
             recent_writer,
@@ -2064,6 +2075,7 @@ impl Session {
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
+        self.remove_retired_origin();
         self.poll_recent();
         self.cache_cleaner.poll();
         self.pump_autosave();
@@ -2666,10 +2678,18 @@ impl Session {
 
     /// 写した音源の読む場所を `dir\sources\` に替え、使用中の一覧に写す。 写した元が今の読む場所でないものは
     /// 替えない。 中身は同じなので、未保存の変更にしない (`relink_count` を増やさない)。
+    /// 印のない音源も替えない (写している間に、同じ内容のふつうの音源に差し替わることがある)。
     fn move_sources(&mut self, copied: &[SourceFile], dir: &Path) {
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         for source in copied {
-            let to = source_file_path(dir, &source.hash);
-            self.registry.set_place(&source.hash, &source.path, to);
+            let generated = self
+                .registry
+                .get(&source.hash)
+                .is_some_and(|registered| registered.generated.is_some());
+            if generated {
+                let to = source_file_path(&dir, &source.hash);
+                self.registry.set_place(&source.hash, &source.path, to);
+            }
         }
         self.publish_source_places();
     }
@@ -2717,7 +2737,8 @@ impl Session {
         self.start_open_named(dir, source_dirs, name)
     }
 
-    /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。
+    /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。 中に置く音源は、
+    /// `source_dirs` の各フォルダの `sources\` から、先のものから探す。
     fn start_open_named(&mut self, dir: PathBuf, source_dirs: Vec<PathBuf>, name: String) -> JobId {
         let job = OpenJob::new(
             dir,
@@ -2825,6 +2846,7 @@ impl Session {
             pitch_marks,
             vocal_alignments,
             reading,
+            unread_in_first_dir,
         } = *bundle;
         let lost = history.is_none();
         match recovered {
@@ -2841,7 +2863,7 @@ impl Session {
                     project_path.clone(),
                 );
                 self.recovered_dirty = true;
-                self.recovery_opened();
+                self.recovery_opened(unread_in_first_dir);
                 events.push(SessionEvent::ProjectRecovered { project_path, view });
             }
             None => {
@@ -2959,6 +2981,7 @@ impl Session {
         self.pump_autosave();
         let schema_version = self.config.migrations.current_version();
         let Session {
+            config,
             autosave,
             history,
             registry,
@@ -2986,20 +3009,32 @@ impl Session {
                 relinks,
                 saved_at,
                 schema_version,
+                &config.fs,
+                None,
             )
         });
     }
 
-    /// 自動保存のワーカーの結果を受け取る。 復旧の強制の自動保存が終わっていれば、元のセッションのフォルダの
-    /// 扱いを決め、まだ始めていなければ強制の自動保存を始める。
+    /// 自動保存のワーカーの結果を受け取る。 セッションに写し終えた音源の読む場所を替える。 復旧の強制の自動保存が
+    /// 終わっていれば、元のセッションのフォルダの扱いを決め、まだ始めていなければ強制の自動保存を始める。
     fn pump_autosave(&mut self) {
-        let forced = match &mut self.autosave {
+        let (forced, copied, folder) = match &mut self.autosave {
             Some(autosave) => {
                 autosave.poll();
-                autosave.take_forced_result()
+                (
+                    autosave.take_forced_result(),
+                    autosave.take_copied_sources(),
+                    autosave.folder().map(Path::to_path_buf),
+                )
             }
             None => return,
         };
+        // 元のセッションのフォルダを消す前に、読む場所を替える
+        if let Some(folder) = folder
+            && !copied.is_empty()
+        {
+            self.move_sources(&copied, &folder);
+        }
         if let Some(succeeded) = forced {
             self.finish_forced_autosave(succeeded);
         }
@@ -3080,18 +3115,25 @@ impl Session {
     /// アプリは、ジョブをキャンセルして終わるのを待ち、`begin_shutdown_autosave` を呼んでから、`autosave_in_flight` が
     /// `false` になるまで `poll` を続け、そのあとで本メソッドを呼ぶ。 1 段目を呼ばずに呼んでも、1 段目を先に行う。
     /// 強制の自動保存の書き込みの最中なら、終わるのを待ち、成功していれば元のセッションのフォルダを消し、失敗して
-    /// いれば残す。
+    /// いれば残す。 プロジェクトの保存の最中に呼ぶと、保存が元のセッションの音源を読むことがあるので、元のセッションの
+    /// フォルダは残す。
     pub fn shutdown_autosave(&mut self) {
         self.begin_shutdown_autosave();
         let Some(autosave) = &mut self.autosave else {
             return;
         };
         let writing = self.recovery.take();
+        let retired = self.retired_origin.take();
         autosave.shutdown();
-        if let Some(mut recovery) = writing
-            && autosave.take_forced_result() == Some(true)
-        {
-            autosave.remove_now(&mut recovery.dir);
+        let written = writing
+            .filter(|recovery| {
+                autosave.take_forced_result() == Some(true) && !recovery.keep_original
+            })
+            .map(|recovery| recovery.dir);
+        if self.saving.is_none() {
+            for mut dir in retired.into_iter().chain(written) {
+                autosave.remove_now(&mut dir);
+            }
         }
     }
 
@@ -3127,12 +3169,17 @@ impl Session {
                 |name| name.to_string_lossy().into_owned(),
             );
         let folder = held.leftover.folder.clone();
-        let job = self.start_open_named(folder.clone(), vec![folder], name);
+        // 中に置く音源は、セッション、そのセッションが覚えているプロジェクトの順に探す
+        let source_dirs = std::iter::once(folder.clone())
+            .chain(held.leftover.project_path.clone())
+            .collect();
+        let job = self.start_open_named(folder, source_dirs, name);
         self.recovery = Some(Recovery {
             job,
             leftover: held.leftover,
             dir: held.dir,
             phase: RecoveryPhase::Opening,
+            keep_original: false,
         });
         Some(job)
     }
@@ -3215,9 +3262,10 @@ impl Session {
     }
 
     /// 復旧の開くジョブの完了で差し替えた。 残りの提案はこの起動では出さない (それらの `session.lock` は閉じる)。
-    fn recovery_opened(&mut self) {
+    fn recovery_opened(&mut self, keep_original: bool) {
         if let Some(recovery) = &mut self.recovery {
             recovery.phase = RecoveryPhase::WaitingForForcedAutosave;
+            recovery.keep_original = keep_original;
         }
         self.close_leftovers();
     }
@@ -3226,6 +3274,7 @@ impl Session {
     fn advance_recovery(&mut self) {
         let schema_version = self.config.migrations.current_version();
         let Session {
+            config,
             autosave,
             recovery,
             history,
@@ -3243,6 +3292,7 @@ impl Session {
         if recovery.phase != RecoveryPhase::WaitingForForcedAutosave {
             return;
         }
+        let origin = recovery.leftover.folder.as_path();
         let started = autosave.start_forced(|saved_at| {
             autosave_snapshot(
                 history,
@@ -3255,6 +3305,8 @@ impl Session {
                 *relink_count,
                 saved_at,
                 schema_version,
+                &config.fs,
+                Some(origin),
             )
         });
         if started {
@@ -3262,14 +3314,28 @@ impl Session {
         }
     }
 
-    /// 強制の自動保存が終わった。 成功したら元のセッションのフォルダをワーカーで消し、失敗したら残して
-    /// `session.lock` を閉じる (次回の起動で再び提案される)。
+    /// 強制の自動保存が終わった。 成功したら元のセッションのフォルダをワーカーで消す (保存の最中なら、保存が
+    /// 終わるまで待つ)。 失敗したときと、元のセッションの音源を用意できなかったときは、残して `session.lock` を閉じる
+    /// (次回の起動で再び提案される)。
     fn finish_forced_autosave(&mut self, succeeded: bool) {
         let Some(recovery) = self.recovery.take() else {
             return;
         };
-        if succeeded && let Some(autosave) = &mut self.autosave {
-            autosave.spawn_cleanup(recovery.dir);
+        if succeeded && !recovery.keep_original {
+            self.retired_origin = Some(recovery.dir);
+            self.remove_retired_origin();
+        }
+    }
+
+    /// 消すのを待っている元のセッションのフォルダを、保存の最中でなければワーカーで消す。
+    fn remove_retired_origin(&mut self) {
+        if self.saving.is_some() {
+            return;
+        }
+        if let Some(autosave) = &mut self.autosave
+            && let Some(dir) = self.retired_origin.take()
+        {
+            autosave.spawn_cleanup(dir);
         }
     }
 
