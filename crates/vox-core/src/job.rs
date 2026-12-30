@@ -49,6 +49,8 @@ pub enum JobKind {
     AlignVocal,
     /// WAV の書き出し (f146)。 `file_name` は書き出し先の、拡張子を含むファイル名。 プロジェクトを差し替えても続ける。
     Export,
+    /// GPU の調べ (f225)。 ステータス表示に行を出さず、失敗はログだけ。 `file_name` は空。
+    ProbeGpu,
 }
 
 /// ステータス表示の 1 行に出すジョブの状態。
@@ -251,6 +253,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::PitchMarks => "pitch_marks",
         JobKind::AlignVocal => "align_vocal",
         JobKind::Export => "export",
+        JobKind::ProbeGpu => "probe_gpu",
     }
 }
 

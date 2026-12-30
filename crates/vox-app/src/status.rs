@@ -32,6 +32,7 @@ fn job_head(kind: JobKind) -> Option<&'static str> {
         JobKind::PitchMarks => None,
         JobKind::AlignVocal => Some("歌い出しの位置を探しています"),
         JobKind::Export => Some("書き出しています"),
+        JobKind::ProbeGpu => None,
     }
 }
 

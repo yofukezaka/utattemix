@@ -519,6 +519,7 @@ mod tests {
             cache_dir: dir.path().join("cache"),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
             settings_dir: dir.path().join("settings"),
+            models_dir: dir.path().join("models"),
             auto_analyze: false,
             ..SessionConfig::default()
         };

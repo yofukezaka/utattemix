@@ -290,6 +290,7 @@ mod tests {
             decoder: Arc::new(StubDecoder),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
             settings_dir: tmp.path().join("settings"),
+            models_dir: tmp.path().join("models"),
             auto_analyze: false,
             ..SessionConfig::default()
         };

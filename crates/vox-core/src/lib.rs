@@ -133,6 +133,12 @@ mod render_jobs;
 mod render_playback_tests;
 mod render_work;
 mod segment_planner;
+mod separation_choice;
+#[cfg(test)]
+mod separation_choice_tests;
+mod separation_models;
+#[cfg(test)]
+mod separation_models_tests;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -240,9 +246,13 @@ pub use recent_projects::{
 };
 pub use recovery::LeftoverSession;
 pub use registry::{MissingKind, SourceRegistry};
+pub use separation_choice::{
+    ActiveModel, GpuState, ModelUsability, active_model, model_usability, shown_model,
+};
+pub use separation_models::{ModelUse, RemoveModelError};
 pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
 pub use settings_store::{
-    RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
+    RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsRead, SettingsWriteError,
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,
     write_settings,
 };
@@ -273,7 +283,7 @@ pub use vox_render::{
 // `SessionConfig` に差し込む部品の型。 vox-app は vox-io に依存せず、テストの偽の部品を vox-core 経由で作る。
 pub use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, FileStamp, Flow,
-    LoadObserver, PcmMap, ReadSeek, RealFileOps, Stage,
+    LoadObserver, ModelCheck, ModelFiles, PcmMap, ReadSeek, RealFileOps, Stage,
 };
 // プロジェクトの保存・開くが使う型。 vox-app は vox-io に依存しない。
 pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};

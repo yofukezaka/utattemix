@@ -753,6 +753,7 @@ mod tests {
             cache_dir: tmp.path().join("cache"),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
             settings_dir: tmp.path().join("settings"),
+            models_dir: tmp.path().join("models"),
             ..SessionConfig::default()
         });
         // 上下に重ならない 2 本。 上が「詳細」、下がトラック一覧

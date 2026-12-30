@@ -28,11 +28,12 @@ fn s1_settings() -> AudioSettings {
     )
 }
 
-/// キャッシュの上限が既定値 (10) の、書き込む値。
+/// キャッシュの上限が既定値 (10)、分離のモデルが既定 (distilled) の、書き込む値。
 fn stored(audio: AudioSettings) -> StoredSettings {
     StoredSettings {
         audio,
         cache_limit_gb: 10,
+        separation_model: "distilled".to_string(),
     }
 }
 
@@ -335,10 +336,16 @@ fn with_limit(limit_json: &str) -> String {
 const WITHOUT_LIMIT: &str =
     r#"{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512}"#;
 
+/// オーディオ設定の結果と、キャッシュの上限。
+fn audio_and_limit(dir: &Path, fs: &dyn SettingsFs) -> (SettingsLoad, u32) {
+    let read = read_stored_settings(dir, fs);
+    (read.audio, read.cache_limit_gb)
+}
+
 fn read_stored_text(label: &str, text: &str) -> (SettingsLoad, u32) {
     let tmp = TempDir::new(label);
     tmp.write("settings.json", text.as_bytes());
-    read_stored_settings(tmp.path(), &real())
+    audio_and_limit(tmp.path(), &real())
 }
 
 #[test]
@@ -382,7 +389,7 @@ fn c1_values_outside_the_range_or_not_integers_give_10() {
 fn c1_an_unreadable_or_missing_file_gives_10_and_keeps_the_audio_result() {
     let tmp = TempDir::new("limit-missing-file");
     assert_eq!(
-        read_stored_settings(tmp.path(), &real()),
+        audio_and_limit(tmp.path(), &real()),
         (SettingsLoad::Missing, 10)
     );
 
@@ -391,7 +398,7 @@ fn c1_an_unreadable_or_missing_file_gives_10_and_keeps_the_audio_result() {
     let fs = FakeSettingsFs::new();
     *fs.read_error.lock().unwrap() = Some(io::ErrorKind::PermissionDenied);
     assert_eq!(
-        read_stored_settings(tmp.path(), fs.as_ref()),
+        audio_and_limit(tmp.path(), fs.as_ref()),
         (SettingsLoad::Invalid, 10)
     );
 
@@ -440,7 +447,7 @@ fn s1_write_creates_the_documented_json_and_reads_back_the_same_values() {
 
     assert_eq!(
         read_json(tmp.path()),
-        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 10})
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 10, "separation_model": "distilled"})
     );
     assert_eq!(
         read_settings(tmp.path(), &real()),
@@ -455,7 +462,7 @@ fn write_default_settings_uses_null_and_the_two_keywords() {
     write_settings(tmp.path(), &stored(AudioSettings::default()), &real()).unwrap();
     assert_eq!(
         read_json(tmp.path()),
-        json!({"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": "device_default", "cache_limit_gb": 10})
+        json!({"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": "device_default", "cache_limit_gb": 10, "separation_model": "distilled"})
     );
     assert_eq!(
         read_settings(tmp.path(), &real()),
@@ -473,6 +480,7 @@ fn write_keeps_the_documented_key_order() {
         "\"sample_rate\"",
         "\"buffer_size\"",
         "\"cache_limit_gb\"",
+        "\"separation_model\"",
     ]
     .iter()
     .map(|key| text.find(key))
@@ -486,20 +494,21 @@ fn write_keeps_the_documented_key_order() {
 }
 
 #[test]
-fn c2_written_files_have_four_keys_and_read_back_the_same() {
+fn c2_written_files_have_five_keys_and_read_back_the_same() {
     let tmp = TempDir::new("settings-c2-write");
     let values = StoredSettings {
         audio: s1_settings(),
         cache_limit_gb: 37,
+        separation_model: "full".to_string(),
     };
     write_settings(tmp.path(), &values, &real()).unwrap();
 
     assert_eq!(
         read_json(tmp.path()),
-        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 37})
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 37, "separation_model": "full"})
     );
     assert_eq!(
-        read_stored_settings(tmp.path(), &real()),
+        audio_and_limit(tmp.path(), &real()),
         (SettingsLoad::Loaded(s1_settings()), 37)
     );
     let text = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
@@ -508,6 +517,7 @@ fn c2_written_files_have_four_keys_and_read_back_the_same() {
         "\"sample_rate\"",
         "\"buffer_size\"",
         "\"cache_limit_gb\"",
+        "\"separation_model\"",
     ]
     .iter()
     .map(|key| text.find(key))
@@ -533,7 +543,7 @@ fn write_replaces_an_existing_file() {
     write_settings(tmp.path(), &stored(second), &real()).unwrap();
     assert_eq!(
         read_json(tmp.path()),
-        json!({"output_device": null, "sample_rate": 96000, "buffer_size": 256, "cache_limit_gb": 10})
+        json!({"output_device": null, "sample_rate": 96000, "buffer_size": 256, "cache_limit_gb": 10, "separation_model": "distilled"})
     );
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
 }
@@ -941,4 +951,79 @@ fn the_writer_runs_on_the_settings_writer_thread() {
     assert!(writer.wait_idle());
 
     assert_eq!(fs.name().as_deref(), Some("settings-writer"));
+}
+
+// ---- 分離のモデルの選択 (f225) ----
+
+/// `separation_model` の値 (JSON の書き方のまま) を足した、3 つのキーが正しい設定ファイルの中身。
+fn with_model(model_json: &str) -> String {
+    format!(
+        r#"{{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 37, "separation_model": {model_json}}}"#
+    )
+}
+
+fn read_stored(label: &str, text: &str) -> SettingsRead {
+    let tmp = TempDir::new(label);
+    tmp.write("settings.json", text.as_bytes());
+    read_stored_settings(tmp.path(), &real())
+}
+
+#[test]
+fn the_separation_model_is_read_only_when_it_is_a_string() {
+    for (label, model_json, expected) in [
+        ("distilled", "\"distilled\"", Some("distilled")),
+        ("full", "\"full\"", Some("full")),
+        ("other", "\"other\"", Some("other")),
+        ("number", "1", None),
+        ("null", "null", None),
+    ] {
+        assert_eq!(
+            read_stored(&format!("model-{label}"), &with_model(model_json)),
+            SettingsRead {
+                audio: SettingsLoad::Loaded(s1_settings()),
+                cache_limit_gb: 37,
+                separation_model: expected.map(str::to_string),
+            },
+            "{label}"
+        );
+    }
+    let without = read_stored("model-without-key", WITHOUT_LIMIT);
+    assert_eq!(without.separation_model, None);
+    assert_eq!(without.audio, SettingsLoad::Loaded(s1_settings()));
+}
+
+#[test]
+fn the_separation_model_is_read_even_when_the_other_settings_are_bad() {
+    let read = read_stored(
+        "model-bad-audio",
+        r#"{"output_device": null, "sample_rate": 22050, "cache_limit_gb": 0, "separation_model": "full"}"#,
+    );
+    assert_eq!(
+        read,
+        SettingsRead {
+            audio: SettingsLoad::Invalid,
+            cache_limit_gb: 10,
+            separation_model: Some("full".to_string()),
+        }
+    );
+}
+
+#[test]
+fn the_separation_model_is_written_after_the_cache_limit_and_read_back() {
+    let tmp = TempDir::new("model-write");
+    let values = StoredSettings {
+        audio: s1_settings(),
+        cache_limit_gb: 37,
+        separation_model: "full".to_string(),
+    };
+    write_settings(tmp.path(), &values, &real()).unwrap();
+    let text = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
+    assert!(
+        text.ends_with("  \"cache_limit_gb\": 37,\n  \"separation_model\": \"full\"\n}\n"),
+        "{text:?}"
+    );
+    assert_eq!(
+        read_stored_settings(tmp.path(), &real()).separation_model,
+        Some("full".to_string())
+    );
 }

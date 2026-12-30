@@ -67,6 +67,7 @@ fn make_project_undone(
         cache_dir: root.join("helper-cache"),
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: root.join("helper-settings"),
+        models_dir: root.join("helper-models"),
         auto_analyze: false,
         ..SessionConfig::default()
     };

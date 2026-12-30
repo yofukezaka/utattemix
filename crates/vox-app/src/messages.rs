@@ -159,7 +159,25 @@ pub fn notice_message(notice: &Notice) -> String {
             "キャッシュの上限を保存できませんでした。フォルダ「{}」に書き込めるかを確かめてください。今回の上限は、次回の起動時には使われません。",
             dir.display()
         ),
+        Notice::SeparationModelNotSaved => {
+            "ボーカル分離のモデルの選択を保存できませんでした。 アプリを閉じるまでは、選んだモデルを使います。"
+                .to_string()
+        }
     }
+}
+
+/// 使う直前の検証に落ちた分離のモデル `name` を消したときの、「エラー」ウィンドウの文。
+pub fn separation_model_broken_message(name: &str) -> String {
+    format!(
+        "「{name}」が壊れていたため、削除しました。 「設定」→「ボーカル分離のモデル…」でダウンロードし直してください。"
+    )
+}
+
+/// 分離のモデル `name` を消せないときの、「エラー」ウィンドウの文。
+pub fn separation_model_remove_failed_message(name: &str) -> String {
+    format!(
+        "「{name}」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
+    )
 }
 
 /// 出力デバイスを使えないときの、「エラー」ウィンドウの文。
@@ -891,6 +909,28 @@ mod tests {
                 dir: PathBuf::from(r"C:\s\settings\")
             }),
             "キャッシュの上限を保存できませんでした。フォルダ「C:\\s\\settings\\」に書き込めるかを確かめてください。今回の上限は、次回の起動時には使われません。"
+        );
+    }
+
+    // ---- 分離のモデル (f225) ----
+
+    #[test]
+    fn separation_model_not_saved_message() {
+        assert_eq!(
+            notice_message(&Notice::SeparationModelNotSaved),
+            "ボーカル分離のモデルの選択を保存できませんでした。 アプリを閉じるまでは、選んだモデルを使います。"
+        );
+    }
+
+    #[test]
+    fn separation_model_error_messages_name_the_model_and_the_remedy() {
+        assert_eq!(
+            separation_model_broken_message("本家版"),
+            "「本家版」が壊れていたため、削除しました。 「設定」→「ボーカル分離のモデル…」でダウンロードし直してください。"
+        );
+        assert_eq!(
+            separation_model_remove_failed_message("蒸留版"),
+            "「蒸留版」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
         );
     }
 

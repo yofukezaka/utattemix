@@ -2661,6 +2661,7 @@ mod tests {
                 true,
             )])),
             settings_dir: dir.join("settings"),
+            models_dir: dir.join("models"),
             auto_analyze: false,
             ..Default::default()
         };
