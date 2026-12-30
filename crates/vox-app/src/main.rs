@@ -60,6 +60,7 @@ mod scale_slider;
 mod selection;
 mod selection_band;
 mod separation_models_window;
+mod separation_support;
 mod shortcut_table;
 mod shortcut_window;
 mod side_pane;

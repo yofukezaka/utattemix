@@ -179,7 +179,8 @@ impl VoxApp {
             self.cache_settings.open(&mut self.session);
         }
         if outcome.open_separation_models {
-            self.separation_models.open(&mut self.session);
+            let supported = self.separation_supported();
+            self.separation_models.open(&mut self.session, supported);
         }
         if outcome.open_usage_window {
             self.usage_window.open(env.ctx);

@@ -74,6 +74,7 @@ use crate::selection::SelectionState;
 #[cfg(test)]
 use crate::separation_models_window::ModelWaitOutcome;
 use crate::separation_models_window::SeparationModelsWindow;
+use crate::separation_support::supports_separation;
 use crate::shortcut_window::ShortcutWindow;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::slider::SliderLayout;
@@ -489,6 +490,11 @@ impl VoxApp {
     pub fn with_os_features(mut self, os_features: Box<dyn OsFeatures>) -> Self {
         self.os_features = os_features;
         self
+    }
+
+    /// 動いている Windows が分離に対応するか。 覚えずに、呼ぶたびに版を読む。
+    pub(super) fn separation_supported(&self) -> bool {
+        supports_separation(self.os_features.windows_version())
     }
 
     /// 描画の前に毎回行う処理 (出来事の処理、自動保存の判定、描画の要求)。 `eframe::App::logic` と `show` が呼ぶ。
@@ -2294,8 +2300,9 @@ impl VoxApp {
     /// f226 の代わりに、分離を待つ形でモデルのウィンドウを開く。
     #[cfg(test)]
     pub fn open_separation_models_for_separation(&mut self) {
+        let supported = self.separation_supported();
         self.separation_models
-            .open_for_separation(&mut self.session);
+            .open_for_separation(&mut self.session, supported);
     }
 
     #[cfg(test)]

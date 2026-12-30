@@ -37,6 +37,7 @@ const DOWNLOAD_AFTER_PROBE: &str = "GPU を調べ終わるとダウンロード�
 const SELECT_AFTER_PROBE: &str = "GPU を調べ終わると選べます";
 const NO_GPU_FOR_FULL: &str = "この PC には、本家版に使える GPU がありません";
 const IN_USE: &str = "分離が終わると削除できます";
+const UNSUPPORTED: &str = "Windows 11 か Windows 10（22H2）で使えます";
 
 /// `SMALL_MODELS` に、GPU が要る 3 つ目のモデルを足した一覧。 ファイルは本家版と同じもの。
 const THREE_MODELS: &[SeparationModel] = &[
@@ -132,15 +133,30 @@ impl Models {
         separator: &Arc<FakeSeparator>,
         setup: impl FnOnce(&mut SessionConfig, &TempDir),
     ) -> Models {
+        Models::with_app(label, separator, setup, |app| app)
+    }
+
+    /// `with` に加え、アプリを作った後に `customize_app` で差し替える。
+    fn with_app(
+        label: &str,
+        separator: &Arc<FakeSeparator>,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+    ) -> Models {
         let transport = FakeTransport::new();
         let shared_transport = Arc::clone(&transport);
         let shared_separator = Arc::clone(separator);
-        let fixture = Fixture::with_config(label, move |config, tmp| {
-            config.separation_models = SMALL_MODELS;
-            config.model_transport = shared_transport;
-            config.vocal_separator = shared_separator;
-            setup(config, tmp);
-        });
+        let fixture = Fixture::with_parts(
+            label,
+            move |config, tmp| {
+                config.separation_models = SMALL_MODELS;
+                config.model_transport = shared_transport;
+                config.vocal_separator = shared_separator;
+                setup(config, tmp);
+            },
+            |_, _| {},
+            customize_app,
+        );
         Models { fixture, transport }
     }
 
@@ -1110,6 +1126,170 @@ fn the_window_from_the_menu_neither_closes_itself_nor_tells() {
     assert!(models.window_open());
     models.close_window();
     assert_eq!(models.outcome(), None);
+}
+
+// ---- T16 (f226): 分離に対応しない Windows ----
+
+/// Windows 10 の版 (偽の OS の機能に返させる)。
+fn windows_10(build: u32) -> Option<WindowsVersion> {
+    Some(WindowsVersion {
+        major: 10,
+        minor: 0,
+        build,
+    })
+}
+
+/// `build` の Windows 10 で、`settings` を置いて起動した画面。 `installed` のモデルを置く。
+fn on_windows(
+    label: &str,
+    build: u32,
+    separator: &Arc<FakeSeparator>,
+    settings: Option<String>,
+    installed: &'static [SeparationModel],
+) -> (Models, FakeOs) {
+    let os = FakeOs::default();
+    *os.version.lock().unwrap() = windows_10(build);
+    let features = os.clone();
+    let models = Models::with_app(
+        label,
+        separator,
+        move |config, tmp| {
+            if let Some(settings) = settings {
+                std::fs::create_dir_all(&config.settings_dir).unwrap();
+                std::fs::write(config.settings_dir.join("settings.json"), settings).unwrap();
+            }
+            for model in installed {
+                place_small_model(&tmp.path().join("models").join(model.id), model);
+            }
+        },
+        move |app| app.with_os_features(Box::new(features)),
+    );
+    (models, os)
+}
+
+#[test]
+fn t16_unsupported_windows_only_tells_why_and_keeps_the_selection() {
+    // (保存した選択、置くモデル)。 選んでいるモデルが、あるときとないとき
+    let cases: [(&str, &'static [SeparationModel]); 4] = [
+        ("distilled", SMALL_MODELS),
+        ("full", SMALL_MODELS),
+        ("distilled", &[]),
+        ("full", &[]),
+    ];
+    for (selection, installed) in cases {
+        let what = format!("{selection} {}", installed.len());
+        let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+        let (mut models, _os) = on_windows(
+            "f226-t16",
+            19044,
+            &separator,
+            Some(saved(selection)),
+            installed,
+        );
+        models.open_ready();
+        assert!(models.window_open(), "{what}");
+        assert_eq!(separator.probe_count(), 0, "{what}");
+
+        let full = selection == "full";
+        assert_eq!(models.radio(DISTILLED), (!full, false), "{what}");
+        assert_eq!(models.radio(FULL), (full, false), "{what}");
+        assert!(!models.enabled("ダウンロード"), "{what}");
+        for (role, name) in [
+            (Role::RadioButton, DISTILLED),
+            (Role::RadioButton, FULL),
+            (Role::Button, "ダウンロード"),
+        ] {
+            assert_eq!(
+                models.tooltip_of(role, name),
+                [UNSUPPORTED],
+                "{what} {name}"
+            );
+        }
+
+        models.press_radio(if full { DISTILLED } else { FULL });
+        assert_eq!(models.radio(DISTILLED), (!full, false), "{what}");
+        assert_eq!(models.radio(FULL), (full, false), "{what}");
+        assert_eq!(models.saved_setting(), saved(selection), "{what}");
+    }
+}
+
+#[test]
+fn t16_a_downloaded_model_can_still_be_removed_on_unsupported_windows() {
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let (mut models, _os) = on_windows(
+        "f226-t16-remove",
+        19044,
+        &separator,
+        None,
+        &SMALL_MODELS[..1],
+    );
+    models.open_ready();
+    assert_eq!(models.downloaded_count(), 1);
+    assert!(models.enabled("削除"));
+    assert_eq!(models.tooltip_of(Role::Button, "削除"), [REMOVE_HINT]);
+
+    models.press_remove(0);
+    assert_eq!(models.downloaded_count(), 0);
+    assert_eq!(models.files("small-distilled"), Vec::<String>::new());
+    assert!(models.error_messages().is_empty());
+}
+
+#[test]
+fn t16_windows_10_22h2_probes_and_downloads_as_before() {
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let (mut models, _os) = on_windows("f226-t16-supported", 19045, &separator, None, &[]);
+    models.open_ready();
+    assert_eq!(separator.probe_count(), 1);
+    assert_eq!(models.radio(DISTILLED), (true, true));
+    assert_eq!(models.radio(FULL), (false, true));
+    assert_eq!(models.tooltip_of(Role::RadioButton, DISTILLED), [CPU_HINT]);
+    models.download();
+    assert_eq!(
+        models.tooltip_of(Role::Button, "ダウンロード"),
+        [ALREADY_DOWNLOADED]
+    );
+}
+
+#[test]
+fn t16_the_reason_stays_the_only_one_over_the_other_states() {
+    // 版は画面を描くたびに読むので、開いた後に替えた版に従う。 調べている途中と、本家版に使える GPU がないとき
+    for probing in [true, false] {
+        let separator = if probing {
+            let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+            separator.hold();
+            separator
+        } else {
+            FakeSeparator::answering(Ok(None))
+        };
+        let (mut models, os) = on_windows("f226-t16-over", 19045, &separator, None, &[]);
+        models.open_window();
+        if !probing {
+            models.wait_jobs();
+        }
+        let stop = models.stop_at_the_second_file();
+
+        *os.version.lock().unwrap() = windows_10(19044);
+        models.harness.run_steps(3);
+        for name in [DISTILLED, FULL] {
+            assert!(!models.radio(name).1, "{probing} {name}");
+            assert_eq!(
+                models.tooltip_of(Role::RadioButton, name),
+                [UNSUPPORTED],
+                "{probing} {name}"
+            );
+        }
+        // 始まっているダウンロードは、進み具合を出して続ける
+        assert!(models.has_label("ダウンロードしています… 42%"), "{probing}");
+
+        separator.release();
+        stop.release();
+        models.wait_jobs();
+        assert_eq!(
+            models.tooltip_of(Role::Button, "ダウンロード"),
+            [UNSUPPORTED],
+            "{probing}"
+        );
+    }
 }
 
 // ---- T12: モデルを足す、下限を変える ----
