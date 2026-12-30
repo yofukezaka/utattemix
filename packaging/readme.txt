@@ -10,6 +10,8 @@ Windows 10 と Windows 11 (64 ビット、x64) で使えます。 インスト�
 3. 「utattemix」(「utattemix.exe」と出ることもあります) をダブルクリックします。
 4. 画面の右側の「ガイド」を、上から順に進めます。
 
+フォルダの中のほかのファイルは、アプリが使います。 消したり、別の場所へ動かしたりしないでください。
+
 くわしい使い方は、アプリの「ヘルプ」メニューの「使い方」で読めます。
 
 ■ 初めて開くときの警告
@@ -79,4 +81,4 @@ https://github.com/yofukezaka/utattemix/releases
 Utattemix は MIT ライセンスのソフトウェアです。
 Utattemix は無保証です。 使ったことで損害が生じても、作者は責任を負いません。 くわしくは「LICENSE.txt」を見てください。
 Utattemix が使っているほかのソフトウェアとフォントのライセンスは、「THIRD-PARTY-NOTICES.txt」にあります。
-実行ファイルには Microsoft のプログラムの一部が入っていて、その部分には別の条件があります。 その条件も、「THIRD-PARTY-NOTICES.txt」にあります。
+実行ファイルなどには Microsoft のプログラムの一部が入っていて、その部分には別の条件があります。 その条件も、「THIRD-PARTY-NOTICES.txt」にあります。

@@ -399,6 +399,8 @@ try {
         Assert-Contains $text '個別のお問い合わせは受け付けていません' '説明の文がない'
         Assert-Contains $text 'Utattemix は無保証です。' '説明の文がない'
         Assert-Contains $text '%LOCALAPPDATA%\Utattemix' '説明の文がない'
+        Assert-Contains $text '実行ファイルなどには Microsoft のプログラムの一部が入っていて、' '説明の文がない'
+        Assert-Contains $text 'フォルダの中のほかのファイルは、アプリが使います。 消したり、別の場所へ動かしたりしないでください。' '説明の文がない'
     }
 
     Invoke-Case 'P6' {

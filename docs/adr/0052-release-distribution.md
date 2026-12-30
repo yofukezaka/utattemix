@@ -85,6 +85,7 @@ Phase 3 の完了 (初期リリース) で、実行ファイルを配る。 配�
 | 開発用の手元 (Windows 11) | Visual Studio Build Tools 2022 (17.14.47)。 MSVC は 14.44.35207 | 10.0.26100.0 | `vswhere` と、`C:\Program Files (x86)\Windows Kits\10\Licenses\` と `Lib\` の下 |
 | GitHub の `windows-latest` (公開の一覧では Windows Server 2025 with Visual Studio 2026、Image Version 20261213.340.1) | Visual Studio Enterprise 2026 (18.13.12503.80) | 10.0.26100.0 (Windows Software Development Kit 10.1.26100.9457) | [actions/runner-images の README](https://github.com/actions/runner-images/blob/main/README.md) の対応表と、[Windows2025-VS2026-Readme.md](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) |
 | GitHub の `windows-2025` の、Visual Studio 2022 の画像 (同じ日付 20261213 に公開。 Image Version 20261213.363.1) | Visual Studio Enterprise 2022 (17.14.37930.15) | 10.0.26100.0 (Windows Software Development Kit 10.1.26100.9457) | [Windows2025-Readme.md](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md) |
+| GitHub の `windows-2022` (Image Version 20261213.394.1)。 `onnxruntime.dll` を作るのに使う ([ADR 0064](0064-separator-package.md)) | Visual Studio Enterprise 2022 (17.14.37930.15)。 MSVC は 14.44.35207 | 10.0.26100.0 | 2026-12-30 の実行の記録 (`Set up job` と、道具の版を出す段)。 版を見ただけで、この画像について条項の文書は読み直していない |
 
 - `-latest` の移行は段階的に行われる (runner-images の README の `Label scheme`)。 2026-12-22 には、README の対応表が `windows-latest` を Visual Studio 2026 の画像に結び付けているが、Visual Studio 2022 の画像も同じ日付で更新されている。 実際にどちらで動いたかは、CI の `Set up job` の `Image:` と `Version:` の行で見分ける。 どちらも Enterprise で、Windows SDK は 10.0.26100.0 である。 Visual Studio の条項は Enterprise の 2022 と 2026 の両方を確かめたので、どちらで作られても、下の条件は変わらない
 - 手元の Visual Studio Build Tools 2022 のライセンス (Microsoft Visual Studio 2022 Remote Debugger, IntelliTrace Collector, other Debuggers, Agents and Build Tools。 [license-terms/vs2022-ga-diagnosticbuildtools](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/) の文書 `Visual-Studio-2022-Diagnostic-Build-Tools-Agent-License_Update-March-2024_EN-2-1.docx`) には、`Distributable Code` の節がない。 Windows の部品は、別の合意と、インストール先の `Licenses` フォルダの条件に従う、とある。 このため、この ADR は、配る ZIP を GitHub の上 (Visual Studio Enterprise) で作ることを前提にする。 手元の Build Tools で作った実行ファイルを配るときは、条項を改めて確かめる
@@ -133,6 +134,8 @@ Issue は #285 である。 `scripts/build-package.ps1` が `dist/` に ZIP と�
 
 #### 中身
 
+2026-12-30: `vox-separator.exe` と DLL 2 つを足し、中身は 7 つになった。 許す DLL の一覧と足し方の例外も含め、[ADR 0064](0064-separator-package.md) で改めた。
+
 - ZIP の名前は `utattemix-<版>-windows-x64.zip` とする。 版は vox-app の版である。 中には、ZIP と同じ名前 (`.zip` を除く) のフォルダを 1 つだけ置き、次の 4 つだけを入れる。
 
 | ZIP の中の名前 | 元 |
@@ -171,7 +174,7 @@ ZIP を一時フォルダに展開して確かめる。 落ちたものをすべ
 
 #### 許す DLL の足し方
 
-- 足せるのは、Windows 10 に最初から入っている DLL だけである。 Microsoft の文書で確かめ、出典と最初の版を、`check-package.ps1` の一覧のその行に書く。
+- 足せるのは、Windows 10 に最初から入っている DLL だけである。 Microsoft の文書で確かめ、出典と最初の版を、`check-package.ps1` の一覧のその行に書く。 分離の DLL の例外は [ADR 0064](0064-separator-package.md) にある。
 - Visual C++ のランタイム (`VCRUNTIME`、`MSVCP`) と、C ランタイムの `api-ms-win-crt-*`・`ucrtbase` は足さない。 読み込みに現れたら、静的リンクの指定が外れている。 `api-ms-win-core-*` は Windows の API セットで、これには当たらない。
 - 一覧は、今の実行ファイルが読み込む DLL だけを並べる。 ビルドする環境が変わって増えたときは、上の手順で確かめてから足す。
 - 残る不確かさ: `api-ms-win-core-winrt-error-l1-1-0.dll` が Windows 10 の 1507〜1703 にあることは、直接には確かめていない。 Windows SDK 10.0.26100 の App Certification Kit の一覧 (Windows 8、8.1) と、Microsoft の all devices の一覧 (10.0.16299 から。 それより前の入り先は `l1-1-1.dll` としている) の、前後の版にあることからの推定である。
