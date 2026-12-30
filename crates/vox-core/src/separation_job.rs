@@ -126,6 +126,12 @@ pub(crate) enum SeparationStop {
     Failed(SeparationFailure),
 }
 
+/// ドラッグの終わりを待つ結果。
+pub(crate) struct HeldSeparation {
+    pub(crate) target: SeparationTarget,
+    pub(crate) sources: Box<SeparatedSources>,
+}
+
 pub(crate) type SeparationOutput = Result<Box<SeparatedSources>, SeparationStop>;
 
 /// オリジナル音源 1 つの分離のジョブ。

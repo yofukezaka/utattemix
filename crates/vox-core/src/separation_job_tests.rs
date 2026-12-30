@@ -15,8 +15,10 @@ use crate::test_doubles::autosave_fs::ScriptAutosaveFs;
 use crate::test_doubles::separation::{
     FakeSeparator, SMALL_MODELS, SeparateStep, place_small_model,
 };
-use crate::test_doubles::stop::StopSignal;
-use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, wait_idle};
+use crate::test_doubles::stop::{StopHandle, StopSignal};
+use crate::test_support::{
+    TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, load_track, wait_idle,
+};
 use crate::{
     Command, JobId, JobKind, JobStatus, ObserverHook, RemoveModelError, SeparationDevice,
     SeparationError, SeparationStatus, Session, SessionConfig, SessionEvent, TrackRole,
@@ -110,6 +112,27 @@ impl Harness {
             original,
             source,
         }
+    }
+
+    /// カラオケを読み込んでからオリジナル音源を読み込んだもの。 「元に戻す」1 回で、カラオケだけの版になる。
+    fn with_karaoke_first() -> Harness {
+        let mut h = Harness::new();
+        assert!(h.session().undo());
+        load(
+            &mut h.auto.rig.session,
+            &h.auto.rig.tmp,
+            TrackRole::Karaoke,
+            "karaoke.wav",
+            &vox_testkit::wav_pcm16(1, 44100, &[1, 2, 3]),
+        );
+        h.original = load(
+            &mut h.auto.rig.session,
+            &h.auto.rig.tmp,
+            TrackRole::OriginalMix,
+            "song.wav",
+            &l1_wav(),
+        );
+        h
     }
 
     fn session(&mut self) -> &mut Session {
@@ -641,4 +664,278 @@ fn t6_cleanups_during_the_separation_keep_the_files() {
     hold.release();
     h.finish();
     assert_eq!(tracks(h.session())[1..], separated("song", 0)[1..]);
+}
+
+// ---- やめる条件 ----
+
+/// 分離を始めて、割合を報告した所で止める。
+fn start_and_hold(h: &mut Harness) -> StopHandle {
+    let hold = h.separator.hold_separation_at(0.5);
+    h.start();
+    hold.wait_arrived();
+    hold
+}
+
+fn karaoke_wav() -> Vec<u8> {
+    vox_testkit::wav_pcm16(1, 44100, &[1, 2, 3])
+}
+
+#[test]
+fn t7_deleting_the_target_stops() {
+    let mut h = Harness::new();
+    let _hold = start_and_hold(&mut h);
+    let track = h.original;
+
+    assert!(h.session().apply(Command::RemoveTrack { track }));
+
+    assert_eq!(h.session().separation_status(), None);
+    assert_eq!(h.finish(), []);
+    assert_eq!(tracks(h.session()), []);
+    assert_eq!(h.session().registry().all_sources().len(), 1);
+    // 削除を取り消しても、分離は戻らない
+    assert!(h.session().undo());
+    assert_eq!(h.session().separation_status(), None);
+}
+
+#[test]
+fn t7_undo_keeps_it_and_redo_before_the_end_applies() {
+    let mut h = Harness::new();
+    let hold = start_and_hold(&mut h);
+
+    assert!(h.session().undo());
+    let expected = status(&h, 48, false);
+    assert_eq!(h.session().separation_status(), expected);
+    assert!(h.session().redo());
+    hold.release();
+
+    assert_eq!(h.finish(), []);
+    assert_eq!(tracks(h.session()), separated("song", 0));
+}
+
+#[test]
+fn t7_ending_while_undone_applies_nothing() {
+    for step in [
+        SeparateStep::Succeed,
+        SeparateStep::Fail(SeparationError::Input),
+    ] {
+        let mut h = Harness::new();
+        h.separator.plan_separations([step]);
+        let hold = start_and_hold(&mut h);
+        assert!(h.session().undo());
+        hold.release();
+
+        assert_eq!(h.finish(), [], "{step:?}");
+
+        assert_eq!(tracks(h.session()), [], "{step:?}");
+        assert_eq!(h.session().registry().all_sources().len(), 1, "{step:?}");
+        assert!(h.session().redo(), "{step:?}");
+        assert_eq!(
+            tracks(h.session()),
+            vec![row("song", TrackRole::OriginalMix, 0)],
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn t7_a_new_edit_after_undo_stops_it() {
+    for by_drag in [false, true] {
+        let mut h = Harness::with_karaoke_first();
+        let _hold = start_and_hold(&mut h);
+        assert!(h.session().undo());
+        let karaoke = h.session().document().tracks()[0].id;
+        let edit = Command::SetVolume {
+            track: karaoke,
+            db: -3.0,
+        };
+
+        if by_drag {
+            assert!(h.session().begin_transaction());
+            h.session().update_transaction(edit);
+            assert!(h.session().separation_status().is_some(), "確定する前");
+            assert!(h.session().commit_transaction());
+        } else {
+            assert!(h.session().apply(edit));
+        }
+
+        assert_eq!(h.session().separation_status(), None, "{by_drag}");
+        assert_eq!(h.finish(), [], "{by_drag}");
+        assert_eq!(tracks(h.session()).len(), 1, "{by_drag}");
+    }
+}
+
+#[test]
+fn t7_a_load_finished_after_undo_stops_it() {
+    let mut h = Harness::new();
+    let _hold = start_and_hold(&mut h);
+    assert!(h.session().undo());
+
+    // 止まっている分離を待たないように、トラックが加わるまでだけ待つ
+    let other = load_track(
+        &mut h.auto.rig.session,
+        &h.auto.rig.tmp,
+        TrackRole::OriginalMix,
+        "other.wav",
+        &karaoke_wav(),
+    );
+
+    assert_eq!(h.session().separation_status(), None);
+    assert!(h.session().start_separation(other).is_some());
+    assert_eq!(h.finish(), []);
+    assert_eq!(tracks(h.session()), separated("other", 0));
+}
+
+#[test]
+fn t7_replacing_the_project_stops_it() {
+    for open in [false, true] {
+        let mut h = Harness::new();
+        h.auto.rig.save(&h.auto.rig.dir("m"));
+        let _hold = start_and_hold(&mut h);
+
+        if open {
+            let project = h.auto.rig.dir("m.voxproj");
+            h.auto.rig.open(&project);
+        } else {
+            assert!(h.session().new_project());
+        }
+
+        assert_eq!(h.session().separation_status(), None, "{open}");
+        h.finish();
+        assert_eq!(tracks(h.session()).len(), usize::from(open), "{open}");
+        assert_eq!(temporary_files(&mut h), Vec::<String>::new(), "{open}");
+    }
+}
+
+#[test]
+fn t6_cleanups_after_new_and_open_keep_the_next_files() {
+    for open in [false, true] {
+        let mut h = Harness::new();
+        h.auto.rig.save(&h.auto.rig.dir("m"));
+        let _first = start_and_hold(&mut h);
+        if open {
+            let project = h.auto.rig.dir("m.voxproj");
+            h.auto.rig.open(&project);
+        } else {
+            assert!(h.session().new_project());
+            load_track(
+                &mut h.auto.rig.session,
+                &h.auto.rig.tmp,
+                TrackRole::OriginalMix,
+                "song.wav",
+                &l1_wav(),
+            );
+        }
+        h.original = h.session().document().tracks()[0].id;
+        let second = start_and_hold(&mut h);
+        let running = temporary_files(&mut h);
+        assert_eq!(running.len(), 3, "{open}");
+        let stray = h
+            .auto
+            .folder()
+            .join("sources")
+            .join("separation-999999.wav");
+        std::fs::write(&stray, b"stray").unwrap();
+
+        let track = h.original;
+        assert!(h.session().apply(Command::SetVolume { track, db: -1.0 }));
+        h.auto.tick_at(s(60));
+
+        assert_eq!(temporary_files(&mut h), running, "{open}");
+        second.release();
+        h.finish();
+        assert_eq!(tracks(h.session()).len(), 3, "{open}");
+    }
+}
+
+// ---- ドラッグの最中の結果 ----
+
+/// ドラッグの最中に分離を終わらせる。 返すのは、始める前の履歴の件数。
+fn finish_during_a_drag(h: &mut Harness) -> usize {
+    let hold = start_and_hold(h);
+    let history = h.session().history_len();
+    let track = h.original;
+    assert!(h.session().begin_transaction());
+    h.session()
+        .update_transaction(Command::SetVolume { track, db: -6.0 });
+    hold.release();
+    assert_eq!(h.finish(), []);
+    history
+}
+
+#[test]
+fn t7_a_result_during_a_drag_is_added_after_the_commit() {
+    let mut h = Harness::new();
+    let history = finish_during_a_drag(&mut h);
+
+    let waiting = status(&h, 100, false);
+    assert_eq!(h.session().separation_status(), waiting);
+    assert_eq!(h.session().committed_document().tracks().len(), 1);
+    assert_eq!(h.session().history_len(), history);
+    let track = h.original;
+    assert_eq!(h.session().start_separation(track), None);
+    // 掃除が走っても、置いた音源は残る
+    let stray = h
+        .auto
+        .folder()
+        .join("sources")
+        .join("separation-999999.wav");
+    std::fs::write(&stray, b"stray").unwrap();
+    h.auto.tick_at(s(60));
+    assert!(!stray.exists(), "掃除が走る");
+
+    assert!(h.session().commit_transaction());
+
+    assert_eq!(h.session().separation_status(), None);
+    assert_eq!(tracks(h.session()), separated("song", 0));
+    assert_eq!(h.session().history_len(), history + 2);
+    assert_eq!(h.session().document().tracks()[0].volume_db, -6.0);
+    for index in [1, 2] {
+        let hash = h.session().document().tracks()[index].source;
+        let path = h.session().registry().get(&hash).unwrap().path.clone();
+        assert!(path.exists(), "{index}");
+    }
+}
+
+#[test]
+fn a_held_result_is_dropped_on_replacement() {
+    let mut h = Harness::new();
+    finish_during_a_drag(&mut h);
+
+    assert!(h.session().new_project());
+
+    assert_eq!(h.session().separation_status(), None);
+    assert_eq!(tracks(h.session()), []);
+
+    let mut h = Harness::new();
+    finish_during_a_drag(&mut h);
+
+    h.session().discard_transaction();
+
+    assert_eq!(h.session().separation_status(), None);
+    assert!(!h.session().commit_transaction());
+    assert_eq!(tracks(h.session()).len(), 1);
+
+    // アプリを閉じるときも加えない
+    let mut h = Harness::new();
+    finish_during_a_drag(&mut h);
+
+    h.session().cancel_all_and_wait();
+
+    assert_eq!(h.session().separation_status(), None);
+    assert!(h.session().commit_transaction());
+    assert_eq!(tracks(h.session()).len(), 1);
+}
+
+#[test]
+fn a_held_result_is_dropped_when_a_held_removal_runs_at_commit() {
+    let mut h = Harness::new();
+    finish_during_a_drag(&mut h);
+    let track = h.original;
+    assert!(!h.session().apply(Command::RemoveTrack { track }), "保留");
+
+    assert!(h.session().commit_transaction());
+
+    assert_eq!(h.session().separation_status(), None);
+    assert_eq!(tracks(h.session()), []);
+    assert_eq!(h.session().registry().all_sources().len(), 1);
 }

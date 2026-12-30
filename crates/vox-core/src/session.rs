@@ -71,7 +71,7 @@ use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderStores;
-use crate::separation_job::{SeparationFailure, SeparationOrder};
+use crate::separation_job::{HeldSeparation, SeparationFailure, SeparationOrder};
 use crate::separation_models::SeparationState;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::source_cleanup::{CleanupThread, SourceCleanup};
@@ -388,6 +388,9 @@ pub struct Session {
     pub(crate) separation: SeparationState,
     /// 分離のプロセスを同時に 1 つにする順番の錠。
     pub(crate) separation_order: Arc<SeparationOrder>,
+    /// トランザクションの最中に終わった分離の結果。 commit で、保留したコマンドを適用した後に反映する。
+    /// 破棄と差し替えでは捨てる。
+    pub(crate) held_separation: Option<HeldSeparation>,
     registry: SourceRegistry,
     /// 登録簿の写し。 ワーカーが読む。 `publish_source_places` だけが入れ替える。
     places: RegisteredPlaces,
@@ -603,6 +606,7 @@ impl Session {
             deferred_events: Vec::new(),
             separation: SeparationState::default(),
             separation_order: Arc::default(),
+            held_separation: None,
             registry: SourceRegistry::new(),
             places: RegisteredPlaces::default(),
             holds: SourceHolds::default(),
@@ -1050,6 +1054,7 @@ impl Session {
             return false;
         };
         self.history.push(Arc::new(next));
+        self.cancel_unreachable_separation();
         if cmd.clears_alignment_reports() {
             self.alignment_reports.clear();
         }
@@ -1248,6 +1253,7 @@ impl Session {
             && !transaction.draft.same_content(&transaction.base);
         if changed {
             self.history.push(transaction.draft);
+            self.cancel_unreachable_separation();
             self.alignment_reports.clear();
         }
         self.flush_pending_commands();
@@ -1255,6 +1261,7 @@ impl Session {
             self.report_kept_manual(karaoke);
         }
         self.flush_held_alignments();
+        self.flush_held_separation();
         self.settle_waiting();
         changed
     }
@@ -1270,6 +1277,7 @@ impl Session {
         self.deferred_events.clear();
         self.held_alignments.clear();
         self.held_kept_manual = None;
+        self.held_separation = None;
         if let Some(transaction) = transaction
             && !Arc::ptr_eq(&transaction.draft, self.history.current())
             && !transaction.draft.same_content(self.history.current())
@@ -1300,6 +1308,7 @@ impl Session {
         self.deferred_events.clear();
         self.held_alignments.clear();
         self.held_kept_manual = None;
+        self.held_separation = None;
         self.waiting_alignments.clear();
         self.alignment_reports.clear();
         self.history = History::new(Arc::new(document));
@@ -2365,6 +2374,7 @@ impl Session {
         self.host.wait_all_and_discard();
         self.pending_replacement = None;
         self.returned_export = None;
+        self.held_separation = None;
         // 保存の最中なら、終わるのを待つ (結果は捨てる。 終了するときだけ使う)
         if let Some(saving) = self.saving.take()
             && let Some(handle) = saving.handle
@@ -3160,7 +3170,7 @@ impl Session {
         vocal_alignments: VocalAlignmentStore,
         project_path: Option<PathBuf>,
     ) {
-        // 読み込み・再リンク・解析・判定・歌い出しの探索のジョブはキャンセルする (差し替えた後のドキュメントに
+        // 読み込み・再リンク・解析・判定・歌い出しの探索・分離のジョブはキャンセルする (差し替えた後のドキュメントに
         // トラックを加えたり、パスを変えたり、解析結果や判定値や試した結果を入れたりしない)。 書き出しは、始めた
         // 時点の内容を持つので続ける。 GPU の調べとモデルのダウンロードは、ドキュメントによらないので続ける
         self.host.cancel_matching(|kind| match kind {
@@ -3169,16 +3179,17 @@ impl Session {
             | JobKind::Analyze
             | JobKind::AnalyzeKaraoke
             | JobKind::AlignVocal
-            | JobKind::PitchMarks => true,
+            | JobKind::PitchMarks
+            | JobKind::SeparateVocals => true,
             JobKind::OpenProject | JobKind::Export | JobKind::ProbeGpu | JobKind::DownloadModel => {
                 false
             }
-            JobKind::SeparateVocals => false,
         });
         self.transaction = None;
         self.pending_commands.clear();
         self.held_alignments.clear();
         self.held_kept_manual = None;
+        self.held_separation = None;
         self.waiting_alignments.clear();
         self.alignment_reports.clear();
         // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせと、ドキュメントによらない
