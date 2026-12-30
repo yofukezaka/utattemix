@@ -111,7 +111,7 @@ pub(super) fn load_interleaved(
 }
 
 /// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。
-fn unfinished() -> String {
+pub(super) fn unfinished() -> String {
     "解析を完了できませんでした".to_string()
 }
 
@@ -431,7 +431,7 @@ fn excerpt_lines(summary: &ExcerptSummary) -> Vec<String> {
 }
 
 /// 行を出力に書く。
-fn write_lines(out: &mut dyn Write, lines: &[String]) -> Result<(), String> {
+pub(super) fn write_lines(out: &mut dyn Write, lines: &[String]) -> Result<(), String> {
     lines
         .iter()
         .try_for_each(|line| writeln!(out, "{line}"))
