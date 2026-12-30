@@ -9,6 +9,8 @@ mod karaoke;
 mod karaoke_tuning;
 mod key;
 mod loudness;
+#[cfg_attr(not(test), allow(dead_code))]
+mod note_merge;
 mod onset;
 mod onset_envelope;
 mod pitch_marks;
