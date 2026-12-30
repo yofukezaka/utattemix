@@ -234,9 +234,11 @@ try {
             @{ Property = 'name'; Value = 'sub/first.dll' }
             @{ Property = 'name'; Value = 'sub\first.dll' }
             @{ Property = 'name'; Value = '..' }
+            @{ Property = 'name'; Value = '' }
             @{ Property = 'sha256'; Value = $firstHash.ToUpperInvariant() }
             @{ Property = 'sha256'; Value = $firstHash.Substring(1) }
             @{ Property = 'sha256'; Value = 'g' + $firstHash.Substring(1) }
+            @{ Property = 'sha256'; Value = $firstHash + '0' }
         )
         for ($i = 0; $i -lt $cases.Count; $i++) {
             $case = $cases[$i]
@@ -248,6 +250,10 @@ try {
             Assert-Failure (Invoke-Get $f) "separator-dlls.json の $($case.Property)"
             Assert-Equal '' (Get-CacheNames $f) "$($case.Property) = $($case.Value): 取り寄せている"
         }
+        # 一覧が空だと、DLL を足し忘れた ZIP ができるので失敗する
+        $f = New-Fixture 'd8-empty'
+        Set-DllList $f @()
+        Assert-Failure (Invoke-Get $f) 'separator-dlls.json に DLL が 1 つもない'
     }
 } finally {
     if ([System.IO.Directory]::Exists($workDirectory)) {

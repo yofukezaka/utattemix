@@ -1,7 +1,7 @@
 #Requires -Version 7
 # scripts/build-package.ps1 と scripts/check-package.ps1 を確かめる。
 # PowerShell 7 で `pwsh scripts/test-package.ps1 [-WithBuild]` として実行する。
-# P1〜P11 は、作り物の cargo で build-package.ps1 を確かめる。 偽の cargo は、引数の渡り方を本物と同じにするため、
+# P1〜P13 は、作り物の cargo で build-package.ps1 を確かめる。 偽の cargo は、引数の渡り方を本物と同じにするため、
 # rustc でこの場で実行ファイルにする。 DLL も作り物を file:/// の URL から取るので、ネットは使わない。
 # C1〜C16 は、本物の build-package.ps1 で作った ZIP から、1 か所だけ変えた ZIP を check-package.ps1 に掛ける。
 # このため、このリポジトリの dist/ の ZIP と .sha256 は作り直される。 本物の DLL が target/package-dlls にないと、取りに行く。
@@ -55,6 +55,9 @@ fn main() {
             print!("{}", fs::read_to_string(state.join("metadata.json")).expect("metadata"));
         }
         "build" => {
+            if let Ok(path) = fs::read_to_string(state.join("tamper-during-build.txt")) {
+                fs::write(path, "changed during the build").expect("tamper");
+            }
             let position = args.iter().position(|a| a == "--target-dir").expect("--target-dir");
             let out = PathBuf::from(&args[position + 1]).join("x86_64-pc-windows-msvc/release");
             fs::create_dir_all(&out).expect("target");
@@ -593,6 +596,35 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         Assert-Equal "ユーザーのフォルダ|Q:\No Such\User / CARGO_HOME|$(Join-Path $base 'No Such Home') / リポジトリのルート|$root2" ($result.Lines -join ' / ') 'ない場所の扱いが違う'
     }
 
+    Invoke-Case 'P12' {
+        $f = New-Fixture 'p12'
+        # ビルドの間に置き場所の DLL が変わっても、ZIP には確かめたバイト列が入る
+        $cached = Join-Path $f.Root 'target/package-dlls/1bac14c966c35f33ce26115a83a854afbd28a21ad29756ff743788ceff4894f5/dxcompiler.dll'
+        Set-TextFile (Join-Path $f.State 'tamper-during-build.txt') $cached
+        Assert-Success (Invoke-Build $f)
+        Assert-Equal 'changed during the build' ([System.IO.File]::ReadAllText($cached, $utf8)) 'ビルドの間の書き換えが起きていない'
+        $entries = Read-Zip $f
+        Assert-Equal 'fake dxcompiler' ($utf8.GetString($entries["$folderName/dxcompiler.dll"])) 'ZIP の dxcompiler.dll が、確かめたものでない'
+        Assert-Equal 'fake onnxruntime' ($utf8.GetString($entries["$folderName/onnxruntime.dll"])) 'ZIP の onnxruntime.dll が、確かめたものでない'
+    }
+
+    Invoke-Case 'P13' {
+        $f = New-Fixture 'p13'
+        # 受け取ったパスの中身が一覧の値と違うと、ビルドの前に失敗する
+        Set-TextFile (Join-Path $f.Root 'scripts/get-package-dlls.ps1') @'
+$directory = Join-Path (Split-Path -Parent $PSScriptRoot) 'stub-dlls'
+[void][System.IO.Directory]::CreateDirectory($directory)
+foreach ($pair in @(, @('onnxruntime.dll', 'fake onnxruntime')) + @(, @('dxcompiler.dll', 'changed after the check'))) {
+    $path = Join-Path $directory $pair[0]
+    [System.IO.File]::WriteAllText($path, $pair[1])
+    Write-Output $path
+}
+'@
+        Assert-Failure (Invoke-Build $f) '読んだ dxcompiler.dll の SHA-256 が、packaging/separator-dlls.json の値と合わない'
+        Assert-True (-not [System.IO.File]::Exists((Join-Path $f.State 'build-args.txt'))) 'ビルドを始めている'
+        Assert-Equal '' (Get-DistNames $f) 'dist に何か残っている'
+    }
+
     # ここから check-package.ps1 の確認。 本物の ZIP を 1 つ作り、その中身の 1 か所だけを変えて掛ける
     $checkScript = Join-Path $repositoryRoot 'scripts/check-package.ps1'
     $latin1 = [System.Text.Encoding]::Latin1
@@ -608,12 +640,17 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         $realEntries = Read-ZipEntries $realZip
     }
     $exeKey = "$realName/utattemix.exe"
+    $separatorKey = "$realName/vox-separator.exe"
+    $onnxKey = "$realName/onnxruntime.dll"
+    $dxcKey = "$realName/dxcompiler.dll"
+    # 実行ファイルより後に足した 3 つ
+    $addedKeys = $separatorKey, $onnxKey, $dxcKey
     $readmeKey = "$realName/$readmeName"
     $licenseKey = "$realName/LICENSE.txt"
     $noticesKey = "$realName/THIRD-PARTY-NOTICES.txt"
 
     function Copy-Entries {
-        Assert-True ($realEntries.Count -eq 4) "本物の ZIP がない (build-package.ps1: $($build.Output))"
+        Assert-True ($realEntries.Count -eq 7) "本物の ZIP がない (build-package.ps1: $($build.Output))"
         $copy = [ordered]@{}
         foreach ($key in $realEntries.Keys) { $copy[$key] = $realEntries[$key] }
         return $copy
@@ -803,11 +840,11 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
             }
         }
 
-        # 違う設定で実物をビルドして、実行ファイルのバイト列を返す。 普段と配布のビルドを壊さないように、フォルダを分ける。
+        # 違う設定で実物をビルドして、2 つの実行ファイルの、ZIP の中の名前 → バイト列を返す。 普段と配布のビルドを壊さないように、フォルダを分ける。
         # $Rustflags は .cargo/config.toml の指定に足す。 -ReplaceConfig のときは、設定ファイルの指定を丸ごと置き換える
         function Build-Variant([string]$Directory, [string]$ProfileDirectory, [string[]]$ProfileArguments, [string[]]$Rustflags, [switch]$ReplaceConfig) {
             $targetDirectory = Join-Path $repositoryRoot "target/package-test/$Directory"
-            $arguments = @('build', '-p', 'vox-app', '--locked', '--target', 'x86_64-pc-windows-msvc', '--target-dir', $targetDirectory) + $ProfileArguments
+            $arguments = @('build', '-p', 'vox-app', '-p', 'vox-separator', '--locked', '--target', 'x86_64-pc-windows-msvc', '--target-dir', $targetDirectory) + $ProfileArguments
             if ($Rustflags -and -not $ReplaceConfig) {
                 $values = $Rustflags | ForEach-Object { '"' + $_.Replace('\', '\\').Replace('"', '\"') + '"' }
                 $arguments += '--config', "target.x86_64-pc-windows-msvc.rustflags=[$($values -join ', ')]"
@@ -824,31 +861,56 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
                 Pop-Location
                 $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
             }
-            return , [System.IO.File]::ReadAllBytes((Join-Path $targetDirectory "x86_64-pc-windows-msvc/$ProfileDirectory/utattemix.exe"))
+            $built = [ordered]@{}
+            foreach ($key in $exeKey, $separatorKey) {
+                $built[$key] = [System.IO.File]::ReadAllBytes((Join-Path $targetDirectory "x86_64-pc-windows-msvc/$ProfileDirectory/$($key.Split('/')[1])"))
+            }
+            return $built
         }
 
         Invoke-Case 'C2' {
             # -C target-feature=-crt-static を後ろに足しても、+crt-static があれば静的のままになる (rustc は + を優先する)。
             # worktree では親のフォルダの設定も読まれるので、設定ファイルの指定をまとめて置き換えて、静的リンクだけを外す
-            $exe = Build-Variant 'no-crt-static' 'release' @('--release') @(Get-RemapFlags) -ReplaceConfig
-            $result = Test-Replaced $exeKey $exe
-            Assert-Check $result @('追加の部品')
-            Assert-True ($result.Output -match 'vcruntime140\.dll') "C ランタイムの DLL の名前がない: $($result.Output)"
-            Assert-Contains $result.Output 'docs/adr/0052-release-distribution.md' "一覧に足す前に読む文書がない: $($result.Output)"
+            $built = Build-Variant 'no-crt-static' 'release' @('--release') @(Get-RemapFlags) -ReplaceConfig
+            foreach ($key in $built.Keys) {
+                $result = Test-Replaced $key $built[$key]
+                Assert-Check $result @('追加の部品')
+                Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): " "ファイルの名前がない: $($result.Output)"
+                Assert-True ($result.Output -match 'vcruntime140\.dll') "C ランタイムの DLL の名前がない: $($result.Output)"
+                Assert-Contains $result.Output 'docs/adr/0052-release-distribution.md' "一覧に足す前に読む文書がない: $($result.Output)"
+            }
         }
         Invoke-Case 'C3' {
-            $exe = Build-Variant 'no-remap' 'release' @('--release') @()
-            Assert-Check (Test-Replaced $exeKey $exe) @('フォルダの場所')
+            $built = Build-Variant 'no-remap' 'release' @('--release') @()
+            foreach ($key in $built.Keys) {
+                $result = Test-Replaced $key $built[$key]
+                Assert-Check $result @('フォルダの場所')
+                Assert-Contains $result.Output "/$($key.Split('/')[1]) に" "ファイルの名前がない: $($result.Output)"
+            }
         }
         Invoke-Case 'C4' {
-            $exe = Build-Variant 'dev' 'debug' @() @(Get-RemapFlags)
-            Assert-Check (Test-Replaced $exeKey $exe) @('黒い窓')
+            $built = Build-Variant 'dev' 'debug' @() @(Get-RemapFlags)
+            $result = Test-Replaced $exeKey $built[$exeKey]
+            # dev の utattemix.exe は userenv.dll も読み込む。 配布のビルドは読み込まないので、許す一覧には足さない
+            Assert-Check $result @('追加の部品', '黒い窓')
+            Assert-Equal 'NG 追加の部品: utattemix.exe: 許した一覧にない DLL を読み込む: userenv.dll' (@($result.Lines -cmatch '^NG 追加の部品:') -join ' / ') 'dev だけの読み込みが違う'
+            Assert-Contains $result.Output 'NG 黒い窓: utattemix.exe の' "ファイルの名前がない: $($result.Output)"
+            $result = Test-Replaced $separatorKey $built[$separatorKey]
+            Assert-Check $result @('黒い窓')
+            Assert-Contains $result.Output 'NG 黒い窓: vox-separator.exe の' "ファイルの名前がない: $($result.Output)"
         }
     } else {
         foreach ($id in 'C2', 'C3', 'C4') { Write-Output "$id skip" }
     }
 
     Invoke-Case 'C5' {
+        foreach ($key in $addedKeys) {
+            $entries = Copy-Entries
+            $entries.Remove($key)
+            $result = Invoke-Check (New-Package $entries)
+            Assert-Check $result @('中身')
+            Assert-Contains $result.Output "NG 中身: $($key.Split('/')[1]) がない" "足りないファイルの名前がない: $($result.Output)"
+        }
         $entries = Copy-Entries
         $entries.Remove($licenseKey)
         $result = Invoke-Check (New-Package $entries)
@@ -875,6 +937,12 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
             $entries[$extra] = $utf8.GetBytes('x')
             Assert-Check (Invoke-Check (New-Package $entries)) @('中身')
         }
+        # 配らない DLL が入っていると落ちる
+        $entries = Copy-Entries
+        $entries["$realName/dxil.dll"] = $utf8.GetBytes('x')
+        $result = Invoke-Check (New-Package $entries)
+        Assert-Check $result @('中身')
+        Assert-Contains $result.Output 'NG 中身: 余分なものがある: dxil.dll' "余分なものの名前がない: $($result.Output)"
         $entries = [ordered]@{}
         foreach ($pair in (Copy-Entries).GetEnumerator()) { $entries[$pair.Key.Replace("$realName/", 'utattemix/')] = $pair.Value }
         $result = Invoke-Check (New-Package $entries)
@@ -990,7 +1058,43 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         Assert-Check (Test-Replaced $exeKey (Add-DelayImport $exe 'DXGI.DLL'))
         $result = Test-Replaced $exeKey (Add-DelayImport $exe 'evil.dll')
         Assert-Check $result @('追加の部品')
-        Assert-Contains $result.Output 'evil.dll' 'DLL の名前がない'
+        Assert-Contains $result.Output 'NG 追加の部品: utattemix.exe: 許した一覧にない DLL を読み込む: evil.dll' "どのファイルかが出ない: $($result.Output)"
+
+        # ほかの 3 つでも、通常と遅延の読み込みの表を見て、どのファイルかを出す。 Find は、そのファイルが通常の表で読む DLL
+        $targets = @(
+            @{ Key = $separatorKey; Find = "d3d12.dll`0"; Replacement = "evil3.dll`0" }
+            @{ Key = $onnxKey; Find = "dbghelp.dll`0"; Replacement = "evil007.dll`0" }
+            @{ Key = $dxcKey; Find = "ADVAPI32.dll`0"; Replacement = "evil0032.dll`0" }
+        )
+        foreach ($target in $targets) {
+            $name = $target.Key.Split('/')[1]
+            $original = (Copy-Entries)[$target.Key]
+            $evil = $target.Replacement.TrimEnd([char]0)
+            $result = Test-Replaced $target.Key (Set-Everywhere $original $latin1.GetBytes($target.Find) $latin1.GetBytes($target.Replacement))
+            Assert-Check $result @('追加の部品')
+            Assert-Contains $result.Output "NG 追加の部品: $($name): 許した一覧にない DLL を読み込む: $evil" "どのファイルかが出ない: $($result.Output)"
+            $result = Test-Replaced $target.Key (Add-DelayImport $original 'evil.dll')
+            Assert-Check $result @('追加の部品')
+            Assert-Contains $result.Output "NG 追加の部品: $($name): 許した一覧にない DLL を読み込む: evil.dll" "遅延の表のどのファイルかが出ない: $($result.Output)"
+        }
+
+        # UCRT は dxcompiler.dll だけに許す。 Visual C++ のランタイムはどれにも許さない
+        $ucrt = 'api-ms-win-crt-heap-l1-1-0.dll'
+        $dxc = (Copy-Entries)[$dxcKey]
+        Assert-Check (Test-Replaced $dxcKey (Add-DelayImport $dxc $ucrt))
+        foreach ($key in $exeKey, $separatorKey, $onnxKey) {
+            $result = Test-Replaced $key (Add-DelayImport (Copy-Entries)[$key] $ucrt)
+            Assert-Check $result @('追加の部品')
+            Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $ucrt" "UCRT を許している: $($result.Output)"
+        }
+        # dxcompiler.dll に許すのは、今読み込んでいる 11 個だけ
+        foreach ($denied in 'api-ms-win-crt-conio-l1-1-0.dll', 'vcruntime140.dll') {
+            $result = Test-Replaced $dxcKey (Add-DelayImport $dxc $denied)
+            Assert-Check $result @('追加の部品')
+            Assert-Contains $result.Output "NG 追加の部品: dxcompiler.dll: 許した一覧にない DLL を読み込む: $denied" "許している: $($result.Output)"
+        }
+        # 同じ ZIP に入れた DLL は読み込んでよい
+        Assert-Check (Test-Replaced $separatorKey (Add-DelayImport (Copy-Entries)[$separatorKey] 'onnxruntime.dll'))
     }
 
     Invoke-Case 'C14' {
@@ -1028,6 +1132,24 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
             Assert-True ($result.Code -eq 1) "$($name): 失敗するはずが終了コード $($result.Code): $($result.Output)"
             Assert-True ($result.Output -cmatch '(?m)^NG 追加の部品: .*読めない') "$($name): 読めないことが出ない: $($result.Output)"
         }
+        # ほかの 3 つも、途中で切れると落ちる。 署名の付いた DLL は末尾が署名なので、最後のセクションの 1 バイト手前でも切る
+        foreach ($key in $addedKeys) {
+            $name = $key.Split('/')[1]
+            $original = (Copy-Entries)[$key]
+            $end = [int](((Get-PeLayout $original).Sections | ForEach-Object { $_.RawPointer + $_.RawSize }) | Measure-Object -Maximum).Maximum
+            foreach ($length in [int][Math]::Floor($original.Length / 2), ($end - 1)) {
+                $cut = [byte[]]::new($length)
+                [System.Array]::Copy($original, $cut, $length)
+                $result = Test-Replaced $key $cut
+                Assert-True ($result.Code -eq 1) "$name ($length): 失敗するはずが終了コード $($result.Code): $($result.Output)"
+                Assert-Contains $result.Output "NG 追加の部品: $($name): 読み込みの表を読めない" "$name ($length): 読めないことが出ない: $($result.Output)"
+            }
+        }
+        $separator = (Copy-Entries)[$separatorKey]
+        $bytes = [byte[]]$separator.Clone(); $bytes[(Get-PeLayout $separator).Optional + 68] = 3
+        $result = Test-Replaced $separatorKey $bytes
+        Assert-Check $result @('黒い窓')
+        Assert-Contains $result.Output 'NG 黒い窓: vox-separator.exe のサブシステムが 3 である' "どのファイルかが出ない: $($result.Output)"
         # ZIP でないファイルと、ないファイル
         $zip = New-Package (Copy-Entries)
         Set-TextFile $zip 'not a zip'
@@ -1057,6 +1179,12 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
             $result = Test-Replaced $exeKey (Set-Everywhere $exe $case.Find $case.Replacement)
             Assert-Check $result @('検査が壊れている')
             Assert-Contains $result.Output $case.Message "文がない: $($result.Output)"
+        }
+        foreach ($key in $addedKeys) {
+            $name = $key.Split('/')[1]
+            $result = Test-Replaced $key (Set-Everywhere (Copy-Entries)[$key] $latin1.GetBytes('kernel32.dll') $latin1.GetBytes('oleaut32.dll'))
+            Assert-Check $result @('検査が壊れている')
+            Assert-Contains $result.Output "NG 検査が壊れている: $($name): KERNEL32.dll の読み込みを読み取れない" "どのファイルかが出ない: $($result.Output)"
         }
     }
 

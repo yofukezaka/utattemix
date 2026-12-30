@@ -22,7 +22,7 @@ function Test-Hash([string]$Path, [string]$Sha256) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $Sha256
 }
 
-# $Dll の url から $Path に取る。 entry があれば、url の先を ZIP として、その中の 1 つを取る
+# $Dll の url の先を $Path に取る
 function Save-Download($Dll, [string]$Path) {
     & $curl --fail --location --proto '=https,file' --retry 3 --silent --show-error --output $Path $Dll.url
     if ($LASTEXITCODE -ne 0) {
@@ -30,6 +30,7 @@ function Save-Download($Dll, [string]$Path) {
     }
 }
 
+# entry のある $Dll は url の先が ZIP なので、$ZipPath の中の entry を $Path に取り出す
 function Expand-Entry($Dll, [string]$ZipPath, [string]$Path) {
     try {
         $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
@@ -84,6 +85,9 @@ if (-not [System.IO.File]::Exists($listPath)) {
     throw "$listName がない。 戻してから、もう一度実行する"
 }
 $dlls = @([System.IO.File]::ReadAllText($listPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+if ($dlls.Count -eq 0) {
+    throw "$listName に DLL が 1 つもない。 直してから、もう一度実行する"
+}
 
 # name と sha256 は置き場所のパスになるので、何か取る前に、すべて確かめる
 foreach ($dll in $dlls) {

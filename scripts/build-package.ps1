@@ -3,6 +3,7 @@
 # PowerShell 7 で `pwsh scripts/build-package.ps1` として実行する。 引数はない。 版は vox-app の版から取る。
 #
 # ZIP に入れる DLL は get-package-dlls.ps1 が取り寄せる (target/package-dlls にあれば取り寄せない)。
+# DLL はビルドの前に読んで SHA-256 を確かめ、ZIP にはそのとき読んだものを入れる。
 #
 # 出力: dist/utattemix-<版>-windows-x64.zip と .zip.sha256。 最後の行に ZIP のパスを出す。
 # 失敗したときは 0 でない終了コードで終わり、その版の ZIP と .sha256 を、前に作ったものも含めて残さない。
@@ -63,6 +64,23 @@ function Remove-Files([string[]]$Paths) {
             [System.IO.Path]::GetFileName($path)
         }
     }
+}
+
+# DLL を読んで、読んだものの SHA-256 が一覧の値と合うことを確かめる。 ファイル名 → 中身 を返す。
+# ビルドの後で読むと、その間に置き場所が変わっても気づけないので、確かめたものをそのまま持っておく
+function Read-Dlls([string[]]$Paths) {
+    $list = @([System.IO.File]::ReadAllText((Join-Path $root 'packaging/separator-dlls.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+    $contents = [ordered]@{}
+    foreach ($path in $Paths) {
+        $name = [System.IO.Path]::GetFileName($path)
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        $hash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        if ($hash -cne ($list | Where-Object name -CEQ $name).sha256) {
+            throw "読んだ $name の SHA-256 が、packaging/separator-dlls.json の値と合わない。 target/package-dlls を消してから、もう一度実行する"
+        }
+        $contents[$name] = $bytes
+    }
+    return $contents
 }
 
 function ConvertTo-TomlString([string]$Value) {
@@ -145,7 +163,7 @@ try {
         }
 
         # 取り寄せに失敗するときに長いビルドを待たせないように、ビルドの前に行う
-        $dllPaths = @(& (Join-Path $PSScriptRoot 'get-package-dlls.ps1'))
+        $dlls = Read-Dlls @(& (Join-Path $PSScriptRoot 'get-package-dlls.ps1'))
 
         Invoke-ReleaseBuild
 
@@ -164,8 +182,11 @@ try {
                 # 日本語の名前を UTF-8 として記録する
                 $archive = [System.IO.Compression.ZipArchive]::new($zipStream, [System.IO.Compression.ZipArchiveMode]::Create, $false, [System.Text.Encoding]::UTF8)
                 try {
-                    foreach ($path in @($exePaths) + $dllPaths) {
+                    foreach ($path in $exePaths) {
                         Add-ZipEntry $archive "$name/$([System.IO.Path]::GetFileName($path))" ([System.IO.File]::ReadAllBytes($path))
+                    }
+                    foreach ($dllName in $dlls.Keys) {
+                        Add-ZipEntry $archive "$name/$dllName" $dlls[$dllName]
                     }
                     foreach ($entryName in $documents.Keys) {
                         $text = [System.IO.File]::ReadAllText((Join-Path $root $documents[$entryName]), [System.Text.Encoding]::UTF8)
