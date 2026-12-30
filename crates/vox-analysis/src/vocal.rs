@@ -37,14 +37,15 @@ pub struct AnalyzedNote {
     pub src: SourceRange,
     /// 中心音高 (セントの絶対値)。
     pub center: Cents,
-    /// 信頼度。 音符の範囲の解析のフレームの有声確率の平均。
+    /// 信頼度。 音符の範囲の有声のフレームの有声確率の平均。
     pub confidence: f64,
     /// 表現のタグ。
     pub tags: BTreeSet<ExpressionTag>,
 }
 
-/// `analyze_vocal` の結果。
+/// `analyze_vocal` と `analyze_reference_vocal` の結果。
 ///
+/// 音符の範囲に有声でないフレームが入りうるのは、`analyze_reference_vocal` の結果だけである。
 /// `notes` は元音源時刻の順で重ならない。 値の範囲は feature doc (f028) の `### 値の範囲` のとおりで、
 /// f029 の型の契約 (有限の値と範囲) を満たす。
 #[derive(Debug, Clone, PartialEq)]

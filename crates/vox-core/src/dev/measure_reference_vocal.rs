@@ -737,6 +737,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn notes_overlapping_no_truth_note_make_no_extra_boundary() {
+        let truth = [at(0, 1000, 6000.0)];
+        let result = [at(2000, 2100, 6000.0), at(2100, 2200, 6000.0)];
+        assert_eq!(breakdown_of(&truth, &result), Breakdown::default());
+    }
+
     /// 正解の 1 つの音符の中の列の内訳。
     fn inside_one_note(result: &[AnalyzedNote]) -> Breakdown {
         breakdown_of(&[at(0, 3000, 6000.0)], result)
