@@ -14,7 +14,8 @@ use vox_core::{
 
 use super::autosave::stopped_write_scene_with;
 use super::fonts_layout::SCALES;
-use super::project::accepts_close;
+use super::project::{CONFIRM, accepts_close, make_project};
+use super::switch_confirm::question;
 use super::*;
 use crate::separation_models_window::ModelWaitOutcome;
 
@@ -740,6 +741,42 @@ fn t7_the_download_continues_after_closing_the_window_and_in_a_new_project() {
     stop.release();
     models.wait_jobs();
     assert_eq!(models.downloaded_count(), 1);
+}
+
+#[test]
+fn t7_another_project_opens_without_waiting_for_the_download_or_the_gpu_probe() {
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    separator.hold();
+    let mut models = Models::with("f225-t7-open", &separator, |_, _| {});
+    let a = models.write_a();
+    let other = make_project(models.tmp.path(), "other", &[&a], &[2.0]);
+    models.open_window();
+    let stop = models.stop_at_the_second_file();
+
+    models.dialog.push_folder(Some(other));
+    models.file_item("開く…");
+    models.step_until("別のプロジェクトに切り替わらない", |f| {
+        !f.session().is_opening()
+    });
+
+    // ダウンロードと GPU の調べが終わる前に、確認を出さずに切り替わる
+    assert!(!models.has_label(CONFIRM));
+    assert!(!models.has_label(&question("other.voxproj")));
+    assert_eq!(
+        models.project_line().as_deref(),
+        Some("プロジェクト: other.voxproj")
+    );
+    assert_eq!(models.volume(), 2.0);
+    assert!(models.window_open());
+    assert_eq!(models.radio(FULL), (false, false), "まだ調べている");
+    assert!(models.has_label("ダウンロードしています… 42%"));
+    assert!(models.has_label("モデルをダウンロードしています: 蒸留版 42%"));
+
+    separator.release();
+    stop.release();
+    models.wait_jobs();
+    assert_eq!(models.downloaded_count(), 1);
+    assert!(models.error_messages().is_empty());
 }
 
 #[test]

@@ -23,8 +23,8 @@ use crate::test_doubles::separation::{
 use crate::test_doubles::stop::{StopHandle, StopPoint};
 use crate::test_support::{TempDir, WAIT_LIMIT, config, wait_idle};
 use crate::{
-    JobKind, ModelDownloadFailure, ModelDownloadResult, Session, SessionConfig, SessionEvent,
-    TransportError, ViewSettings,
+    JobKind, ModelCheck, ModelDownloadFailure, ModelDownloadResult, Session, SessionConfig,
+    SessionEvent, TransportError, ViewSettings,
 };
 
 const DISTILLED: &SeparationModel = &SMALL_MODELS[0];
@@ -787,6 +787,53 @@ fn model_download_continues_across_a_recovery() {
         [("本家版", ModelDownloadResult::Completed)]
     );
     assert!(session.separation_model_is_downloaded(FULL));
+}
+
+#[test]
+fn model_download_events_are_not_lost_when_a_held_project_replaces() {
+    let tmp = TempDir::new("download-held-open");
+    let transport = FakeTransport::new();
+    let (point, waiting) = StopPoint::new();
+    transport.hold_response("full.onnx", point);
+    let mut session = session(&tmp, &transport);
+    let project = tmp.path().join("p.voxproj");
+    assert!(session.save_project(
+        project.clone(),
+        ViewSettings::default(),
+        tmp.path().to_path_buf(),
+        false
+    ));
+    let mut events = Vec::new();
+    poll_until(&mut session, &mut events, |session, _| !session.is_saving());
+    // アプリと同じく、差し替えを保留して `replace_now` で切り替える
+    session.hold_replacement(true);
+    assert!(session.open_project(project).is_some());
+    poll_until(&mut session, &mut events, |session, _| {
+        session.has_pending_replacement()
+    });
+
+    start(&mut session, FULL);
+    waiting.wait_arrived();
+    session.cancel_job(session.model_download().unwrap().job);
+    events.clear();
+    poll_until(&mut session, &mut events, |session, _| {
+        !session.has_running_jobs()
+    });
+    session.report_unusable_model(DISTILLED, ModelCheck::Removed);
+    assert_eq!(finished(events), [], "終わりの出来事は持ち越されている");
+    let replaced = session.replace_now();
+    assert!(
+        replaced
+            .iter()
+            .any(|event| matches!(event, SessionEvent::ProjectOpened { .. }))
+    );
+    let next = session.poll();
+    assert!(next.contains(&SessionEvent::SeparationModelBroken {
+        model: DISTILLED,
+        removed: true
+    }));
+    assert_eq!(finished(next), [("本家版", ModelDownloadResult::Cancelled)]);
+    waiting.release();
 }
 
 #[test]
