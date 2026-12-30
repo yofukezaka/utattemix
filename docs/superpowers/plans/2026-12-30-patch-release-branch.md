@@ -133,7 +133,7 @@ gh pr view <PR の番号> --json headRefOid --jq .headRefOid
 
 ### 取り込み漏れの確かめ方
 
-節 3 の手順 2 の代わりに、準備の Issue に並べた直しの Issue の 1 件ごとに、枝への PR がマージ済みであることを、次の一覧と見比べる。
+節 3 の手順 2 の確認 (Issue がすべて閉じたこと) に加えて、準備の Issue に並べた直しの Issue の 1 件ごとに、枝への PR がマージ済みであることを、次の一覧と見比べる。
 
 ```powershell
 git fetch origin
