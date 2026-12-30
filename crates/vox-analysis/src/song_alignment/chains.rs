@@ -50,6 +50,17 @@ impl Chain {
         }
     }
 
+    /// 窓の全体が `span` (原曲の音高クラスのフレーム) に入る候補だけの続き。
+    pub(crate) fn entirely_within(&self, windows: &[Window], span: &Range<usize>) -> Chain {
+        let inside = |node: &&Candidate| {
+            let start = windows[node.window].start;
+            span.start <= start && start + WINDOW_FRAMES <= span.end
+        };
+        Chain {
+            nodes: self.nodes.iter().filter(inside).copied().collect(),
+        }
+    }
+
     /// 候補の度合いの平均。 候補がなければ `None`。
     pub(crate) fn mean_score(&self) -> Option<f64> {
         let sum: f64 = self.nodes.iter().map(|node| node.score).sum();
@@ -342,6 +353,18 @@ mod tests {
                 .is_some_and(|mean| (mean - 0.7).abs() < 1e-9)
         );
         assert_eq!(chain(&windows, &[]).mean_score(), None);
+    }
+
+    #[test]
+    fn only_the_windows_that_do_not_stick_out_of_the_span_are_entirely_within_it() {
+        // 窓は 200 フレームで、50 フレームおき。 窓 1 は 50..250、窓 3 は 150..350
+        let windows = windows_of(2000);
+        let whole = chain(&windows, &run(0..6, 0.0, 0.8));
+        let windows_in = |span| chain_windows(&[whole.entirely_within(&windows, &span)]).concat();
+        assert_eq!(windows_in(50..350), [1, 2, 3]);
+        assert_eq!(windows_in(51..350), [2, 3]);
+        assert_eq!(windows_in(50..349), [1, 2]);
+        assert_eq!(windows_in(50..249), [0; 0]);
     }
 
     /// 窓 `range` のすべてに、同じずれと度合いの候補。

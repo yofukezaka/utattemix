@@ -61,6 +61,11 @@ fn rms(pcm: &[f32]) -> f64 {
 
 /// 伴奏に、カラオケにない旋律 (RMS は伴奏の 3.5 分の 1) と雑音を足した音。
 fn with_melody(rate: u32, backing: &[f32]) -> Vec<f32> {
+    with_melody_of(rate, backing, 1.0 / 3.5)
+}
+
+/// 伴奏に、カラオケにない旋律 (RMS は伴奏の `level` 倍) と雑音を足した音。
+fn with_melody_of(rate: u32, backing: &[f32], level: f64) -> Vec<f32> {
     let seconds = backing.len() as f64 / f64::from(rate);
     let mut random = noise(50, 1.0, 2000)
         .into_iter()
@@ -83,7 +88,7 @@ fn with_melody(rate: u32, backing: &[f32]) -> Vec<f32> {
         start = end;
     }
     let melody = note_sequence(rate, seconds, &notes);
-    let gain = (rms(backing) / (3.5 * rms(&melody))) as f32;
+    let gain = (level * rms(backing) / rms(&melody)) as f32;
     let hiss = noise(51, 0.01, backing.len());
     backing
         .iter()
@@ -429,6 +434,21 @@ fn common_part(common: f64, before: u64, after: u64) -> Vec<f32> {
 }
 
 #[test]
+fn the_windows_sticking_out_of_a_common_part_do_not_lower_its_similarity() {
+    // 80 秒の原曲の 20 秒からの 33 秒が、カラオケの 12 秒からにある。 端の窓は無関係な音にはみ出す
+    for seed in [125, 167] {
+        let whole = backing(RATE, seed, 80.0, BPM, 0);
+        let karaoke = joined(&[
+            &backing(RATE, seed + 300, 12.0, BPM, 0),
+            &whole[at(20.0)..at(53.0)],
+            &backing(RATE, seed + 400, 20.0, BPM, 0),
+        ]);
+        let result = align(&with_melody(RATE, &whole), &karaoke);
+        assert_same_tempo(&result, -8.0, true);
+    }
+}
+
+#[test]
 fn wrong_candidates_at_the_ends_of_a_chain_do_not_lose_the_points_in_the_middle() {
     for common in [34.0, 36.0] {
         let result = align(&ORIGINAL, &common_part(common, 21, 22));
@@ -493,6 +513,92 @@ fn a_different_song_whose_chords_are_only_partly_alike_does_not_align() {
                         && details.similarity.is_some_and(|similarity| similarity < 0.65)
             ),
             "{name}: {result:?}"
+        );
+    }
+}
+
+/// 和音 (根音、3 度、5 度の順) の構成の変え方。
+type ChordChange = fn(&mut Vec<f64>);
+
+fn unchanged(_: &mut Vec<f64>) {}
+
+/// 根音の 10 半音か 11 半音上の、7 度の音を足す。
+fn with_seventh(chord: &mut Vec<f64>) {
+    let is_minor = chord[1] - chord[0] < 3.5;
+    chord.push(chord[0] + if is_minor { 10.0 } else { 11.0 });
+}
+
+fn without_third(chord: &mut Vec<f64>) {
+    chord.remove(1);
+}
+
+/// `backing` の和音の構成を `change` で変えた、長さ `seconds` 秒の伴奏。
+fn rearranged(seed: u64, seconds: f64, change: ChordChange) -> Vec<f32> {
+    let mut spec = AccompanimentSpec::new(RATE, seconds, BPM);
+    spec.chords = chords(seed, 0);
+    spec.chords.iter_mut().for_each(change);
+    spec.chord_gain = 3.0;
+    accompaniment(&spec).pcm
+}
+
+/// 同じ曲でも度合いが低くなる条件。 (名前、旋律の RMS の伴奏に対する比、カラオケの和音の変え方)
+const LESS_ALIKE: [(&str, f64, ChordChange); 3] = [
+    ("3 dB 大きい旋律", 1.413, unchanged),
+    ("7 度を足したカラオケ", 1.0, with_seventh),
+    ("3 度を抜いたカラオケ", 1.0, without_third),
+];
+
+#[test]
+fn a_whole_song_is_aligned_even_when_the_melody_or_the_chords_make_it_less_alike() {
+    for (name, melody_level, change) in LESS_ALIKE {
+        let song = with_melody_of(RATE, &BACKING, melody_level);
+        let result = align(&song, &rearranged(1, 80.0, change));
+        assert_same_tempo(&result, 0.0, false);
+        // 一部だけなら合わないとする、低い度合い
+        let (_, details) = aligned(&result);
+        assert!(
+            details
+                .similarity
+                .is_some_and(|similarity| similarity < 0.65),
+            "{name}: {details:?}"
+        );
+    }
+}
+
+#[test]
+fn a_different_song_does_not_align_with_a_loud_melody_or_other_chord_tones() {
+    // 度合いを見なければ「合う」になる組。 (原曲の種、カラオケの種、秒)
+    let pairs = [(1206, 8206, 60.0), (1209, 10209, 45.0), (1219, 10219, 60.0)];
+    for ((name, melody_level, change), (song, karaoke, seconds)) in
+        LESS_ALIKE.into_iter().zip(pairs)
+    {
+        let song = with_melody_of(RATE, &backing(RATE, song, seconds, BPM, 0), melody_level);
+        let result = align(&song, &rearranged(karaoke, seconds, change));
+        assert!(
+            matches!(
+                &result,
+                Some((SongAlignment::NotAligned, details))
+                    if details.reason == Some(SongMismatch::LowSimilarity)
+            ),
+            "{name}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_short_different_song_does_not_align_even_if_the_match_covers_all_of_it() {
+    // 36 秒の曲では、偶然の続きが曲の 9 割以上になることがある
+    for (song, karaoke) in [(1070, 8070), (1093, 8093)] {
+        let song = with_melody_of(RATE, &backing(RATE, song, 36.0, BPM, 0), 1.0);
+        let result = align(&song, &backing(RATE, karaoke, 36.0, BPM, 0));
+        assert!(
+            matches!(
+                &result,
+                Some((SongAlignment::NotAligned, details))
+                    if details.reason == Some(SongMismatch::LowSimilarity)
+                        && details.span.is_some_and(|(start, end)| end.0 - start.0 >= 32.4)
+            ),
+            "{karaoke}: {result:?}"
         );
     }
 }

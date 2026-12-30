@@ -18,8 +18,8 @@ use span::{choose_chain, is_partial, matched_span};
 use time_points::{TimeRelation, time_relation};
 use tuning::{
     BEAT_SECONDS_DEFAULT, BEAT_SECONDS_MAX, BEAT_SECONDS_MIN, CHROMA_END, CHROMA_FRAME_SECONDS,
-    KARAOKE_ENVELOPE_END, MATCH_SCORE_MIN, MIN_MATCH_FRAMES, MIN_SECONDS, RESAMPLE_END,
-    ROTATION_END, SONG_ENVELOPE_END, WINDOW_END,
+    KARAOKE_ENVELOPE_END, MIN_MATCH_FRAMES, MIN_SECONDS, PARTIAL_SCORE_MIN, RESAMPLE_END,
+    ROTATION_END, SONG_ENVELOPE_END, WHOLE_SCORE_FRAMES_MIN, WINDOW_END,
 };
 use windows::{Window, choose_rotation, window_candidates, windows_of};
 
@@ -73,7 +73,7 @@ pub struct SongAlignmentDetails {
     pub ratio_range: Option<(f64, f64)>,
     /// 選んだ続きが合う、原曲の範囲。
     pub span: Option<(Seconds, Seconds)>,
-    /// 選んだ続きの、合う範囲の中の窓の候補の度合いの平均。 続きがないか、範囲の中に候補がなければ
+    /// 選んだ続きの、全体が合う範囲に入る窓の候補の度合いの平均。 続きがないか、そういう窓がなければ
     /// `None`。
     pub similarity: Option<f64>,
     pub competitor: Option<CompetitorDetails>,
@@ -226,35 +226,34 @@ fn compare(
     )?;
 
     let chains = longest_chains(&candidates, &windows, beat);
-    // 続きごとの、合う範囲と、度合い、競合、「合わない」の理由
+    // 続きごとの、合う範囲と、一部だけか、度合い、競合、「合わない」の理由
     let (spans, judged): (Vec<Range<usize>>, Vec<_>) = chains
         .iter()
         .map(|chain| {
             let span = matched_span(chain, &windows, &song_chroma, &karaoke_chroma, rotation);
-            // 範囲の外の窓 (カラオケにない所にはみ出す窓) は、どの位置でも度合いが低いので、度合いと
-            // 競合は範囲の中の窓で調べる。 短いか度合いの低い続きは、競合を調べるまでもなく合わない
+            // 範囲の外の窓 (カラオケにない所にはみ出す窓) は、どの位置でも度合いが低いので、競合は範囲の
+            // 中の窓で調べる。 短いか度合いの低い続きは、競合を調べるまでもなく合わない
             let inside = chain.within(&windows, &span);
-            // 範囲の中に候補のない続きは、度合いを 0 とする
-            let similarity = inside.mean_score();
+            // 度合いの平均は、全体が範囲に入る窓だけで取る。 端ではみ出す窓も入れると、範囲が短いほど
+            // 平均が下がる。 そういう窓のない続きは、度合いを 0 とする
+            let similarity = chain.entirely_within(&windows, &span).mean_score();
             let score = similarity.unwrap_or(0.0);
-            let competitor = rejection(&span, score, None)
+            let partial = is_partial(chain, &span, &windows, &song_chroma, &karaoke_chroma);
+            let competitor = rejection(&span, partial, score, None)
                 .is_none()
                 .then(|| closest_competitor(&inside, &candidates, &windows, beat))
                 .flatten();
-            let reason = rejection(&span, score, competitor.as_ref());
-            (span, (similarity, competitor, reason))
+            let reason = rejection(&span, partial, score, competitor.as_ref());
+            (span, (partial, similarity, competitor, reason))
         })
         .unzip();
     // 長いだけで合わない続きに、合う続きが隠れないように、合わない理由のないものから選ぶ
-    let rejected: Vec<bool> = judged
-        .iter()
-        .map(|(_, _, reason)| reason.is_some())
-        .collect();
+    let rejected: Vec<bool> = judged.iter().map(|(.., reason)| reason.is_some()).collect();
     let Some(chosen) = choose_chain(&spans, &rejected) else {
         return Some(Err(SongMismatch::NoCandidate));
     };
     let (chain, span) = (&chains[chosen], &spans[chosen]);
-    let (similarity, competitor, rejected_reason) = judged[chosen];
+    let (partial, similarity, competitor, rejected_reason) = judged[chosen];
     let seconds_of = |frame: usize| frame as f64 * CHROMA_FRAME_SECONDS;
     let span_seconds = seconds_of(span.start)..seconds_of(span.end);
     details.span = Some((Seconds(span_seconds.start), Seconds(span_seconds.end)));
@@ -301,33 +300,43 @@ fn compare(
     }
     Some(Ok(AlignedSongs {
         position: Seconds(position),
-        partial: is_partial(chain, span, &windows, &song_chroma, &karaoke_chroma),
+        partial,
         tempo,
     }))
 }
 
 /// `chosen` が、合わない理由を考えずに選ぶ続き (一番長く合うもの) でないか。
 ///
-/// そういう続きは、テンポが同じときだけ採る。 一番長い続きが競合に負けたあとの次の続きは、誤った
-/// 位置のまま「テンポが違う」になることがある。 間違った位置へ動かさないことを、合う組を増やす
-/// ことより優先する。
+/// そういう続きは、テンポが同じときだけ採る。 一番長い続きが、似ている度合いの低さか競合で外れた
+/// あとの次の続きは、誤った位置のまま「テンポが違う」になることがある。 間違った位置へ動かさない
+/// ことを、合う組を増やすことより優先する。
 ///
-/// 限界: テンポも構成も違う曲 (短い版など) で、正しい続きより長い続きが競合に負けると、正しい続き
-/// があっても「合わない」になる。
+/// 限界: テンポも構成も違う曲 (短い版など) で、正しい続きより長い続きが同じ理由で外れると、正しい
+/// 続きがあっても「合わない」になる。
 fn is_passed_over(spans: &[Range<usize>], chosen: usize) -> bool {
     choose_chain(spans, &vec![false; spans.len()]) != Some(chosen)
 }
 
 /// 続きの範囲の長さ、範囲の中の度合いの平均 `score`、競合から決まる「合わない」の理由。 合うなら
 /// `None`。
+///
+/// 要る度合いは、曲の一部だけの続き (`partial`) か、曲の全体の続きかで変える。 旋律が大きい曲や、
+/// 和音の構成が違うカラオケでは、正しい続きの度合いも低い。 違う曲の度合いも同じだけ下がるので、
+/// 度合いだけでは分けられず、曲のどれだけが続くかも証拠に使う。
 fn rejection(
     span: &Range<usize>,
+    partial: bool,
     score: f64,
     competitor: Option<&Competitor>,
 ) -> Option<SongMismatch> {
+    let is_alike = if partial {
+        score >= PARTIAL_SCORE_MIN
+    } else {
+        score * span.len() as f64 >= WHOLE_SCORE_FRAMES_MIN
+    };
     if span.len() < MIN_MATCH_FRAMES {
         Some(SongMismatch::ShortMatch)
-    } else if score < MATCH_SCORE_MIN {
+    } else if !is_alike {
         Some(SongMismatch::LowSimilarity)
     } else if competitor.is_some_and(|found| found.wins) {
         Some(SongMismatch::Ambiguous)
@@ -381,45 +390,72 @@ mod tests {
 
     #[test]
     fn a_span_of_300_frames_is_long_enough_and_299_is_not() {
-        assert_eq!(rejection(&(100..400), 1.0, None), None);
-        assert_eq!(
-            rejection(&(100..399), 1.0, None),
-            Some(SongMismatch::ShortMatch)
-        );
+        for partial in [true, false] {
+            assert_eq!(rejection(&(100..400), partial, 1.0, None), None);
+            assert_eq!(
+                rejection(&(100..399), partial, 1.0, None),
+                Some(SongMismatch::ShortMatch)
+            );
+        }
     }
 
     #[test]
-    fn a_long_span_of_too_low_similarity_is_rejected_for_it() {
-        assert_eq!(rejection(&(0..300), 0.65, None), None);
-        assert_eq!(
-            rejection(&(0..300), 0.6499, None),
-            Some(SongMismatch::LowSimilarity)
-        );
-        // 度合いが低ければ、競合より先に度合いが低いとする
-        assert_eq!(
-            rejection(&(0..300), 0.5, Some(&competitor(true))),
-            Some(SongMismatch::LowSimilarity)
-        );
-        // 短ければ、度合いより先に短いとする
-        assert_eq!(
-            rejection(&(0..299), 0.5, None),
-            Some(SongMismatch::ShortMatch)
-        );
+    fn a_partial_span_needs_a_similarity_of_0_65_however_long_it_is() {
+        for frames in [300, 3000] {
+            assert_eq!(rejection(&(0..frames), true, 0.65, None), None);
+            assert_eq!(
+                rejection(&(0..frames), true, 0.6499, None),
+                Some(SongMismatch::LowSimilarity),
+                "{frames}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_span_of_the_whole_song_needs_less_similarity_the_longer_it_is() {
+        for (frames, enough, too_low) in [(300, 0.5, 0.4999), (2400, 0.0625, 0.0624)] {
+            assert_eq!(
+                rejection(&(0..frames), false, enough, None),
+                None,
+                "{frames}"
+            );
+            assert_eq!(
+                rejection(&(0..frames), false, too_low, None),
+                Some(SongMismatch::LowSimilarity),
+                "{frames}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_low_similarity_is_told_before_a_competitor_and_after_a_short_span() {
+        for partial in [true, false] {
+            assert_eq!(
+                rejection(&(0..300), partial, 0.3, Some(&competitor(true))),
+                Some(SongMismatch::LowSimilarity)
+            );
+            assert_eq!(
+                rejection(&(0..299), partial, 0.3, None),
+                Some(SongMismatch::ShortMatch)
+            );
+        }
     }
 
     #[test]
     fn a_long_span_is_ambiguous_only_when_the_competitor_wins() {
         let lost = competitor(false);
         let won = competitor(true);
-        assert_eq!(rejection(&(0..300), 1.0, Some(&lost)), None);
-        assert_eq!(
-            rejection(&(0..300), 1.0, Some(&won)),
-            Some(SongMismatch::Ambiguous)
-        );
-        // 短ければ、競合より先に短いとする
-        assert_eq!(
-            rejection(&(0..299), 1.0, Some(&won)),
-            Some(SongMismatch::ShortMatch)
-        );
+        for partial in [true, false] {
+            assert_eq!(rejection(&(0..300), partial, 1.0, Some(&lost)), None);
+            assert_eq!(
+                rejection(&(0..300), partial, 1.0, Some(&won)),
+                Some(SongMismatch::Ambiguous)
+            );
+            // 短ければ、競合より先に短いとする
+            assert_eq!(
+                rejection(&(0..299), partial, 1.0, Some(&won)),
+                Some(SongMismatch::ShortMatch)
+            );
+        }
     }
 }
