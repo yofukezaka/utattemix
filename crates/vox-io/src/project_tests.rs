@@ -1369,9 +1369,7 @@ fn s8_an_invalid_project_json_wins_over_a_newer_history_header() {
     edit_json(&dir, "project.json", |v| {
         v["document"]["tracks"][0]["name"] = json!("")
     });
-    let mut bytes = read_bytes(&dir.join("history.bin"));
-    bytes[8..12].copy_from_slice(&8u32.to_le_bytes());
-    write_bytes(&dir.join("history.bin"), &bytes);
+    set_history_header_version(&dir, 11);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
 
@@ -3157,7 +3155,14 @@ fn p7_removing_any_required_key_of_project_json_cannot_be_opened() {
         ("/view", "track_list_width"),
         ("/view", "inspector_width"),
     ];
-    for key in ["hash", "path", "sample_rate", "channels", "frames"] {
+    for key in [
+        "hash",
+        "path",
+        "sample_rate",
+        "channels",
+        "frames",
+        "generated",
+    ] {
         cases.push(("/sources/0", key));
     }
     for key in TRACK_KEYS {
@@ -3166,7 +3171,7 @@ fn p7_removing_any_required_key_of_project_json_cannot_be_opened() {
     for key in ["toolbar", "track_list", "inspector", "transport", "status"] {
         cases.push(("/view/panels", key));
     }
-    assert_eq!(cases.len(), 11 + 5 + 15 + 5);
+    assert_eq!(cases.len(), 11 + 6 + 15 + 5);
     for (pointer, key) in cases {
         assert_cannot_open_v10(&format!("{pointer}/{key} がない"), |v| {
             remove_key(v, pointer, key)
@@ -11410,6 +11415,35 @@ fn saved_marked(label: &str) -> (TempDir, PathBuf) {
         Ok(())
     );
     (tmp, dir)
+}
+
+#[test]
+fn the_writer_refuses_a_generated_mark_the_reader_would_reject() {
+    // 境界: モデルの識別子は空 (0 文字) なら書けず、1 文字なら書ける
+    for (model, writable) in [("", false), ("x", true)] {
+        let (mut data, history) = marked_project();
+        data.sources[0].generated = Some(GeneratedFrom {
+            from: SourceHash([0xbb; 32]),
+            model: model.to_string(),
+        });
+        assert_eq!(
+            crate::project_format::encode_project(&data, 10).is_some(),
+            writable,
+            "encode_project: {model:?}"
+        );
+        let tmp = TempDir::new("writer-generated");
+        let dir = tmp.path().join("song.voxproj");
+        let expected = if writable {
+            Ok(())
+        } else {
+            Err(SaveError::WriteFailed)
+        };
+        assert_eq!(
+            write_project(&dir, &data, &history, &RealFileOps, 10),
+            expected,
+            "write_project: {model:?}"
+        );
+    }
 }
 
 /// 版 10 のフォルダを版 9 の本当の形にする (`sources[]` から `generated` の鍵を除き、版の番号を 9 にする)。

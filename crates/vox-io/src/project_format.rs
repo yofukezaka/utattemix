@@ -884,18 +884,26 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
         sources: data
             .sources
             .iter()
-            .map(|source| SourceJson {
-                hash: source.hash.to_string(),
-                path: source.path.to_string_lossy().into_owned(),
-                sample_rate: u64::from(source.sample_rate),
-                channels: u64::from(source.channels),
-                frames: source.frames.0,
-                generated: source.generated.as_ref().map(|generated| GeneratedJson {
-                    from: generated.from.to_string(),
-                    model: generated.model.clone(),
-                }),
+            .map(|source| {
+                let generated = match &source.generated {
+                    // 読む側は空の `model` を拒むので、書かない
+                    Some(generated) if generated.model.is_empty() => return None,
+                    Some(generated) => Some(GeneratedJson {
+                        from: generated.from.to_string(),
+                        model: generated.model.clone(),
+                    }),
+                    None => None,
+                };
+                Some(SourceJson {
+                    hash: source.hash.to_string(),
+                    path: source.path.to_string_lossy().into_owned(),
+                    sample_rate: u64::from(source.sample_rate),
+                    channels: u64::from(source.channels),
+                    frames: source.frames.0,
+                    generated,
+                })
             })
-            .collect(),
+            .collect::<Option<Vec<_>>>()?,
         document: document_json(&data.document)?,
         view: ViewJson {
             pixels_per_second: view.pixels_per_second,

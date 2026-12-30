@@ -988,7 +988,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 - 保存形式の版10（f222）：`project.json` と `history.bin` のスキーマバージョンを10にする。加えた鍵は必須とする。
   - 役割の名前に `OriginalKaraoke` を加える。
   - `project.json` の `sources[]` の各項目に `generated` を加える（鍵の順は `hash`、`path`、`sample_rate`、`channels`、`frames`、`generated`）。`null` か `{"from": 分離元の音源のハッシュ（64 桁の小文字の 16 進）, "model": モデルの識別子}`。
-  - 版10の読み込みで不正とするもの（プロジェクトを開けない）：`generated` の鍵がない、`null` でもオブジェクトでもない、`from` がないか 64 桁の小文字の 16 進でない、`model` がないか文字列でないか空。知らない鍵は無視する。知らないモデルの識別子は不正にしない（モデルの一覧が後で変わっても開けるようにする）。
+  - 版10の読み込みで不正とするもの（プロジェクトを開けない）：`generated` の鍵がない、`null` でもオブジェクトでもない、`from` がないか 64 桁の小文字の 16 進でない、`model` がないか文字列でないか空。知らない鍵は無視する。知らないモデルの識別子は不正にしない（モデルの一覧が後で変わっても開けるようにする）。書く側も `model` が空の印は書かず、保存を失敗（`SaveError::WriteFailed`）にする。
   - 印は音源の登録（`SourceRegistry`。`### 音源（Source）`）に付き、Undo の対象でなく、`history.bin` には書かない。印のある音源の場所の決め方は f223 で作る（それまでは、ほかの音源と同じく `path` を読む）。画面の操作で印が付くことはない。
   - 移行：`migrate_project_v9_to_v10`・`migrate_history_v9_to_v10`（`crates/vox-io/src/project.rs`。`Migrations::default()` の2つの列の末尾に足す）で、`project.json` の `sources[]` の各項目に `"generated": null` を加える。トラックと `history.bin` の中身は変えない。版1〜8は版9を経て版10にする。自動保存と復旧も同じ形式と移行を使う。
   - 版10で保存したプロジェクトは、版9までのアプリでは今の版より新しい版として開けない（`OpenError::NewerVersion`）。版9までのプロジェクトは、新しいアプリで版10に移行して開ける。
