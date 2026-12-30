@@ -981,7 +981,8 @@ fn a_failed_time_update_is_logged_and_the_relink_still_completes() {
 // ---- f222: 分離した音源の印とミュートは、再リンクで変わらない ----
 
 /// `a.wav` を役割「オリジナルボーカル」(ミュート OFF) で読み込み、もう 1 本を足して保存し、`a.wav` の音源に分離の印を
-/// 書いてから `a.wav` を削除した状態。
+/// 書いてから `a.wav` を削除した状態。 印のある音源は `sources\` から読むので、そこにファイルのないこの状態では、
+/// 開くと参照切れになる。
 fn marked_fixture() -> Fixture {
     let mut writer = Rig::new();
     let a_path = writer.tmp.write("a.wav", &l1_wav());

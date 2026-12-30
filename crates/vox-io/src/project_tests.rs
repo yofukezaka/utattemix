@@ -12029,3 +12029,41 @@ fn f223_t6_a_replaced_broken_file_stays_replaced_when_the_save_fails() {
         );
     }
 }
+
+#[test]
+fn f223_an_empty_sources_folder_that_was_there_stays_after_a_save() {
+    let outside = TempDir::new("f223-empty-folder-session");
+    let existing = || {
+        let tmp = TempDir::new("f223-empty-folder");
+        let dir = tmp.path().join("song.voxproj");
+        std::fs::create_dir_all(dir.join("sources")).unwrap();
+        std::fs::write(dir.join("project.json"), b"previous").unwrap();
+        (tmp, dir)
+    };
+
+    // 保存の失敗の後
+    for (label, fs) in f223_failures() {
+        let (_tmp, dir) = existing();
+        let sources = [
+            source_file_at(outside.path(), "a.wav", WAV_1),
+            source_file_at(outside.path(), "b.wav", WAV_2),
+        ];
+
+        let result = save_with_files(&dir, 2.0, &sources, &[one_frame()], &fs);
+
+        assert_eq!(result, Err(SaveError::WriteFailed), "{label}");
+        assert_eq!(names_in(&dir.join("sources")), Some(Vec::new()), "{label}");
+    }
+
+    // 使えない音源だけの保存の後
+    let (_tmp, dir) = existing();
+    let gone = SourceFile {
+        hash: SourceHash(*blake3::hash(WAV_1).as_bytes()),
+        path: outside.path().join("gone.wav"),
+    };
+
+    let result = save_with_files(&dir, 2.0, &[gone], &[], &RealFileOps);
+
+    assert_eq!(result.map(|saved| saved.unusable.len()), Ok(1));
+    assert_eq!(names_in(&dir.join("sources")), Some(Vec::new()));
+}

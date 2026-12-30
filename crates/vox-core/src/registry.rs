@@ -1,7 +1,7 @@
 //! ソースの登録簿。 ドキュメントの版には入れず、Undo/Redo で変わらない。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use vox_io::{PcmMap, PcmPin};
@@ -10,6 +10,7 @@ use vox_model::{Source, SourceHash};
 use crate::peaks::WaveformPeaks;
 
 /// 参照切れのソースの状態 (プロジェクトを開いたときに決まる)。 `path` は `project.json` の `sources[].path`。
+/// 中に置く音源 (分離の印があるもの) の `path` は、理由を決めた `sources\` の下の場所。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MissingKind {
     /// パスのファイルがない (パスが絶対パスでないものを含む)。
@@ -38,8 +39,9 @@ struct Entry {
 
 /// ソースの登録簿 (ハッシュ → ソースの情報)。
 ///
-/// 同じハッシュのソースは 1 件だけ持ち、最初に登録したパスのまま変えない。 プロジェクトを開いたときの参照切れの
-/// ソースは、`project.json` の値のまま登録し、サンプルとピークを持たない。
+/// 同じハッシュのソースは 1 件だけ持つ。 パス (読む場所) は最初に登録したままで、替えるのは、参照切れの解消と、
+/// 保存で中に置く音源を写した後の `set_place` だけ。 プロジェクトを開いたときの参照切れのソースは、`project.json` の
+/// 値で登録し (中に置く音源のパスは、先頭の候補の場所)、サンプルとピークを持たない。
 #[derive(Default)]
 pub struct SourceRegistry {
     entries: HashMap<SourceHash, Entry>,
@@ -128,13 +130,24 @@ impl SourceRegistry {
         true
     }
 
-    /// 参照切れのソースを、`source` (`project.json` の値) のまま登録する。 `pin` は要素が持ち続ける
+    /// 参照切れのソースを、`source` のまま登録する。 `pin` は要素が持ち続ける
     /// (ソースの `.pcm` を掃除から守る)。 すでにあれば何も変えない (`pin` は手放す)。
     pub(crate) fn register_missing(&mut self, source: Source, kind: MissingKind, pin: PcmPin) {
         self.entries.entry(source.hash).or_insert(Entry {
             source,
             content: Content::Missing { kind, _pin: pin },
         });
+    }
+
+    /// `hash` の読む場所が今も `from` なら `to` に替えて `true`。 中身 (サンプル、印) は変えない。
+    pub(crate) fn set_place(&mut self, hash: &SourceHash, from: &Path, to: PathBuf) -> bool {
+        match self.entries.get_mut(hash) {
+            Some(entry) if entry.source.path == from => {
+                entry.source.path = to;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// ソースのサンプルのメモリマップ (レンダリングが読む。 登録簿が生きている間、共有して持つ)。

@@ -3473,12 +3473,23 @@ fn a_generated_mark_survives_the_recovery_of_an_autosave() {
     let hash = writer.rig.session().document().tracks()[1].source;
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
     write_generated_mark(&folder, &hash);
+    // 印のある音源は `sources\` から読む。 中身は `writer_with_unmuted_originals` の `vocal.wav`
+    let sources = folder.join("sources");
+    std::fs::create_dir_all(&sources).unwrap();
+    let vocal = wav_f32(1, 48000, &[0.25; 4]);
+    std::fs::write(sources.join(format!("{hash}.wav")), vocal).unwrap();
     let mut app = App::start(base, vec![writer]);
     let leftover = app.only();
 
     app.recover(&leftover);
     app.settle();
 
+    assert_eq!(app.session().registry().missing(&hash), None);
+    // 強制の自動保存は、中に置く音源のパスを相対で書く
+    assert_eq!(
+        read_json(&app.rig.folder(), "project.json")["sources"][1]["path"],
+        json!(format!("sources\\{hash}.wav"))
+    );
     assert_eq!(
         registered_generated_mark(&app.rig.rig, &hash),
         Some(generated_mark())

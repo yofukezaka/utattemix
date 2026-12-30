@@ -45,7 +45,8 @@ pub fn is_same_place(a: &Path, b: &Path) -> bool {
     place_key(a) == place_key(b)
 }
 
-fn place_key(path: &Path) -> String {
+/// 場所を比べるための文字列。 絶対パスにして小文字にする。 `is_same_place` と同じ規則で、ファイル操作はしない。
+pub fn place_key(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     // 区切り文字の書き方と末尾の区切りの違いをなくす
     let normalized: PathBuf = absolute.components().collect();
@@ -117,6 +118,8 @@ fn write_and_place(
         hasher.update(&buffer[..read]);
         writer.write_all(&buffer[..read])?;
     }
+    // 置き換える前に閉じる (`from` が置き先と同じファイルのこともある)
+    drop(reader);
     writer.flush()?;
     drop(writer);
     if hasher.finalize().as_bytes() != &hash.0 {

@@ -405,7 +405,8 @@ impl VoxApp {
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice
-            | SessionEvent::OutputUnusable { .. } => {}
+            | SessionEvent::OutputUnusable { .. }
+            | SessionEvent::ProjectSourceNotSaved { .. } => {}
             SessionEvent::ExportOverwriteConfirmNeeded { path } => {
                 self.queue_export_overwrite_question(env.ctx, path);
             }

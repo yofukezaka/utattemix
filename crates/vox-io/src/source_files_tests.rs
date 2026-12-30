@@ -2,6 +2,8 @@
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use vox_model::SourceHash;
 
@@ -55,6 +57,34 @@ struct CopyFs {
     fail_write_after: Option<usize>,
     fail_sync_all: bool,
     fail_rename: bool,
+    /// 開いたまま閉じていない読み取り口の数。
+    open_readers: Arc<AtomicUsize>,
+    /// リネームを呼んだ時点の `open_readers`。
+    open_readers_at_rename: Mutex<Vec<usize>>,
+}
+
+/// 閉じると `open` を 1 減らす読み取り口。
+struct CountedReader {
+    inner: Box<dyn ReadSeek + Send>,
+    open: Arc<AtomicUsize>,
+}
+
+impl Drop for CountedReader {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Read for CountedReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for CountedReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
 }
 
 fn injected() -> io::Error {
@@ -112,6 +142,11 @@ impl FileOps for CopyFs {
             return Err(injected());
         }
         let inner = RealFileOps.open_read(path)?;
+        self.open_readers.fetch_add(1, Ordering::SeqCst);
+        let inner: Box<dyn ReadSeek + Send> = Box::new(CountedReader {
+            inner,
+            open: Arc::clone(&self.open_readers),
+        });
         match self.fail_read_after {
             Some(after) => Ok(Box::new(FailingReader {
                 inner,
@@ -152,6 +187,10 @@ impl FileOps for CopyFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.open_readers_at_rename
+            .lock()
+            .unwrap()
+            .push(self.open_readers.load(Ordering::SeqCst));
         if self.fail_rename {
             return Err(injected());
         }
@@ -265,6 +304,17 @@ fn a_correct_original_is_copied_byte_for_byte_into_a_new_folder() {
         content()
     );
     assert_eq!(std::fs::read(&from).unwrap(), content(), "元は変わらない");
+}
+
+#[test]
+fn the_original_is_closed_before_the_copy_is_renamed_into_place() {
+    let (_tmp, from, folder) = setup("copy-closed");
+    let fs = CopyFs::default();
+
+    let result = copy_source_file(&fs, &from, &folder, &hash_of(&content()));
+
+    assert_eq!(result.ok(), Some(CopyOutcome::Copied));
+    assert_eq!(*fs.open_readers_at_rename.lock().unwrap(), vec![0]);
 }
 
 #[test]

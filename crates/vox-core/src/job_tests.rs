@@ -790,6 +790,7 @@ fn the_three_definitions_name_their_threads_with_the_existing_prefixes() {
     );
     let open = OpenJob::new(
         "p.voxproj".into(),
+        vec!["p.voxproj".into()],
         "p.voxproj".to_string(),
         "cache".into(),
         env(),

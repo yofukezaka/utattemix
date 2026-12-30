@@ -18,6 +18,7 @@ use vox_io::autosave_files::SessionDir;
 use vox_io::project::{
     HistoryData, Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix,
 };
+use vox_io::source_files::{SourceFile, source_file_path};
 use vox_io::{
     Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps, app_data_base,
 };
@@ -54,7 +55,7 @@ use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
 use crate::project_session::{
-    OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
+    OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, generated_sources, run_save,
 };
 use crate::recent_projects::{
     RecentOp, RecentProjects, RecentProjectsWriter, RecentWriteResult, read_recent_projects,
@@ -91,6 +92,13 @@ pub enum SessionEvent {
     ProjectSaved { path: PathBuf },
     /// `path` (プロジェクトのフォルダ) への保存が失敗した。 前回保存した内容は変わっていない。
     ProjectSaveFailed { path: PathBuf, error: SaveError },
+    /// 成功した保存で、中に置く音源 `source` のファイルをプロジェクトに入れられなかった。 `ProjectSaved` の直後に、
+    /// 音源ごとに 1 つ出す。 `document` はその音源を使う版で、今の版が使っていれば今の版、なければ編集履歴の中で
+    /// 最も後ろの版 (保存の最中の編集で編集履歴からなくなっていれば、保存を始めた時点の版)。
+    ProjectSourceNotSaved {
+        source: SourceHash,
+        document: Arc<Document>,
+    },
     /// 保存先 `path` に別のプロジェクトがある。 何も書いていない。 UI が確認し、「上書きする」なら
     /// `save_project` を `confirm_overwrite: true` でもう一度呼ぶ。
     ProjectOverwriteConfirmNeeded { path: PathBuf },
@@ -424,6 +432,8 @@ struct PendingReplacement {
 struct Saving {
     dir: PathBuf,
     version: VersionId,
+    /// 保存を始めた時点の編集履歴の版。 写せなかった音源を使う版を、後の編集で編集履歴からなくなっても示すため。
+    versions: Vec<Arc<Document>>,
     relink_count: u64,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -565,6 +575,12 @@ impl Session {
 
     pub fn registry(&self) -> &SourceRegistry {
         &self.registry
+    }
+
+    /// 保存の最中に読む場所が替わった状態を作る (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn registry_mut_for_test(&mut self) -> &mut SourceRegistry {
+        &mut self.registry
     }
 
     /// 最後に確定した版に、線とずれたトラックがあるか (`has_timing_off_the_lines`)。 ドラッグの途中の仮の版は見ない。
@@ -2460,11 +2476,12 @@ impl Session {
         }
         let dir = ensure_voxproj_suffix(&dir);
         let version = self.history.current_id();
+        let versions = self.history.versions().to_vec();
         let job = SaveJob {
             dir: dir.clone(),
             current_project: self.project_path.clone(),
             confirm_overwrite,
-            versions: self.history.versions().to_vec(),
+            versions: versions.clone(),
             position: self.history.position(),
             registry_sources: self.registry.all_sources(),
             analysis: self
@@ -2476,6 +2493,7 @@ impl Session {
                 .pitch_marks
                 .referenced_by(self.history.versions()),
             vocal_alignments: self.vocal_alignments.referenced_by(self.history.versions()),
+            sources: generated_sources(self.history.versions(), &self.registry),
             view,
             base_dir,
             fs: Arc::clone(&self.config.fs),
@@ -2504,6 +2522,7 @@ impl Session {
         self.saving = Some(Saving {
             dir,
             version,
+            versions,
             relink_count: self.relink_count,
             handle,
         });
@@ -2613,7 +2632,7 @@ impl Session {
                 let _ = handle.join();
             }
             match outcome {
-                SaveOutcome::Saved => {
+                SaveOutcome::Saved { copied, unusable } => {
                     // 保存を始めた時点の版を「最後に保存した版」にし、保存先を新しいプロジェクトのパスにする
                     self.last_saved = saving.version;
                     self.saved_relink_count = saving.relink_count;
@@ -2622,7 +2641,12 @@ impl Session {
                     self.recovered_dirty = false;
                     tracing::info!(path = %saving.dir.display(), "project saved");
                     self.add_recent_project(&saving.dir);
+                    self.move_sources(&copied, &saving.dir);
                     events.push(SessionEvent::ProjectSaved { path: saving.dir });
+                    events.extend(unusable.into_iter().filter_map(|source| {
+                        let document = self.document_using(&source, &saving.versions)?;
+                        Some(SessionEvent::ProjectSourceNotSaved { source, document })
+                    }));
                 }
                 SaveOutcome::Failed(error) => {
                     tracing::warn!(
@@ -2638,6 +2662,30 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// 写した音源の読む場所を `dir\sources\` に替え、使用中の一覧に写す。 写した元が今の読む場所でないものは
+    /// 替えない。 中身は同じなので、未保存の変更にしない (`relink_count` を増やさない)。
+    fn move_sources(&mut self, copied: &[SourceFile], dir: &Path) {
+        for source in copied {
+            let to = source_file_path(dir, &source.hash);
+            self.registry.set_place(&source.hash, &source.path, to);
+        }
+        self.publish_source_places();
+    }
+
+    /// 音源 `source` を使う版。 最後に commit した版が使っていればその版、なければ編集履歴の中で最も後ろの版、
+    /// それもなければ `saved` (保存を始めた時点の版) の中で最も後ろの版。
+    fn document_using(
+        &self,
+        source: &SourceHash,
+        saved: &[Arc<Document>],
+    ) -> Option<Arc<Document>> {
+        std::iter::once(self.committed_document())
+            .chain(self.history.versions().iter().rev())
+            .chain(saved.iter().rev())
+            .find(|version| version.tracks().iter().any(|track| track.source == *source))
+            .cloned()
     }
 
     /// 現在の版 (最後に commit した版) の識別子。
@@ -2665,13 +2713,15 @@ impl Session {
     /// 開くジョブを始める (名前の確認なし)。
     fn start_open(&mut self, dir: PathBuf) -> JobId {
         let name = OpenJob::name_of(&dir);
-        self.start_open_named(dir, name)
+        let source_dirs = vec![dir.clone()];
+        self.start_open_named(dir, source_dirs, name)
     }
 
     /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。
-    fn start_open_named(&mut self, dir: PathBuf, name: String) -> JobId {
+    fn start_open_named(&mut self, dir: PathBuf, source_dirs: Vec<PathBuf>, name: String) -> JobId {
         let job = OpenJob::new(
             dir,
+            source_dirs,
             name,
             self.config.cache_dir.clone(),
             self.load_env(),
@@ -2679,6 +2729,17 @@ impl Session {
             &self.files_in_use,
         );
         self.start_job(job)
+    }
+
+    /// 中に置く音源を `source_dirs` から探して開く (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn open_project_with_source_dirs_for_test(
+        &mut self,
+        dir: PathBuf,
+        source_dirs: Vec<PathBuf>,
+    ) -> JobId {
+        let name = OpenJob::name_of(&dir);
+        self.start_open_named(dir, source_dirs, name)
     }
 
     /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。
@@ -3065,7 +3126,8 @@ impl Session {
                 || UNTITLED_NAME.to_string(),
                 |name| name.to_string_lossy().into_owned(),
             );
-        let job = self.start_open_named(held.leftover.folder.clone(), name);
+        let folder = held.leftover.folder.clone();
+        let job = self.start_open_named(folder.clone(), vec![folder], name);
         self.recovery = Some(Recovery {
             job,
             leftover: held.leftover,

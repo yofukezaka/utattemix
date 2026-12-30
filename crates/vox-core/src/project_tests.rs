@@ -4071,6 +4071,10 @@ fn a_generated_mark_of_a_found_source_is_kept_by_save_as() {
     let hash = writer.session.document().tracks()[0].source;
     writer.save(&writer.dir("m"));
     write_generated_mark(&writer.dir("m.voxproj"), &hash);
+    // 印のある音源は `sources\` から読む
+    let sources = writer.dir("m.voxproj").join("sources");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::copy(&path, sources.join(format!("{hash}.wav"))).unwrap();
     let mut rig = Rig::new();
 
     rig.open(&writer.dir("m.voxproj"));
