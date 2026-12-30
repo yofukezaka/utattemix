@@ -415,6 +415,32 @@ fn a_leftover_cleanup_during_the_verification_does_not_remove_the_part_file() {
     );
 }
 
+/// `sync_all` の途中で、別のアプリが同じモデルの後始末をする。
+#[cfg(windows)]
+struct CleanupDuringSync;
+
+#[cfg(windows)]
+impl FileOps for CleanupDuringSync {
+    fn sync_all(&self, path: &Path) -> io::Result<()> {
+        let root = path.parent().and_then(Path::parent).unwrap();
+        ModelFiles::new(root.to_path_buf(), Arc::new(RealFileOps)).remove_leftovers(&MODEL);
+        RealFileOps.sync_all(path)
+    }
+}
+
+/// 数百 MB の書き出しは、遅いディスクでは数秒かかる。 その間も `.part` は消せない。
+#[cfg(windows)]
+#[test]
+fn a_leftover_cleanup_during_the_sync_does_not_remove_the_part_file() {
+    let env = env_with("model-sync-held", CleanupDuringSync);
+    let result = receive_first(&env.files, b"abc");
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        std::fs::read(env.dir.join("a.onnx")).ok(),
+        Some(b"abc".to_vec())
+    );
+}
+
 fn rename_fails(label: &str) -> Env {
     env_with(
         label,

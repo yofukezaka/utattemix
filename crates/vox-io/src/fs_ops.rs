@@ -51,7 +51,8 @@ pub trait FileOps: Send + Sync {
         RealFileOps.open_read(path)
     }
 
-    /// 読み取り専用で、閉じるまでほかから消せない形で開く (Windows の `share_mode(FILE_SHARE_READ)`)。
+    /// 読み取り専用で開く。 閉じるまで、ほかからの読み書きは許し、削除と名前の変更は許さない
+    /// (Windows の `share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)`)。
     fn open_read_deny_delete(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
         RealFileOps.open_read_deny_delete(path)
     }
@@ -164,8 +165,8 @@ impl FileOps for RealFileOps {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ
-            options.share_mode(1);
+            // FILE_SHARE_READ | FILE_SHARE_WRITE
+            options.share_mode(0x1 | 0x2);
         }
         Ok(Box::new(options.open(path)?))
     }
@@ -443,8 +444,10 @@ mod tests {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, [1, 2, 3]);
-        // 読むだけなら、ほかからも開ける
+        // ほかからも読めて、書き込みで開き直す `sync_all` も通る
         assert!(File::open(&path).is_ok());
+        let synced = RealFileOps.sync_all(&path);
+        assert!(synced.is_ok(), "{synced:?}");
         // 32 は ERROR_SHARING_VIOLATION
         let removed = std::fs::remove_file(&path)
             .err()
