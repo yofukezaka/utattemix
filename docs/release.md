@@ -127,7 +127,7 @@ pwsh scripts/test-decide-main-ci.ps1
 
 ### 分離の DLL を作り直す、版を上げる
 
-`onnxruntime.dll` を初めて作るとき、版や作り方を変えるときの手順です。
+版や作り方を変えて `onnxruntime.dll` を作り直すときの手順です。 [build-onnxruntime.yml](../.github/workflows/build-onnxruntime.yml) が main に入った後に使います。 ワークフローが main にない間の初回の作り方は、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にあります。
 
 1. 版を上げるときは、[packaging/onnxruntime/build.ps1](../packaging/onnxruntime/build.ps1) の版 (`$ortCommit` と道具の版)、同じフォルダの `no-dxc.patch`、Dawn の置き換えを直します。
 2. 試しに作ります。 成果物は残りません。 手で起動するワークフローは、main にあるものだけを起動できます。
@@ -153,9 +153,10 @@ gh run download <実行の ID> -n onnxruntime -D <新しい空のフォルダ>
 
    作るたびに SHA-256 が変わることがあるので、配るのは、この実行で取った DLL です。 中の `onnxruntime.dll.sha256` の値と、DLL の値が合うことを確かめます。
 5. [ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` のとおりに置き、`packaging/separator-dlls.json` の `version`、`url`、`sha256` を直します。
-6. ライセンスの一覧を作り直し (`pwsh scripts/update-license-notices.ps1`。 `licenses/` の文の版が JSON と違うと失敗します)、ZIP を作って確かめ、5 の「ボーカルの分離の確認」をします。
+6. 版を上げたときは、`licenses/dll-*.txt` の文を新しい版で確かめて、`含むもの:` の DLL の版を直します。 部品の版が変わったときは、`対象:` の版と `確かめた場所:` も直します。 [crates/vox-app/tests/license_notices.rs](../crates/vox-app/tests/license_notices.rs) の、版を書いた期待値も直します。
+7. ライセンスの一覧を作り直し (`pwsh scripts/update-license-notices.ps1`。 `licenses/` の文の版が JSON と違うと失敗します)、`cargo test -p vox-app --test license_notices` が通ることを確かめます。 ZIP を作って確かめ、5 の「ボーカルの分離の確認」をします。
 
-`dxcompiler.dll` の版を上げるときは、`separator-dlls.json` の `version`、`url`、`entry`、`sha256` を直し、読み込みの DLL と `licenses/dll-*.txt` を確かめてから、手順 6 をします。
+`dxcompiler.dll` の版を上げるときは、`separator-dlls.json` の `version`、`url`、`entry`、`sha256` を直し、読み込みの DLL を確かめてから、手順 6 と 7 をします。
 
 ### GitHub で作る (手での実行)
 
@@ -308,9 +309,8 @@ gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/<成果物の ID>"
 | 音源の読み込みから書き出しまで | | |
 | ウイルス対策ソフトの反応 | | |
 | 新しい版への替え方 | | |
+| ボーカルの分離 (組ごとの結果は、「ボーカルの分離の確認」の形で別に貼る) | | |
 ```
-
-確認が終わったら、実装者 (AI) が、4 の「試しの実行の成果物を消す」を行います。 人は、確かめに使ったパソコンの `package.zip` と試しの ZIP を消します。
 
 ### ボーカルの分離の確認
 
@@ -441,6 +441,10 @@ $arguments = "separate --model melband-roformer-distilled-1 --model-dir `"$model
 ```
 
 終わったら、`Remove-Item -Recurse -Force $work` でモデルと出力を消します。
+
+### 確認が終わった後
+
+上の表の確認と、「ボーカルの分離の確認」の両方が終わってから、実装者 (AI) が、4 の「試しの実行の成果物を消す」を行います。 人は、確かめに使ったパソコンの `package.zip` と試しの ZIP を消します。 分離の確認でも同じ ZIP を使うので、先に消しません。
 
 ## 6. タグと下書き
 

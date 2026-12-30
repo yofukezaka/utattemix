@@ -76,6 +76,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 - `rust-toolchain.toml` の版を変えるときは、その版の配布物の文書 (`share/doc/rust/COPYRIGHT-library.html`) と上流の文を確かめて `licenses/rust-std.txt` を直し、作り直す。 直すまで検査は失敗する。
 - `LICENSE.md` を変えるときは、同じ変更で作り直す。 `LICENSE.md` だけの変更では CI が動かないためである。
 - Microsoft の C ランタイムの文は `licenses/ms-c-runtime.txt` に置く。 この文は版を持たず、条件を確かめた場所と日付を残す。
+- `onnxruntime.dll` と `dxcompiler.dll` に含まれる部品の文は `licenses/dll-*.txt` に置く。 集め方は [ADR 0064](adr/0064-separator-package.md) による。
 
 ## 学習済みモデルの扱い
 
