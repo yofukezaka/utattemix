@@ -19,7 +19,7 @@ use super::edit_during_save::{Entrance, analyzing_scene, untitled_scene};
 use super::inspector::volume_ratio;
 use super::note_selection::at;
 use super::overwrite_manual::scripted_fixture;
-use super::project::{CONFIRM, make_project};
+use super::project::{CONFIRM, make_project, save_failed_message};
 use super::source_not_saved::{LEAD_MESSAGE, LeadFile, lead_scene};
 use super::*;
 use vox_testkit::wav_f32;
@@ -1194,6 +1194,10 @@ fn t9_a_save_that_did_not_finish_abandons_the_opening() {
         assert_eq!(scene.volume(), -6.0, "{what}");
         let errors = scene.error_messages();
         assert_eq!(errors.len(), error_count(how), "{what}: {errors:?}");
+        if how == Unsaved::Failure {
+            let p0 = scene.tmp.path().join("p0.voxproj");
+            assert_eq!(errors, [save_failed_message(&p0)], "{what}");
+        }
         if how == Unsaved::SourceNotSaved {
             assert_eq!(errors, [LEAD_MESSAGE], "{what}");
             // 保存はできている

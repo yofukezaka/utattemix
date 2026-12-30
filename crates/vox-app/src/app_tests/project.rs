@@ -40,7 +40,7 @@ pub(super) fn newer_version_message(path: &Path) -> String {
     )
 }
 
-fn save_failed_message(path: &Path) -> String {
+pub(super) fn save_failed_message(path: &Path) -> String {
     format!(
         "プロジェクトを「{}」に保存できませんでした。保存先に書き込めるか、ディスクの空き容量を確かめてください。前回保存した内容は変わっていません。",
         path.display()
