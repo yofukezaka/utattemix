@@ -312,6 +312,30 @@ impl Models {
     }
 }
 
+// ---- 分離の失敗の知らせ (f226) ----
+
+#[test]
+fn a_failed_separation_is_told_in_the_error_window() {
+    let mut models = Models::installed("f226-failed", &SMALL_MODELS[..1]);
+    let path = models.tmp.write("song.wav", &l1_wav());
+    models.start_load("オリジナル音源", &path);
+    models.wait_jobs_and_reopen();
+    models.session_mut().start_gpu_probe();
+    models.wait_jobs();
+    let track = models.session().document().tracks()[0].id;
+
+    // この画面はセッションのフォルダを持たないので、始める前に失敗する
+    assert_eq!(models.session_mut().start_separation(track), None);
+    models.harness.run_steps(3);
+
+    assert_eq!(
+        models.error_messages(),
+        [
+            "「song」のボーカルを分離できませんでした。 作業用のファイルを書き込めません。 ディスクの空き容量を確かめてから、「解析」→「ボーカルを分離し直す」でやり直してください。"
+        ]
+    );
+}
+
 // ---- T1: メニューとウィンドウの中身 ----
 
 #[test]

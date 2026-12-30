@@ -6,7 +6,7 @@ use vox_core::{
     AlignmentReport, AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice,
     DeviceOption, LoadError, MissingKind, ModelDownloadFailure, NoteSide, Notice, OnsetStop,
     ProjectOpenFailure, RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds,
-    SeparationModel, TimingStop, format_saved_at,
+    SeparationFailure, SeparationModel, TimingStop, format_saved_at,
 };
 
 /// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J でステータス表示に出す。
@@ -199,6 +199,27 @@ pub fn separation_model_remove_failed_message(name: &str) -> String {
     format!(
         "「{name}」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
     )
+}
+
+/// 名前 `track_name` のオリジナル音源の分離が失敗したときの、「エラー」ウィンドウの文。
+pub fn separation_failed_message(track_name: &str, failure: SeparationFailure) -> String {
+    let cannot = format!("「{track_name}」のボーカルを分離できませんでした。");
+    match failure {
+        SeparationFailure::ProgramMissing => "ボーカルを分離できませんでした。 分離に使うファイルが見つかりません。 配布ページの ZIP を展開し直して、中のファイルをすべて同じフォルダに置いてください。".to_string(),
+        SeparationFailure::SourceUnreadable => format!(
+            "{cannot} 音源のデータを読み込めません。 音源のファイルが元の場所にあるかを確かめてから、「解析」→「ボーカルを分離し直す」でやり直してください。"
+        ),
+        SeparationFailure::TooLong => format!("{cannot} 音源が長すぎます。"),
+        SeparationFailure::WriteFailed => format!(
+            "{cannot} 作業用のファイルを書き込めません。 ディスクの空き容量を確かめてから、「解析」→「ボーカルを分離し直す」でやり直してください。"
+        ),
+        SeparationFailure::GpuOnlyModel => format!(
+            "本家版で{cannot} GPU のメモリが足りないか、GPU が対応していない可能性があります。 「設定」→「ボーカル分離のモデル…」で蒸留版を選んでから、「解析」→「ボーカルを分離し直す」でやり直してください。"
+        ),
+        SeparationFailure::Other => format!(
+            "「{track_name}」のボーカルの分離に失敗しました。 メモリが足りないか、内部でエラーが起きました。 ほかのアプリを閉じてから、「解析」→「ボーカルを分離し直す」でやり直してください。"
+        ),
+    }
 }
 
 /// 分離のモデル `name` のダウンロードが失敗したときの、「エラー」ウィンドウの文。
@@ -1013,6 +1034,46 @@ mod tests {
             separation_model_remove_failed_message("蒸留版"),
             "「蒸留版」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
         );
+    }
+
+    #[test]
+    fn separation_failed_messages_are_the_six_sentences() {
+        use SeparationFailure::{
+            GpuOnlyModel, Other, ProgramMissing, SourceUnreadable, TooLong, WriteFailed,
+        };
+
+        for (failure, expected) in [
+            (
+                GpuOnlyModel,
+                "本家版で「song」のボーカルを分離できませんでした。 GPU のメモリが足りないか、GPU が対応していない可能性があります。 「設定」→「ボーカル分離のモデル…」で蒸留版を選んでから、「解析」→「ボーカルを分離し直す」でやり直してください。",
+            ),
+            (
+                ProgramMissing,
+                "ボーカルを分離できませんでした。 分離に使うファイルが見つかりません。 配布ページの ZIP を展開し直して、中のファイルをすべて同じフォルダに置いてください。",
+            ),
+            (
+                SourceUnreadable,
+                "「song」のボーカルを分離できませんでした。 音源のデータを読み込めません。 音源のファイルが元の場所にあるかを確かめてから、「解析」→「ボーカルを分離し直す」でやり直してください。",
+            ),
+            (
+                TooLong,
+                "「song」のボーカルを分離できませんでした。 音源が長すぎます。",
+            ),
+            (
+                WriteFailed,
+                "「song」のボーカルを分離できませんでした。 作業用のファイルを書き込めません。 ディスクの空き容量を確かめてから、「解析」→「ボーカルを分離し直す」でやり直してください。",
+            ),
+            (
+                Other,
+                "「song」のボーカルの分離に失敗しました。 メモリが足りないか、内部でエラーが起きました。 ほかのアプリを閉じてから、「解析」→「ボーカルを分離し直す」でやり直してください。",
+            ),
+        ] {
+            assert_eq!(
+                separation_failed_message("song", failure),
+                expected,
+                "{failure:?}"
+            );
+        }
     }
 
     #[test]

@@ -18,9 +18,9 @@ use crate::file_dialog::audio_title;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
     model_download_failure_message, open_failure_message, relink_hash_mismatch_message,
-    relink_unreadable_message, save_error_message, separation_model_broken_message,
-    separation_model_remove_failed_message, source_not_saved_message,
-    vocal_alignment_failed_message,
+    relink_unreadable_message, save_error_message, separation_failed_message,
+    separation_model_broken_message, separation_model_remove_failed_message,
+    source_not_saved_message, vocal_alignment_failed_message,
 };
 use crate::project_menu::FileAction;
 use crate::selection::NoteSelection;
@@ -461,7 +461,13 @@ impl VoxApp {
             }
             // GPU の状態は、フレームごとにセッションから読む
             SessionEvent::GpuProbeFinished => {}
-            SessionEvent::SeparationFailed { .. } => {}
+            SessionEvent::SeparationFailed {
+                track_name,
+                failure,
+            } => {
+                self.errors
+                    .push(separation_failed_message(&track_name, failure));
+            }
             SessionEvent::ModelDownloadFinished { model, result } => {
                 if let ModelDownloadResult::Failed(failure) = result {
                     self.errors
