@@ -561,6 +561,12 @@ fn v5_the_matched_rate_shows_its_value() {
 fn t9_the_first_loaded_track_decides_the_rate_not_the_top_row() {
     let mut fixture = Fixture::new("ex-t9");
     fixture.load_short("オリジナル音源", "original.wav");
+    // オリジナルはミュートして加わるので外し、書き出しで音が出るトラックにする
+    let original = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(vox_core::Command::SetMute {
+        track: original,
+        on: false,
+    }));
     let karaoke = fixture
         .tmp
         .write("karaoke.wav", &wav_pcm16(1, 16_000, &[1000; 200]));

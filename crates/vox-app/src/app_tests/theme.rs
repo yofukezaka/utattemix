@@ -440,9 +440,10 @@ fn original_karaoke_row_shows_its_kind_and_takes_the_usual_operations() {
         ]
     );
 
-    assert!(!fixture.track_at(1).mute);
-    fixture.click_button("「ok」をミュート");
+    // オリジナルは、ミュートして加わる
     assert!(fixture.track_at(1).mute);
+    fixture.click_button("「ok」をミュート");
+    assert!(!fixture.track_at(1).mute);
     assert!(!fixture.track_at(1).solo);
     fixture.click_button("「ok」をソロ");
     assert!(fixture.track_at(1).solo);

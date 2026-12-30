@@ -260,6 +260,16 @@ fn t1_each_part_of_a_row_is_at_its_place_expanded_and_collapsed() {
         ("ORIGINAL VOCAL", "t2"),
     ];
     assert_eq!(fixture.row_kinds(), expected.map(|(kind, _)| kind));
+    // オリジナル (読み込みの 2・3 本目) はミュートして加わる。 どの行も MUTE がオフの見た目を確かめる
+    for index in [1, 2] {
+        let track = fixture.track_id(index);
+        assert!(
+            fixture
+                .session_mut()
+                .apply(Command::SetMute { track, on: false })
+        );
+    }
+    fixture.harness.run();
     for collapsed in [false, true] {
         if collapsed {
             for index in 0..4 {

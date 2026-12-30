@@ -145,6 +145,8 @@ impl Document {
 
     /// トラックを末尾に加えた新しい版を返す。既存のトラックの `Arc` は共有する。
     /// ほかにカラオケがない状態でカラオケを加えると、テンポの起点をそのトラックにする (出力上の時刻は変えない)。
+    /// オリジナルのトラック (`TrackRole::is_original`) はミュートを ON にして加える。 ミュートを当てるのは新しく
+    /// 加えるときだけで、開く・移行・Undo はここを通らず、持っている値を変えない。
     pub fn with_track_added(&self, role: TrackRole, source: SourceHash, name: String) -> Document {
         let track = Track {
             id: self.next_track_id,
@@ -155,7 +157,7 @@ impl Document {
             pan: 0.0,
             fade_in: FrameCount(0),
             fade_out: FrameCount(0),
-            mute: false,
+            mute: role.is_original(),
             solo: false,
             visible: true,
             offset: FrameOffset(0),
@@ -430,6 +432,37 @@ mod tests {
         assert!(!track.solo);
         assert!(track.visible);
         assert_eq!(track.offset, FrameOffset(0));
+    }
+
+    #[test]
+    fn only_an_original_track_is_added_muted() {
+        for (role, mute) in [
+            (TrackRole::Karaoke, false),
+            (TrackRole::OriginalMix, true),
+            (TrackRole::OriginalVocal, true),
+            (TrackRole::OriginalKaraoke, true),
+            (TrackRole::CoverVocal, false),
+        ] {
+            let doc = Document::new().with_track_added(role, hash(1), "a".to_string());
+            assert_eq!(doc.tracks()[0].mute, mute, "{role:?} の mute");
+            assert!(!doc.tracks()[0].solo, "{role:?} の solo");
+        }
+    }
+
+    #[test]
+    fn adding_tracks_keeps_an_original_mute_removed_by_hand() {
+        let added =
+            Document::new().with_track_added(TrackRole::OriginalMix, hash(1), "a".to_string());
+        let mut unmuted = (*added.tracks()[0]).clone();
+        unmuted.mute = false;
+        let doc = added
+            .with_track_replaced(unmuted)
+            .expect("トラックがある")
+            .with_track_added(TrackRole::OriginalVocal, hash(2), "b".to_string())
+            .with_track_added(TrackRole::CoverVocal, hash(3), "c".to_string());
+
+        let mutes: Vec<bool> = doc.tracks().iter().map(|track| track.mute).collect();
+        assert_eq!(mutes, vec![false, true, false]);
     }
 
     fn three_tracks() -> Document {
