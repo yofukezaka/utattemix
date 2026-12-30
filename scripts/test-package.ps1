@@ -1110,6 +1110,14 @@ foreach ($name in $contents.Keys) {
                 Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $denied" "実行ファイルに許している: $($result.Output)"
             }
         }
+        # 通信の winhttp.dll は、モデルをダウンロードする utattemix.exe だけに許す (ADR 0058 は DLL の通信を認めない)
+        $winhttp = 'winhttp.dll'
+        Assert-Check (Test-Replaced $exeKey (Add-DelayImport $exe $winhttp))
+        foreach ($key in $separatorKey, $onnxKey, $dxcKey) {
+            $result = Test-Replaced $key (Add-DelayImport (Copy-Entries)[$key] $winhttp)
+            Assert-Check $result @('追加の部品')
+            Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $winhttp" "通信の DLL を許している: $($result.Output)"
+        }
         # 同じ ZIP の DLL も、読み込みの表では読み込まないので、許さない (onnxruntime.dll は実行時にフォルダを付けて読む)
         $result = Test-Replaced $separatorKey (Add-DelayImport (Copy-Entries)[$separatorKey] 'onnxruntime.dll')
         Assert-Check $result @('追加の部品')

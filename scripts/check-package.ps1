@@ -20,6 +20,7 @@ $documentNames = 'はじめにお読みください.txt', 'LICENSE.txt', 'THIRD-
 # この 4 つは、Windows 10 の最初の版 (10.0.10240) にあることを文書から確かめられないまま許している。
 # $allowedDlls はどのファイルにも許すので、実行ファイル (utattemix.exe、vox-separator.exe) が読み込むものだけを置く。
 # DLL だけが読み込むものは、$onnxruntimeDlls と $dxcompilerDlls に分け、その DLL にだけ許す。
+# 通信の DLL は、実行ファイルが読み込むものでも $allowedDlls に置かず、$utattemixDlls に分ける。
 # 足すときは、Windows 10 に入っていることを Microsoft の文書で確かめ、理由をここに書く。
 # 下の各行は、「推定」と書いた行を除き、確かめた文書 (https://learn.microsoft.com/en-us/ の下) と、そこに書かれた最初の版。
 #   関数の文書は、Requirements の表の DLL の行を見た
@@ -42,7 +43,6 @@ $allowedDlls = @(
     'uxtheme.dll'           # windows/win32/api/uxtheme/nf-uxtheme-setwindowtheme (Windows Vista)
     'dxgi.dll'              # windows/win32/api/dxgi/nf-dxgi-createdxgifactory1 (Windows 7)
     'mmdevapi.dll'          # windows/win32/api/mmdeviceapi/nf-mmdeviceapi-activateaudiointerfaceasync (Windows 8)
-    'winhttp.dll'           # windows/win32/api/winhttp/nf-winhttp-winhttpopen (Windows XP)
     'bcryptprimitives.dll'  # windows/win32/seccng/processprng (Windows 8)
     # 次の 2 つは API セット。 C ランタイムの api-ms-win-crt-* とは別で、Windows そのものの一部
     'api-ms-win-core-synch-l1-2-0.dll'        # windows/win32/api/synchapi/nf-synchapi-waitonaddress (Windows 8)
@@ -53,6 +53,11 @@ $allowedDlls = @(
     #   10.0.10240 で l1-1-1 に入り、10.0.16299 で l1-1-0 に移った)
     'api-ms-win-core-winrt-error-l1-1-0.dll'  # 8 と 8.1 の一覧にある。 1507〜1703 は推定
     'd3d12.dll'             # all devices の D3D12CreateDevice (10.0.10240)
+)
+
+# utattemix.exe だけに許すもの。 分離モデルをダウンロードする通信。 ほかの 3 つは通信しない (ADR 0058)
+$utattemixDlls = @(
+    'winhttp.dll'           # windows/win32/api/winhttp/nf-winhttp-winhttpopen (Windows XP)
 )
 
 # onnxruntime.dll だけに許すもの。 版は、出典がその名前を載せる最初の版。
@@ -136,7 +141,7 @@ $dxcompilerDlls = @(
 #   ExtraAllowed:   このファイルだけに、追加で許す DLL
 #   Required:       検査が壊れて、いつも合格になることを防ぐ。 必ず読み込むので、同じ読み方で見つけられること
 $binaries = [ordered]@{
-    'utattemix.exe'     = @{ CheckSubsystem = $true; ExtraAllowed = @(); Required = 'KERNEL32.dll' }
+    'utattemix.exe'     = @{ CheckSubsystem = $true; ExtraAllowed = $utattemixDlls; Required = 'KERNEL32.dll' }
     'vox-separator.exe' = @{ CheckSubsystem = $true; ExtraAllowed = @(); Required = 'KERNEL32.dll' }
     'onnxruntime.dll'   = @{ CheckSubsystem = $false; ExtraAllowed = $onnxruntimeDlls; Required = 'KERNEL32.dll' }
     'dxcompiler.dll'    = @{ CheckSubsystem = $false; ExtraAllowed = $dxcompilerDlls; Required = 'KERNEL32.dll' }

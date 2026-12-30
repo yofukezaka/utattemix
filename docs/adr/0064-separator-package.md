@@ -173,7 +173,8 @@ gh release create onnxruntime-1.31.1-1 '<フォルダ>\onnxruntime.dll' THIRD-PA
 - 黒い窓が出ない形かは、2 つの実行ファイルで確かめる。
 - 読み込みの表は、2 つの実行ファイルと 2 つの DLL で確かめる。 4 つとも、`KERNEL32.dll` の読み込みを読み取れることも確かめる。
 - フォルダの場所の検査はゆるめない。
-- 許す DLL の一覧は、3 つに分ける。 どのファイルにも許すもの (2 つの実行ファイルが読み込むもの)、`onnxruntime.dll` だけに許すもの (`dbghelp.dll` と API セット)、`dxcompiler.dll` だけに許すもの (`advapi32.dll` と、UCRT の `api-ms-win-crt-*`) である。
+- 許す DLL の一覧は、4 つに分ける。 どのファイルにも許すもの (実行ファイルが読み込むもの。 通信の DLL を除く)、`utattemix.exe` だけに許すもの (`winhttp.dll`)、`onnxruntime.dll` だけに許すもの (`dbghelp.dll` と API セット)、`dxcompiler.dll` だけに許すもの (`advapi32.dll` と、UCRT の `api-ms-win-crt-*`) である。
+- `winhttp.dll` を `utattemix.exe` だけに許すのは、通信するのがモデルのダウンロード ([ADR 0062](0062-model-download-winhttp-sha2.md)) だけで、ADR 0058 が `onnxruntime.dll` の使用状況の収集の通信を認めていないためである。
 - 同じ ZIP の DLL も、読み込みの表では許さない。 どのファイルも読み込んでいない。
 - 判断は [記録](../thoughts/2026-12-30-package-check-dll-decisions.md)。
 
