@@ -91,13 +91,13 @@ pub fn analyze_key(
 
 /// 1 フレームのスペクトルから取った値。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Frame {
+pub(crate) struct Frame {
     /// フレームの大きさ。 数える音域のビンの二乗和の平方根。
-    level: f64,
+    pub(crate) level: f64,
     /// 全ビンの二乗和の平方根。
-    full_level: f64,
+    pub(crate) full_level: f64,
     /// 音名 (0 = C) ごとの、半音の山の振幅の和。 数える範囲に山がなければ、すべて 0。
-    classes: [f64; 12],
+    pub(crate) classes: [f64; 12],
 }
 
 /// 長さ `length` の信号で、窓が信号に収まるフレームの番号。 はみ出すフレームは、0 で埋めた境目の段差
@@ -151,12 +151,24 @@ fn frame_block(pcm_12k: &[f32], first: usize, out: &mut [Frame]) {
 
 /// 1 フレームの振幅スペクトルから、フレームの値を求める。
 fn frame_from_spectrum(magnitudes: &[f64]) -> Frame {
+    frame_in::<SEMITONES>(magnitudes, bin_hertz(), KEY_LOWEST_NOTE, KEY_HIGHEST_NOTE)
+}
+
+/// ビンの間隔が `bin_hertz` の振幅スペクトルから、ノート番号 `lowest_note` から `highest_note` までの
+/// `N` 半音を数えた、フレームの値を求める。
+pub(crate) fn frame_in<const N: usize>(
+    magnitudes: &[f64],
+    bin_hertz: f64,
+    lowest_note: u8,
+    highest_note: u8,
+) -> Frame {
     let root_sum_square = |values: &[f64]| values.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let level = root_sum_square(&magnitudes[band_bins()]);
+    let level = root_sum_square(&magnitudes[band_bins_in(bin_hertz, lowest_note, highest_note)]);
     let full_level = root_sum_square(magnitudes);
+    let peaks: [f64; N] = note_peaks_in(magnitudes, bin_hertz, lowest_note);
     let mut classes = [0.0; 12];
     // オクターブの和。 MIDI ノート番号を 12 で割った余りが音名
-    for (note, peak) in (usize::from(KEY_LOWEST_NOTE)..).zip(note_peaks(magnitudes)) {
+    for (note, peak) in (usize::from(lowest_note)..).zip(peaks) {
         classes[note % 12] += peak;
     }
     Frame {
@@ -166,14 +178,13 @@ fn frame_from_spectrum(magnitudes: &[f64]) -> Frame {
     }
 }
 
-/// 数える音域 (`KEY_LOWEST_NOTE` の半音下の境から、`KEY_HIGHEST_NOTE` の半音上の境の手前まで) の
-/// 周波数を持つビン。
-fn band_bins() -> Range<usize> {
+/// ビンの間隔が `bin_hertz` のとき、ノート番号 `lowest` の半音下の境から、`highest` の半音上の境の
+/// 手前までの周波数を持つビン。
+fn band_bins_in(bin_hertz: f64, lowest: u8, highest: u8) -> Range<usize> {
     // MIDI ノート番号 `note` (69 = 440 Hz) の周波数以上の、最初のビン
     let first_bin_from =
-        |note: f64| (440.0 * 2f64.powf((note - 69.0) / 12.0) / bin_hertz()).ceil() as usize;
-    first_bin_from(f64::from(KEY_LOWEST_NOTE) - 0.5)
-        ..first_bin_from(f64::from(KEY_HIGHEST_NOTE) + 0.5)
+        |note: f64| (440.0 * 2f64.powf((note - 69.0) / 12.0) / bin_hertz).ceil() as usize;
+    first_bin_from(f64::from(lowest) - 0.5)..first_bin_from(f64::from(highest) + 0.5)
 }
 
 /// ビンの間隔 (Hz)。
@@ -181,11 +192,10 @@ fn bin_hertz() -> f64 {
     f64::from(KARAOKE_SAMPLE_RATE) / KEY_WINDOW_SAMPLES as f64
 }
 
-/// 振幅スペクトルの山を、最も近い半音に入れ、半音ごとの山の振幅の最大を返す。 添字 0 が
-/// `KEY_LOWEST_NOTE`。 山のない半音は 0。
-fn note_peaks(magnitudes: &[f64]) -> [f64; SEMITONES] {
-    let bin_hertz = bin_hertz();
-    let mut peaks = [0.0_f64; SEMITONES];
+/// ビンの間隔が `bin_hertz` の振幅スペクトルの山を、最も近い半音に入れ、ノート番号 `lowest_note` から
+/// `N` 半音の、半音ごとの山の振幅の最大を返す。 添字 0 が `lowest_note`。 山のない半音は 0。
+fn note_peaks_in<const N: usize>(magnitudes: &[f64], bin_hertz: f64, lowest_note: u8) -> [f64; N] {
+    let mut peaks = [0.0_f64; N];
     for (index, near) in magnitudes.windows(3).enumerate() {
         let (before, center, after) = (near[0], near[1], near[2]);
         if !(center > before && center >= after) {
@@ -194,8 +204,8 @@ fn note_peaks(magnitudes: &[f64]) -> [f64; SEMITONES] {
         let frequency = ((index + 1) as f64 + peak_offset(before, center, after)) * bin_hertz;
         // MIDI ノート番号 (69 = 440 Hz)
         let note = (69.0 + 12.0 * (frequency / 440.0).log2()).round();
-        let slot = note - f64::from(KEY_LOWEST_NOTE);
-        if (0.0..SEMITONES as f64).contains(&slot) {
+        let slot = note - f64::from(lowest_note);
+        if (0.0..N as f64).contains(&slot) {
             let peak = &mut peaks[slot as usize];
             *peak = peak.max(center);
         }
@@ -293,6 +303,11 @@ mod tests {
     use super::*;
     use crate::karaoke_tuning::{KEY_HOP_SAMPLES, KEY_WINDOW_SAMPLES};
     use crate::progress::test_support::NoProgress;
+
+    /// キーの判定のビンの間隔と下端で拾った、半音ごとの山。
+    fn note_peaks(magnitudes: &[f64]) -> [f64; SEMITONES] {
+        note_peaks_in(magnitudes, bin_hertz(), KEY_LOWEST_NOTE)
+    }
 
     /// 12 kHz の `frequency` の正弦の、途中のフレーム (窓が信号に収まる) の振幅スペクトル。
     fn spectrum(frequency: f64) -> Vec<f64> {
