@@ -231,30 +231,35 @@ fn sequence_a_at(sample_rate: u32) -> Vec<f32> {
 #[test]
 fn t4_times_do_not_shift() {
     for rate in [48000, 44100] {
-        // 無音が完全な 0 だと、前処理の往復の丸めの残り (-120 dBFS 未満) に pYIN が周期を見つけて、音符の
-        // 始まりがモノラル (完全な 0) より早くなる。 録音や分離の無音は完全な 0 ではないので、左右に同じ
-        // 微かな雑音を足す。
+        // 無音が完全な 0 の音 (書き出しで無音に切った声) と、微かな雑音 (録音の無音) を足した音。 完全な 0 の
+        // 区間に「弱」の漏れが残ると、音符の始まりがモノラルより早くなる。
         let clean = sequence_a_at(rate);
-        let pcm = sum(&clean, &noise(4, 1e-4, clean.len()));
-        let mono = reference(&pcm, 1, rate);
+        let noisy = sum(&clean, &noise(4, 1e-4, clean.len()));
+        for (name, pcm) in [("完全な無音", clean), ("雑音つき", noisy)] {
+            let quieter: Vec<f32> = pcm.iter().map(|sample| sample * 0.6).collect();
+            let mono = reference(&pcm, 1, rate);
+            for (balance, right) in [("左右同じ", &pcm), ("右が 0.6 倍", &quieter)] {
+                let label = format!("{rate} Hz、{name}、{balance}");
 
-        let stereo = pyin_details(&interleave(&pcm, &pcm), 2, rate);
+                let stereo = pyin_details(&interleave(&pcm, right), 2, rate);
 
-        assert!(stereo.center.applied, "{rate} Hz: {:?}", stereo.center);
-        let output = stereo.output;
-        assert_eq!(output.frames.len(), mono.frames.len(), "{rate} Hz");
-        assert_eq!(mono.notes.len(), 3, "{rate} Hz");
-        assert_eq!(output.notes.len(), 3, "{rate} Hz");
-        let hop = u64::from(mono.frames.hop());
-        for (actual, expected) in output.notes.iter().zip(&mono.notes) {
-            let (start, end) = (actual.src.start.0, actual.src.end.0);
-            assert!(
-                start.abs_diff(expected.src.start.0) <= hop
-                    && end.abs_diff(expected.src.end.0) <= hop,
-                "{rate} Hz: {:?} と {:?}",
-                actual.src,
-                expected.src
-            );
+                assert!(stereo.center.applied, "{label}: {:?}", stereo.center);
+                let output = stereo.output;
+                assert_eq!(output.frames.len(), mono.frames.len(), "{label}");
+                assert_eq!(mono.notes.len(), 3, "{label}");
+                assert_eq!(output.notes.len(), 3, "{label}");
+                let hop = u64::from(mono.frames.hop());
+                for (actual, expected) in output.notes.iter().zip(&mono.notes) {
+                    let (start, end) = (actual.src.start.0, actual.src.end.0);
+                    assert!(
+                        start.abs_diff(expected.src.start.0) <= hop
+                            && end.abs_diff(expected.src.end.0) <= hop,
+                        "{label}: {:?} と {:?}",
+                        actual.src,
+                        expected.src
+                    );
+                }
+            }
         }
     }
 }

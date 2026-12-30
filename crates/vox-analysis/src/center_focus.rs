@@ -30,7 +30,9 @@ pub struct CenterFocus {
 /// チャンネルを交互に並べたサンプルから、左右で同じ成分を残したモノラルの音を作る。
 ///
 /// ステレオは、φ = 2Re(L·R*) ÷ (|L|² + |R|²) の分子と分母を周波数と時刻の 3×3 で平均し、
-/// φ² × (L+R)/2 を逆変換する。 曲全体の RMS が `(L+R)/2` より `max_drop_db` を超えて小さくなるときと、
+/// φ² × (L+R)/2 を逆変換する。 左右の両方がちょうど 0 (有限でない値は 0) のフレームが 10 ms 以上続く区間は、
+/// 逆変換の後に 0 にする。 変換の丸めと窓の広がりが無音の区間に漏れると、漏れは音量に関係なく有声と判定されて、
+/// 音符が早く始まるためである。 曲全体の RMS が `(L+R)/2` より `max_drop_db` を超えて小さくなるときと、
 /// ステレオでないときは、全チャンネルの平均を返す。 有限でないサンプルは 0 とみなし、返す値はすべて有限。
 /// 返すサンプルの数は入力のフレームの数 (チャンネル数で割り切れない端数は捨てる)。
 /// 同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。
@@ -57,7 +59,8 @@ pub(crate) fn focus_center(
         };
         return Some((mix, focus));
     }
-    let focused = focus_stereo(samples, sample_rate, stop)?;
+    let mut focused = focus_stereo(samples, sample_rate, stop)?;
+    keep_digital_silence(samples, sample_rate, &mut focused);
     let focus = decide(energy(&mix), energy(&focused), max_drop_db);
     Some((if focus.applied { focused } else { mix }, focus))
 }
@@ -81,6 +84,28 @@ fn average_channels(samples: &[f32], channels: usize) -> Vec<f32> {
 
 fn finite_or_zero(value: f32) -> f32 {
     if value.is_finite() { value } else { 0.0 }
+}
+
+/// ステレオの `samples` で、左右の両方が 0 のフレームが 10 ms 以上 (ちょうどを含む) 続く区間を、同じ長さの
+/// モノラルの `focused` でも 0 にする。
+fn keep_digital_silence(samples: &[f32], sample_rate: u32, focused: &mut [f32]) {
+    let is_long = |run: usize| run as u64 * 100 >= u64::from(sample_rate);
+    // 直前まで続いている、0 のフレームの数。
+    let mut run = 0;
+    for (index, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
+        if frame.iter().all(|&sample| finite_or_zero(sample) == 0.0) {
+            run += 1;
+            continue;
+        }
+        if is_long(run) {
+            focused[index - run..index].fill(0.0);
+        }
+        run = 0;
+    }
+    if is_long(run) {
+        let len = focused.len();
+        focused[len - run..].fill(0.0);
+    }
 }
 
 /// サンプルの 2 乗の和。 先頭から順に足す。
@@ -209,6 +234,7 @@ fn focus_block(samples: &[f32], stft: &ComplexStft, window: usize, block: usize)
 #[cfg(test)]
 mod tests {
     use std::f64::consts::PI;
+    use std::ops::Range;
     use std::panic::catch_unwind;
 
     use vox_dsp::ComplexStft;
@@ -543,6 +569,119 @@ mod tests {
         assert!(focus.applied, "{focus:?}");
         assert_eq!(output.len(), 20000);
         assert!(output.iter().all(|sample| sample.is_finite()));
+    }
+
+    /// `uneven_pair` の先頭 `len` フレームの、`silent` の範囲を左右とも 0 にした音。
+    fn with_silence(len: usize, silent: Range<usize>) -> (Vec<f32>, Vec<f32>) {
+        let (mut left, mut right) = uneven_pair();
+        left.truncate(len);
+        right.truncate(len);
+        left[silent.clone()].fill(0.0);
+        right[silent].fill(0.0);
+        (left, right)
+    }
+
+    fn is_silent(samples: &[f32]) -> bool {
+        samples.iter().all(|&sample| sample == 0.0)
+    }
+
+    #[test]
+    fn ten_ms_of_digital_silence_stays_silent() {
+        // 48000 Hz の 10 ms は 480 サンプル。 曲の途中、最初、最後。
+        for silent in [10_000..10_480, 0..480, 19_520..20_000] {
+            let (left, right) = with_silence(20_000, silent.clone());
+
+            let (output, focus) = run(&interleave(&left, &right), 2, 48000);
+
+            assert!(focus.applied, "{silent:?}: {focus:?}");
+            assert!(is_silent(&output[silent.clone()]), "{silent:?}");
+            // 区間の外は、式の値のまま。
+            let mut expected = single_pass(&left, &right);
+            expected[silent.clone()].fill(0.0);
+            let worst = max_difference(&output, &expected);
+            assert!(worst < 1e-5, "{silent:?}: {worst}");
+        }
+    }
+
+    #[test]
+    fn non_finite_samples_count_as_digital_silence() {
+        let (left, right) = with_silence(20_000, 10_000..10_480);
+        let mut input = interleave(&left, &right);
+        input[2 * 10_100] = f32::NAN;
+        input[2 * 10_200 + 1] = f32::INFINITY;
+
+        let (output, _) = run(&input, 2, 48000);
+
+        assert!(is_silent(&output[10_000..10_480]));
+    }
+
+    #[test]
+    fn a_shorter_or_one_sided_silence_keeps_the_formula() {
+        // 479 サンプルは 10 ms に満たない。
+        let short = with_silence(20_000, 10_000..10_479);
+        // 片方だけが 0。
+        let (mut left_only, right) = with_silence(20_000, 0..0);
+        left_only[10_000..10_480].fill(0.0);
+        let (left, mut right_only) = with_silence(20_000, 0..0);
+        right_only[10_000..10_480].fill(0.0);
+        for (name, (left, right)) in [
+            ("479", short),
+            ("左だけ", (left_only, right)),
+            ("右だけ", (left, right_only)),
+        ] {
+            let (output, focus) = run(&interleave(&left, &right), 2, 48000);
+
+            assert!(focus.applied, "{name}: {focus:?}");
+            assert!(!is_silent(&output[10_000..10_479]), "{name}");
+            let worst = max_difference(&output, &single_pass(&left, &right));
+            assert!(worst < 1e-5, "{name}: {worst}");
+        }
+    }
+
+    #[test]
+    fn the_drop_is_measured_after_the_silence_is_restored() {
+        let (left, right) = with_silence(20_000, 10_000..10_480);
+
+        let (output, focus) = run(&interleave(&left, &right), 2, 48000);
+
+        let sum = |samples: &[f32]| -> f64 {
+            samples
+                .iter()
+                .map(|&v| f64::from(v) * f64::from(v))
+                .sum::<f64>()
+        };
+        let mix: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .map(|(l, r)| (l + r) * 0.5)
+            .collect();
+        let expected = 10.0 * (sum(&mix) / sum(&output)).log10();
+        assert!(
+            focus
+                .drop_db
+                .is_some_and(|drop| (drop - expected).abs() < 1e-12),
+            "{focus:?}、出力から求めた値 {expected}"
+        );
+    }
+
+    #[test]
+    fn silence_across_a_block_border_does_not_depend_on_threads() {
+        // 48000 Hz の区切りは 128 × 1024 = 131072 フレーム。 その前後 240 サンプルずつ。
+        let (left, right) = with_silence(140_000, 130_832..131_312);
+        let input = interleave(&left, &right);
+        let with_threads = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| run(&input, 2, 48000))
+        };
+
+        let (single, _) = with_threads(1);
+        let (many, _) = with_threads(4);
+
+        assert!(is_silent(&single[130_832..131_312]));
+        assert_eq!(bits(&single), bits(&many));
     }
 
     #[test]
