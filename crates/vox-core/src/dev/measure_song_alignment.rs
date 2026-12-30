@@ -487,10 +487,10 @@ mod tests {
     }
 
     /// 小節ごとに、乱数の長三和音か短三和音を鳴らす伴奏。 `transpose` 半音上げる。
-    fn backing(seconds: f64, transpose: u8) -> Vec<f32> {
+    fn backing(rate: u32, seconds: f64, transpose: u8) -> Vec<f32> {
         let random = noise(1, 1.0, 400);
         let (pairs, _) = random.as_chunks::<2>();
-        let mut spec = AccompanimentSpec::new(RATE, seconds, 120.0);
+        let mut spec = AccompanimentSpec::new(rate, seconds, 120.0);
         spec.chords = pairs
             .iter()
             .map(|&[root, quality]| {
@@ -507,7 +507,7 @@ mod tests {
     }
 
     /// `seed` ごとに違う音高と長さの音符を並べた声。
-    fn melody(seed: u64, seconds: f64) -> Vec<f32> {
+    fn melody(rate: u32, seed: u64, seconds: f64) -> Vec<f32> {
         let mut random = noise(seed, 1.0, 2000)
             .into_iter()
             .map(|x| (f64::from(x) + 1.0) / 2.0);
@@ -527,17 +527,44 @@ mod tests {
             });
             start = end;
         }
-        note_sequence(RATE, seconds, &notes)
+        note_sequence(rate, seconds, &notes)
     }
 
-    /// カラオケは、原曲の伴奏を 3 半音上げて、頭に 3 秒の無音を足した音。
+    /// 出力の行に、入力のファイル名とフォルダ名がないことを確かめる。 入力の名前は `himitsu` を含むこと。
+    #[track_caller]
+    fn assert_no_names(lines: &[String], folder: &Path) {
+        let folder = folder.display().to_string();
+        for line in lines {
+            assert!(
+                !line.contains("himitsu") && !line.contains(&folder),
+                "{line}"
+            );
+        }
+    }
+
+    /// フォルダのファイルの名前と中身が `before` のままであることを確かめる。 中身は大きいので、失敗の文には
+    /// 名前だけを出す。
+    #[track_caller]
+    fn assert_unchanged(folder: &Path, before: &[(OsString, Vec<u8>)]) {
+        let after = contents(folder);
+        let names: Vec<_> = after.iter().map(|(name, _)| name).collect();
+        assert!(after == before, "入力のフォルダが変わった: {names:?}");
+    }
+
+    /// カラオケは、原曲の伴奏を 3 半音上げて、頭に 3 秒の無音を足した音。 サンプルレートは原曲と違う。
     #[test]
     fn songs_takes_the_original_and_then_the_karaoke() {
-        let dir = TempDir::new("measure-songs");
-        let original = write_wav(&dir.path().join("o.wav"), RATE, &backing(45.0, 0));
-        let mut shifted = silence(36_000);
-        shifted.extend(backing(45.0, 3));
-        let karaoke = write_wav(&dir.path().join("k.wav"), RATE, &shifted);
+        let dir = TempDir::new("himitsu-songs");
+        let original = write_wav(
+            &dir.path().join("himitsu-original.wav"),
+            RATE,
+            &backing(RATE, 45.0, 0),
+        );
+        // 24 kHz の 3 秒は 72000 サンプル
+        let mut shifted = silence(72_000);
+        shifted.extend(backing(24_000, 45.0, 3));
+        let karaoke = write_wav(&dir.path().join("himitsu-karaoke.wav"), 24_000, &shifted);
+        let before = contents(dir.path());
 
         let (result, lines) = run_lines(&["songs", &original, &karaoke]);
 
@@ -556,20 +583,26 @@ mod tests {
         );
         assert_eq!(value_of(&lines, "音名の回転"), Some("+3 半音"), "{lines:?}");
         assert!(value_of(&lines, "かかった時間").is_some(), "{lines:?}");
+        assert_no_names(&lines, dir.path());
+        assert_unchanged(dir.path(), &before);
     }
 
-    /// ボーカルは、原曲の伴奏に埋めた声で、原曲の 7.25 秒目から。
+    /// ボーカルは、原曲の伴奏に埋めた声で、原曲の 7.25 秒目から。 サンプルレートは原曲と違う。
     #[test]
     fn vocal_takes_the_original_and_then_the_vocal() {
-        let dir = TempDir::new("measure-original-vocal");
-        let voice = melody(1, 10.0);
-        let mut mix = backing(20.0, 0);
+        let dir = TempDir::new("himitsu-original-vocal");
+        let mut mix = backing(RATE, 20.0, 0);
         // 7.25 秒は 87000 サンプル目
-        for (slot, sample) in mix.iter_mut().skip(87_000).zip(&voice) {
+        for (slot, sample) in mix.iter_mut().skip(87_000).zip(&melody(RATE, 1, 10.0)) {
             *slot += 0.3 * sample;
         }
-        let original = write_wav(&dir.path().join("o.wav"), RATE, &mix);
-        let vocal = write_wav(&dir.path().join("v.wav"), RATE, &voice);
+        let original = write_wav(&dir.path().join("himitsu-original.wav"), RATE, &mix);
+        let vocal = write_wav(
+            &dir.path().join("himitsu-vocal.wav"),
+            24_000,
+            &melody(24_000, 1, 10.0),
+        );
+        let before = contents(dir.path());
 
         let (result, lines) = run_lines(&["vocal", &original, &vocal]);
 
@@ -581,13 +614,15 @@ mod tests {
             "{lines:?}"
         );
         assert!(value_of(&lines, "かかった時間").is_some(), "{lines:?}");
+        assert_no_names(&lines, dir.path());
+        assert_unchanged(dir.path(), &before);
     }
 
     /// 2 秒の音は、曲の位置合わせにも頭合わせにも短い。
     #[test]
     fn short_sounds_do_not_align_in_either_mode() {
         let dir = TempDir::new("measure-short-songs");
-        let short = write_wav(&dir.path().join("s.wav"), RATE, &backing(2.0, 0));
+        let short = write_wav(&dir.path().join("s.wav"), RATE, &backing(RATE, 2.0, 0));
 
         let (result, lines) = run_lines(&["songs", &short, &short]);
         assert_eq!(result, Ok(()));
@@ -612,8 +647,8 @@ mod tests {
     fn inputs() -> Inputs {
         let dir = TempDir::new("himitsu-folder");
         let path = |name: &str| dir.path().join(name);
-        let song = write_wav(&path("himitsu-song.wav"), RATE, &backing(2.0, 0));
-        let other = write_wav(&path("himitsu-other.wav"), RATE, &melody(1, 6.0));
+        let song = write_wav(&path("himitsu-song.wav"), RATE, &backing(RATE, 2.0, 0));
+        let other = write_wav(&path("himitsu-other.wav"), RATE, &melody(RATE, 1, 6.0));
         let empty = write_wav(&path("himitsu-empty.wav"), RATE, &[]);
         let low_rate = write_wav(&path("himitsu-low.wav"), 4000, &silence(4000));
         let text = path("himitsu-text.wav");
