@@ -4,9 +4,9 @@ use std::path::Path;
 
 use vox_core::{
     AlignmentReport, AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice,
-    DeviceOption, LoadError, MissingKind, NoteSide, Notice, OnsetStop, ProjectOpenFailure,
-    RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds, TimingStop,
-    format_saved_at,
+    DeviceOption, LoadError, MissingKind, ModelDownloadFailure, NoteSide, Notice, OnsetStop,
+    ProjectOpenFailure, RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds,
+    SeparationModel, TimingStop, format_saved_at,
 };
 
 /// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J でステータス表示に出す。
@@ -159,6 +159,67 @@ pub fn notice_message(notice: &Notice) -> String {
             "キャッシュの上限を保存できませんでした。フォルダ「{}」に書き込めるかを確かめてください。今回の上限は、次回の起動時には使われません。",
             dir.display()
         ),
+        Notice::SeparationModelNotSaved => {
+            "ボーカル分離のモデルの選択を保存できませんでした。 アプリを閉じるまでは、選んだモデルを使います。"
+                .to_string()
+        }
+    }
+}
+
+/// 分離のモデルのラジオボタンの説明。 GPU の専用メモリの下限は GB (10⁹ バイト) で、割り切れなければ小数 1 桁に切り上げる。
+pub fn separation_model_hint(model: &SeparationModel) -> String {
+    const GIGABYTE: u64 = 1_000_000_000;
+    if model.runs_on_cpu {
+        return "GPU がない PC でも使えます".to_string();
+    }
+    let bytes = model.min_gpu_bytes;
+    let gigabytes = if bytes.is_multiple_of(GIGABYTE) {
+        (bytes / GIGABYTE).to_string()
+    } else {
+        let tenths = bytes.div_ceil(GIGABYTE / 10);
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    format!("専用メモリが {gigabytes} GB 以上の GPU が要ります")
+}
+
+/// 分離のモデル `name` に使える GPU がないため選べない理由。
+pub fn separation_model_no_gpu_reason(name: &str) -> String {
+    format!("この PC には、{name}に使える GPU がありません")
+}
+
+/// 使う直前の検証に落ちた分離のモデル `name` を消したときの、「エラー」ウィンドウの文。
+pub fn separation_model_broken_message(name: &str) -> String {
+    format!(
+        "「{name}」が壊れていたため、削除しました。 「設定」→「ボーカル分離のモデル…」でダウンロードし直してください。"
+    )
+}
+
+/// 分離のモデル `name` を消せないときの、「エラー」ウィンドウの文。
+pub fn separation_model_remove_failed_message(name: &str) -> String {
+    format!(
+        "「{name}」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
+    )
+}
+
+/// 分離のモデル `name` のダウンロードが失敗したときの、「エラー」ウィンドウの文。
+pub fn model_download_failure_message(name: &str, failure: ModelDownloadFailure) -> String {
+    let cannot = format!("「{name}」をダウンロードできませんでした。");
+    match failure {
+        ModelDownloadFailure::Connection => format!(
+            "{cannot} インターネットにつながっているか確かめてから、もう一度ダウンロードしてください。"
+        ),
+        ModelDownloadFailure::NotFound => format!(
+            "{cannot} ダウンロード元にファイルが見つかりません。 公開が終わったか、場所が変わった可能性があります。"
+        ),
+        ModelDownloadFailure::BadResponse => format!(
+            "{cannot} ダウンロード元から正しい応答がありませんでした。 時間をおいて、もう一度ダウンロードしてください。"
+        ),
+        ModelDownloadFailure::Write => format!(
+            "「{name}」を保存できませんでした。 ディスクの空き容量を確かめてから、もう一度ダウンロードしてください。"
+        ),
+        ModelDownloadFailure::Corrupted => {
+            format!("ダウンロードした「{name}」が壊れています。 もう一度ダウンロードしてください。")
+        }
     }
 }
 
@@ -203,6 +264,11 @@ pub fn buffer_option_label(option: &BufferOption) -> String {
 
 /// 未保存の変更の確認のダイアログの文。
 pub const UNSAVED_CHANGES_QUESTION: &str = "変更を保存しますか?";
+
+/// 切り替えの確認のダイアログの文。 `name` は開き終えたプロジェクトの名前 (ステータス表示の行と同じもの)。
+pub fn switch_question(name: &str) -> String {
+    format!("「{name}」に切り替える前に、今のプロジェクトの変更を保存しますか?")
+}
 
 /// 確認のダイアログの、元に戻せないボタンのホバーの文: 未保存の変更の確認の「保存しない」。
 pub const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません";
@@ -467,7 +533,7 @@ pub fn project_line(name: &str, dirty: bool) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use vox_core::TrackId;
+    use vox_core::{SEPARATION_MODELS, TrackId};
 
     const FILE_NAME: &str = "a.wav";
     const PATH: &str = r"C:\t\a.wav";
@@ -892,6 +958,91 @@ mod tests {
             }),
             "キャッシュの上限を保存できませんでした。フォルダ「C:\\s\\settings\\」に書き込めるかを確かめてください。今回の上限は、次回の起動時には使われません。"
         );
+    }
+
+    // ---- 分離のモデル (f225) ----
+
+    #[test]
+    fn separation_model_hint_names_the_cpu_or_the_dedicated_memory() {
+        let model = SEPARATION_MODELS[0];
+        assert_eq!(separation_model_hint(&model), "GPU がない PC でも使えます");
+        for (bytes, gigabytes) in [
+            (6_000_000_000, "6"),
+            (6_000_000_001, "6.1"),
+            (6_100_000_000, "6.1"),
+            (6_500_000_000, "6.5"),
+            (6_999_999_999, "7.0"),
+            (8_000_000_000, "8"),
+        ] {
+            let needs_gpu = SeparationModel {
+                min_gpu_bytes: bytes,
+                runs_on_cpu: false,
+                ..model
+            };
+            assert_eq!(
+                separation_model_hint(&needs_gpu),
+                format!("専用メモリが {gigabytes} GB 以上の GPU が要ります"),
+                "{bytes}"
+            );
+        }
+    }
+
+    #[test]
+    fn separation_model_no_gpu_reason_names_the_model() {
+        assert_eq!(
+            separation_model_no_gpu_reason("本家版"),
+            "この PC には、本家版に使える GPU がありません"
+        );
+    }
+
+    #[test]
+    fn separation_model_not_saved_message() {
+        assert_eq!(
+            notice_message(&Notice::SeparationModelNotSaved),
+            "ボーカル分離のモデルの選択を保存できませんでした。 アプリを閉じるまでは、選んだモデルを使います。"
+        );
+    }
+
+    #[test]
+    fn separation_model_error_messages_name_the_model_and_the_remedy() {
+        assert_eq!(
+            separation_model_broken_message("本家版"),
+            "「本家版」が壊れていたため、削除しました。 「設定」→「ボーカル分離のモデル…」でダウンロードし直してください。"
+        );
+        assert_eq!(
+            separation_model_remove_failed_message("蒸留版"),
+            "「蒸留版」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
+        );
+    }
+
+    #[test]
+    fn model_download_failure_messages_name_the_model_and_the_remedy() {
+        use ModelDownloadFailure::{BadResponse, Connection, Corrupted, NotFound, Write};
+
+        for (failure, expected) in [
+            (
+                Connection,
+                "「蒸留版」をダウンロードできませんでした。 インターネットにつながっているか確かめてから、もう一度ダウンロードしてください。",
+            ),
+            (
+                NotFound,
+                "「蒸留版」をダウンロードできませんでした。 ダウンロード元にファイルが見つかりません。 公開が終わったか、場所が変わった可能性があります。",
+            ),
+            (
+                BadResponse,
+                "「蒸留版」をダウンロードできませんでした。 ダウンロード元から正しい応答がありませんでした。 時間をおいて、もう一度ダウンロードしてください。",
+            ),
+            (
+                Write,
+                "「蒸留版」を保存できませんでした。 ディスクの空き容量を確かめてから、もう一度ダウンロードしてください。",
+            ),
+            (
+                Corrupted,
+                "ダウンロードした「蒸留版」が壊れています。 もう一度ダウンロードしてください。",
+            ),
+        ] {
+            assert_eq!(model_download_failure_message("蒸留版", failure), expected);
+        }
     }
 
     // ---- 出力デバイスのエラー (E1、E6、E7、D19 の文) ----

@@ -1,4 +1,4 @@
-//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、テンポと拍子、使い方、ショートカット一覧、ライセンス表記、
+//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、分離のモデル、テンポと拍子、使い方、ショートカット一覧、ライセンス表記、
 //! バージョン情報、書き出しの設定画面、確認・復旧の提案のモーダル、音声ファイルの選択、再リンクのファイルの選択を、
 //! `draw` の最後でまとめて扱う。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
@@ -9,16 +9,17 @@ use eframe::egui::Pos2;
 use vox_core::{ExistingDest, TrackRole, overwritable_note_count, overwritable_note_count_of};
 
 use super::VoxApp;
-use super::project_flow::Env;
+use super::project_flow::{Env, Operation};
 use crate::confirm_dialog::{
     self, ManualOverwriteChoice, ManualOverwriteCounts, ManualOverwriteTarget, MissingRecentChoice,
     OverwriteChoice, UnsavedChoice,
 };
 use crate::file_dialog::audio_title;
+use crate::messages::{UNSAVED_CHANGES_QUESTION, switch_question};
 use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
-    /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、キャッシュ設定、テンポと拍子、
+    /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、キャッシュ設定、分離のモデル、テンポと拍子、
     /// 使い方、ショートカット一覧、ライセンス表記、バージョン情報、書き出しの設定画面、モーダル、音声ファイルの選択
     /// (`pending_role` が選ばれていれば)、再リンクの順。 閉じる途中 (`closing`) のフレームでは、新しいジョブを始めない。
     /// `tempo_window_pos` は「テンポと拍子」を最初に開く位置。
@@ -34,6 +35,12 @@ impl VoxApp {
         self.cache_settings.show(env.ctx, &mut self.session);
         // ウィンドウは別の層なので、終了の待ちの `ui.disable()` が効かない
         let enabled = !self.shutting_down();
+        if let Some(message) = self
+            .separation_models
+            .show(env.ctx, &mut self.session, enabled)
+        {
+            self.errors.push(message);
+        }
         if let Some(command) =
             self.tempo_window
                 .show(env.ctx, &mut self.session, tempo_window_pos, enabled)
@@ -68,7 +75,12 @@ impl VoxApp {
     /// 開いている確認のダイアログを描き、選ばれた操作を実行する。
     fn show_modals(&mut self, env: Env<'_>) {
         if let Some(operation) = self.flow.confirm.clone() {
-            let Some(choice) = confirm_dialog::unsaved_changes(env.ctx) else {
+            let question = if operation == Operation::Switch {
+                switch_question(&self.session.opening_name().unwrap_or_default())
+            } else {
+                UNSAVED_CHANGES_QUESTION.to_string()
+            };
+            let Some(choice) = confirm_dialog::unsaved_changes(env.ctx, &question) else {
                 return;
             };
             self.flow.confirm = None;
@@ -82,10 +94,23 @@ impl VoxApp {
                         None => self.save_to_chosen_folder(Some(operation), env),
                     }
                 }
-                UnsavedChoice::Discard => self.perform(operation, env),
-                UnsavedChoice::Cancel => {}
+                UnsavedChoice::Discard => {
+                    let opens = matches!(operation, Operation::Open | Operation::OpenRecent(_));
+                    let state = self.session.edit_state();
+                    self.perform(operation, env);
+                    // 開くジョブが始まったら、「保存しない」を選んだ時点の状態を覚える (切り替えの確認の
+                    // 「保存しない」は、`perform` が覚える)
+                    if opens && self.session.is_opening() {
+                        self.flow.discarded = Some(state);
+                    }
+                }
+                // 切り替えの確認の「キャンセル」は、開くのをやめる
+                UnsavedChoice::Cancel => {
+                    if operation == Operation::Switch {
+                        self.abandon_opening();
+                    }
+                }
             }
-            self.sync_hold();
         } else if let Some(path) = self.flow.overwrite.clone() {
             let Some(choice) = confirm_dialog::overwrite(env.ctx, &path) else {
                 return;
@@ -99,9 +124,8 @@ impl VoxApp {
                         .save_project(request.dir, request.view, base_dir, true);
                 }
                 // 「キャンセル」は保存をやめる (元の操作もやめる)
-                _ => self.flow.save = None,
+                _ => self.drop_save_request(),
             }
-            self.sync_hold();
         } else if let Some(path) = self.flow.missing_recent.clone() {
             let Some(choice) = confirm_dialog::missing_recent_project(env.ctx, &path) else {
                 return;
@@ -110,7 +134,6 @@ impl VoxApp {
             if choice == MissingRecentChoice::Remove {
                 self.session.remove_recent_project(&path);
             }
-            self.sync_hold();
         } else if let Some(dest) = self
             .export
             .pending
@@ -126,7 +149,6 @@ impl VoxApp {
             {
                 self.start_export(pending, ExistingDest::Overwrite);
             }
-            self.sync_hold();
         } else if let Some(target) = self.flow.manual_overwrite {
             self.show_manual_overwrite(target, env);
         } else if !self.shutting_down()
@@ -156,7 +178,6 @@ impl VoxApp {
             ManualOverwriteTarget::AllNotes
         };
         self.flow.manual_overwrite = Some(target);
-        self.sync_hold();
     }
 
     /// 上書きの対象ごとの数。 最後に commit した版で数える。 画面を開いている間は描画のたびに呼ぶので、解析の反映などで
@@ -190,6 +211,5 @@ impl VoxApp {
         if choice == ManualOverwriteChoice::Overwrite {
             self.overwrite_manual_edits(target);
         }
-        self.sync_hold();
     }
 }

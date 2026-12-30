@@ -171,7 +171,7 @@ fn fixture_with_recent(
 impl Fixture {
     /// 「ファイル」>「最近使ったプロジェクト」を開く。
     #[track_caller]
-    fn open_recent_menu(&mut self) {
+    pub(super) fn open_recent_menu(&mut self) {
         self.open_menu(&["ファイル", SUBMENU]);
     }
 
@@ -196,7 +196,7 @@ impl Fixture {
             .collect()
     }
 
-    fn submenu_disabled(&self) -> Vec<String> {
+    pub(super) fn submenu_disabled(&self) -> Vec<String> {
         self.submenu_items()
             .into_iter()
             .filter(|item| item.disabled)
@@ -335,6 +335,8 @@ fn p7_clear_empties_the_list_and_the_file_and_keeps_the_project_folders() {
         cache_dir: fixture.tmp.path().join("again-cache"),
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir,
+        models_dir: fixture.tmp.path().join("again-models"),
+        model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
         auto_analyze: false,
         ..SessionConfig::default()
     });

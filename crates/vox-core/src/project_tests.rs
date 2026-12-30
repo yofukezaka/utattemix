@@ -1852,6 +1852,113 @@ fn discarding_the_pending_replacement_keeps_the_old_document() {
     assert!(!rig.session.is_opening());
 }
 
+// ---- その場で切り替える: can_replace_now、replace_now、edit_state ----
+
+/// 「P0」を開いていて差し替えを保留し、「S4 の 1 つ目のプロジェクト」を読み終えて待っている場面。
+fn p0_with_s4_waiting(fs: Arc<ScriptFs>) -> (Rig, Rig, PathBuf) {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs),
+        ..RigOptions::default()
+    });
+    rig.p0();
+    rig.session.hold_replacement(true);
+    assert!(
+        !rig.session.can_replace_now(),
+        "開く前は切り替えるものがない"
+    );
+    rig.start_open(&s4);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !rig.session.has_pending_replacement() {
+        rig.session.poll();
+        assert!(Instant::now() < deadline, "開くジョブが終わらない");
+        std::thread::yield_now();
+    }
+    (writer, rig, s4)
+}
+
+#[test]
+fn replace_now_replaces_a_held_document() {
+    let (_writer, mut rig, s4) = p0_with_s4_waiting(ScriptFs::new());
+    assert!(rig.session.can_replace_now());
+
+    let events = rig.session.replace_now();
+
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(rig.volume(), 3.0);
+    assert_eq!(rig.session.project_path(), Some(s4.as_path()));
+    assert!(!rig.session.can_replace_now());
+    assert!(!rig.session.is_opening());
+}
+
+#[test]
+fn replace_now_does_nothing_while_saving() {
+    let fs = ScriptFs::new();
+    let (_writer, mut rig, s4) = p0_with_s4_waiting(Arc::clone(&fs));
+    let stop = fs.stop(Op::CreateNew, "project.json.tmp");
+    // 開いている途中のものと違う場所への保存 (読み直さない)
+    rig.start_save(&rig.dir("copy"), false);
+    stop.wait_arrived();
+
+    assert!(!rig.session.can_replace_now());
+    assert_eq!(rig.session.replace_now(), vec![]);
+    assert!(rig.session.has_pending_replacement(), "中身は残す");
+    assert_eq!(rig.volume(), 0.0);
+
+    stop.release();
+    rig.wait_save();
+    assert!(rig.session.can_replace_now());
+    let events = rig.session.replace_now();
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(rig.volume(), 3.0);
+}
+
+#[test]
+fn edit_state_changes_with_an_edit_and_returns_with_undo() {
+    let mut rig = Rig::new();
+    rig.p0();
+    let saved = rig.session.edit_state();
+
+    rig.set_volume(-6.0);
+    let edited = rig.session.edit_state();
+    assert_ne!(edited, saved);
+
+    assert!(rig.session.undo());
+    assert_eq!(rig.session.edit_state(), saved);
+    assert!(rig.session.redo());
+    assert_eq!(rig.session.edit_state(), edited);
+    // 値を手で元の値に戻すと、別の版になる
+    rig.set_volume(0.0);
+    assert_ne!(rig.session.edit_state(), saved);
+}
+
+#[test]
+fn edit_state_changes_with_a_relink() {
+    let mut rig = Rig::new();
+    let bytes = wav_f32(1, 48000, &[0.25; 4]);
+    let (path, _) = rig.add_file("relinked.wav", &bytes);
+    let dir = rig.dir("relink.voxproj");
+    rig.save(&dir);
+    std::fs::remove_file(&path).unwrap();
+    rig.open(&dir);
+    let hash = rig.session.document().tracks()[0].source;
+    let before = rig.session.edit_state();
+    let version = rig.session.current_version_id();
+
+    let copy = rig.tmp.write("copy.wav", &bytes);
+    assert!(rig.session.start_relink(hash, copy).is_some());
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while rig.session.has_running_jobs() {
+        rig.session.poll();
+        assert!(Instant::now() < deadline, "再リンクが終わらない");
+        std::thread::yield_now();
+    }
+
+    assert_eq!(rig.session.current_version_id(), version, "版は変わらない");
+    assert_ne!(rig.session.edit_state(), before);
+}
+
 // ---- 開くのをやめる: abandon_opening ----
 
 #[test]
@@ -1959,7 +2066,7 @@ fn abandon_opening_does_nothing_when_nothing_is_opening() {
 }
 
 #[test]
-fn s46_a_save_waits_for_an_open_job_reading_the_same_folder() {
+fn s46_a_save_waits_for_an_open_job_reading_the_same_folder_and_is_read_again() {
     let fs = ScriptFs::new();
     let mut rig = Rig::with(RigOptions {
         fs: Some(fs.clone()),
@@ -1988,12 +2095,13 @@ fn s46_a_save_waits_for_an_open_job_reading_the_same_folder() {
         file_names(&p0)
     );
     stop.release();
-    let events = rig.wait_save();
-    rig.wait_open();
+    let mut events = rig.wait_save();
+    events.extend(rig.wait_open());
 
+    // 開くジョブが読んだ保存前の内容 (音量 0.0) は捨て、保存が終わった後に読み直して差し替える
     assert_eq!(project_events(&events), vec![saved(&p0), opened(&p0)]);
-    // 開くジョブは保存前の内容 (音量 0.0) をそろって読み、保存が終わった後に差し替える
-    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(rig.volume(), 5.0);
+    assert!(!rig.session.is_dirty());
     assert_eq!(file_names(&p0), ["history.bin", "project.json"]);
     // 最後に開くと、保存した音量 5.0 で、編集履歴も読める
     let events = rig.open(&p0);

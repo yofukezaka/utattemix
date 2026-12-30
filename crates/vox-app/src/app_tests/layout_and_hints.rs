@@ -197,7 +197,7 @@ fn b1_dialog_buttons_use_the_common_padding() {
     for label in ["保存する", "保存しない", "キャンセル"] {
         let (rect, text) = button_in_scene(
             |ctx| {
-                confirm_dialog::unsaved_changes(ctx);
+                confirm_dialog::unsaved_changes(ctx, "変更を保存しますか?");
             },
             label,
         );

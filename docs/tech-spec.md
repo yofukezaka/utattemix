@@ -10,33 +10,35 @@
 
 ```text
 vox-app（GUI）
-  └─ vox-core（編集セッション・Undo/Redo・ジョブ管理・GUI向けAPI） ── vox-separator（未作成。別プロセス）
+  └─ vox-core（編集セッション・Undo/Redo・ジョブ管理・GUI向けAPI） ┄┄ 別プロセスの vox-separator.exe を起動する
        ├─ vox-analysis → vox-dsp、vox-model
        ├─ vox-render   → vox-dsp、vox-model
        ├─ vox-engine   → vox-dsp、vox-model
        ├─ vox-io       → vox-model
        ├─ vox-dsp
        └─ vox-model
+
+vox-separator（ボーカル分離の別プロセス） → vox-dsp、vox-io、vox-model
 ```
 
-「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートである。枝の下も、上のクレートが `[dependencies]` に持つクレートである（未作成の vox-separator を除く）。
+「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートである。枝の下も、上のクレートが `[dependencies]` に持つクレートである。vox-core は vox-separator にクレートとして依存せず、実行ファイルを起動するだけである（`## ボーカル分離`）。
 
-- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。vox-dsp と vox-analysis は Phase 2 の round 1 で作る。まだ作っていない vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
+- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。vox-dsp と vox-analysis は Phase 2 の round 1 で作る。vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 
 ## クレート構成
 
 | クレート | 責務 | 依存してよいもの | 状態 |
 | --- | --- | --- | --- |
-| vox-model | ドキュメントのデータ型（トラック、音符、テンポマップ、同期マップ）、時間と音高の型（`### 時間と音高の型`）と不変条件。I/O・GUI・DSPを持たない純粋なデータ | serde のみ | Phase 1 で作成 |
-| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、YIN の差分関数（FFT）、PSOLA（音高だけを変える `psola_shift`、音高と長さを 1 回で変える `psola_stretch`）、間の伸縮（`gap_shrink`・`gap_extend`）、クロスフェード、リサンプル、書き出しの左右の平均・絶対値の最大・下げる量・整数化とディザ（`mix_to_mono`・`PeakMeter`・`Attenuation`・`Quantizer`）、長い実数列の振幅スペクトル（`real_magnitudes`）、区切った相互相関（`whitened_cross_correlation`）） | rustfft、realfft、rubato | Phase 2 で作成 |
+| vox-model | ドキュメントのデータ型（トラック、音符、テンポマップ、同期マップ）、時間と音高の型（`### 時間と音高の型`）と不変条件、分離モデルの一覧（`SEPARATION_MODELS`）と使える GPU の判定。I/O・GUI・DSPを持たない純粋なデータ | serde のみ | Phase 1 で作成 |
+| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、YIN の差分関数（FFT）、PSOLA（音高だけを変える `psola_shift`、音高と長さを 1 回で変える `psola_stretch`）、間の伸縮（`gap_shrink`・`gap_extend`）、クロスフェード、リサンプル、書き出しの左右の平均・絶対値の最大・下げる量・整数化とディザ（`mix_to_mono`・`PeakMeter`・`Attenuation`・`Quantizer`）、長い実数列の振幅スペクトル（`real_magnitudes`）、複素数の STFT と逆変換（`ComplexStft`）、端の反射の足し方（`reflect_pad`・`reflected_sample`）、区切った相互相関（`whitened_cross_correlation`）） | rustfft、realfft、rubato | Phase 2 で作成 |
 | vox-analysis | F0推定、音符分割、発音検出、カラオケの発音の強さ、拍・テンポ推定、キー推定、歌い出しの合う位置の計算、曲の位置合わせと頭合わせ、DTW同期 | vox-dsp、vox-model、rayon | Phase 2 で作成 |
 | vox-render | ドキュメントから音声を作る。セグメント分割、レンダリング、キャッシュ | vox-dsp、vox-model | Phase 1 で作成 |
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー、書き出し用のミックス（`ExportMixer`。再生と同じミキサーとリサンプラーを、オーディオコールバックの外で動かす）。レンダリング済みバッファを読むだけ | vox-model、vox-dsp、cpal、arc-swap、rtrb、assert_no_alloc | Phase 1 で作成 |
-| vox-io | 音声のデコード、WAV の書き込み（一時ファイルに書いて置き換える `export_wav` と、一時ファイルを消すことを呼ぶ側に任せる `export_wav_with_remover`。書き出しのジョブが使うのは後者）、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
-| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI、書き出し（内容の決定、書き出し専用の列 `ExportContent`・`ExportAudio`、書き出しのジョブ、使用中の音源の一覧。vox-dsp の整数化と vox-io の WAV の書き込みをつなぐ）。ワーカープール（rayon のスレッドプール）を作る | vox-model、vox-dsp、vox-analysis、vox-render、vox-engine、vox-io、rayon | Phase 1 で作成 |
+| vox-io | 音声のデコード、WAV の書き込み（一時ファイルに書いて置き換える `export_wav` と、一時ファイルを消すことを呼ぶ側に任せる `export_wav_with_remover`。書き出しのジョブが使うのは後者）、独自のチャンクを持つ WAV の直接の書き込み（`write_wav`）、ソース管理、プロジェクトの保存・読み込み、分離モデルのファイルの受け取り・検証・削除（`ModelFiles`） | vox-model | Phase 1 で作成 |
+| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI、書き出し（内容の決定、書き出し専用の列 `ExportContent`・`ExportAudio`、書き出しのジョブ、使用中の音源の一覧。vox-dsp の整数化と vox-io の WAV の書き込みをつなぐ）、分離の口（`VocalSeparator` と、別プロセスを使う `ProcessSeparator`）、分離モデルの選択・GPU の調べ・ダウンロードのジョブと通信の口（`ModelTransport`、`WinHttpTransport`）。ワーカープール（rayon のスレッドプール）を作る | vox-model、vox-dsp、vox-analysis、vox-render、vox-engine、vox-io、rayon | Phase 1 で作成 |
 | vox-app | egui/eframe による GUI。実行ファイル名は `utattemix.exe` (`Cargo.toml` の `[[bin]] name = "utattemix"`。パッケージ名は `vox-app` のまま) | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
 | vox-testkit | テストとベンチマークが使う合成信号（正弦波、倍音を持つ音、グライド、ビブラート、パルス列、乱数波形、無音、フォルマントを持つ母音、打楽器と和音の伴奏）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
-| vox-separator | ボーカル分離を行う別プロセスの実行ファイル | ort | 未作成 |
+| vox-separator | ボーカル分離を行う別プロセスの実行ファイル `vox-separator.exe`（`## ボーカル分離`） | vox-model、vox-dsp、vox-io、ort、windows、serde_json | Phase 4 で作成 |
 
 - 機能クレート（vox-analysis、vox-render、vox-engine、vox-io）どうしは互いに依存しない。
 - vox-testkit はテストとベンチマークだけが使う。どのクレートの `[dependencies]` にも入れず、`[dev-dependencies]` にだけ入れる。製品のバイナリには入らない。`publish = false` とする（[ADR 0025](adr/0025-criterion-and-testkit.md)）。
@@ -500,7 +502,7 @@ struct TimingLayers {
   | 一時ファイルに書く | 3 | 3 |
 
 - **ワーカープールの分け合い方**：足りない音のレンダリングは、再生と同じプールに、同時に `max(1, スレッド数 ÷ 2)` までを出し、残りを再生のジョブに空ける。ピッチマークは、1 組ずつ同じプールで求める。最大を測る処理と書く処理は、ジョブの本体のスレッドだけで動き、プールを使わない。
-- **キャンセルと完了**：キャンセルは、音を作る段では、プールの結果を待つ間は 10 ms ごと、計画を作る間はトラックごとに確かめる。測る間と書く間は 1 区切り（4096 フレーム）ごとに確かめる。名前の有無の問い合わせと 2 回の使用中の確認では、問い合わせの結果を待つ間は 20 ms ごとに確かめる（問い合わせのスレッドは、場所を 1 つ問い合わせるごとに、鍵を作る途中も、同じ旗を見て続きをやめる）。最後の使用中の確認で一覧のロックを取った後（置き換える直前）に、最後の 1 回を確かめる。ファイルの同期と置き換えは、途中で止めない。置き換える前のキャンセルは、書き出し先を変えず、完了も失敗も上書きの確認も返さず、一時ファイルがあれば消す。最後の使用中の確認の途中か直後にやめたときは、書き出し先が応答しないと削除も止まるので、一時ファイルを別のスレッドで消し、ジョブが待つのは 500 ms（`TMP_REMOVAL_WAIT`）までとする。過ぎたら置き去りにしてログに書き、削除のスレッドを作れなければ消さずにログに書く。一覧のロックは、削除を待つ前に手放している。置き換えた後は、キャンセルの旗が立っていても完了を返す（`JobDefinition::keeps_result_when_cancelled` を、完了の結果にだけ真にする。使うのは書き出しだけである）。アプリの終了（`cancel_all_and_wait`）では、この口によらず結果を捨てる。動いている書き出しはキャンセルし、後始末が終わるのを待つ（置き換えた後なら、書き出したファイルは残る）。
+- **キャンセルと完了**：キャンセルは、音を作る段では、プールの結果を待つ間は 10 ms ごと、計画を作る間はトラックごとに確かめる。測る間と書く間は 1 区切り（4096 フレーム）ごとに確かめる。名前の有無の問い合わせと 2 回の使用中の確認では、問い合わせの結果を待つ間は 20 ms ごとに確かめる（問い合わせのスレッドは、場所を 1 つ問い合わせるごとに、鍵を作る途中も、同じ旗を見て続きをやめる）。最後の使用中の確認で一覧のロックを取った後（置き換える直前）に、最後の 1 回を確かめる。ファイルの同期と置き換えは、途中で止めない。置き換える前のキャンセルは、書き出し先を変えず、完了も失敗も上書きの確認も返さず、一時ファイルがあれば消す。最後の使用中の確認の途中か直後にやめたときは、書き出し先が応答しないと削除も止まるので、一時ファイルを別のスレッドで消し、ジョブが待つのは 500 ms（`TMP_REMOVAL_WAIT`）までとする。過ぎたら置き去りにしてログに書き、削除のスレッドを作れなければ消さずにログに書く。一覧のロックは、削除を待つ前に手放している。置き換えた後は、キャンセルの旗が立っていても完了を返す（`JobDefinition::keeps_result_when_cancelled` を、完了の結果にだけ真にする。使うのは、書き出しと分離モデルのダウンロードである）。アプリの終了（`cancel_all_and_wait`）では、この口によらず結果を捨てる。動いている書き出しはキャンセルし、後始末が終わるのを待つ（置き換えた後なら、書き出したファイルは残る）。
 - **差し替えで続ける**：プロジェクトの新規・開く・復旧（`Session::install`）は、読み込み・再リンク・解析・ピッチマークだけを求めるジョブをキャンセルするが、書き出しはキャンセルしない。始めた時点の内容と音源を持っているためである。
 - **変えないもの**：書き出しは、ドキュメント、履歴、保存していない変更の印、保存形式、再生の状態を変えず、再生と編集を妨げない。
 - **結果**：完了は `SessionEvent::ExportCompleted { path, attenuation_tenths_db }`（下げた量は 0.1 dB 単位。下げなければ `None`）、失敗は `SessionEvent::ExportFailed { path, failure }` で、失敗では書き出し先のファイルは変わっていない。名前の有無の確認で書き出さずに終わったときは `SessionEvent::ExportOverwriteConfirmNeeded { path }` で、内容は `take_returned_export` で受け取る。`ExportFailure` は次の 6 つである。失敗が持つトラックの名前は内容を決めた時点のもので、位置は、書き出す範囲によらず曲の頭からの時刻である。ログには、トラックの名前を書かない。
@@ -535,16 +537,22 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 - **設定画面**：モーダルでない `egui::Window`（幅 480 px）。「ファイル」>「MIX 音源を書き出す…」と ④-1 のボタンが開き、開いていれば前に出す。閉じる途中とモーダルの表示中は無効にする。設定の説明は画面に出さず、部品のホバーで出す（`theme::hover_text`・`theme::hints`）。`モノラル` の一覧の項目は別の層で、ウィンドウが無効でも重ねられるので、`ExportView::enabled` が偽なら項目の説明を出さない。32 bit float のディザは、無効のチェックボックスの理由にする（これも `enabled` が偽なら出さない）。選んだ値（`ExportChoices`）はアプリを閉じるまで持つ。選んでいる範囲がなくなったかは、画面を閉じている間も毎フレーム `clip_export_range` で調べ、なくなれば曲全体に戻す。解析の途中の勧め、聴こえているオリジナルがあるときの知らせ（`ExportView::original_audible`。`has_audible_original` の値）、書き出せない理由（`export_refusal`）は、開いている間だけ毎フレーム求め、この順で、高さ 140 px までの縦スクロールに並べる。ボタンの行の上は、この文の有無と量によらず 24 px 空ける（部品の間の 4 px に `BUTTON_ROW_GAP` の 20 px を足す）。
 - **始めるまで**：`書き出す…` を押すと、入力中の欄とドラッグの途中の変更を確定し、`prepare_export` で内容を決めてから、`FileDialog::pick_export_file` で保存ダイアログを出す。選んだ名前が `.wav` で終わらなければ後ろに足し、足したときは `ExistingDest::Ask`、足さなかったときは `ExistingDest::Overwrite`（OS の保存ダイアログが確かめている）で `start_export` を呼ぶ。UI スレッドではファイルがあるかを調べない。始まったら、設定画面を閉じて前の結果を消す。`StartExportError::SourceInUse` は「エラー」ウィンドウに出し、設定画面は開いたままにする。
 - **ジョブが知らせる確認とエラー**：終了の途中は、どちらも何も出さない。
-  - `ExportOverwriteConfirmNeeded`：`take_returned_export` で内容を受け取り、設定画面を開いて（開いていれば前に出すだけで、選んでいる値は変えない）、`waiting` に置く。`after_poll` が、`continue_after_save` の後、`sync_hold` の前に、ほかの確認も復旧の提案もなく、終了の途中でもなければ `pending` に移す。描画の前に移すので、メニューと設定画面のボタンより先に確認が出る。`waiting` は確認のダイアログ（`confirm_open`）に数えないので、差し替えの保留も、保存に続く「新規」「開く」の待ちも起こさない。`上書きする` は `ExistingDest::Overwrite` で `start_export` を呼び直し、`キャンセル` と Esc は設定画面に戻る。
+  - `ExportOverwriteConfirmNeeded`：`take_returned_export` で内容を受け取り、設定画面を開いて（開いていれば前に出すだけで、選んでいる値は変えない）、`waiting` に置く。`after_poll` が、`continue_after_save` と `advance_switch` の後に、ほかの確認も復旧の提案もなく、終了の途中でもなく、開き終えて切り替えを待っている中身（`Session::has_pending_replacement`）もなければ `pending` に移す。描画の前に移すので、メニューと設定画面のボタンより先に確認が出る。`waiting` は確認のダイアログ（`confirm_open`）に数えないので、切り替えも、保存に続く「新規」「開く」も待たせない。`上書きする` は `ExistingDest::Overwrite` で `start_export` を呼び直し、`キャンセル` と Esc は設定画面に戻る。
   - `ExportFailed` の `SourceInUse`：出来事を受けた時点で設定画面を開き、「エラー」ウィンドウに出す（ほかの確認が閉じるのを待たない）。egui は、同じフレームで前に出した層どうしの前後をそれまでの順のままにするので、`ErrorWindow::raise_over_export_window` で前に出すことを予約する。その後の `ErrorWindow` の描画が、1 回目にすぐ次の描画を要求し、設定画面を描いた後の 2 回目の描画で「エラー」ウィンドウを前に出す。
-- **上書きの確認と保存・終了**：上書きの確認は、ほかの確認のダイアログと同じに扱う（出している間はメニューとショートカットを受け付けず、開くジョブの差し替えを保留する）。保存の後に続ける「新規」「開く」は、この確認を閉じるまで待たせる。終了は待たせず、閉じると決めたら確認の途中の書き出しと、確認を待っている書き出しを捨てる（[記録](thoughts/2026-12-25-export-question-after-save.md)）。保存の後に続ける操作の進め方は、次の「保存に続く操作」の項目のとおり。
-- **保存に続く操作**（f187。`crates/vox-app/src/app/project_flow.rs`）：「保存する」を選んだ元の操作（新規、開く、最近使ったプロジェクト、終了）と、保存の最中に選んだ終了を、保存が終わってから進める。
-  - **持ち方**：「保存する」を選んだ元の操作は `SaveRequest::then` に持ち（保存の失敗と取りやめで消える）、保存の最中に選んだ終了は `Flow::close_waiting` に持つ（失敗と取りやめでも残る）。保存に成功して進むのを待つ操作は `Flow::after_save` に持ち、`after_poll` が呼ぶ `continue_after_save` だけが進める。続きの操作は 1 つだけ。
-  - **順**：`continue_after_save` は、保存の最中と、別のプロジェクトへの上書きの確認の間は何もしない。それ以外では、(1) `close_waiting` があれば続きの操作を終了に替え（終了をいつも優先し、待たせた「新規」「開く」は取り消す）、(2) 「新規」「開く」なら、確認のダイアログ（`confirm_open`。書き出し先の上書きの確認と「手で直した音符も補正する…」の画面を含む）が閉じるまで待ち（終了は待たない。復旧の提案は待たない）、(3) `commit_work_in_progress` で入力とドラッグの途中を確定し、(4) 未保存の変更があれば未保存の変更の確認を出し直し、なければ進む。
-  - **同じフレームの順**：閉じる要求（`handle_close_request`）、`Session::poll`、出来事の処理（`on_project_event`）、`after_poll`、描画の順。描画で画面を閉じたときは、次のフレームの `after_poll` で進む。保存の最中か続きの操作が残っている間の閉じる要求は、`process_close_request` では進め方を決めず、`close_waiting` を立てて `after_poll` に任せる（確認のダイアログの表示中の閉じる要求は、取り消すだけ）。
-  - **写せない音源があるとき**（f223）：`SessionEvent::ProjectSourceNotSaved` を受けると、`after_save` と `close_waiting` を空にして、続きの操作をやめる（この出来事は同じ `poll` の `ProjectSaved` の後に届くので、`continue_after_save` より先に消える）。やめる操作に終了があれば（`close_waiting` があるか、`after_save` が終了）、`commit_work_in_progress` で入力とドラッグの途中を確定し、未保存の変更が残れば、終了の確認を出し直すときと同じく開くのをやめる（`abandon_opening` を呼び、`recent_open` を空にする）。未保存の変更が残らなければ、開いた結果はそのまま差し替わる（f006）。
-  - **差し替えの保留**：`sync_hold` は、確認のダイアログの表示中、`close_waiting` か `after_save` がある間、`then` が終了の保存の最中に、開くジョブの差し替えを保留する。
-  - **開くのをやめる**：保存の後に終了の確認を出すときは、`Session::abandon_opening` を呼ぶ。動いている開くジョブはキャンセルを要求し、待っている差し替えは捨てて、出来事は出さない。復旧で開いている場合は、復旧のジョブのキャンセルと同じ扱いにする（元のセッションのフォルダは残る）。差し替えた後の復旧には触らない。
+- **上書きの確認と保存・終了**：上書きの確認は、ほかの確認のダイアログと同じに扱う（出している間はメニューとショートカットを受け付けず、開き終えたプロジェクトへの切り替えを待たせる）。保存の後に続ける「新規」「開く」は、この確認を閉じるまで待たせる。終了は待たせず、閉じると決めたら確認の途中の書き出しと、確認を待っている書き出しを捨てる（[記録](thoughts/2026-12-25-export-question-after-save.md)）。保存の後に続ける操作の進め方は、次の「保存に続く操作」の項目のとおり。
+- **保存に続く操作**（f187。`crates/vox-app/src/app/project_flow.rs`）：「保存する」を選んだ元の操作（新規、開く、最近使ったプロジェクト、終了、切り替えの確認の切り替え）と、保存の最中に選んだ終了を、保存が終わってから進める。
+  - **持ち方**：「保存する」を選んだ元の操作は `SaveRequest::then` に持ち（保存の失敗と取りやめで消える。切り替えなら、`drop_save_request` と `save_to_chosen_folder` が開くのもやめる）、保存の最中に選んだ終了は `Flow::close_waiting` に持つ（失敗と取りやめでも残る）。保存に成功して進むのを待つ操作は `Flow::after_save` に持ち、`after_poll` が呼ぶ `continue_after_save` だけが進める。続きの操作は 1 つだけ。
+  - **順**：`continue_after_save` は、保存の最中と、別のプロジェクトへの上書きの確認の間は何もしない。それ以外では、(1) `close_waiting` があれば続きの操作を終了に替え（終了をいつも優先し、待たせた「新規」「開く」と切り替えは取り消す）、(2) 終了でなければ、確認のダイアログ（`confirm_open`。書き出し先の上書きの確認と「手で直した音符も補正する…」の画面を含む）が閉じるまで待ち（終了は待たない。復旧の提案は待たない）、(3) `commit_work_in_progress` で入力とドラッグの途中を確定し、(4) 未保存の変更があれば未保存の変更の確認を出し直し、なければ進む。切り替え（`Operation::Switch`）は (2) の後に `after_save` から外すだけで、(3) と (4) は行わない（次の「切り替え」の項目）。
+  - **同じフレームの順**：閉じる要求（`handle_close_request`）、`Session::poll`、出来事の処理（`on_project_event`）、`after_poll`（`continue_after_save`、`advance_switch`、順番を待つ上書きの確認の順）、描画の順。描画で画面を閉じたときは、次のフレームの `after_poll` で進む。保存の最中か続きの操作が残っている間の閉じる要求は、`process_close_request` では進め方を決めず、`close_waiting` を立てて `after_poll` に任せる（確認のダイアログの表示中の閉じる要求は、取り消すだけ）。
+  - **写せない音源があるとき**（f223）：`SessionEvent::ProjectSourceNotSaved` を受けると、`after_save` と `close_waiting` を空にして、続きの操作をやめる（この出来事は同じ `poll` の `ProjectSaved` の後に届くので、`continue_after_save` より先に消える）。やめる操作に終了があれば（`close_waiting` があるか、`after_save` が終了）、`commit_work_in_progress` で入力とドラッグの途中を確定し、未保存の変更が残れば、終了の確認を出し直すときと同じく開くのをやめる（`abandon_opening` を呼び、`recent_open` を空にする）。未保存の変更が残らなければ、開くのは続き、次の「切り替え」の項目の順で切り替える。`after_save` が切り替えのときは、終了の有無によらず開くのをやめる。
+  - **開くのをやめる**：保存の後に終了の確認を出すときと、切り替えの確認の「キャンセル」、その「保存する」の失敗・取りやめ・入れられない音声では、`Session::abandon_opening` を呼ぶ（app の `abandon_opening` は `recent_open` も空にする）。動いている開くジョブはキャンセルを要求し、待っている差し替えは捨てて、出来事は出さない。復旧で開いている場合は、復旧のジョブのキャンセルと同じ扱いにする（元のセッションのフォルダは残る）。差し替えた後の復旧には触らない。
+- **切り替え**（f251。`crates/vox-app/src/app/project_flow.rs` と `crates/vox-core/src/session.rs`）：開き終えたプロジェクトに切り替える前に、残った変更を確かめる（「開く」「最近使ったプロジェクト」「復旧する」で同じ）。
+  - **差し替えの保留**：vox-app は `VoxApp::with_parts`（`VoxApp::new` もこれを呼ぶ）で `Session::hold_replacement(true)` を 1 回呼び、`Session::poll` には差し替えさせない。切り替えは `advance_switch` だけが行う。保留しなければ `poll` が差し替える vox-core の既定は変えない。
+  - **待ち**：`after_poll` が `continue_after_save` の後に `advance_switch` を呼ぶ。`Session::can_replace_now`（開き終えた中身があり、保存の最中でも保存先の掃除の最中でもない）が偽の間と、確認のダイアログ（`confirm_open`）、`close_waiting`、`after_save`、終了の途中のどれかがある間は、何もしない。
+  - **順**：`commit_work_in_progress` で入力とドラッグの途中を確定し、変更が残っていれば `Flow::confirm` に `Operation::Switch` を入れる。残っていなければ `Session::replace_now` で切り替え、返った出来事を `on_project_event` に渡す。判定と `replace_now` の間に、`poll` も編集も挟まない。
+  - **変更の有無**：`Session::is_dirty` が真で、`Flow::discarded` が `Session::edit_state` と違うとき、残っているとする。`EditState` は、最後に commit した版の識別子と完了した再リンクの回数を持つ、中身を読めない値である。`discarded` に入れるのは、開く前の確認の「保存しない」で開くジョブが始まったときと、切り替えの確認の「保存しない」を選んだとき。忘れるのは、`ProjectSaved` を受けたときと、`after_poll` の初めに `Session::is_opening` が偽のとき。
+  - **確認**：文は `messages::switch_question` に `Session::opening_name` を渡して作り、画面は `confirm_dialog::unsaved_changes` を使う。「保存する」は `SaveRequest::then` を `Operation::Switch` にして保存し、保存の後は `continue_after_save` が `after_save` から外すだけで、続く `advance_switch` が初めから決め直す。
+  - **読み直し**：`Session::poll` が保存の成功を受けると、`reload_opening` が、同じ場所（`project_session::same_folder`）を開いている途中なら、同じ内容（`OpenRequest`）の開くジョブを始め直す。読んでいる途中の古いジョブはキャンセルを要求して終わりを待たず（同じフォルダの読み書きは `lock_folder` が直列にする）、読み終えて待っている中身は捨てる。古いジョブは `superseded_opens` に持ち、`jobs` と `is_opening` には数えない（`has_running_jobs` は数える）。復旧の開くジョブと、その中身は読み直さない。`poll` は保存の結果をジョブの結果より先に受けるので、同時に届いた古い中身は捨てられる。保存の結果がジョブの結果の後に届いたときは、`can_replace_now` が保存の最中として待たせ、次の `poll` で読み直す。
 - **④-1 とステータス表示**：④-1（`GuideStepKind::Export`、`guide::ExportStep`）は、`MIX 音源を書き出す…`、進み具合か結果の文（どちらも小さい文字）と `フォルダを開く` を出す（説明の文は出さない）。結果の文の最後の句点は、④-1 とステータス表示で違う。④-1 は句点のない `export_messages::export_result_summary`、ステータス表示はそれに句点を足した `export_result_message` を使う。ステータス表示は、ジョブの行 `書き出しています: <ファイル名> <進捗>%` と `キャンセル` を出し、結果の行は歌い出しの探索の結果の行の下、ジョブの行の上に置く。④-1 の進み具合は、同じフレームのステータス表示が読んだジョブの一覧の値を使う。
 - **結果**：`SessionEvent::ExportCompleted` で結果を持ち、次の書き出しの開始（ジョブが始まった時点。その後に上書きの確認で `キャンセル` を選んでも、使用中と分かっても、戻らない）と、ドキュメントの差し替え（`reset_for_replacement`）で消す。`ExportFailed` は「エラー」ウィンドウに出す（`SourceInUse` は、上のとおり設定画面も開く）。
 - **OS の機能**：`OsFeatures` トレイトの裏に置き（本番は `SystemOsFeatures`。`crates/vox-app/src/os_features.rs`。[ADR 0016](adr/0016-app-windows-sys.md)）、テストは偽の実装に差し替える。テストで、本物のエクスプローラー、ブラウザー、クリップボードに触れない。
@@ -606,7 +614,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 | 頭合わせ | 原曲のミックスと別に用意したボーカルを 12 kHz にし、声の帯域を残して周波数ごとの強さをそろえた相互相関を、すべてのずれで求める。一番高い山を 2 番目の山と比べる（[ADR 0060](adr/0060-song-alignment-method.md)） | — | 相対の位置。見分けられなければ「合わない」。信頼度は返さない |
 | キー差の推定 | 両ボーカルの有声区間のセントをオクターブで畳んだヒストグラムの循環相互相関 | — | 移調量（半音）。オクターブ差は中央値の差から決める |
 | 時間軸同期 | 歌どうし（オリジナルボーカルと歌ってみたボーカル）の対応。原曲とカラオケの曲の時間の対応（上の曲の位置合わせ）とは別である。特徴量（移調補正後のピッチ、有声/無声、スペクトル包絡）に DTW。帯域制約と多段解像度で計算量を抑える | — | 単調な対応マップ、音符どうしの対応表 |
-| ボーカル分離 | 別プロセスで ONNX の分離モデルを実行 | モデルは差し替え可能 | 分離したボーカル音声 |
+| ボーカル分離 | 別プロセスで ONNX の分離モデル（Mel-Band RoFormer の蒸留版と本家版）を実行（`## ボーカル分離`） | モデルは一覧に足せる | 分離したボーカルとカラオケの音声 |
 
 - 発音検出は Phase 2 で作り、音符分割の内部でだけ使う（[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）。発音位置の表示と修正（f123）は、解析の値を別に持たず、音符の始まりを手で直す形で行う（`## 編集と Undo/Redo`、`## GUI の実装`）。
 - カラオケの解析（`analyze_tempo`。vox-analysis）：入力はモノラルの PCM、サンプルレート（8000 Hz 以上 384000 Hz 以下）、`AnalysisProgress` で、結果は `TempoAnalysis`（`Detected` は `TempoSections`、`Undetectable` は「判定できない」）。キャンセルされたら結果を返さない。区切りの時刻は PCM の先頭を 0 とする秒で、どの区切りにも判定のままの印を付ける。並列にするのは STFT のフレームと 20 秒の窓ごとの写像だけで、同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。アプリからは、判定のジョブ（`## スレッド設計`）が呼ぶ。手法と理由は [ADR 0044](adr/0044-karaoke-analysis-method.md)、値は、テンポの判定だけのものが `crates/vox-analysis/src/tempo/tuning.rs`、カラオケの解析で共通のもの（発音の強さ、音量のそろえ方、判定できる最短の長さ）が `crates/vox-analysis/src/karaoke_tuning.rs` にある。半分の速さの確認の 2 つの値（比の下限の 0.8 と、前後の 3 ビン）の根拠は [遅い曲の design doc](superpowers/specs/2026-12-23-slow-tempo-design.md) の `### 数値` にある。そのほかの確定した値と根拠は [design doc](superpowers/specs/2026-12-22-phase3-tempo-key-offset-design.md) の `### 判定と探索の数値` にあり、この値は f128（#256）が手元の曲を製品の処理で測り、初期値を変えずに確定した（[測定の記録](thoughts/2026-12-23-analysis-measurement.md)。以下「f128 の測定」はこの記録を指す）。f128 では、値を変えた比較はしていない。
@@ -670,8 +678,121 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 - ピッチマークの求め方（`estimate_pitch_marks`。vox-analysis）：入力はモノラルの PCM（ステレオは 2 チャンネルの平均）、サンプルレート、解析のフレームの値（`AnalysisFrames`）、`AnalysisProgress` で、キャンセルされたら結果を返さない。連続した有声のフレーム（`FrameClass::Voiced`）の区間（有声の区間）ごとに、順に（並列にせず）求める。特徴は、最初のマークでは波形の正の極大（最大値のサンプル）、2 つ目以降のマークでは直前の 1 周期の波形との正規化相関とする（低域通過はかけない）。有声の区間がフレームの番号 i 以上 j 以下で、ホップが hop のとき、区間の始まりを a = i × hop、終わりを b = min((j + 1) × hop, 音源のフレーム数)（含まない）とし、T(x) を x / hop 番目のフレームの F0（セント → Hz：440 × 2^((セント − 6900) / 1200)）の周期（サンプルレート ÷ 周波数。四捨五入、最小 1）とする。最初のマークは [a, min(a + T(a), b)) の最大値の位置とする（同じ値は先頭の位置を採り、有限でないサンプルは最小として扱う）。2 つ目以降のマークは、直前のマーク p から、予測 q = p + T(p) を中心とする [q − ⌊T(p)/4⌋, q + ⌊T(p)/4⌋] を (p, b) に切った範囲 [low, high] のうち、さらに予測 q を中心に [q − e, q + e]（e = N − T(p) − q。N は音源のフレーム数）に絞った候補 c から選ぶ。e は、q より後ろで候補の窓 [c, c + T(p)) が PCM に収まる幅で、絞られるのは PCM の終わりの近くだけである（窓は区間の外のサンプルを読んでよい）。選ぶ位置は、窓 [p, p + T(p)) と窓 [c, c + T(p)) の正規化相関 r(c) = Σ x[p + k] · x[c + k] / √(Σ x[p + k]² · Σ x[c + k]²)（k は 0 以上 T(p) 未満。平均は引かない）が最大の候補とする。窓の長さはどの候補でも T(p) とし、波形の山の高さは使わない。有限でないサンプルは 0 として扱い、分母が 0 の候補は r = 0 とし、r が同じ値なら先頭の位置を採る。r の最大が 0 以下（範囲がどこも無音のときを含む）か、e が 0 未満なら、予測 q を次のマークにする。q が b 以上になったら区間を終える。区間の端のマークも同じ規則で置き、特別に扱わない。マークは区間の中（元音源時刻 a 以上 b 未満）にだけ置くので、元音源時刻の順に狭義に増え、音源のフレーム数より小さい。マークは、隣り合う周期の間でそろった位置（直前の 1 周期の波形といちばん形が揃う位置）にある。周期がサンプル数で整数にならない音などでは、長い区間で、周期の中の位置が端数ぶんずつ動く。求め方の版（`PITCH_MARK_METHOD_VERSION`）は 2 で、結果が変わる変更をするたびに 1 増やす。版 1 は、2 つ目以降のマークを波形の最大値の位置に置き、1 周期に同じくらいの高さの山が複数あると別の山へ乗り移った（[ADR 0032](adr/0032-pitch-marks-by-normalized-correlation.md)）。保存したピッチマークは、版 2 以上なら版が変わっても求め直さずに使う（保存済みのプロジェクトの音を変えないため。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。版 1 だけは、開くときに捨てて求め直す（版 1 のマークで音を作ったことはないため。ADR 0032、`## 永続化`）。同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す（ファイルの名前が内容のハッシュで決まるため）。声が終わった後も、解析のフレーム（切り出す区間が i × hop より前から始まる）は数フレーム有声になりうるため、その区間の無音に近い波形にもマークを置く（完全な無音では、相関がすべて 0 なので予測 q に置く）。再生に使うときの扱いは、ピッチマークを再生に使う feature（f048）で決める（`docs/thoughts/2026-12-12-f046-pitch-marks-after-voice-end.md`）。
 - ピッチマークは、解析のジョブ（`JobKind::Analyze`）が `analyze_vocal` の後に、同じ PCM と結果の解析のフレームの値から求める。進捗は 2 つの段（音符、ピッチマーク。重みは 0.99 と 0.01）に分ける。round 1 で保存したプロジェクトのように、解析のフレームの値があってピッチマークのない組は、ピッチマークだけを求めるジョブが求める（`## スレッド設計`）。
 - ユーザーが置いた同期アンカーは問題を区間に分ける。DTW はアンカー間で独立に解くため、アンカーを1つ動かしても他の区間の結果は変わらない。
-- ボーカル分離は vox-separator.exe として別プロセスで動かす。入出力は一時WAVファイル、進捗は標準出力の JSON 行で受け取り、キャンセルはプロセス終了で行う。分離モデルが落ちても本体は落ちず、メモリも本体から切り離せる。
+- ボーカル分離は、別プロセスの vox-separator で動かす（`## ボーカル分離`）。
 - 音の生成が依存する解析結果は、プロジェクトのフォルダの `analysis\` に、内容のハッシュ（blake3）を名前にした変更不可のファイルとして保存し、ドキュメントはハッシュで参照する。アプリを更新して解析の手法が変わっても、保存済みのプロジェクトの音が変わらないようにするためである（[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。ファイルの形式と保存・開く・自動保存での扱いは `## 永続化` に書く。
+
+## ボーカル分離
+
+曲をボーカルとカラオケに分ける処理は、別のプロセス `vox-separator.exe`（クレート vox-separator）で動かす。分離モデルが落ちても本体は落ちず、メモリも本体から切り離せる。入出力は WAV ファイル、進み具合は標準出力の JSON 行で受け取り、キャンセルはプロセスの終了で行う。呼び方、標準出力の行、終了コード、出力の形、使える GPU の定義は、[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の各 `### 契約` を正本とする。推論は ort と ONNX Runtime の WebGPU で行う（[ADR 0058](adr/0058-onnxruntime-webgpu.md)）。
+
+### アプリの側の口
+
+- vox-core の `VocalSeparator`（`probe` と `separate`）を通して使い、`SessionConfig::vocal_separator` で偽物に差し替えられる。どちらも終わるまで戻らないので、裏のスレッドで呼ぶ。
+- 本物の `ProcessSeparator` は、アプリの実行ファイルと同じフォルダの `vox-separator.exe` を起動する。`separate` は、読み込み済みの音を 32 bit float の一時 WAV に書いてから起動する。一時ファイルと出力の場所を決めることと、消すことは、呼ぶ側が行う。
+- 失敗は、終了コードから `SeparationError` にする（対応は design doc の表）。実行ファイルがない、`runtime` で終わった、DLL が足りないか壊れていて Windows がプロセスを始められない（`0xC0000135`、`0xC0000139`、`0xC000007B`）の 3 つは `ProgramMissing`。ほかの表にない終了コードと、終了コード 0 なのに答えの行（`separate` は `done`、`probe` は `gpu`）がないときは `Other`。
+- `error` の行の `message` と標準エラーは、アプリのログに残す。`message` と標準エラーの 1 行は 1,000 文字で切り、標準エラーは 1 回の起動で 200 行まで残す。
+
+### 子のプロセスの終わらせ方
+
+- 起動ごとにジョブ オブジェクト（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）を作って子を入れる。アプリが異常終了しても、OS がハンドルを閉じて子を止める。起動してから入れるまでの短い間にアプリが落ちた場合は、子が残りうる。ジョブを作れないときは、ログに残して続ける。
+- キャンセルでは子を止め、終わるのを待って（最大 5 秒）から戻る。
+- `vox-separator` は、`done` の行を flush した後、自分を `TerminateProcess` で終える（[ADR 0058](adr/0058-onnxruntime-webgpu.md)）。親は、`done` の後 10 秒待っても終わらなければ止め、成功とする。`probe` は 60 秒で打ち切る。
+- 子は、窓を出さず、再生が途切れないように通常より低い優先度で動かす。
+- 出力の WAV は、渡されたパスに直接書く。途中で止められたときに、呼ぶ側が知らない名前のファイルを残さないためである。失敗やキャンセルの後は、書きかけが残りうる。
+
+### GPU の選び方と DLL
+
+- `EnumAdapters1` の一覧から、ソフトウェアの旗があるものと Microsoft Basic Render Driver を除き、専用メモリが最も大きいもの（同じなら一覧で先のもの）を選ぶ。`probe` と `separate` は同じ関数を使う。`probe` は、一覧を調べられなければ GPU なしと答え、理由を標準エラーに書く。`separate --device gpu` でも下限を調べ直し、満たさなければ `gpu` とする。アプリが調べた後に GPU が変わることがあるためである。WebGPU に渡す `adapterIndex` の求め方は ADR 0058 による。
+- GPU で動かせない部分を CPU に黙って回さない（ADR 0058）。セッションを作れない失敗は、CPU では `model`、GPU ではモデルのファイルが壊れていれば `model`、ほかは `gpu`。推論の失敗は、GPU では `gpu`、CPU では `other`。
+- `onnxruntime.dll` と `dxcompiler.dll` は、`vox-separator.exe` と同じフォルダから絶対パスで読む。始めに 2 つを読めることを確かめ、だめなら `runtime` とする（`probe` でも、CPU で動かすときも、2 つとも要る）。名前だけで読む DLL は、現在のフォルダと `PATH` から探さない（[ADR 0061](adr/0061-separator-windows.md)）。
+- モデルのファイルは、読み込む前に、一覧の名前のファイルがそろい大きさが合うことを確かめる（違えば `model`）。`vox-separator` は SHA-256 を確かめない。
+
+### 音の計算と出力
+
+- モデルの一覧は vox-model の `SEPARATION_MODELS`、モデルごとの入出力の名前と形は vox-separator の `layout.rs` が持つ。
+- 原曲を 44.1 kHz のステレオにし、区間に分けて、STFT（vox-dsp の `ComplexStft`）を通してモデルに渡し、ボーカルを原曲のレートとチャンネル数に戻す。カラオケは、16 bit に丸めた後のボーカルを原曲から引いて作る。値と手順は [f224](superpowers/specs/2026-12-28-f224-vox-separator.md) の `### 音の計算` による。レートの変換では、`StreamResampler::alignment_frames` で時間のずれを残さない（[記録](thoughts/2026-12-30-separator-resample-alignment.md)）。
+- 出力の WAV は、`fmt ` の後で `data` の前に、独自のチャンク `utsp` を持つ。中身は UTF-8 の JSON `{"from":"<分離元の音源のハッシュ>","model":"<モデルの識別子>"}` で、vox-io の `write_wav` で書く。
+- GPU の一覧と推論は `Backend` トレイトの裏に置き、テストは偽物を使うので、DLL もモデルも要らない。アプリの側の口との往復は `crates/vox-separator/tests/process.rs` で確かめる（テストの実行ファイルを `vox-separator.exe` の名前で写し、偽物にする）。
+
+### 分離モデルの管理（f225）
+
+分離のモデルを、使う人の操作でダウンロードし、選び、消す。画面の決まりは [spec.md](spec.md) の `## 設定画面`、HTTP と SHA-256 の選び方は [ADR 0062](adr/0062-model-download-winhttp-sha2.md)、モデルの採用は [ADR 0065](adr/0065-separation-models.md) による。
+
+#### ファイル（vox-io の `ModelFiles`）
+
+- `SessionConfig::models_dir`（本番は `%LOCALAPPDATA%\Utattemix\models`）の下の `<モデルの識別子>\` に置く。ファイル操作は `SessionConfig::models_fs` で差し替えられる。
+- 受け取りは、`<正式な名前>.<プロセス ID>.<連番>.part` を共有なしで作って書く（決まった大きさを超えたら失敗）。書き終えたら、削除を共有しない読み取りで開いたまま、ディスクに書き出し（`sync_all`）、読み直して大きさと SHA-256 を確かめ、閉じてから正式な名前に変える。名前を変えられなくても、正式な名前に正しいファイルがあれば成功とする。失敗とキャンセルでは `.part` を消す。
+- 異常終了で残った `.part` は、そのモデルのダウンロードを始めるときと、削除するときに消す。開かれているものは消せないので残る。
+- ダウンロード済みか（`is_complete`）は、すべてのファイルの大きさで決め、中身は読まない。セッションは結果を覚え、セッションを作ったとき、ウィンドウを開いたとき、モデルを選んだとき、ダウンロードの開始と成功・失敗の反映、削除、壊れていた知らせで覚え直す。
+- 使う直前の検証（`check_before_use`）は SHA-256 を 1 MiB ごとに読んで確かめ、ないか合わなければ、そのモデルのファイルを消す。読めないときは消さない。
+- 削除は、`.part` と一覧のファイルを消し、空になったフォルダも消す。一覧のファイルが 1 つでも残れば失敗とする。
+
+#### 通信（vox-core の `ModelTransport`）
+
+- 通信するのはダウンロードのジョブだけである。`SessionConfig::model_transport` で偽物に差し替えられる。本番の `WinHttpTransport`（`winhttp_transport.rs`。`unsafe` はここだけ）は、Windows の WinHTTP で `GET` を送る。
+- URL は `https://<ダウンロード元>/resolve/<版>/<ファイル名>`。`https://` で始まらない URL は、通信せずに失敗とする。
+- 応答の 200 は成功、401・404・410 はファイルがない（Hugging Face は、ないリポジトリに 401 を返す）、ほかはほかの応答とする。つながらない、証明書の確かめに落ちた、途中で切れた（名乗った大きさより短く終わったときを含む）は、接続の失敗とする。転送をたどれない失敗と、読めない応答も、ほかの応答とする。
+- プロキシは Windows の設定に従う。クッキーと Windows の既定の資格情報を送らず、HTTPS から HTTP への転送はたどらない（3xx のまま返るので、ほかの応答になる）。待ち時間の上限は、名前の解決、接続、送信が 30 秒、受信が 1 回の読み込みごとに 60 秒。
+
+#### ジョブ
+
+- ダウンロードは `JobKind::DownloadModel`（定義は `ModelDownloadJob`）で、同時に 1 つである。進捗の段階はファイルごとで、重みは大きさ。完了までは 99% を上限とする。行の名前はモデルの名前。
+  - 通信は、切り離した補助スレッド（`model-download-fetch`）で行い、64 KiB ごとに容量 16 のチャンネルで渡す。ジョブのスレッドは 50 ms ごとにキャンセルを見るので、応答しない通信の間のキャンセルとアプリの終了は、すぐに終わる。補助スレッドは待たない。
+  - すでに正しいファイル（大きさと SHA-256）は受け取り直さない。
+  - プロジェクトの差し替え（`Session::install`）ではキャンセルせず、アプリの終了（`cancel_all_and_wait`）ではキャンセルする。正式な名前にした後のキャンセルは、完了として反映する（`keeps_result_when_cancelled`）。
+  - 失敗の種類は `ModelDownloadFailure`。panic とスレッドを作れない失敗は、ほかの応答とする。
+- GPU の調べは `JobKind::ProbeGpu`（定義は `GpuProbeJob`）で、`Session::start_gpu_probe` の最初の 1 回だけ始め、`VocalSeparator::probe` を呼ぶ。ステータス表示に行を出さず（`Session::jobs` が除く）、失敗は「使える GPU がない」とする。差し替えではキャンセルしない。
+
+#### f226 との契約
+
+f226 は、次を使う。最後の行のほかは、vox-core にある。
+
+| 要ること | 口 |
+| --- | --- |
+| 今使うモデルと動かす先 | `Session::active_separation_model`（`ActiveModel` の `model` と `device`）。GPU を調べ終わるまで `None`。`start_gpu_probe` を呼び、`SessionEvent::GpuProbeFinished` を待つ |
+| ダウンロード済みか、使う直前の検証 | `Session::separation_model_is_downloaded`。検証は `Session::separation_model_files().check_before_use` をワーカーで呼び、結果（`ModelCheck`）が `Removed` か `RemoveFailed` なら `Session::report_unusable_model` を呼ぶ（`SessionEvent::SeparationModelBroken` が出る） |
+| ダウンロードの終わり | `SessionEvent::ModelDownloadFinished`（成功、失敗、キャンセル）。キャンセルの知らせは、ジョブの行が消えた次の `poll` で届く |
+| 使っている間、消させない印 | `Session::hold_separation_model` が返す `ModelUse` を持つ。持つ間の削除は `RemoveModelError::InUse` |
+| 分離を待つ形のウィンドウ（vox-app） | `SeparationModelsWindow::open_for_separation`。使うモデルがダウンロード済みになると閉じる。終わり方は `take_wait_outcome`（`Ready` か `ClosedByUser`）で受け取る |
+
+### 開発のときに分離を動かす手順
+
+`cargo run -p vox-app` だけでは `vox-separator.exe` は作られず、DLL とモデルもそろわない。次の順で用意する。コマンドは PowerShell で、リポジトリのルートで実行する。開発用のプロファイル（`target\debug`）の例で、リリースで動かすときはビルドに `--release` を付け、`target\release` に置く。
+
+1. アプリと同じプロファイルでビルドする。
+
+   ```powershell
+   cargo build -p vox-separator
+   ```
+
+2. `dxcompiler.dll` を NuGet の `Microsoft.Direct3D.DXC` 1.8.2502.8 から取り出して置く。最後の行の値が、ADR 0058 の SHA-256（`f79943b02f73b621421b58a569fd6ee120d0023fb6bfa23844ecad6b00d6a295`）と同じことを確かめる。
+
+   ```powershell
+   $package = Join-Path $env:TEMP 'dxc-1.8.2502.8'
+   Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/1.8.2502.8 -OutFile "$package.zip"
+   Expand-Archive "$package.zip" $package
+   Copy-Item "$package\build\native\bin\x64\dxcompiler.dll" target\debug
+   (Get-FileHash target\debug\dxcompiler.dll -Algorithm SHA256).Hash.ToLower()
+   ```
+
+3. `onnxruntime.dll` は自前でビルドし、同じ `target\debug` に置く。指定と 2 か所の変更は、[ADR 0058](adr/0058-onnxruntime-webgpu.md) の `#### DLL の入手元とビルド` による。確認に使った DLL は、リポジトリにも公開の場所にもないので、各自で作る。
+4. モデルのファイルを、リポジトリの外の、モデルごとのフォルダに置く。URL は `https://huggingface.co/<配布元>/resolve/<版>/<ファイル名>` で、配布元、版、ファイル名、大きさ、SHA-256 は `SEPARATION_MODELS`（[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧` と同じ値）にある。蒸留版の例は次のとおり。本家版も、同じ形で別のフォルダに置く。
+
+   ```powershell
+   $model = Join-Path $env:LOCALAPPDATA 'utattemix-dev\models\distilled'
+   $base = 'https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62'
+   New-Item -ItemType Directory -Force $model
+   foreach ($name in 'duality_student_core_t1100.onnx', 'duality_student_core_t1100.onnx.data') {
+       Invoke-WebRequest "$base/$name" -OutFile "$model\$name"
+   }
+   ```
+
+5. アプリを通さずに確かめるときは、直接呼ぶ。`probe` は使う GPU を 1 行の JSON で返す。`separate` の `--input` は分ける曲の WAV、`--origin` は出力のチャンクに入る 64 桁の 16 進で、手で呼ぶときは何でもよい。出力のフォルダは先に作っておく。
+
+   ```powershell
+   target\debug\vox-separator.exe probe
+   target\debug\vox-separator.exe separate --model melband-roformer-distilled-1 --model-dir $model --device gpu --origin ('0' * 64) --input song.wav --vocals vocals.wav --instrumental instrumental.wav
+   ```
 
 ## スレッド設計
 
@@ -682,7 +803,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 | オーディオコールバック | ミキシング、エフェクト、レンダリング済みバッファの読み出し | メモリ確保・解放、ロック、ファイルI/O、ログ出力 (ただし、コールバックが panic したときの panic のログ 1 行だけは例外。 `## エラー処理`) |
 | 分離プロセス | ボーカル分離 | — |
 
-- ワーカープールは、vox-core が作る rayon のスレッドプール1つで、アプリで共有する。ジョブ（読み込み、プロジェクトを開く、再リンク、解析、テンポとキーの判定、歌い出しの探索、ピッチマークだけを求める、書き出し）の本体は、今のとおり1ジョブ1スレッドで動かし、重い計算（解析のフレームの計算、テンポとキーの判定の計算、歌い出しの探索、書き出しの足りない音のレンダリングとピッチマーク）だけをワーカープールに出す。解析が長くかかっても、読み込みのジョブの開始は待たされない。レンダリングのジョブ（`RenderJobs`。ジョブの一覧 `JobKind` には入れない）も、同じワーカープールに出す（`## レンダリングとキャッシュ`。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。波形ピーク・保存をワーカープールに載せるかは、それぞれを作るときに決める（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。UI スレッドではレンダリングしない（[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。ジョブの進捗・キャンセル・panic の捕捉・結果の受け渡しは、vox-core の共通の部品（`JobDefinition`・`JobContext`）が行い、種類ごとの定義は、本体・進捗の段階と重み・結果の型・反映の処理を持つ。
+- ワーカープールは、vox-core が作る rayon のスレッドプール1つで、アプリで共有する。ジョブ（読み込み、プロジェクトを開く、再リンク、解析、テンポとキーの判定、歌い出しの探索、ピッチマークだけを求める、書き出し、GPU の調べ、分離モデルのダウンロード）の本体は、今のとおり1ジョブ1スレッドで動かし、重い計算（解析のフレームの計算、テンポとキーの判定の計算、歌い出しの探索、書き出しの足りない音のレンダリングとピッチマーク）だけをワーカープールに出す。解析が長くかかっても、読み込みのジョブの開始は待たされない。レンダリングのジョブ（`RenderJobs`。ジョブの一覧 `JobKind` には入れない）も、同じワーカープールに出す（`## レンダリングとキャッシュ`。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。波形ピーク・保存をワーカープールに載せるかは、それぞれを作るときに決める（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。UI スレッドではレンダリングしない（[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。ジョブの進捗・キャンセル・panic の捕捉・結果の受け渡しは、vox-core の共通の部品（`JobDefinition`・`JobContext`）が行い、種類ごとの定義は、本体・進捗の段階と重み・結果の型・反映の処理を持つ。
 - ワーカープールは、`WorkerPool`（vox-core の `worker_pool.rs`）が持つ rayon のスレッドプール1つで、`Session` と `Playback` が `Arc<WorkerPool>` で共有する（解析・テンポとキーの判定・歌い出しの探索・ピッチマークを求めるジョブとレンダリングで1つ）。書き出しの音を作る計算（`ExportContent::render`。`## レンダリングとキャッシュ` の 9）も、同じプールを使う。プールは起動時には作らず、最初に要るとき（`WorkerPool::get` の最初の呼び出し。最初の解析・テンポとキーの判定・歌い出しの探索・ピッチマークだけを求めるジョブのどれかを始めるときか、最初のレンダリングのジョブを出すときか、書き出しの音を作る計算がピッチマークを求めるかレンダリングを出すとき）に1回だけ作る。スレッドの数は `max(1, available_parallelism − 1)`（`available_parallelism` が失敗したら1）で、スレッドの名前は `analysis-pool-{index}` とする（レンダリングも載るが、名前は変えない。判断は `docs/thoughts/2026-12-13-f048-plan-decisions.md`）。作れなかったときは、プールを持たないまま（`None`。作り直さない）ジョブを始め、解析のジョブが失敗を返す（失敗の文が出る）。ピッチマークだけを求めるジョブも失敗を返す（ログだけで、画面には出さない）。レンダリングのジョブは失敗の結果を返し、ログに残すだけで、画面に出さない。書き出しの音を作る計算は、ピッチマークか足りないレンダリングを作る必要があるとき、`ExportAudioError::RenderFailed` を返してログに残す。解析のジョブの本体は `ThreadPool::install` の中で `analyze_vocal` を呼び、並列の計算をこのプールで動かす。解析のジョブの本体のスレッドの名前は `analysis-job-{ジョブの識別子}` とする。レンダリングのジョブは、`ThreadPool::spawn` でプールに出す。`spawn` に渡した処理が panic すると、panic handler を設定していないプールでは既定でプロセスが止まるため、処理の中でレンダリングを `std::panic::catch_unwind` で包み、panic も失敗の結果として UI スレッドに返す。結果は `crossbeam-channel` で返し、ドキュメントの差し替えで世代（`epoch`）を進めて、差し替えの前に出したジョブの結果を捨てる。
 - 解析のジョブ（`JobKind::Analyze`）は、共通の部品（`JobDefinition`・`JobContext`）で作り、1トラックにつき1つとする。同じトラックの解析のジョブが動いている間は、そのトラックの新しい解析のジョブを始めない。どのトラックのジョブかは、`TrackId` と音源の内容のハッシュ (`SourceHash`) の組で決め、相手にするのは組が同じ歌ってみたボーカルのトラックだけとする（追加を元に戻すと、同じ `TrackId` が別の音源や別の役割のトラックに使われるため）。解析が動いているか・進み具合・失敗の知らせ・結果の反映は、すべてこの照合による。vox-analysis は vox-core に依存しないため、進捗の報告とキャンセルの確認は `AnalysisProgress` のトレイトで受け、vox-core が実装する。画面に出す進捗は、次の 2 つで読む（どちらもジョブの `entry.percent` を、ステータス表示の行と同じ値として読む）。`JobHost::active_percent_of` は、条件に合う最初のジョブの進捗（0〜100）を返す。キャンセルを要求したジョブは除く（`any_active_of` と同じ条件）。`Session::analysis_percent(track)` は、それを使い、最後に commit した版のトラック `track` を相手とする解析のジョブの進捗を返す。動いていない（キャンセルを要求したジョブを含む）ときは `None`。
 - 解析を自動で始めるのは、読み込みのジョブが歌ってみたボーカルのトラックを加えたとき、プロジェクトを開くジョブ（復旧を含む）が完了してドキュメントを差し替えたとき（解析結果のないトラックごと）、再リンクが完了したとき（そのソースを参照する、解析結果のないトラックごと）である。いずれも、音源が参照切れでなく、そのトラックの解析のジョブが動いていない場合に限る。読み込みで歌ってみたボーカルのトラックを加えて解析を新しく始めたときは、編集履歴のどの版（元に戻す側とやり直す側の両方）にも組が同じ歌ってみたボーカルのトラックがない解析のジョブを、すべてキャンセルする（止まるのは待たない）。元に戻しただけではキャンセルせず、動いている解析をそのまま使う読み込みでもキャンセルしない。解析の結果は、完了の時点の版にそのトラック（同じ `TrackId` で同じソースの歌ってみたボーカル）があるときだけ反映し、なければ捨てる。失敗は、同じ条件のときだけ知らせる。ドキュメントの差し替えでは、動いている解析のジョブをすべてキャンセルする（[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
@@ -792,7 +913,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 - Ctrl+ホイールの拡大率（`TimeAxis::zoom_by_steps_at`）：Ctrl のホイールは `WheelAccumulator` を通さず、`WheelDelta::notches` の実数の段数（手前（下）が正。1 段は 1 行か 40 px）をそのまま `TimeAxis::zoom_by_steps_at(x, steps, project_len_sec)` に渡す（`TimelineState::zoom_by_wheel`。 端数は持ち越さない）。 倍率は `2^(−steps/4)`（1 段で約 1.19 倍、4 段で 2 倍。 奥へ回すと拡大）、`steps` が 0 なら何もしない。 固定点 `x` と拡大率の範囲（0.5〜65536 px/秒）の止め方と表示開始時刻の制限は、ボタンの 2 倍刻み（`zoom_in_at`・`zoom_out_at`・`zoom_in`・`zoom_out`。 `zoom_at` を共有）と同じ。 ボタンと「表示」メニューの「拡大」「縮小」は 2 倍刻みのまま。 保存する `ViewSettings::pixels_per_second` は 2 の累乗でない値になるが、読み込みは範囲の端で止めるだけで値の形を検査しない（`ViewSettings::clamped`）ので、保存形式は変わらない。 以前の `zoom_by_notches_at` は廃止した（出典：f074 の feature doc の `### 横の拡大・縮小`）。
 - 中クリック（`InputEvent::MiddlePress`・`InputEvent::MiddleRelease`、`timeline::seek_at_x`）：egui の `PointerButton::Middle` の押す・離すを、それぞれ `MiddlePress(Pos2)`・`MiddleRelease(Pos2)` にする。 `EditTool` の状態機械は使わず、`VoxApp::middle_press: Option<Pos2>` に押した位置を覚える。 押したとき、左ボタンを押している間（`VoxApp::primary_held` が真。 `Press` で真、`Release`・`FocusLost` で偽）でなく、`VoxApp::middle_click_applies_at` が真の場所なら、位置を覚える（そうでなければ覚えない）。 `ReturnButtonGuard::press` が真の押し（`再生位置へ戻る` を押した直後の、ボタンがあった所）も覚えない。 `press` は、左ボタンを押している間でも必ず呼ぶ。 左ボタンの `Press` が来たときと `FocusLost` では、覚えた位置を忘れる（左の操作が挟まった中クリックにしない）。 押している間の動き（`InputEvent::Move`）で、覚えた位置との距離（`Pos2::distance`）が `MIDDLE_CLICK_DISTANCE_PX`（`interaction::DRAG_THRESHOLD_PX` と同じ 4.0）以上になったら、覚えた位置を忘れる（押した位置へ戻しても中クリックにならない。 左ボタンのクリックが、一度 4 px 以上動くとドラッグになるのと同じ）。 離したとき、覚えた位置が残っていて、離した位置との距離が `MIDDLE_CLICK_DISTANCE_PX` 未満なら、押した位置の x を `timeline::seek_at_x` に渡して再生位置を移す。 離した位置は距離を測るだけに使い、離した場所の判定はしない。 `seek_at_x` は、レーンのクリックと同じ `resolve_gesture(Surface::LaneArea, Gesture::Click(x), ..)` の結果を `apply_timeline_edit` に渡すので、再生位置を移し、範囲選択を消し、再生中なら続け、トラックの選択、音符の選択、ドキュメント、履歴は変えない。 `middle_click_applies_at` は、浮いたウィンドウ・メニューの上（`panels::is_base_layer_at` が偽）とパネルの境界の上（`over_panel_border`）で偽、時間ルーラーとレーンの表示領域（`TimelineRegion::Ruler`・`Lanes`。 レーンのない下の部分を含む）で真、`再生位置へ戻る` の上（`region_at` が `None`）とスクロールバーとトラック一覧で偽、ボーカル編集は音符の領域（`Layout::over_note_area`。 左の列と声の大きさの欄を除く）のうち、表示対象の音符の本体（`note_body_rects`）の外で真になる（出典：f074 の feature doc の `### 中クリック`）。
 - レーンのクリックによるトラックの選択（`LaneTool::clicked`、`TimelineTools::take_clicked_track`、`VoxApp::select_track_from_lane`）：`LaneTool::on_click`（動き 4 px 未満のクリック）が、押したトラック（`pressed`）を `clicked` に入れる（レーンのない下の部分とドラッグでは入れない）。 `input.rs` が `InputEvent::Release` を `TimelineTools::release` に渡したあとに `take_clicked_track` で取り出し、`Some(id)` なら `select_track_from_lane(id)` を呼ぶ。 `select_track_from_lane` は、押してから離すまでにトラックが消えていた（Undo など）ときは選ばず、あるときは `VoxApp::select_track`（トラック一覧の行のクリックと同じ 3 手順。 `commit_pending_input`、`selection.track = Some(id)`、`refresh_note_selection`）を呼ぶ。 再生位置の移動は `LaneTool` が従来どおり行う。 非表示のトラックも選び、修飾キーは見ない（出典：f074 の feature doc の `### 波形欄のクリック`）。
-- 右ペイン（`SidePane`）は「ガイド」（`Guide`）と「詳細」（`Detail`）を切り替える（`SidePaneMode`）。既定は「ガイド」で、インスペクターは「詳細」のときだけ出す（[ADR 0026](adr/0026-beginner-screen-layout.md)）。右ペインとトラック一覧の幅（`ResizableWidth`）は、ドキュメントの差し替え（新規・開く・最近使ったプロジェクト・復旧）で変えない。差し替えのときに境界を押していれば、`reset_for_replacement` の `cancel_tools(CancelKind::Discard)` が、その時点の幅のまま操作を終える。起動のときは、配置の記憶の値を `VoxApp::restore_panes` が与える。
+- 右ペイン（`SidePane`）は「ガイド」（`Guide`）と「詳細」（`Detail`）を切り替える（`SidePaneMode`）。既定は「ガイド」で、インスペクターは「詳細」のときだけ出す（[ADR 0026](adr/0026-beginner-screen-layout.md)）。右ペインとトラック一覧の幅（`ResizableWidth`）は、ドキュメントの差し替え（新規・開く・最近使ったプロジェクト・復旧）で変えない。境界を押したまま差し替わるときは、新規では `reset_for_replacement` の `cancel_tools(CancelKind::Discard)` が、開くと復旧では切り替える前の `commit_work_in_progress` が、その時点の幅のまま操作を終える。起動のときは、配置の記憶の値を `VoxApp::restore_panes` が与える。
 - **パネルの境界の押し**（f183。`crates/vox-app/src/border_press.rs`）：境界の範囲（右ペイン、下段、トラック一覧の 3 つ。`Layout` の `side_pane_handle`・`lower_handle`・`resize_handle`）の左ボタンの押しは、境界だけのものにする。
   - **自前の操作**（`app/input.rs` の `Press`）：境界の上の押下では、時間ルーラー、スクロールバー、レーン、音符の操作に押下を渡さない。 離されずに残っている押しがあれば、`TimelineTools::cancel(CancelKind::Commit)` で終える。
   - **egui の部品**：`border_press::show` を `show_central` の最後に呼び、3 つの範囲にドラッグだけを受ける部品（`Sense::DRAG`。フォーカスを受けない）を置く。 後に置いた部品が前面になるので、押しは下や近くの部品のものにならない。
@@ -825,7 +946,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 - **範囲選択の画面**（f180。`crates/vox-app/src/selection_band.rs`）：端の当たり判定（`selection_edge_at`）、ドラッグの状態（`SelectionDrag`。 新しく選ぶドラッグと端のドラッグ）、描くもの（`ShownSelection`）、帯と縦線の描画（`paint_selection_band`）を置く。
   - **状態と計算**：`SelectionDrag` は、動かない側の時刻（新しく選ぶときは押した時点の表示で求めた押した位置の時刻、端のドラッグは反対の端の元の値）と、動かす側のポインターの x（端のドラッグは押したときの端とのずれを足す）を持つ。 描く範囲と離したときの値は、どちらも `resolve_gesture` のドラッグの分岐（`Gesture::Drag { fixed, to }`）から描画のたびと離したときに求める。 `to` を 0 以上、表示幅以下に切り詰めた x と `fixed` の x（切り詰めない）の差が `POINTER_TOLERANCE_PX` 以下なら長さ 0 で `ClearSelection`、ほかは 2 つの時刻の早い方を始めにする。 端のドラッグで、つかんだ端の元の時刻の x との差が `POINTER_TOLERANCE_PX` 以内なら、換算の誤差を入れずに押した時点の値をそのまま返す（長さ 0 の判定が先）。
   - **誤差の値**：ポインターの x との比較には `POINTER_TOLERANCE_PX`（10⁻³ px）を使う。 ポインターの x は `f32` どうしの引き算で求めるので、x が 2048〜4096 px のとき 1 回の丸めは 1.2×10⁻⁴ px になる。 表示の端ちょうどの判定は `f64` だけの計算なので 10⁻⁶ px、ループ範囲の端の距離の比較は今までどおり 10⁻⁶ px。
-  - **反映**：離すまで `SelectionState` の時間の範囲と `Session` の選択を変えない。 離したときに 1 回だけ変え、再生位置は変えない（ループ再生がオンの間は、続けて「ループ範囲の画面」の「選択範囲の反映」を行うので、ループ範囲にできれば再生していないときの再生位置が範囲の始めに移る）。 端のドラッグで、今の範囲選択が押した時点と違えば（途中で消えた・替わった）、何も変えず、描くのも今の範囲選択にする。 取り消し（フォーカスを失う、閉じる要求、保存に続く操作を確かめるとき、タイムラインの次の押下、ドキュメントの差し替え）は状態を捨てる。
+  - **反映**：離すまで `SelectionState` の時間の範囲と `Session` の選択を変えない。 離したときに 1 回だけ変え、再生位置は変えない（ループ再生がオンの間は、続けて「ループ範囲の画面」の「選択範囲の反映」を行うので、ループ範囲にできれば再生していないときの再生位置が範囲の始めに移る）。 端のドラッグで、今の範囲選択が押した時点と違えば（途中で消えた・替わった）、何も変えず、描くのも今の範囲選択にする。 取り消し（フォーカスを失う、閉じる要求、保存に続く操作を確かめるとき、開き終えたプロジェクトに切り替える前、タイムラインの次の押下、ドキュメントの差し替え）は状態を捨てる。
 - **時間の編集を反映した位置**（f117。`crates/vox-app/src/track_time.rs`）：ボーカル編集の描画と当たり判定は、聞こえる位置に合わせる。上段の波形（`timeline.rs`）は `TrackTime` を使わず、時間マップを直接引く（上の波形の項目）。
   - `TrackTime` は、開始位置補正（`TrackTimebase`）と時間マップ（`Arc<TimeMap>`）の組で、`VoxApp::track_time(track)` が作る（音源の登録か解析結果がなければ `None`）。表示対象のトラックと、半透明の音符の各トラックは、それぞれ自分の `TrackTime` を使う。解析のフレームの値がないトラックは恒等の時間マップなので、`timing.quantize` や `timing.manual` があっても元の位置に出る。トランザクションの間は、仮の版の時間マップになる。
   - **音符の位置**：`TrackTime::placed_notes(analysis)` が、音符と解決した結果（`ResolvedNote`）を先頭から組にする（時間マップは同じ版の同じ音符から求めるので、順と数がそろう。描くたびに識別子で探すと、`TimeMap::note` が線形の探索なので遅い）。本体の四角は `ResolvedNote::span` を `TrackTime::span_seconds` で秒にする。
@@ -836,7 +957,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
   - 再生位置、範囲の選択、中クリックは出力時刻なので、写さない。
 - 音符の選択は、ボーカル編集の右の領域（音符の領域。`Layout::vocal_editor_area`）の選択のツール（`NoteSelectTool`。`crates/vox-app/src/note_select_tool.rs`）が行う。ツールは押した時点の修飾キーで動きを決めるため、`InputEvent::Press` が `egui::Modifiers` を持ち、`on_press` で受け取って覚える。音符の本体の当たり判定は、`vocal_editor_view.rs` の `note_body_rect(&NoteGeometry, &TrackTime, note, span)`（`NoteGeometry` は右の領域・横軸・縦軸。`span` はその音符の `ResolvedNote::span`。横は解決した後の開始位置と長さ（`timing.manual` の値そのものではない）、縦は有効な中心音高を中心にした 16 px。領域で切らない）で求め、描画の矩形はこれを領域で切ったものとする。クリックの当たり判定と範囲の交差は、辺を含む閉じた四角で比べる（接するだけでも交差とする）。範囲のドラッグは領域の外（声の大きさのグラフの欄の中を含む）へ出ても続き、四角（1 px の選択色の輪郭と同じ色の alpha 40 の塗り）は音符の領域の矩形で切って描く（欄に入れない）。押下（選ぶ操作の開始）・右クリック・S・十字のポインター・本体の当たり判定は、音符の領域だけで受け付け、欄の上では何も起こさない。判定は `Layout::over_note_area(pos)` で行う。 これは `vocal_editor_area.contains(pos)` に、欄があるときは y が音符の領域の下端より小さいことを加えたもの。 egui の `Rect::contains` は下端を含むため、欄の上端ちょうど（y が音符の領域の下端）は欄に属する。本体が音符の領域の下端からはみ出した音符でも、欄の中のはみ出した部分を押したときは、その音符を選ばない。選んだ音符は、塗りはそのままで、輪郭を 2 px の選択色（`SELECTED_NOTE_STROKE`）の実線で描く（信頼度の低い音符の破線も実線にする）。選択の操作はドキュメントを変えず、履歴を積まない。
 - 音高の変更（Issue #108、f052）。動かす量の計算は、egui の型を持たない純粋な関数として `crates/vox-app/src/pitch_move.rs` に置く（`move_range`・`snapped_drag_amount`・`free_amount`・`next_semitone_amount`・`clamped_step`）。動かせる量は、音符ごとの [`center.base` − 1200 − 押した時点の有効値, `center.base` + 1200 − 押した時点の有効値] の共通部分で、動かす量はこの範囲に収める（どれかが端に届いたら全体が止まる）。半音の位置は 100 セントの整数倍で、ちょうど中間は上へ丸める（`f64::round`）。
-  - **ドラッグ**：既存の `NoteSelectTool` に統合する。押した位置の音符（`pressed_on`）が `Some` なら音符のドラッグで、距離は押した点からの縦横の `hypot(dx, dy)`、トランザクションを使う（`uses_transaction`）。`None` なら範囲のドラッグ（f051）のままである。ドラッグになった最初の動きで、横の差の絶対値が縦より大きければ左右（下の「左右と右端のドラッグ」）、そうでなければ音高に決め、離すまで変えない（`BodyDrag`）。以下の動きは音高の場合である。選択の規則に使う修飾キーは押した時点の状態から Ctrl・Shift・なしに読み替え（Alt は無視）、押した時点の選択は仮の変更として、ドラッグにならずに離したら押す前の選択に戻して f051 のクリックの規則を当てる。Alt は押下のときの値でなく、動きのたびに今の状態を読む（`NoteSelectEnv::alt_held`）ので、ドラッグの途中で押す・離すと、その後の動きからスナップが切り替わる。動きのたびに、動かす量を求めて `SetNoteCenters` で `update_transaction` する。動かす量が 0 になったときは、`revert_transaction_draft` で仮の版を押した時点の版に戻す（手動値を持たない音符も、手動値のない状態に戻り、離しても履歴を積まない）。取り消し（`CancelKind::Commit`）のうち、押しただけ（`ToolState::Pressed`）でドラッグにならなかった場合に限って、押す前の選択に戻す。ドラッグの最中（`ToolState::Dragging`）の取り消しは、動かした選択のままにする。ドキュメントの差し替え（新規、開く、復旧）による取り消し（`CancelKind::Discard`）は、押す前の選択を書き戻さない（差し替えの前の選択が復活するため）。
+  - **ドラッグ**：既存の `NoteSelectTool` に統合する。押した位置の音符（`pressed_on`）が `Some` なら音符のドラッグで、距離は押した点からの縦横の `hypot(dx, dy)`、トランザクションを使う（`uses_transaction`）。`None` なら範囲のドラッグ（f051）のままである。ドラッグになった最初の動きで、横の差の絶対値が縦より大きければ左右（下の「左右と右端のドラッグ」）、そうでなければ音高に決め、離すまで変えない（`BodyDrag`）。以下の動きは音高の場合である。選択の規則に使う修飾キーは押した時点の状態から Ctrl・Shift・なしに読み替え（Alt は無視）、押した時点の選択は仮の変更として、ドラッグにならずに離したら押す前の選択に戻して f051 のクリックの規則を当てる。Alt は押下のときの値でなく、動きのたびに今の状態を読む（`NoteSelectEnv::alt_held`）ので、ドラッグの途中で押す・離すと、その後の動きからスナップが切り替わる。動きのたびに、動かす量を求めて `SetNoteCenters` で `update_transaction` する。動かす量が 0 になったときは、`revert_transaction_draft` で仮の版を押した時点の版に戻す（手動値を持たない音符も、手動値のない状態に戻り、離しても履歴を積まない）。取り消し（`CancelKind::Commit`）のうち、押しただけ（`ToolState::Pressed`）でドラッグにならなかった場合に限って、押す前の選択に戻す。ドラッグの最中（`ToolState::Dragging`）の取り消しは、動かした選択のままにする。ドキュメントの差し替えによる取り消し（`CancelKind::Discard`）は、押す前の選択を書き戻さない（差し替えの前の選択が復活するため）。開くと復旧では、切り替える前に `CancelKind::Commit` で終える。
   - **カーブを描く**（f055）：同じ `NoteSelectTool` に、描くモードを足した。`NoteSelectEnv` が `draw_curve`（`VocalEditorState::draw_curve`）と、画面の位置から点への換算（`CurveDrawEnv`。表示対象の音符の解決した後の範囲 `DrawableNote`、`PitchAxis`、ホップ、x から元音源時刻への換算（`TrackTime::source_frame_at`））を渡す。ON のとき、押した点の時刻がどれかの音符の解決した後の範囲（`[start, end)`。終わりは含めない）にあれば、縦の位置を問わずその音符を描く対象にし、距離（押した点からの縦横の `hypot(dx, dy)`）が `DRAG_THRESHOLD_PX` 以上のドラッグになった時点（`can_begin`）で、その音符だけを選んで起点にする。閾値未満で離したら、f051 のクリックの選択を行う。ON の間は、音符の本体と右端のドラッグで音高も開始位置も長さも変えない（右端の当たり判定は働かず、ポインターを「↔」にしない）。どの音符の範囲にもない点から始めたドラッグは、今のとおり範囲の選択になる。マウスの出来事（押下と各 Move）ごとに 1 点を作り、時刻は x を音符の解決した後の範囲に収めて `TrackTime::source_frame_at` で元音源時刻にし、`round_to_hop` でホップの倍数に丸めて `[src.start, src.end − 1]` に収め、音高は `PitchAxis::y_to_cents` で求める（半音には合わせない）。点は `BTreeMap<SourceFrame, Cents>` で持ち（同じ時刻は後の点で上書きする）、動きのたびに、全点を持つ `DrawNoteCurve` を `update_transaction` で仮の版に適用し、離すと 1 つの履歴にする。取り消し（フォーカスを失う、`CancelKind`。 Esc は音高のドラッグを取り消さない）は、音高のドラッグと同じ経路で扱い、トランザクションを残さない。
   - **左右と右端のドラッグ**（f121。`crates/vox-app/src/timing_drag.rs`・`note_select_tool.rs`）：開始位置と長さを変える。動かせる量と書く値は `TimingPlan`（`## 編集と Undo/Redo`）だけから得て、画面では限界も位置も計算しない。
     - **右端の当たり判定**（`right_edge_at`）：ポインターを含む最も手前の音符の本体で決める。右端は、右の線から内側へ `RIGHT_EDGE_WIDTH_PX`（6 px）と、本体の幅の 3 分の 1 の小さい方。その音符の左端の線の上が、ポインターを含む別の音符の右端でもあるときは、前の音符の右端とする。押下で当たれば、それを `pressed_on` にして `pressed_edge` を立てる。「カーブを描く」が OFF、「発音位置を直す」が有効でなく、`NoteSelectEnv::timing`（解析のフレームの値と音源の登録があるときの換算）があるときだけ働く。
@@ -868,8 +989,8 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
   - **「補正」メニュー**（f062、f191。同じファイルの `correction_menu`）：項目は `CorrectionAction::{ApplyAll, ClearAll, OverwriteManual}` で返す。上から `ボーカルを自動補正`（`ApplyAll`）、`手で直した音符も補正する…`（`OverwriteManual`）、区切り線、`補正を取り消す`（`ClearAll`）。`手で直した音符も補正する…` は、最後に commit した版の `overwritable_note_count` が 1 以上で、トランザクションの最中でないときだけ有効にし、`VoxApp::open_manual_overwrite` で確認の画面（下の項目）を開く。`ApplyAll` と `ClearAll` は、どちらもガイドの ①-3 のボタンと同じ `run_correction` を通る（有効の条件も `correction_enabled` で同じにする。`ApplyAll` は、①-3 の補正の強さとタイミングの強さがどちらも `しない` のときも無効にする（f211）。補正の強さとタイミングの強さは ①-3 で選んでいる値、細かさは「詳細」の値）。閉じる途中は、`closing` の filter で、ファイルの操作と同じく補正の操作を実行しない。
   - **手で直した値の上書きの確認**（f143。`crates/vox-app/src/confirm_dialog.rs` の `manual_overwrite`）：ほかの確認と同じ `egui::Modal` で、中身の幅は 440 px まで。対象は `ManualOverwriteTarget`（`AllNotes`・`SelectedNotes`）のラジオボタンで、数（`ManualOverwriteCounts`）が 0 個のものは無効にする。`AllNotes` は、引数 `all_strengths_off`（①-3 の 2 つの強さがどちらも `しない`。`VoxApp::all_strengths_off`）が真のときも無効にする（理由は、0 個なら `NO_TARGET_NOTES`、そうでなければ `BOTH_STRENGTHS_OFF`。f211）。選んでいる対象が無効なら `消して補正する` を無効にする。選んだ操作は `ManualOverwriteChoice`（`Overwrite`・`Cancel`。Esc は `Cancel`）で返し、背景のクリックは見ない。
     - 開く（`VoxApp::open_manual_overwrite`。`app/dialogs.rs`）：トランザクションの最中は何もしない。入力中の欄を確定してから数え、`選んだ音符` の数が 1 以上ならそれを、そうでなければ `すべての音符` を `Flow::manual_overwrite`（`Option<ManualOverwriteTarget>`）に置く。
-    - 開いている間：`Flow::manual_overwrite` は `confirm_open` に含めるので、`modal_open()` が真になってメニュー・ショートカット・ドロップを受け付けず、閉じる要求は取り消し、開くジョブの差し替えは保留する（`sync_hold`）。数は描画のたびに最後に commit した版から `overwritable_note_count` と、表示対象で選んでいる音符の `overwritable_note_count_of` で数える。版の比べは持たない。
-    - 閉じる：保存の後の「新規」「開く」は、画面が閉じるまで待つ（「保存に続く操作」の項目）。保存の後の終了は待たず、終了の途中になると描画の側（`show_manual_overwrite`）が何もせずに閉じる（出し直した確認で「保存しない」を選んで終了が進んだ場合を含む）。差し替えは画面が閉じるまで起きないので、`reset_for_replacement` が閉じる処理は保険として残す。
+    - 開いている間：`Flow::manual_overwrite` は `confirm_open` に含めるので、`modal_open()` が真になってメニュー・ショートカット・ドロップを受け付けず、閉じる要求は取り消し、開き終えたプロジェクトへの切り替えは待たせる。数は描画のたびに最後に commit した版から `overwritable_note_count` と、表示対象で選んでいる音符の `overwritable_note_count_of` で数える。版の比べは持たない。
+    - 閉じる：保存の後の「新規」「開く」と、開き終えたプロジェクトへの切り替えは、画面が閉じるまで待つ（「保存に続く操作」「切り替え」の項目）。保存の後の終了は待たず、終了の途中になると描画の側（`show_manual_overwrite`）が何もせずに閉じる（出し直した確認で「保存しない」を選んで終了が進んだ場合を含む）。差し替えは画面が閉じるまで起きないので、`reset_for_replacement` が閉じる処理は保険として残す。
     - 実行（`VoxApp::overwrite_manual_edits`）：`Session::plan_overwrite`・`plan_overwrite_of_notes` のコマンドを適用する（1 つの履歴）。`AllNotes` は、2 つの強さがどちらも `しない` なら何もしない（f211）。強さは、ふつうの補正と同じ関数（`whole_correction_settings`・`selected_correction_settings`）で読む。結果の数（`pitch_correction_counts`）とタイミングの結果は `OverwritePlan::cleared` から作る。全体は、数とタイミングの結果（`timing_outcome`）を `correction_result` に置いてステータス表示の文を消し、選んだ音符は、タイミングの結果の文（`timing_sentences`）をステータス表示に出す。
   - **無音の音符の表示**（f053。`crates/vox-app/src/vocal_editor_view.rs`）：無音の音符は、選んでいないとき、灰色 `#8A8A8A` の alpha 89（不透明度 0.35）の塗りと、1 px の灰色の実線の輪郭で描く。選んだときは、輪郭を、ほかの音符と同じ 2 px の `SELECTED_NOTE_STROKE` の実線にする。無音の音符の範囲のピッチカーブは、`CURVE_COLOR` の alpha 77（不透明度 0.3）で描き、通常の色との境で折れ線を分ける。無音で、かつ信頼度の低い音符は、無音の描き方（灰の塗りと実線の輪郭）を優先し、橙の塗りと破線の輪郭は使わない。
   - **声の大きさのグラフと手で直した線**（f069。`crates/vox-app/src/vocal_editor_view.rs`。f056 の音符ごとの帯と三角形の印を置き換えた）：どちらも表示だけで、音符の選択・ドラッグの当たり判定（`note_body_rect`、`note_body_rects`）には入れない。
@@ -1031,7 +1152,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
     - 消す直前に確かめるもの：読み込みか再リンクの途中のファイルでないこと、印が付いていないこと、今のプロジェクトがふつうの音源として読んでいる場所（印のない登録の場所と、読み込みに成功した場所）でないこと。読み込みに成功した場所に限り、ファイル名のハッシュの登録に印があるものは、ふつうの音源の場所に数えない（印のない登録の場所は、ファイル名によらず残す）。分離の一時ファイルは、登録されていないこと。
     - 掃除を始めた後に参照が増えた音源（分離の結果の登録、読み込みの完了、ドキュメントの差し替え）には、掃除がどちらも終わるまで印を付ける。差し替え（`Session::install`）では、差し替えた後の編集履歴の全版が参照する音源に付ける（復旧の直後の強制の自動保存が、掃除より先に排他を取って音源を写すことがあるため）。
   - 排他：保存先の側は保存と同じ `lock_folder(<プロジェクト>)`、セッションの側は `lock_folder(<セッション>\sources)` を取り、置く、写す、掃除を同時に行わない。入れ子にしない。
-  - 差し替えと終了：保存先の側の掃除が動いている間は、開くと復旧の結果の差し替えを待つ（その間も `has_running_jobs` は真）。新規プロジェクトは待たない。終了は、セッションの側の掃除が終わるのを待ってから、セッションのフォルダを消す（`source_cleanup_running`）。保存先の側の掃除は待たない。
+  - 差し替えと終了：保存先の側の掃除が動いている間は、開くと復旧の結果の差し替えを待つ（`can_replace_now` が偽。その間も `has_running_jobs` は真）。vox-app は、掃除が終わってから変更の有無を確かめる。新規プロジェクトは待たない。終了は、セッションの側の掃除が終わるのを待ってから、セッションのフォルダを消す（`source_cleanup_running`）。保存先の側の掃除は待たない。
   - 分離の結果の受け口（`generated_intake.rs`。分離のジョブ f226 が使う。今は呼ぶ所がない）：
     - `Session::generated_intake` は、自分のセッションのフォルダと `session.lock` がなければ `None`（分離を始める前に尋ねる）。
     - `GeneratedIntake::separation_file` は、セッションの `sources\` の下の分離の一時ファイルの場所を登録して返す（番号は起動の間で重ならない。ファイルは作らない。`SeparationFile` を捨てると登録を返す）。`create_folder` は `sources\` を作る。
@@ -1044,8 +1165,9 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
     - 自動保存で写せなかった音源は、次の編集の後の自動保存まで写し直さない。
 - アプリ全体のキャッシュのフォルダ（`%LOCALAPPDATA%\Utattemix\cache\`）には、作り直せるもの（デコード済みPCM、波形ピーク。レンダリング結果は今はメモリだけに置き、ここには書かない）だけを置き、プロジェクトの中には置かない。消しても再生成できる（[ADR 0005](adr/0005-pcm-cache-location.md)、[ADR 0019](adr/0019-analysis-storage-and-cache.md)、[ADR 0034](adr/0034-render-cache-in-memory-lru.md)）。
 - このフォルダ全体に、容量の上限をかける（既定 10 GB。`### 音源（Source）` と [ADR 0035](adr/0035-pcm-cache-limit-and-cleanup.md)）。後で作るディスクのレンダリングキャッシュも、このフォルダの下に置き、同じ使用量と上限の中で消す対象に加える前提とする。
-- 上限は、設定フォルダ（`%LOCALAPPDATA%\Utattemix\`。キャッシュのフォルダの外にあるため、`settings.json` は使用量に入らない）の `settings.json` のキー `cache_limit_gb`（整数）に保存する。キーの順は、`output_device`、`sample_rate`、`buffer_size`、`cache_limit_gb` とする。`cache_limit_gb` は 3 つのオーディオ設定のキーと独立に読み、キーがない・整数でない・1〜1000 の外のときと、ファイルがない・読み出せない・JSON のオブジェクトとして読めないときは 10 とする。`cache_limit_gb` の値は、オーディオ設定の読み込みの結果と知らせを変えない。前の版のアプリが書いた `cache_limit_gb` のないファイルのオーディオ設定は、今のとおり読める。
-- `settings.json` の書き込みは、オーディオ設定を変えたときも上限を変えたときも、同じ `SettingsWriter`（1 つのワーカー）が、オーディオ設定と上限の今の値で 4 つのキーを依頼の順に書く。`SettingsWriter`（`settings_store.rs`）のワーカーは、スレッドの開始、依頼の受け渡し、待ちの数え方、結果の送り返し、終了の処理に `write_worker.rs` の `WriteWorker` を使う（`RecentProjectsWriter` と共通。スレッドは `settings-writer`）。上限を変えて書くオーディオ設定の値は、保存された選択の値（フォールバックの前の値）とし、保存した出力デバイスが見つからない間もその名前を消さない。上限を変えた書き込みは、「オーディオ設定を読み込めなかった」と「保存されていた出力デバイスが見つからない」の知らせを消さない。上限を変えた書き込みが失敗したら、ステータス表示に専用の文（`Notice::CacheLimitNotSaved`）を出し、今のセッションでは新しい上限を使う。書き込みが成功すると、この文と「オーディオ設定を保存できませんでした」の文の両方を消す。
+- 上限は、設定フォルダ（`%LOCALAPPDATA%\Utattemix\`。キャッシュのフォルダの外にあるため、`settings.json` は使用量に入らない）の `settings.json` のキー `cache_limit_gb`（整数）に保存する。キーの順は、`output_device`、`sample_rate`、`buffer_size`、`cache_limit_gb`、`separation_model` とする。`cache_limit_gb` は 3 つのオーディオ設定のキーと独立に読み、キーがない・整数でない・1〜1000 の外のときと、ファイルがない・読み出せない・JSON のオブジェクトとして読めないときは 10 とする。`cache_limit_gb` の値は、オーディオ設定の読み込みの結果と知らせを変えない。前の版のアプリが書いた `cache_limit_gb` のないファイルのオーディオ設定は、今のとおり読める。
+- 選んだ分離モデルは、同じ `settings.json` のキー `separation_model`（`distilled` か `full`）に保存する。ほかのキーと独立に読み、キーがない・文字列でない・一覧にない値のとき、ファイルがない・読めないときは、一覧の先頭（蒸留版）とする。
+- `settings.json` の書き込みは、オーディオ設定、上限、分離モデルのどれを変えたときも、同じ `SettingsWriter`（1 つのワーカー）が、3 つの今の値で 5 つのキーを依頼の順に書く。`SettingsWriter`（`settings_store.rs`）のワーカーは、スレッドの開始、依頼の受け渡し、待ちの数え方、結果の送り返し、終了の処理に `write_worker.rs` の `WriteWorker` を使う（`RecentProjectsWriter` と共通。スレッドは `settings-writer`）。上限を変えて書くオーディオ設定の値は、保存された選択の値（フォールバックの前の値）とし、保存した出力デバイスが見つからない間もその名前を消さない。上限を変えた書き込みは、「オーディオ設定を読み込めなかった」と「保存されていた出力デバイスが見つからない」の知らせを消さない。上限を変えた書き込みが失敗したら、ステータス表示に専用の文（`Notice::CacheLimitNotSaved`）を出し、今のセッションでは新しい上限を使う。分離モデルを選んだ書き込みが失敗したら `Notice::SeparationModelNotSaved` を出し、今のセッションでは選んだモデルを使う。書き込みが成功すると、書き込みの種類によらず、保存できなかった 3 つの知らせをすべて消す。
 - 最近使ったプロジェクト（f150、[ADR 0050](adr/0050-recent-projects.md)）：設定フォルダ（`SessionConfig::settings_dir`。本番は `%LOCALAPPDATA%\Utattemix\`）の `recent_projects.json` に、`settings.json` とは別のファイルとして保存する。 vox-core の `recent_projects.rs` が、一覧（`RecentProjects`）、操作（`RecentOp` の `Add`・`Remove`・`Clear`）、読み込み（`read_recent_projects`）、書き込みのワーカー（`RecentProjectsWriter`）を持つ。
   - 形：`{"version": 1, "projects": [{"path": "<フォルダの絶対パス>"}, ...]}`（`MAX_RECENT_PROJECTS` = 10 件まで、新しい順）。 同じプロジェクトかどうかは、`folder_key`（絶対パスを、英字の大文字・小文字を区別せずに比べる。 保存と開くの同じフォルダの排他と同じ規則）で決める。 加えるときは、すでにあれば先頭へ移し、パスは新しい方にする。
   - 読み方：起動時に `Session::new` が 1 回読み（`read_recent_projects`）、ワーカーは操作ごとに読み直す。 知らないキーは無視し、形の違う要素（`path` が文字列でない・空のもの）は読み飛ばし、同じプロジェクトは先に出た方だけを残す。 上限の 10 件は、形の違う要素・空のパス・重複を除いた後に数える（除いた分は 10 件に入らず、残った先頭から 10 件を取り、それを超える分は読み飛ばす）。 ファイルがない（読み出しの失敗が `NotFound`）・JSON として壊れている（空のファイルを含む）・`version` か `projects` がないか形が違う（`version` が 1 以上の整数でない場合を含む）ときは、空の一覧にする。 ファイルはあるのに読めない（`NotFound` 以外の読み出しの失敗）ときは、「ファイルがない」と分ける。 起動時の `read_recent_projects` は空の一覧を返し、ログにも残さない。 ワーカーの読み直し（非公開の `load_recent_projects`）は失敗を返し、空の一覧として扱わない。 `version` が 1 より大きいときは、空の一覧にして `RecentProjects::writable()` を `false` にし、そのファイルには書かない（`Clear` でも書かない）。 そのときの一覧は、メモリの中だけで持つ。

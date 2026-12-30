@@ -1,16 +1,17 @@
-//! 一時ファイルに書いてから置き換える、WAV の安全な書き込み。
+//! WAV のファイルの書き込み。 一時ファイルに書いてから置き換える安全な書き込みと、渡されたパスに直接書く書き込み。
 
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::fs_ops::FileOps;
-use crate::wav_write::{WavSpec, WavWriteStopped, WavWriter};
+use crate::fs_ops::{FileOps, RealFileOps};
+use crate::wav_write::{WavChunk, WavSpec, WavWriteStopped, WavWriter};
 
 /// 一時ファイルの名前がすでに使われているとき、名前を変えて試す回数 (最初の 1 回を含む)。
 const TMP_ATTEMPTS: u32 = 16;
 
-/// `export_wav` の `body` の失敗。
+/// `export_wav` と `write_wav` の `body` の失敗。
 #[derive(Debug)]
 pub enum WavBodyError<E> {
     /// 呼ぶ側がやめた。
@@ -25,12 +26,12 @@ impl<E> From<WavWriteStopped> for WavBodyError<E> {
     }
 }
 
-/// `export_wav` の失敗。
+/// `export_wav` と `write_wav` の失敗。
 #[derive(Debug)]
 pub enum WavExportError<E> {
     /// 呼ぶ側がやめた。
     Stopped(E),
-    /// 一時ファイルの作成・書き込み・同期の失敗。
+    /// ファイル (`export_wav` では一時ファイル) の作成・書き込み・同期の失敗。
     Write(io::Error),
     /// 置き換え (リネーム) の失敗。
     Replace(io::Error),
@@ -109,7 +110,7 @@ pub fn export_wav_with_remover<E>(
         renamed: false,
     };
     // 出力は `write_contents` の中で閉じるので、`tmp` が消すときには閉じている
-    write_contents(out, spec, file_size, body)?;
+    write_contents(out, spec, file_size, None, body)?;
     fs.sync_all(&tmp.path).map_err(WavExportError::Write)?;
     before_replace().map_err(WavExportError::Stopped)?;
     fs.rename(&tmp.path, dest)
@@ -118,14 +119,43 @@ pub fn export_wav_with_remover<E>(
     Ok(())
 }
 
+/// `path` に WAV を直接書く (あれば上書きする)。 `chunk` は `data` の前に置き、奇数の長さには詰め物を足す。
+/// 書き終えたら同期する。
+///
+/// 一時ファイルを使わないので、失敗したときは途中のファイルが残る。 消すのは呼ぶ側。 `export_wav` と違って、
+/// 呼ぶ側が名前を知らないファイルは残らない。
+///
+/// # Errors
+///
+/// `WavExportError` の各項目のとおり。 `Replace` は返さない。 大きさの上限はチャンクも含めて数え、
+/// `TooLarge` で断るときはファイルに触れない。
+///
+/// # Panics
+///
+/// `export_wav` と同じ。
+pub fn write_wav<E>(
+    path: &Path,
+    spec: &WavSpec,
+    chunk: Option<&WavChunk<'_>>,
+    body: impl FnOnce(&mut WavWriter<'_>) -> Result<(), WavBodyError<E>>,
+) -> Result<(), WavExportError<E>> {
+    assert!(spec.channels > 0, "チャンネル数は 1 以上");
+    let file_size = spec.file_size_with(chunk).ok_or(WavExportError::TooLarge)?;
+
+    let out = File::create(path).map_err(WavExportError::Write)?;
+    write_contents(Box::new(out), spec, file_size, chunk, body)?;
+    RealFileOps.sync_all(path).map_err(WavExportError::Write)
+}
+
 /// 見出し、`body` のサンプル、詰め物を `out` に書いて、閉じる。
 fn write_contents<E>(
     mut out: Box<dyn Write + Send>,
     spec: &WavSpec,
     file_size: u64,
+    chunk: Option<&WavChunk<'_>>,
     body: impl FnOnce(&mut WavWriter<'_>) -> Result<(), WavBodyError<E>>,
 ) -> Result<(), WavExportError<E>> {
-    let mut writer = WavWriter::new(out.as_mut(), spec, file_size);
+    let mut writer = WavWriter::new(out.as_mut(), spec, file_size, chunk);
     let outcome = body(&mut writer);
     // `body` の戻り値より、覚えた失敗を優先する (呼ぶ側が失敗を捨てても、置き換えない)
     if let Some(error) = writer.take_failure() {

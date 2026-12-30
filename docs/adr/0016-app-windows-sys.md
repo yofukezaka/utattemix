@@ -4,6 +4,8 @@
 - 改訂: 2026-12-24 (ウィンドウの最大化の状態を OS に尋ねる `IsZoomed` を加えた。 #340)
 - 改訂: 2026-12-25 (書き出し先のフォルダをエクスプローラーで開く `ShellExecuteW` を加えた。 #279)
 - 改訂: 2026-12-28 (リンクをブラウザーで開く、文をクリップボードに入れる、Windows の版を得る操作を加えた。 #282)
+- 改訂: 2026-12-30 (`vox-core` が、分離の子のプロセスをまとめるジョブ オブジェクトに使う。 #466)
+- 改訂: 2026-12-30 (`vox-core` が、分離のモデルのダウンロードの通信 (WinHTTP) に使う。 #467)
 - 対象クレート: windows-sys
 - 状態: 採用
 
@@ -18,7 +20,9 @@
 - 使った API (確認したファイル: windows-sys 0.61.2 の `src\Windows\Win32\System\DataExchange\mod.rs`): `OpenClipboard(hwndnewowner: HWND) -> BOOL`、`EmptyClipboard() -> BOOL`、`SetClipboardData(uformat: u32, hmem: HANDLE) -> HANDLE`、`CloseClipboard() -> BOOL` (いずれも `user32.dll`)。 `SetClipboardData` の形式は `CF_UNICODETEXT` (`src\Windows\Win32\System\Ole\mod.rs`。 型は `u16` なので `u32` に変える)。
 - 使った API (確認したファイル: windows-sys 0.61.2 の `src\Windows\Win32\System\Memory\mod.rs`): `GlobalAlloc(uflags: GLOBAL_ALLOC_FLAGS, dwbytes: usize) -> HGLOBAL`、`GlobalLock(hmem: HGLOBAL) -> *mut c_void`、`GlobalUnlock(hmem: HGLOBAL) -> BOOL` (`kernel32.dll`) と、`GMEM_MOVEABLE`。 `GlobalFree(hmem: HGLOBAL) -> HGLOBAL` (`kernel32.dll`) は `src\Windows\Win32\Foundation\mod.rs`。
 - 使った API (確認したファイル: windows-sys 0.61.2 の `src\Windows\Wdk\System\SystemServices\mod.rs`): `RtlGetVersion(lpversioninformation: *mut OSVERSIONINFOW) -> NTSTATUS` (`ntdll.dll`)。 戻り値が 0 なら成功。 `OSVERSIONINFOW` (`src\Windows\Win32\System\SystemInformation\mod.rs`) の `dwOSVersionInfoSize` を入れて呼び、`dwMajorVersion`、`dwMinorVersion`、`dwBuildNumber` を読む。 宣言は `#[cfg(feature = "Win32_System_SystemInformation")]` の付いた項目で、モジュール `Wdk::System::SystemServices` には `Wdk_System_SystemServices` が要る。
-- feature は `default-features = false` で、`Wdk_System_SystemServices`、`Win32_System_DataExchange`、`Win32_System_Memory`、`Win32_System_Ole`、`Win32_System_SystemInformation`、`Win32_System_Time`、`Win32_UI_Shell`、`Win32_UI_WindowsAndMessaging` だけを有効にする (`Cargo.toml` の `Wdk_System_SystemServices = ["Wdk_System"]`、`Win32_System_*` の 5 つはいずれも `["Win32_System"]`、`Win32_UI_Shell` と `Win32_UI_WindowsAndMessaging` は `["Win32_UI"]`)。 `HWND`、`HINSTANCE`、`HANDLE`、`HGLOBAL` の `Foundation` は、`Win32_System` と `Win32_UI` が依存する `Win32` が有効にする。 テスト (dev-dependencies) では ADR 0053 の feature `Win32_Storage_FileSystem` も使うが、本番のビルドの feature は変わらない。
+- `vox-core` が使う API (確認したファイル: windows-sys 0.61.2 の `src\Windows\Win32\System\JobObjects\mod.rs`): `CreateJobObjectW`、`SetInformationJobObject`、`AssignProcessToJobObject` と、`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`。 feature は `Win32_System_JobObjects` のほかに、`CreateJobObjectW` の宣言に `Win32_Security`、`JOBOBJECT_EXTENDED_LIMIT_INFORMATION` に `Win32_System_Threading` が要る。
+- `vox-core` は、モデルのダウンロードの通信に feature `Win32_Networking_WinHttp` も有効にする。 使う API と設定は [ADR 0062](0062-model-download-winhttp-sha2.md) にまとめる。
+- vox-app の feature は `default-features = false` で、`Wdk_System_SystemServices`、`Win32_System_DataExchange`、`Win32_System_Memory`、`Win32_System_Ole`、`Win32_System_SystemInformation`、`Win32_System_Time`、`Win32_UI_Shell`、`Win32_UI_WindowsAndMessaging` だけを有効にする (`Cargo.toml` の `Wdk_System_SystemServices = ["Wdk_System"]`、`Win32_System_*` の 5 つはいずれも `["Win32_System"]`、`Win32_UI_Shell` と `Win32_UI_WindowsAndMessaging` は `["Win32_UI"]`)。 `HWND`、`HINSTANCE`、`HANDLE`、`HGLOBAL` の `Foundation` は、`Win32_System` と `Win32_UI` が依存する `Win32` が有効にする。 テスト (dev-dependencies) では ADR 0053 の feature `Win32_Storage_FileSystem` も使うが、本番のビルドの feature は変わらない。
 - `Cargo.lock` に新しい版は加わらない。 windows-sys 0.61.2 は eframe、egui-winit、rfd がすでに使っている。 vox-app の依存の一覧に加わるだけである。
 
 ### メンテナンス状況
@@ -46,6 +50,8 @@
 ## 決定
 
 - vox-app のローカル時刻の時差の取得、ウィンドウの最大化の状態の確認、フォルダとリンクを開く操作、クリップボードへのコピー、Windows の版の取得に windows-sys を使う。 版の指定は `0.61`、`default-features = false`、feature は `Wdk_System_SystemServices`、`Win32_System_DataExchange`、`Win32_System_Memory`、`Win32_System_Ole`、`Win32_System_SystemInformation`、`Win32_System_Time`、`Win32_UI_Shell`、`Win32_UI_WindowsAndMessaging`。 `Cargo.lock` が 0.61.2 に固定する。
+- `vox-core` は、`vox-separator` を起動するたびにジョブ オブジェクトを作って子を入れ、ハンドルが閉じると子が止まる指定 (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) を付ける。 アプリが異常終了しても、OS がハンドルを閉じて子を止める。
+- `vox-core` は、分離のモデルのダウンロードに WinHTTP を使う。 feature は `Win32_Networking_WinHttp` ([ADR 0062](0062-model-download-winhttp-sha2.md))。
 - 復旧の提案のダイアログの「自動保存した日時」は、自動保存した時刻 (Unix 秒) にこの時差を足して表示する。
 - 配置の記憶のウィンドウの写しは、winit の `is_maximized` と `IsZoomed` が食い違う間は取らない。
 - フォルダを開くときは、先にフォルダがあるかを調べ、なければ OS を呼ばない。

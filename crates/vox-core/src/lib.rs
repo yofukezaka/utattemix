@@ -26,6 +26,7 @@ mod cache_job_tests;
 mod cache_limit;
 #[cfg(test)]
 mod cache_limit_tests;
+mod child_job;
 mod clock;
 mod command;
 mod compare;
@@ -72,6 +73,10 @@ mod logging_events_tests;
 mod logging_tests;
 #[cfg(test)]
 mod loop_range_tests;
+mod model_download_job;
+#[cfg(test)]
+mod model_download_job_tests;
+mod model_transport;
 mod note_edit;
 #[cfg(test)]
 mod note_targets_tests;
@@ -101,6 +106,9 @@ mod plan_elements;
 mod playback;
 #[cfg(test)]
 mod playback_tests;
+mod process_separator;
+#[cfg(test)]
+mod process_separator_tests;
 mod project_session;
 #[cfg(test)]
 mod project_sources_recovery_tests;
@@ -124,11 +132,19 @@ mod relink;
 mod relink_tests;
 #[cfg(test)]
 mod reload_during_analysis_tests;
+#[cfg(test)]
+mod reload_while_opening_tests;
 mod render_jobs;
 #[cfg(test)]
 mod render_playback_tests;
 mod render_work;
 mod segment_planner;
+mod separation_choice;
+#[cfg(test)]
+mod separation_choice_tests;
+mod separation_models;
+#[cfg(test)]
+mod separation_models_tests;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -181,6 +197,8 @@ mod vocal_alignment_job_tests;
 mod vocal_alignment_store;
 #[cfg(test)]
 mod vocal_alignment_tests;
+mod vocal_separator;
+mod winhttp_transport;
 mod worker_pool;
 mod write_worker;
 
@@ -218,6 +236,8 @@ pub use files_in_use::SourceFileHold;
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
+pub use model_download_job::{ModelDownload, ModelDownloadFailure, ModelDownloadResult};
+pub use model_transport::{ModelTransport, TransportError, TransportResponse};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
@@ -227,6 +247,7 @@ pub use pitch_correction::{
     overwritable_note_count_of, pitch_correction_counts,
 };
 pub use playback::{MIN_LOOP_RANGE_SECONDS, Notice};
+pub use process_separator::ProcessSeparator;
 pub use project_session::ProjectOpenFailure;
 pub use recent_projects::{
     MAX_RECENT_PROJECTS, RECENT_PROJECTS_FILE, RecentOp, RecentProjects, RecentProjectsWriter,
@@ -234,9 +255,15 @@ pub use recent_projects::{
 };
 pub use recovery::LeftoverSession;
 pub use registry::{MissingKind, SourceRegistry};
-pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
+pub use separation_choice::{
+    ActiveModel, GpuState, ModelUsability, active_model, model_usability, shown_model,
+};
+pub use separation_models::{ModelUse, RemoveModelError};
+pub use session::{
+    EditState, ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir,
+};
 pub use settings_store::{
-    RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
+    RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsRead, SettingsWriteError,
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,
     write_settings,
 };
@@ -246,6 +273,9 @@ pub use timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop};
 pub use timing_record::has_timing_off_the_lines;
 pub use vocal_alignment::{AlignmentReport, ReportOutcome, VocalPosition, VocalPositionKind};
 pub use vocal_alignment_job::VocalAligner;
+pub use vocal_separator::{
+    GpuAdapter, SeparationDevice, SeparationError, SeparationRequest, VocalSeparator,
+};
 pub use vox_analysis::{
     AlignmentPeak, AlignmentSearch, AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track,
     KeyAnalysis, KeyCandidate, NoAlignment, Pyin, ShiftRange, TempoAnalysis,
@@ -255,6 +285,7 @@ pub use vox_engine::{
     fake_device,
 };
 pub use vox_io::LoadError;
+pub use winhttp_transport::WinHttpTransport;
 // アプリのデータを置くフォルダの基準。 vox-app は vox-io に依存しない。
 pub use vox_io::{app_data_base, app_data_base_from};
 pub use vox_render::{
@@ -264,7 +295,7 @@ pub use vox_render::{
 // `SessionConfig` に差し込む部品の型。 vox-app は vox-io に依存せず、テストの偽の部品を vox-core 経由で作る。
 pub use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, FileStamp, Flow,
-    LoadObserver, PcmMap, ReadSeek, RealFileOps, Stage,
+    LoadObserver, ModelCheck, ModelFiles, PcmMap, ReadSeek, RealFileOps, Stage,
 };
 // プロジェクトの保存・開くが使う型。 vox-app は vox-io に依存しない。
 pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};
@@ -274,12 +305,13 @@ pub use vox_model::{
     CurveOverride, CurveSpan, Document, Estimated, ExpressionTag, FrameClass, FrameCount,
     FrameOffset, Grid, GridBeat, GridPosition, KeyChoice, KeyMode, Layered, MusicalKey, Note,
     NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
-    PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines, ResolvedNote, Seconds, SnapUnit,
-    SongKey, SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin,
-    TempoSection, TempoSections, TimeMap, TimeSignature, TimingLayers, TimingRecord, Track,
-    TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
-    VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis, corrected_center,
-    correction_target, pitch_target_centers, track_name_from_file_name,
+    PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines, ResolvedNote, SEPARATION_MODELS,
+    Seconds, SeparationModel, SnapUnit, SongKey, SongTempo, Source, SourceFrame, SourceHash,
+    SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeMap, TimeSignature,
+    TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
+    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
+    corrected_center, correction_target, pitch_target_centers, separation_model,
+    track_name_from_file_name,
 };
 // vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
 #[cfg(any(test, feature = "test-hooks"))]
