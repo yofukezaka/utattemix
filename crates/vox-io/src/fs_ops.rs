@@ -51,6 +51,11 @@ pub trait FileOps: Send + Sync {
         RealFileOps.open_read(path)
     }
 
+    /// 読み取り専用で、閉じるまでほかから消せない形で開く (Windows の `share_mode(FILE_SHARE_READ)`)。
+    fn open_read_deny_delete(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
+        RealFileOps.open_read_deny_delete(path)
+    }
+
     /// ファイルの全バイトを読む。 ファイルがなければ `NotFound`、フォルダなどは読めずに失敗する。
     fn read_all(&self, path: &Path) -> io::Result<Vec<u8>> {
         RealFileOps.read_all(path)
@@ -151,6 +156,18 @@ pub struct RealFileOps;
 impl FileOps for RealFileOps {
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
         Ok(Box::new(File::open(path)?))
+    }
+
+    fn open_read_deny_delete(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ
+            options.share_mode(1);
+        }
+        Ok(Box::new(options.open(path)?))
     }
 
     fn read_all(&self, path: &Path) -> io::Result<Vec<u8>> {
@@ -412,6 +429,29 @@ mod tests {
 
         drop(writer);
         assert!(File::open(&path).is_ok());
+        assert!(std::fs::remove_file(&path).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_read_with_delete_denied_cannot_be_removed_until_it_is_closed() {
+        let tmp = TempDir::new("fsops-deny-delete");
+        let path = tmp.path().join("a.part");
+        std::fs::write(&path, [1u8, 2, 3]).unwrap();
+
+        let mut reader = NothingOverridden.open_read_deny_delete(&path).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, [1, 2, 3]);
+        // 読むだけなら、ほかからも開ける
+        assert!(File::open(&path).is_ok());
+        // 32 は ERROR_SHARING_VIOLATION
+        let removed = std::fs::remove_file(&path)
+            .err()
+            .and_then(|e| e.raw_os_error());
+        assert_eq!(removed, Some(32));
+
+        drop(reader);
         assert!(std::fs::remove_file(&path).is_ok());
     }
 

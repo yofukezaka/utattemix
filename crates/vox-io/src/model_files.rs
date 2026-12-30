@@ -27,6 +27,13 @@ pub struct ModelFiles {
     fs: Arc<dyn FileOps>,
 }
 
+/// 検証で開いている間、ほかからの削除を許すか。
+#[derive(Clone, Copy)]
+enum Removal {
+    Allowed,
+    Denied,
+}
+
 /// `check_file` の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
@@ -87,7 +94,7 @@ impl ModelFiles {
         flow: &mut dyn FnMut() -> Flow,
     ) -> io::Result<FileState> {
         let path = self.model_dir(model).join(file.name);
-        self.check_path(&path, file, &mut |_| flow())
+        self.check_path(&path, file, Removal::Allowed, &mut |_| flow())
     }
 
     /// 使う直前の検証。 `flow` には、確かめ終えたバイト数の合計を渡す。
@@ -101,7 +108,8 @@ impl ModelFiles {
         for file in model.files {
             let before = verified;
             let path = dir.join(file.name);
-            match self.check_path(&path, file, &mut |done| flow(before + done)) {
+            let mut report = |done| flow(before + done);
+            match self.check_path(&path, file, Removal::Allowed, &mut report) {
                 Ok(FileState::Valid) => verified += file.bytes,
                 Ok(FileState::Cancelled) => return ModelCheck::Cancelled,
                 Ok(FileState::Invalid) => {
@@ -147,7 +155,7 @@ impl ModelFiles {
             return;
         };
         for path in entries.iter().filter(|path| is_part_of(model, path)) {
-            // 書いている途中のものは共有なしで開いているので、消せずに残る
+            // 書いている途中と検証の途中のものは、削除を共有せずに開いているので、消せずに残る
             let _ = self.fs.remove_file(path);
         }
     }
@@ -174,9 +182,10 @@ impl ModelFiles {
         &self,
         path: &Path,
         file: &SeparationModelFile,
+        removal: Removal,
         flow: &mut dyn FnMut(u64) -> Flow,
     ) -> io::Result<FileState> {
-        match self.hash_path(path, file, flow) {
+        match self.hash_path(path, file, removal, flow) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(FileState::Invalid),
             result => result,
         }
@@ -186,13 +195,17 @@ impl ModelFiles {
         &self,
         path: &Path,
         file: &SeparationModelFile,
+        removal: Removal,
         flow: &mut dyn FnMut(u64) -> Flow,
     ) -> io::Result<FileState> {
         // 大きさが違えば、中身を読むまでもない
         if self.fs.metadata(path)?.len != file.bytes {
             return Ok(FileState::Invalid);
         }
-        let mut reader = self.fs.open_read(path)?;
+        let mut reader = match removal {
+            Removal::Allowed => self.fs.open_read(path)?,
+            Removal::Denied => self.fs.open_read_deny_delete(path)?,
+        };
         let mut hasher = Sha256::new();
         let mut chunk = Vec::new();
         let mut done = 0;
@@ -264,10 +277,16 @@ impl IncomingFile {
         if let Some(mut writer) = self.writer.take() {
             writer.flush().map_err(ReceiveError::Write)?;
         }
-        // 書いたはずのものではなく、ディスクにあるものを確かめる
+        // 名前を変える前にディスクに書き出す (`project.rs` と同じく、閉じてすぐ)
+        self.files
+            .fs
+            .sync_all(&self.part)
+            .map_err(ReceiveError::Write)?;
+        // 書いたはずのものではなく、ディスクにあるものを確かめる。 別のアプリの後始末に消されないように開く
+        let mut report = |_| flow();
         match self
             .files
-            .check_path(&self.part, self.file, &mut |_| flow())
+            .check_path(&self.part, self.file, Removal::Denied, &mut report)
         {
             Ok(FileState::Valid) => {}
             Ok(FileState::Invalid) => return Err(ReceiveError::Corrupted),
@@ -281,9 +300,10 @@ impl IncomingFile {
             return Ok(());
         };
         // 別のアプリが先に置いて使っていると、置き換えられない。 そこに正しいものがあれば成功とする
+        let mut report = |_| flow();
         match self
             .files
-            .check_path(&self.target, self.file, &mut |_| flow())
+            .check_path(&self.target, self.file, Removal::Allowed, &mut report)
         {
             Ok(FileState::Valid) => Ok(()),
             Ok(FileState::Cancelled) => Err(ReceiveError::Cancelled),

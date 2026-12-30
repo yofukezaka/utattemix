@@ -50,6 +50,7 @@ struct Faults {
     create: bool,
     write: bool,
     rename: bool,
+    sync: bool,
     /// この名前のファイルは消せない。
     keep: Option<&'static str>,
     /// `open_read` が返す失敗。
@@ -70,6 +71,13 @@ impl FileOps for Faults {
             return Ok(Box::new(BrokenWriter(writer)));
         }
         Ok(writer)
+    }
+
+    fn sync_all(&self, path: &Path) -> io::Result<()> {
+        if self.sync {
+            return Err(failed());
+        }
+        RealFileOps.sync_all(path)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -368,6 +376,43 @@ fn a_failed_write_is_a_write_error() {
     assert!(matches!(result, Err(ReceiveError::Write(_))), "{result:?}");
     drop(incoming);
     assert_eq!(names(&env.dir), Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_sync_is_a_write_error_and_leaves_nothing() {
+    let env = env_with(
+        "model-sync-fails",
+        Faults {
+            sync: true,
+            ..Faults::default()
+        },
+    );
+    let result = receive_first(&env.files, b"abc");
+    assert!(matches!(result, Err(ReceiveError::Write(_))), "{result:?}");
+    assert_eq!(names(&env.dir), Vec::<String>::new());
+}
+
+/// 別のアプリが同じモデルを受け取り始めると `remove_leftovers` を呼ぶ。 検証の途中の `.part` は消せない。
+#[cfg(windows)]
+#[test]
+fn a_leftover_cleanup_during_the_verification_does_not_remove_the_part_file() {
+    let env = env("model-verify-held");
+    let mut incoming = env.files.begin_file(&MODEL, &MODEL.files[0]).unwrap();
+    assert!(incoming.write(b"abc").is_ok());
+    let other = env.files.clone();
+    let mut calls = 0;
+    let result = incoming.finish(&mut || {
+        calls += 1;
+        if calls == 1 {
+            other.remove_leftovers(&MODEL);
+        }
+        Flow::Continue
+    });
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        std::fs::read(env.dir.join("a.onnx")).ok(),
+        Some(b"abc".to_vec())
+    );
 }
 
 fn rename_fails(label: &str) -> Env {
