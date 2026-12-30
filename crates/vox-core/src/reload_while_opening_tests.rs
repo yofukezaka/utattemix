@@ -155,6 +155,31 @@ fn a_save_and_the_old_result_arriving_together_reads_again() {
     assert!(!rig.session.is_dirty());
 }
 
+#[test]
+fn a_save_and_the_old_failure_arriving_together_reads_again() {
+    let (mut rig, p0, _fs) = rig_with_p0();
+    std::fs::write(p0.join("project.json"), b"broken").unwrap();
+    rig.start_open(&p0);
+    step_until(
+        &mut rig.session,
+        "開くジョブが終わらない",
+        |session| session.job_host().delivered_count() == 1,
+    );
+    rig.set_volume(5.0);
+    // 保存で、壊れた `project.json` を書き直す
+    rig.start_save(&p0, false);
+    wait_save_delivered(&mut rig);
+
+    // 両方の結果が届いた後に、`poll` する
+    let events = rig.session.poll();
+    let events = finish_open(&mut rig, events);
+
+    // 失敗は知らせず、読み直した内容に差し替える
+    assert_eq!(project_events(&events), vec![saved(&p0), opened(&p0)]);
+    assert_eq!(rig.volume(), 5.0);
+    assert!(!rig.session.is_dirty());
+}
+
 // ---- 同じ場所と違う場所 (T17) ----
 
 #[test]
@@ -260,9 +285,9 @@ fn the_row_stays_single_and_restarts_from_zero() {
     assert!(!rig.session.new_project());
     assert!(rig.session.open_project(p0.clone()).is_none());
 
+    // `poll` しない間、終わったジョブの行は残る。 進捗の整数を、読み始める前の 0 から 100 になるまで記録する
+    let mut seen = vec![0];
     drop(guard);
-    // `poll` しない間、終わったジョブの行は残る。 進捗の整数を、100 になるまで記録する
-    let mut seen = Vec::new();
     step_until(
         &mut rig.session,
         "進捗が 100 にならない",
@@ -331,7 +356,11 @@ fn the_old_job_still_stopping_is_not_opening_after_the_switch() {
     );
 
     // 前提: 古いジョブは、まだ止まる途中
-    assert!(rig.session.has_running_jobs());
+    assert!(
+        rig.session
+            .running_job_kinds_for_test()
+            .contains(&JobKind::OpenProject)
+    );
     assert!(!rig.session.is_opening());
     assert!(rig.session.open_project(p0.clone()).is_some());
     stop.release();
@@ -360,7 +389,11 @@ fn the_old_job_still_stopping_is_not_opening_after_the_row_is_cancelled() {
     );
 
     // 前提: 古いジョブは、まだ止まる途中
-    assert!(rig.session.has_running_jobs());
+    assert!(
+        rig.session
+            .running_job_kinds_for_test()
+            .contains(&JobKind::OpenProject)
+    );
     assert!(!rig.session.is_opening());
     assert!(rig.session.open_project(p0.clone()).is_some());
     stop.release();

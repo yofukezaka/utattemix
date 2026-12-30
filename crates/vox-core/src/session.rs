@@ -420,7 +420,8 @@ pub struct Session {
     saving: Option<Saving>,
     save_sender: Sender<SaveOutcome>,
     save_receiver: Receiver<SaveOutcome>,
-    /// 開くジョブが完了したが、保存の最中か差し替えの保留中のため、まだ差し替えていない中身。
+    /// 開くジョブが完了したが、保存の最中、保存先の掃除の最中、差し替えの保留中のどれかのため、
+    /// まだ差し替えていない中身。
     pending_replacement: Option<PendingReplacement>,
     /// 読み直しに替えて、止まる途中の開くジョブ。 ステータス表示の行に出さず、開いている途中にも数えない。
     /// 結果を受け取ったら外す。
@@ -2213,6 +2214,13 @@ impl Session {
             .collect()
     }
 
+    /// 届いて、まだ `poll` が受け取っていないジョブの結果の数 (テスト用。 複数の結果が同じ `poll` に届く場面を、
+    /// テストが時間に頼らずに作る)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn delivered_job_count_for_test(&self) -> usize {
+        self.host.delivered_count()
+    }
+
     /// ジョブが 1 つ以上実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。 開いた結果を
     /// プロジェクトの側の掃除の終わりまで反映できない間も、実行中に数える。
     pub fn has_running_jobs(&self) -> bool {
@@ -3985,7 +3993,8 @@ impl Session {
         }
     }
 
-    /// キャンセルを要求した開くジョブの結果を捨てた。 復旧のジョブなら、復旧のキャンセルの扱いにする。
+    /// キャンセルを要求した開くジョブの結果を捨てた。 読み直しに替えたジョブなら、その印を外す。
+    /// 復旧のジョブなら、復旧のキャンセルの扱いにする。
     pub(crate) fn open_job_discarded(&mut self, id: JobId) {
         self.superseded_opens.retain(|&superseded| superseded != id);
         if self.is_recovery_job(id) {

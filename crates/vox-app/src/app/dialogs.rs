@@ -89,10 +89,12 @@ impl VoxApp {
                     }
                 }
                 UnsavedChoice::Discard => {
+                    let opens = matches!(operation, Operation::Open | Operation::OpenRecent(_));
                     let state = self.session.edit_state();
                     self.perform(operation, env);
-                    // 開くジョブが始まったら、「保存しない」を選んだ時点の状態を覚える
-                    if self.session.is_opening() {
+                    // 開くジョブが始まったら、「保存しない」を選んだ時点の状態を覚える (切り替えの確認の
+                    // 「保存しない」は、`perform` が覚える)
+                    if opens && self.session.is_opening() {
                         self.flow.discarded = Some(state);
                     }
                 }

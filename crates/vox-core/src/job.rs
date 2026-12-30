@@ -672,7 +672,7 @@ impl JobHost {
     }
 
     /// 届いて、まだ受け取っていない結果の数 (テスト用)。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn delivered_count(&self) -> usize {
         self.receiver.len()
     }
