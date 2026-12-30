@@ -565,9 +565,11 @@ fn v5_the_matched_rate_shows_its_value() {
     }
 }
 
+// ---- f222: オリジナルのトラック ----
+
 // f222: オリジナルのトラックは書き出さないので、先に読み込んでミュートを外していても、合わせるレートを決めない
 #[test]
-fn t9_the_original_track_does_not_decide_the_rate() {
+fn t7_the_original_track_does_not_decide_the_rate() {
     let mut fixture = Fixture::new("ex-t9");
     fixture.load_short("オリジナル音源", "original.wav");
     // オリジナルはミュートして加わるので外す
@@ -588,8 +590,6 @@ fn t9_the_original_track_does_not_decide_the_rate() {
         "最初のトラックの音源に合わせる（16 kHz）"
     );
 }
-
-// ---- f222: オリジナルのトラック ----
 
 impl Fixture {
     /// 長さ `frames` フレーム、8000 Hz の音源を、役割「オリジナル音源」で読み込む (ミュートして加わる)。

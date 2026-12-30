@@ -990,7 +990,8 @@ fn the_prepared_export_holds_a_loaded_file_with_the_same_content() {
 
 // ---- f222: 書き出しの対象はオリジナルを除いたトラック (T7・T8・T11) ----
 
-/// `add` で足して、ミュートを外す (オリジナルのトラックはミュートして加わる)。
+/// `add` で足して、ミュートを外す。 `role` にはオリジナルの役割だけを渡す (ミュートして加わるのはオリジナルのトラック
+/// だけで、ほかの役割ではミュートを外す操作が失敗する)。
 #[track_caller]
 fn add_unmuted_original(
     rig: &mut Rig,
