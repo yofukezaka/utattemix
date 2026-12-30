@@ -1,6 +1,7 @@
 //! 分離のジョブと結果の反映 (f226) のテスト。 分離は `FakeSeparator`、モデルは `SMALL_MODELS` を使う。
 //! 同期は `StopHandle` と `poll` で取り、時間では待たない。
 
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -11,7 +12,9 @@ use vox_model::{FrameOffset, GeneratedFrom, SourceHash, TrackId};
 
 use crate::autosave_tests::{AutosaveRig, s};
 use crate::project_tests::{Rig, device};
+use crate::separation_job::input_failure;
 use crate::test_doubles::autosave_fs::ScriptAutosaveFs;
+use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_doubles::separation::{
     FakeSeparator, SMALL_MODELS, SeparateStep, place_small_model,
 };
@@ -21,7 +24,8 @@ use crate::test_support::{
 };
 use crate::{
     Command, JobId, JobKind, JobStatus, ObserverHook, RemoveModelError, SeparationDevice,
-    SeparationError, SeparationStatus, Session, SessionConfig, SessionEvent, TrackRole,
+    SeparationError, SeparationFailure, SeparationStatus, Session, SessionConfig, SessionEvent,
+    TrackRole,
 };
 
 // ---- 治具 ----
@@ -938,4 +942,365 @@ fn a_held_result_is_dropped_when_a_held_removal_runs_at_commit() {
     assert_eq!(h.session().separation_status(), None);
     assert_eq!(tracks(h.session()), []);
     assert_eq!(h.session().registry().all_sources().len(), 1);
+}
+
+// ---- CPU でのやり直し ----
+
+/// GPU の分離が 0.5 まで進んで失敗し、CPU の分離を割合 0.5 で止めた状態にする。
+fn hold_the_retry(h: &mut Harness) -> StopHandle {
+    h.separator
+        .plan_separations([SeparateStep::FailAfter(0.5, SeparationError::Gpu)]);
+    let first = start_and_hold(h);
+    let expected = status(h, 48, false);
+    assert_eq!(h.session().separation_status(), expected);
+    // 1 回目が戻る前に、2 回目の止める口を置く
+    let second = h.separator.hold_separation_at(0.5);
+    first.release();
+    second.wait_arrived();
+    second
+}
+
+#[test]
+fn t9_the_cpu_retry_continues_from_the_reached_progress() {
+    let mut h = Harness::new();
+    let retry = hold_the_retry(&mut h);
+
+    // 分離の段は 0.5 + 0.5 × 0.5 = 0.75
+    let expected = status(&h, 71, true);
+    assert_eq!(h.session().separation_status(), expected);
+    let calls = h.separator.separations();
+    let used: Vec<(&str, SeparationDevice, bool)> = calls
+        .iter()
+        .map(|call| (call.model, call.device, call.found_outputs))
+        .collect();
+    assert_eq!(
+        used,
+        [
+            ("small-distilled", SeparationDevice::Gpu, false),
+            ("small-distilled", SeparationDevice::Cpu, false),
+        ]
+    );
+    retry.release();
+    assert_eq!(h.finish(), []);
+    assert_eq!(tracks(h.session()), separated("song", 0));
+}
+
+#[test]
+fn t9_a_cancel_during_the_cpu_retry_adds_nothing() {
+    let mut h = Harness::new();
+    let _retry = hold_the_retry(&mut h);
+    let id = h.session().jobs()[0].id;
+
+    h.session().cancel_job(id);
+
+    assert_eq!(h.finish(), []);
+    assert_eq!(tracks(h.session()).len(), 1);
+    assert_eq!(temporary_files(&mut h), Vec::<String>::new());
+}
+
+#[test]
+fn t9_gpu_and_other_failures_retry_on_the_cpu() {
+    for error in [SeparationError::Gpu, SeparationError::Other] {
+        let mut h = Harness::new();
+        h.separator.plan_separations([SeparateStep::Fail(error)]);
+
+        assert_eq!(h.separate(), [], "{error:?}");
+
+        assert_eq!(
+            devices(&h),
+            [SeparationDevice::Gpu, SeparationDevice::Cpu],
+            "{error:?}"
+        );
+        assert_eq!(tracks(h.session()), separated("song", 0), "{error:?}");
+    }
+}
+
+fn devices(h: &Harness) -> Vec<SeparationDevice> {
+    h.separator
+        .separations()
+        .iter()
+        .map(|call| call.device)
+        .collect()
+}
+
+#[test]
+fn t10_failures_that_repeat_on_the_cpu_do_not_retry() {
+    for error in [
+        SeparationError::Usage,
+        SeparationError::Input,
+        SeparationError::Output,
+        SeparationError::Model,
+        SeparationError::ProgramMissing,
+    ] {
+        let mut h = Harness::new();
+        h.separator.plan_separations([SeparateStep::Fail(error)]);
+
+        h.separate();
+
+        assert_eq!(devices(&h), [SeparationDevice::Gpu], "{error:?}");
+    }
+}
+
+#[test]
+fn a_cpu_failure_is_not_retried() {
+    let mut h = Harness::with(FakeSeparator::with_gpu(2_999_999_999));
+    h.separator
+        .plan_separations([SeparateStep::Fail(SeparationError::Other)]);
+
+    assert_eq!(h.separate(), [failed("song", SeparationFailure::Other)]);
+
+    assert_eq!(devices(&h), [SeparationDevice::Cpu]);
+}
+
+// ---- 失敗の種類 ----
+
+fn failed(track_name: &str, failure: SeparationFailure) -> SessionEvent {
+    SessionEvent::SeparationFailed {
+        track_name: track_name.to_string(),
+        failure,
+    }
+}
+
+/// 本家版を選んだ治具。
+fn with_the_full_model() -> Harness {
+    let mut h = Harness::new();
+    h.session().select_separation_model(&SMALL_MODELS[1]);
+    h
+}
+
+#[test]
+fn t10_the_full_model_does_not_retry() {
+    let mut h = with_the_full_model();
+    h.separator
+        .plan_separations([SeparateStep::Fail(SeparationError::Gpu)]);
+
+    assert_eq!(
+        h.separate(),
+        [failed("song", SeparationFailure::GpuOnlyModel)]
+    );
+
+    assert_eq!(devices(&h), [SeparationDevice::Gpu]);
+}
+
+#[test]
+fn t10_each_error_becomes_its_failure() {
+    use SeparateStep::{Fail, Panic, SucceedWithoutFiles};
+    use SeparationFailure::{GpuOnlyModel, Other, ProgramMissing, SourceUnreadable, WriteFailed};
+    // (振る舞い、蒸留版の失敗、本家版の失敗)
+    for (step, distilled, full) in [
+        (
+            Fail(SeparationError::ProgramMissing),
+            ProgramMissing,
+            ProgramMissing,
+        ),
+        (
+            Fail(SeparationError::Input),
+            SourceUnreadable,
+            SourceUnreadable,
+        ),
+        (Fail(SeparationError::Output), WriteFailed, WriteFailed),
+        (Fail(SeparationError::Usage), Other, GpuOnlyModel),
+        (Fail(SeparationError::Model), Other, GpuOnlyModel),
+        (Fail(SeparationError::Gpu), Other, GpuOnlyModel),
+        (Fail(SeparationError::Other), Other, GpuOnlyModel),
+        (SucceedWithoutFiles, Other, GpuOnlyModel),
+        (Panic, Other, GpuOnlyModel),
+    ] {
+        for (mut h, expected) in [(Harness::new(), distilled), (with_the_full_model(), full)] {
+            // やり直しても同じ失敗になるようにする
+            h.separator.plan_separations([step, step]);
+            let hold = start_and_hold(&mut h);
+            let track = h.original;
+            assert!(h.session().apply(Command::SetName {
+                track,
+                name: "new".to_string(),
+            }));
+            hold.release();
+
+            // 名前は、始めた時点のもの
+            assert_eq!(h.finish(), [failed("song", expected)], "{step:?}");
+
+            assert_eq!(
+                tracks(h.session()),
+                vec![row("new", TrackRole::OriginalMix, 0)],
+                "{step:?}"
+            );
+            assert_eq!(temporary_files(&mut h), Vec::<String>::new(), "{step:?}");
+        }
+    }
+}
+
+#[test]
+fn t10_a_result_that_is_not_a_wav_is_an_other_failure() {
+    let mut h = Harness::new();
+    h.separator
+        .plan_separations([SeparateStep::SucceedWithBrokenFiles]);
+
+    assert_eq!(h.separate(), [failed("song", SeparationFailure::Other)]);
+
+    assert_eq!(tracks(h.session()).len(), 1);
+    assert_eq!(temporary_files(&mut h), Vec::<String>::new());
+}
+
+#[test]
+fn t10_a_result_that_cannot_be_placed_says_write_failed() {
+    // `sources\` への写しと、キャッシュのファイルの書き込み
+    for pattern in ["*.wav.tmp", "*.pcm.tmp"] {
+        let fs = ScriptFs::new();
+        let for_session = fs.clone();
+        let mut h = Harness::configured(FakeSeparator::with_gpu(GPU_BYTES), |config| {
+            config.fs = for_session;
+        });
+        fs.fail(
+            Op::CreateNew,
+            pattern,
+            io::ErrorKind::PermissionDenied,
+            u64::MAX,
+        );
+
+        let events = h.separate();
+
+        assert_eq!(
+            events,
+            [failed("song", SeparationFailure::WriteFailed)],
+            "{pattern}"
+        );
+        assert_eq!(tracks(h.session()).len(), 1, "{pattern}");
+    }
+}
+
+#[test]
+fn a_session_folder_that_cannot_hold_the_files_says_write_failed() {
+    let mut h = Harness::new();
+    let sources = h.auto.folder().join("sources");
+    std::fs::write(sources, b"not a folder").unwrap();
+
+    assert_eq!(
+        h.separate(),
+        [failed("song", SeparationFailure::WriteFailed)]
+    );
+
+    assert_eq!(h.separator.separations(), []);
+}
+
+#[test]
+fn a_model_that_cannot_be_read_or_a_thread_that_cannot_start_is_an_other_failure() {
+    let fs = ScriptFs::new();
+    let for_session = fs.clone();
+    let mut h = Harness::configured(FakeSeparator::with_gpu(GPU_BYTES), |config| {
+        config.models_fs = for_session;
+    });
+    fs.fail(
+        Op::OpenRead,
+        "core.onnx",
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+
+    assert_eq!(h.separate(), [failed("song", SeparationFailure::Other)]);
+    assert_eq!(h.separator.separations(), []);
+
+    let mut h = with_the_full_model();
+    h.session().job_host().fail_next_spawn();
+
+    assert_eq!(
+        h.separate(),
+        [failed("song", SeparationFailure::GpuOnlyModel)]
+    );
+}
+
+#[test]
+fn t10_a_broken_model_starts_no_separation() {
+    for removed in [true, false] {
+        let fs = ScriptFs::new();
+        let for_session = fs.clone();
+        let mut h = Harness::configured(FakeSeparator::with_gpu(GPU_BYTES), |config| {
+            config.models_fs = for_session;
+        });
+        let model = &SMALL_MODELS[0];
+        let core = h.session().separation_model_files().model_dir(model);
+        // 大きさは同じで、中身が違う
+        std::fs::write(core.join("core.onnx"), b"distilled corE").unwrap();
+        if !removed {
+            fs.fail(
+                Op::RemoveFile,
+                "core.onnx",
+                io::ErrorKind::PermissionDenied,
+                u64::MAX,
+            );
+        }
+
+        let events = h.separate();
+
+        assert_eq!(
+            events,
+            [SessionEvent::SeparationModelBroken { model, removed }]
+        );
+        assert_eq!(h.separator.separations(), [], "{removed}");
+        assert_eq!(tracks(h.session()).len(), 1, "{removed}");
+        if removed {
+            assert!(!h.session().separation_model_is_downloaded(model));
+        }
+    }
+}
+
+// ---- 始める前の失敗 ----
+
+#[test]
+fn t10_the_length_limit_is_the_wav_limit() {
+    // 32 bit float の見出しは 58 バイトで、ファイルは 4,294,967,295 バイトまで
+    for (frames, channels, expected) in [
+        (1_073_741_809_usize, 1_u16, None),
+        (1_073_741_810, 1, Some(SeparationFailure::TooLong)),
+        (536_870_904, 2, None),
+        (536_870_905, 2, Some(SeparationFailure::TooLong)),
+    ] {
+        let samples = frames * usize::from(channels);
+        assert_eq!(
+            input_failure(samples, 48_000, channels),
+            expected,
+            "{frames} {channels}"
+        );
+    }
+}
+
+#[test]
+fn without_a_session_folder_it_says_write_failed() {
+    let separator = FakeSeparator::with_gpu(GPU_BYTES);
+    let mut rig = rig_with_separator(&separator, |_| {});
+    prepare_models(&mut rig.session);
+    let original = load(
+        &mut rig.session,
+        &rig.tmp,
+        TrackRole::OriginalMix,
+        "song.wav",
+        &l1_wav(),
+    );
+
+    assert_eq!(rig.session.start_separation(original), None);
+
+    assert_eq!(
+        rig.session.poll(),
+        [failed("song", SeparationFailure::WriteFailed)]
+    );
+    assert_eq!(separator.separations(), []);
+    assert_eq!(rig.session.jobs(), []);
+}
+
+#[test]
+fn a_missing_source_says_it_cannot_be_read() {
+    let mut h = Harness::new();
+    h.auto.rig.save(&h.auto.rig.dir("m"));
+    std::fs::remove_file(h.auto.rig.dir("song.wav")).unwrap();
+    let project = h.auto.rig.dir("m.voxproj");
+    h.auto.rig.open(&project);
+    let track = h.original;
+
+    assert_eq!(h.session().start_separation(track), None);
+
+    assert_eq!(
+        h.session().poll(),
+        [failed("song", SeparationFailure::SourceUnreadable)]
+    );
+    assert_eq!(h.separator.separations(), []);
 }

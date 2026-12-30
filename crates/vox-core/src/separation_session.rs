@@ -1,14 +1,16 @@
 //! `Session` の分離の操作 (f226)。 始める、状態、結果の反映、やめる条件。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use vox_model::{Document, TrackId, TrackRole};
 
 use crate::command::Command;
 use crate::job::JobId;
+use crate::separation_choice::ActiveModel;
 use crate::separation_job::{
-    HeldSeparation, SeparationJob, SeparationOutput, SeparationStatus, SeparationStop,
-    SeparationTarget,
+    HeldSeparation, SeparationFailure, SeparationJob, SeparationOutput, SeparationStatus,
+    SeparationStop, SeparationTarget, input_failure,
 };
 use crate::session::{Session, SessionEvent};
 
@@ -20,23 +22,28 @@ impl Session {
                 track: held.target.track,
                 source: held.target.source,
                 percent: 100,
-                on_cpu_after_gpu: false,
+                on_cpu_after_gpu: held.on_cpu_after_gpu,
             });
         }
-        let (_, job) = self.host.pick_active_of::<SeparationJob, _>(|job| {
-            Some((job.target.track, job.target.source))
-        })?;
+        let (_, (track, source, on_cpu_after_gpu)) =
+            self.host.pick_active_of::<SeparationJob, _>(|job| {
+                Some((
+                    job.target.track,
+                    job.target.source,
+                    job.on_cpu_after_gpu.load(Ordering::SeqCst),
+                ))
+            })?;
         let percent = self.host.active_percent_of::<SeparationJob>(|_| true)?;
         Some(SeparationStatus {
-            track: job.0,
-            source: job.1,
+            track,
+            source,
             percent,
-            on_cpu_after_gpu: false,
+            on_cpu_after_gpu,
         })
     }
 
     /// 最後に commit した版の、オリジナル音源 `track` の分離を、今使うモデルで始める。 分離が動いているか、
-    /// そのトラックがないか、GPU を調べ終わっていなければ始めない。
+    /// そのトラックがないか、GPU を調べ終わっていなければ始めない。 始める前に分かる失敗は `SeparationFailed` で知らせる。
     pub fn start_separation(&mut self, track: TrackId) -> Option<JobId> {
         if self.separation_status().is_some() {
             return None;
@@ -52,33 +59,58 @@ impl Session {
             track_name: found.name.clone(),
         };
         let active = self.active_separation_model()?;
+        let track_name = target.track_name.clone();
+        match self.separation_job(target, active) {
+            Ok(job) => Some(self.start_job(job)),
+            Err(failure) => {
+                self.deferred_events.push(SessionEvent::SeparationFailed {
+                    track_name,
+                    failure,
+                });
+                None
+            }
+        }
+    }
+
+    /// 分離のジョブを組み立てる。 プロセスを始めずに分かる失敗は、ここで返す。
+    fn separation_job(
+        &mut self,
+        target: SeparationTarget,
+        active: ActiveModel,
+    ) -> Result<SeparationJob, SeparationFailure> {
         let registry = self.registry();
-        let pcm = registry.pcm(&target.source)?;
-        let info = registry.get(&target.source)?;
+        let (Some(pcm), Some(info)) = (registry.pcm(&target.source), registry.get(&target.source))
+        else {
+            return Err(SeparationFailure::SourceUnreadable);
+        };
         let (path, sample_rate, channels) = (info.path.clone(), info.sample_rate, info.channels);
-        let job = SeparationJob {
+        if let Some(failure) = input_failure(pcm.samples().len(), sample_rate, channels) {
+            return Err(failure);
+        }
+        let intake = self
+            .generated_intake()
+            .ok_or(SeparationFailure::WriteFailed)?;
+        Ok(SeparationJob {
             model: active.model,
             device: active.device,
             files: self.separation_model_files(),
             separator: Arc::clone(&self.config.vocal_separator),
-            intake: self.generated_intake()?,
+            intake,
             order: Arc::clone(&self.separation_order),
             path,
             pcm,
             sample_rate,
             channels,
+            on_cpu_after_gpu: AtomicBool::new(false),
             _model_use: self.hold_separation_model(active.model),
             target,
-        };
-        Some(self.start_job(job))
+        })
     }
 
     /// 順番を待っている分離のジョブの数 (テスト用)。
     #[cfg(test)]
     pub(crate) fn separation_waiting_for_test(&self) -> usize {
-        self.separation_order
-            .blocked
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.separation_order.blocked.load(Ordering::SeqCst)
     }
 
     /// 自動で解析や分離を始める設定か。
@@ -91,6 +123,7 @@ impl Session {
     pub(crate) fn complete_separation(
         &mut self,
         target: &SeparationTarget,
+        on_cpu_after_gpu: bool,
         output: SeparationOutput,
         events: &mut Vec<SessionEvent>,
     ) {
@@ -99,6 +132,7 @@ impl Session {
                 let held = HeldSeparation {
                     target: target.clone(),
                     sources,
+                    on_cpu_after_gpu,
                 };
                 if self.in_transaction() {
                     self.held_separation = Some(held);
@@ -114,7 +148,8 @@ impl Session {
                     });
                 }
             }
-            Err(SeparationStop::Cancelled) => {}
+            // モデルの知らせは、ジョブの反映が出す
+            Err(SeparationStop::Cancelled | SeparationStop::ModelBroken(_)) => {}
         }
     }
 
@@ -135,7 +170,9 @@ impl Session {
 
     /// 対象が最後に commit した版にあれば、2 つの結果を登録して、1 回の操作でトラックにする。 なければ捨てる。
     fn apply_separated(&mut self, held: HeldSeparation) {
-        let HeldSeparation { target, sources } = held;
+        let HeldSeparation {
+            target, sources, ..
+        } = held;
         if !has_target(self.committed_document(), &target) {
             return;
         }

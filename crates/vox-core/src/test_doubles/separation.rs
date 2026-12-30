@@ -94,6 +94,8 @@ pub enum SeparateStep {
     Succeed,
     /// 成功と答えるが、出力の WAV を残さない。
     SucceedWithoutFiles,
+    /// 成功と答えるが、出力は WAV ではない。
+    SucceedWithBrokenFiles,
     Panic,
 }
 
@@ -106,6 +108,8 @@ pub struct SeparationCall {
     pub input: PathBuf,
     pub vocals: PathBuf,
     pub instrumental: PathBuf,
+    /// 呼ばれた時点で、出力の場所にファイルがあったか。
+    pub found_outputs: bool,
 }
 
 #[derive(Default)]
@@ -243,6 +247,7 @@ impl VocalSeparator for FakeSeparator {
                 input: request.input.to_path_buf(),
                 vocals: request.vocals.to_path_buf(),
                 instrumental: request.instrumental.to_path_buf(),
+                found_outputs: request.vocals.exists() || request.instrumental.exists(),
             });
             state.running += 1;
             state.most_running = state.most_running.max(state.running);
@@ -293,6 +298,8 @@ fn run_step(
             progress.report(fraction);
             return Err(error);
         }
+        // 途中のファイルのままにする
+        SeparateStep::SucceedWithBrokenFiles => {}
         SeparateStep::SucceedWithoutFiles => {
             for path in [request.vocals, request.instrumental] {
                 std::fs::remove_file(path).map_err(|_| SeparationError::Output)?;

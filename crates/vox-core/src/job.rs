@@ -321,6 +321,13 @@ impl JobContext {
         self.percent.fetch_max(value, Ordering::SeqCst);
     }
 
+    /// 段階 `stage` の、これまでに届いた処理済みの割合。 ない段階は 0。
+    pub(crate) fn fraction_of(&self, stage: usize) -> f64 {
+        self.lock_stages()
+            .get(stage)
+            .map_or(0.0, |progress| progress.fraction)
+    }
+
     /// 段階を足す。 足した最初の段階の番号を返す。
     pub(crate) fn add_stages(&self, weights: &[f64]) -> usize {
         let mut stages = self.lock_stages();
