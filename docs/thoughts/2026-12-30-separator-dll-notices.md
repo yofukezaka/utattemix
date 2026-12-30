@@ -86,6 +86,7 @@
 | Eigen | `BFloat16.h` | TensorFlow の表示と Apache-2.0 の冒頭の文 | 同上 (全文は一覧にある) |
 | Eigen | `BesselFunctionsImpl.h`、`SpecialFunctionsImpl.h` | Cephes (Stephen L. Moshier) の表示と許可 | 同上 |
 | Eigen | `Amd.h`、`SimplicialCholesky_impl.h` | Timothy A. Davis の表示と、MPL-2.0 で配るという注記 | 同上 (全文は Eigen の MPL-2.0) |
+| Eigen | `IncompleteLUT.h` | NOTE の全体 (SPARSKIT と University of Minnesota の著作権の行、GNU LGPL の語、原作者 Yousef Saad が MPL-2.0 への変更を許した文、URL) | 同上。 第三者の著作権の行と MPL-2.0 で配る許可があり、`Amd.h` などと同じ形なので載せる。 LGPL は元のライセンスの記述で、受け取るのは MPL-2.0 である |
 
 文は、確認用のビルドのソースから抜き出し、コメントの記号を外した。 使ったソースは、固定した版の上流のファイルと、改行をそろえて一致することを確かめた。
 
@@ -106,8 +107,12 @@
 | University of Florida (COLAMD) | 利用、複製、変更、配布 | 著作権の表示、この文、入手先を、写しに残し、使う人が読めるようにする |
 | Intel (`InverseSize4.h`) | 目的を問わない利用、複製、配布、派生物の作成。 料金なし | 著作権の表示とこの文を、写しに含める |
 | Fabian Giesen (`Half.h`) | 再配布と利用 (変更の有無を問わない) | 条件はない |
-| Cephes (Stephen L. Moshier) | 作者が、Eigen に取り込むことを許した | Eigen のソースの表示を残す |
 | HPND (Pillow) | 目的を問わない利用、複製、変更、配布。 料金なし | 著作権の表示とこの文を、写しと説明の文書に含める。 作者の名前を宣伝に使わない |
+
+Cephes (Stephen L. Moshier) は、上の表の文と違い、利用や配布の条件を定めた許諾文ではない。 作者の許可で Eigen に取り込まれ、Eigen の MPL-2.0 で受け取る。 一覧には、Eigen のソースの表示を残す。
+
+- 許可の文 (Release 2.8 の表示に続く、作者とのメール) は、`BesselFunctionsImpl.h` と `SpecialFunctionsImpl.h` の冒頭に同じものがある。 一覧には `BesselFunctionsImpl.h` の表示として 1 回だけ載せる
+- `SpecialFunctionsImpl.h` の表示として一覧に載せる Release 2.2 の注記には、許可の文自体がない
 
 ## ONNX Runtime の ThirdPartyNotices.txt
 
@@ -131,7 +136,6 @@
 | 由来の記述だけ (`ThirdPartyNotices.txt` に節がないもの) | gsl-lite、MSVC STL、ggml、TensorFlow の操作の着想、Torch の影響、JAMA、netlib、LAPACK、Hacker's Delight、ブログの並べ替え、cppfront (GSL)、llvm::ArrayRef (ONNX)、Murmur3 と Intel の論文 (Abseil) | 著作権の行がない |
 | `tzfile.h` | Abseil の cctz | 公開ドメインの記述で、条件がない |
 | Eigen の寄与者の著作権の行 (Julien Pommier、NVIDIA、Arm、Intel、Dmitry Vyukov など) | Eigen の MPL-2.0 のファイル | Eigen 自身の著作者の行で、別の由来の表示として扱わない。 MPL-2.0 はソースの入手先を知らせることを求め、一覧に URL がある |
-| SPARSKIT の LGPL の記述 | Eigen の `IncompleteLUT.h` | ファイルは MPL-2.0 で、原作者 Yousef Saad が MPL-2.0 への変更を許したと書いている。 GPL の系統の語なので足さず、報告した |
 | 部品自身の著作者の行 | 各部品 | 部品の文で扱う |
 
 ## dxcompiler.dll のソース

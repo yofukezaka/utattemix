@@ -13,6 +13,7 @@
 確かめた場所: https://github.com/eigen-mirror/eigen/blob/1d8b82b0740839c0de7f1242a3585e3390ff5f33/Eigen/src/Core/arch/Default/BFloat16.h
 確かめた場所: https://github.com/eigen-mirror/eigen/blob/1d8b82b0740839c0de7f1242a3585e3390ff5f33/unsupported/Eigen/src/SpecialFunctions/BesselFunctionsImpl.h
 確かめた場所: https://github.com/eigen-mirror/eigen/blob/1d8b82b0740839c0de7f1242a3585e3390ff5f33/unsupported/Eigen/src/SpecialFunctions/SpecialFunctionsImpl.h
+確かめた場所: https://github.com/eigen-mirror/eigen/blob/1d8b82b0740839c0de7f1242a3585e3390ff5f33/Eigen/src/IterativeLinearSolvers/IncompleteLUT.h
 ---
 [Eigen/src/Geometry/AlignedBox.h の表示]
 
@@ -241,3 +242,15 @@ to incorporate the Cephes software into the Eigen codebase:
 Cephes Math Library Release 2.2: June, 1992
 Copyright 1985, 1987, 1992 by Stephen L. Moshier
 Direct inquiries to 30 Frost Street, Cambridge, MA 02140
+
+[Eigen/src/IterativeLinearSolvers/IncompleteLUT.h の表示]
+
+NOTE : The following implementation is derived from the ILUT implementation
+in the SPARSKIT package, Copyright (C) 2005, the Regents of the University of Minnesota
+ released under the terms of the GNU LGPL:
+   http://www-users.cs.umn.edu/~saad/software/SPARSKIT/README
+However, Yousef Saad gave us permission to relicense his ILUT code to MPL2.
+See the Eigen mailing list archive, thread: ILUT, date: July 8, 2012:
+  http://listengine.tuxfamily.org/lists.tuxfamily.org/eigen/2012/07/msg00064.html
+alternatively, on GMANE:
+  http://comments.gmane.org/gmane.comp.lib.eigen/3302

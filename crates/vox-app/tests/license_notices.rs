@@ -63,7 +63,7 @@ const DLL_ROWS: [&str; 22] = [
 ];
 
 /// onnxruntime.dll にコンパイルしたソースと、読んだヘッダーの中にある許諾の文。 (対象, 本文にある語句)
-const SOURCE_NOTICES: [(&str, &str); 45] = [
+const SOURCE_NOTICES: [(&str, &str); 49] = [
     (
         "RE2 2024-07-02",
         "Copyright (c) 2002 by Lucent Technologies.",
@@ -220,6 +220,22 @@ const SOURCE_NOTICES: [(&str, &str); 45] = [
     (
         "Eigen のソースの中の表示 1d8b82b",
         "See LEGAL.TXT for all the legal information.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (C) 2005, the Regents of the University of Minnesota",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "released under the terms of the GNU LGPL:",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "However, Yousef Saad gave us permission to relicense his ILUT code to MPL2.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "http://comments.gmane.org/gmane.comp.lib.eigen/3302",
     ),
 ];
 
