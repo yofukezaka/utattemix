@@ -34,6 +34,7 @@ fn job_head(kind: JobKind) -> Option<&'static str> {
         JobKind::Export => Some("書き出しています"),
         JobKind::ProbeGpu => None,
         JobKind::DownloadModel => Some("モデルをダウンロードしています"),
+        JobKind::SeparateVocals => None,
     }
 }
 

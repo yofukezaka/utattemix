@@ -461,6 +461,7 @@ impl VoxApp {
             }
             // GPU の状態は、フレームごとにセッションから読む
             SessionEvent::GpuProbeFinished => {}
+            SessionEvent::SeparationFailed { .. } => {}
             SessionEvent::ModelDownloadFinished { model, result } => {
                 if let ModelDownloadResult::Failed(failure) = result {
                     self.errors

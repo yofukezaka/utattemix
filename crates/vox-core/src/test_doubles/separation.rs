@@ -1,14 +1,19 @@
-//! 分離のモデルの小さな一覧と、GPU の調べの答えを決められる `VocalSeparator` の偽物。
+//! 分離のモデルの小さな一覧と、GPU の調べの答えと分離の振る舞いを決められる `VocalSeparator` の偽物。
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use vox_analysis::AnalysisProgress;
-use vox_model::{SeparationModel, SeparationModelFile};
+use vox_io::{WavBodyError, WavChunk, WavFormat, WavSamples, WavSpec, write_wav};
+use vox_model::{SeparationModel, SeparationModelFile, SourceHash};
 
-use crate::vocal_separator::{GpuAdapter, SeparationError, SeparationRequest, VocalSeparator};
+use crate::test_doubles::stop::{StopHandle, StopPoint};
+use crate::vocal_separator::{
+    GpuAdapter, SeparationDevice, SeparationError, SeparationRequest, VocalSeparator,
+};
 
 /// `SEPARATION_MODELS` と同じ組み立て (CPU で動く 2 ファイルと、GPU が要る 1 ファイル) の小さな一覧。
 /// ファイルの中身は `small_content`。
@@ -74,13 +79,55 @@ pub fn place_small_model(dir: &Path, model: &SeparationModel) {
     }
 }
 
-/// GPU の調べの答えを決めた偽物。 分離はしない。
+/// 偽物のボーカルの出力の 4 フレーム (どのチャンネルも同じ値)。
+pub const FAKE_VOCALS: [f32; 4] = [0.25, -0.25, 0.125, 0.0];
+/// 偽物のカラオケの出力の 4 フレーム。
+pub const FAKE_INSTRUMENTAL: [f32; 4] = [0.5, -0.5, 0.25, 0.0];
+
+/// 分離の 1 回の振る舞い。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SeparateStep {
+    Fail(SeparationError),
+    /// 割合を報告してから失敗する。
+    FailAfter(f64, SeparationError),
+    /// 2 つの WAV を書いて成功する。
+    Succeed,
+    /// 成功と答えるが、出力の WAV を残さない。
+    SucceedWithoutFiles,
+    Panic,
+}
+
+/// 分離を呼ばれた 1 回分の内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeparationCall {
+    pub model: &'static str,
+    pub device: SeparationDevice,
+    pub origin: SourceHash,
+    pub input: PathBuf,
+    pub vocals: PathBuf,
+    pub instrumental: PathBuf,
+}
+
+#[derive(Default)]
+struct Separations {
+    steps: VecDeque<SeparateStep>,
+    /// 次の呼び出しを、この割合を報告した所で止める。
+    hold: Option<(f64, StopPoint)>,
+    /// 次の呼び出しを、キャンセルに気付いた後でもう一度止める。
+    linger: Option<StopPoint>,
+    calls: Vec<SeparationCall>,
+    running: usize,
+    most_running: usize,
+}
+
+/// GPU の調べの答えと、分離の振る舞いを決めた偽物。
 pub struct FakeSeparator {
     /// `None` なら調べが panic する。
     answer: Option<Result<Option<GpuAdapter>, SeparationError>>,
     /// 立っている間は、調べが戻らない。 キャンセルでは戻る。
     held: AtomicBool,
     probes: AtomicUsize,
+    separations: Mutex<Separations>,
 }
 
 impl FakeSeparator {
@@ -105,7 +152,43 @@ impl FakeSeparator {
             answer,
             held: AtomicBool::new(false),
             probes: AtomicUsize::new(0),
+            separations: Mutex::default(),
         })
+    }
+
+    fn separations_state(&self) -> MutexGuard<'_, Separations> {
+        self.separations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// 以後の分離の振る舞い。 呼ばれた順に使い、なくなれば `Succeed`。
+    pub fn plan_separations(&self, steps: impl IntoIterator<Item = SeparateStep>) {
+        self.separations_state().steps.extend(steps);
+    }
+
+    /// 次の分離を、割合 `fraction` を報告した所で止める。 キャンセルでは戻る。
+    pub fn hold_separation_at(&self, fraction: f64) -> StopHandle {
+        let (point, handle) = StopPoint::new();
+        self.separations_state().hold = Some((fraction, point));
+        handle
+    }
+
+    /// 次の分離が、止まっている間のキャンセルに気付いたら、戻る前にもう一度止める (終わりに時間のかかるプロセス)。
+    pub fn linger_after_cancel(&self) -> StopHandle {
+        let (point, handle) = StopPoint::new();
+        self.separations_state().linger = Some(point);
+        handle
+    }
+
+    /// 分離を呼ばれた内容 (呼ばれた順)。
+    pub fn separations(&self) -> Vec<SeparationCall> {
+        self.separations_state().calls.clone()
+    }
+
+    /// 同時に動いていた分離の最大の数。
+    pub fn most_running_at_once(&self) -> usize {
+        self.separations_state().most_running
     }
 
     /// 以後の調べを、`release` まで戻さない。
@@ -148,9 +231,110 @@ impl VocalSeparator for FakeSeparator {
 
     fn separate(
         &self,
-        _request: &SeparationRequest<'_>,
-        _progress: &dyn AnalysisProgress,
+        request: &SeparationRequest<'_>,
+        progress: &dyn AnalysisProgress,
     ) -> Result<(), SeparationError> {
-        Err(SeparationError::Other)
+        let (step, hold, linger) = {
+            let mut state = self.separations_state();
+            state.calls.push(SeparationCall {
+                model: request.model.id,
+                device: request.device,
+                origin: request.origin,
+                input: request.input.to_path_buf(),
+                vocals: request.vocals.to_path_buf(),
+                instrumental: request.instrumental.to_path_buf(),
+            });
+            state.running += 1;
+            state.most_running = state.most_running.max(state.running);
+            let step = state.steps.pop_front().unwrap_or(SeparateStep::Succeed);
+            (step, state.hold.take(), state.linger.take())
+        };
+        // panic でも数を戻す
+        let _running = Running(self);
+        let result = run_step(request, progress, step, hold);
+        if result == Err(SeparationError::Cancelled)
+            && let Some(linger) = linger
+        {
+            linger.stop();
+        }
+        result
     }
+}
+
+/// 動いている分離 1 つ分の数。 捨てると減らす。
+struct Running<'a>(&'a FakeSeparator);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.separations_state().running -= 1;
+    }
+}
+
+fn run_step(
+    request: &SeparationRequest<'_>,
+    progress: &dyn AnalysisProgress,
+    step: SeparateStep,
+    hold: Option<(f64, StopPoint)>,
+) -> Result<(), SeparationError> {
+    // 本物は入力を書いてから起動し、出力は書き進めるので、途中のファイルを置いておく
+    for path in [request.input, request.vocals, request.instrumental] {
+        std::fs::write(path, b"partial").map_err(|_| SeparationError::Output)?;
+    }
+    if let Some((fraction, point)) = hold {
+        progress.report(fraction);
+        point.stop_unless(|| progress.is_cancelled());
+    }
+    if progress.is_cancelled() {
+        return Err(SeparationError::Cancelled);
+    }
+    match step {
+        SeparateStep::Fail(error) => return Err(error),
+        SeparateStep::FailAfter(fraction, error) => {
+            progress.report(fraction);
+            return Err(error);
+        }
+        SeparateStep::SucceedWithoutFiles => {
+            for path in [request.vocals, request.instrumental] {
+                std::fs::remove_file(path).map_err(|_| SeparationError::Output)?;
+            }
+        }
+        SeparateStep::Succeed => {
+            write_fake_output(request.vocals, request, &FAKE_VOCALS)?;
+            write_fake_output(request.instrumental, request, &FAKE_INSTRUMENTAL)?;
+        }
+        SeparateStep::Panic => panic!("分離の panic (テスト)"),
+    }
+    progress.report(1.0);
+    Ok(())
+}
+
+/// 本物と同じく、分離元のハッシュとモデルの識別子を独自のチャンクに入れた WAV を書く。
+fn write_fake_output(
+    path: &Path,
+    request: &SeparationRequest<'_>,
+    frames: &[f32; 4],
+) -> Result<(), SeparationError> {
+    let spec = WavSpec {
+        sample_rate: request.sample_rate,
+        channels: request.channels,
+        format: WavFormat::Float32,
+        frames: frames.len() as u64,
+    };
+    let body = format!(
+        r#"{{"from":"{}","model":"{}"}}"#,
+        request.origin, request.model.id
+    );
+    let chunk = WavChunk {
+        id: *b"utsp",
+        body: body.as_bytes(),
+    };
+    let samples: Vec<f32> = frames
+        .iter()
+        .flat_map(|&value| std::iter::repeat_n(value, usize::from(request.channels)))
+        .collect();
+    write_wav(path, &spec, Some(&chunk), |writer| {
+        writer.write(WavSamples::Float(&samples))?;
+        Ok::<(), WavBodyError<()>>(())
+    })
+    .map_err(|_| SeparationError::Output)
 }

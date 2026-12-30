@@ -142,12 +142,16 @@ mod segment_planner;
 mod separation_choice;
 #[cfg(test)]
 mod separation_choice_tests;
+mod separation_job;
+#[cfg(test)]
+mod separation_job_tests;
 mod separation_models;
 #[cfg(test)]
 mod separation_models_tests;
 mod separation_result;
 #[cfg(test)]
 mod separation_result_tests;
+mod separation_session;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -261,6 +265,7 @@ pub use registry::{MissingKind, SourceRegistry};
 pub use separation_choice::{
     ActiveModel, GpuState, ModelUsability, active_model, model_usability, shown_model,
 };
+pub use separation_job::{SeparationFailure, SeparationStatus};
 pub use separation_models::{ModelUse, RemoveModelError};
 pub use separation_result::{has_prepared_original_vocal, separated_tracks};
 pub use session::{
