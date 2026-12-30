@@ -98,6 +98,14 @@ impl DerefMut for Host {
     }
 }
 
+/// 別のプロジェクトがある `dir` への保存の、上書きの確認の文。
+pub(super) fn overwrite_project_question(dir: &Path) -> String {
+    format!(
+        "「{}」には別のプロジェクトがあります。上書きしますか?",
+        dir.display()
+    )
+}
+
 /// 開くジョブを音源の読み取りの前で止めた場面。
 pub(super) struct Scene {
     pub(super) fixture: Host,
@@ -172,11 +180,7 @@ impl Scene {
         fixture.set_volume(-1.0);
         fixture.set_volume(-3.0);
         let open = begin_opening(&mut fixture, &fs, Entrance::Open);
-        Scene {
-            fixture: Host::Plain(Box::new(fixture)),
-            fs,
-            open,
-        }
+        Scene::plain(fixture, fs, open)
     }
 
     /// `way` で開いている途中に、音量を -6.0 にした場面。
@@ -190,11 +194,7 @@ impl Scene {
                 };
                 let (mut fixture, fs) = saved_p0(label);
                 let open = begin_opening(&mut fixture, &fs, entrance);
-                Scene {
-                    fixture: Host::Plain(Box::new(fixture)),
-                    fs,
-                    open,
-                }
+                Scene::plain(fixture, fs, open)
             }
             Way::Recover | Way::RecoverUntitled => {
                 let (mut fixture, fs, open) = if way == Way::Recover {
@@ -484,11 +484,7 @@ fn relink_while_opening(label: &str, edit: Option<f64>) -> Scene {
             .any(|job| job.kind == JobKind::Relink)
     });
     assert!(fixture.session().is_dirty(), "前提: 再リンクは変更");
-    Scene {
-        fixture: Host::Plain(Box::new(fixture)),
-        fs,
-        open,
-    }
+    Scene::plain(fixture, fs, open)
 }
 
 #[test]
@@ -625,17 +621,24 @@ fn t5_a_relink_after_discarding_asks() {
 
 // ---- T2 の残り: 確認の間に解析が終わる ----
 
-/// 解析を止めたまま「saved」に保存した画面で、「other」を開いている途中に音量を -6.0 にし、解析を止めたまま開き終えて、
-/// 切り替えの確認が出た場面。 返すのは、場面と解析を止める推定器。
+/// 解析を止めたまま「saved」に保存した (未保存の変更がない) 画面で、「other」を開いている途中の場面。
+/// 返すのは、場面と解析を止める推定器。
 #[track_caller]
-fn asking_during_an_analysis(label: &str) -> (Scene, Arc<GatedEstimator>) {
+fn opening_during_an_analysis(label: &str) -> (Scene, Arc<GatedEstimator>) {
     let (mut fixture, fs, gate) = analyzing_scene(label);
     fixture.ctrl_s();
     fixture.wait_saved();
+    assert!(!fixture.session().is_dirty(), "前提: 保存済み");
     let a = fixture.write_a();
     make_project(fixture.tmp.path(), "other", &[&a], &[2.0]);
     let open = begin_opening(&mut fixture, &fs, Entrance::Open);
-    let mut scene = Scene::plain(fixture, fs, open);
+    (Scene::plain(fixture, fs, open), gate)
+}
+
+/// `opening_during_an_analysis` の後に音量を -6.0 にし、解析を止めたまま開き終えて、切り替えの確認が出た場面。
+#[track_caller]
+fn asking_during_an_analysis(label: &str) -> (Scene, Arc<GatedEstimator>) {
+    let (mut scene, gate) = opening_during_an_analysis(label);
     scene.set_volume(-6.0);
     // 解析のジョブが残るので、ジョブがなくなるのは待たない
     scene.open.release();
@@ -742,19 +745,6 @@ fn t5_an_old_discard_does_not_apply_to_the_next_opening() {
 }
 
 // ---- T6: 自動の処理の結果 ----
-
-/// 解析を止めたまま「saved」に保存した (未保存の変更がない) 画面で、「other」を開いている途中の場面。
-#[track_caller]
-fn opening_during_an_analysis(label: &str) -> (Scene, Arc<GatedEstimator>) {
-    let (mut fixture, fs, gate) = analyzing_scene(label);
-    fixture.ctrl_s();
-    fixture.wait_saved();
-    assert!(!fixture.session().is_dirty(), "前提: 保存済み");
-    let a = fixture.write_a();
-    make_project(fixture.tmp.path(), "other", &[&a], &[2.0]);
-    let open = begin_opening(&mut fixture, &fs, Entrance::Open);
-    (Scene::plain(fixture, fs, open), gate)
-}
 
 #[test]
 fn t6_a_result_that_arrives_before_the_opening_ends_asks() {
@@ -1154,10 +1144,7 @@ fn prepare_unsaved(scene: &mut Scene, how: Unsaved) {
 #[track_caller]
 fn finish_unsaved(scene: &mut Scene, how: Unsaved) {
     if how == Unsaved::OverwriteCancelled {
-        let question = format!(
-            "「{}」には別のプロジェクトがあります。上書きしますか?",
-            scene.tmp.path().join("song.voxproj").display()
-        );
+        let question = overwrite_project_question(&scene.tmp.path().join("song.voxproj"));
         scene.step_until("上書きの確認が出ない", |f| f.has_label(&question));
         // ジョブの行にも「キャンセル」があるので、Esc で閉じる
         scene.harness.key_press(Key::Escape);

@@ -15,7 +15,8 @@ use super::overwrite_manual::scripted_fixture;
 use super::project::{CONFIRM, accepts_close, cannot_open_message, json_field, make_project};
 use super::source_not_saved::{LEAD_MESSAGE, generated_project};
 use super::switch_confirm::{
-    CANCEL, DISCARD, SAVE, Scene, Way, begin_opening, question, reopened_volume, saved_p0,
+    CANCEL, DISCARD, SAVE, Scene, Way, begin_opening, overwrite_project_question, question,
+    reopened_volume, saved_p0,
 };
 use super::*;
 
@@ -51,16 +52,18 @@ impl Scene {
         self.harness.run_steps(3);
     }
 
+    /// 時間ルーラーで範囲を選ぶ。 範囲選択は差し替わると消えるので、開くのをやめて今のプロジェクトに残った場合と
+    /// 見分けられる。
+    #[track_caller]
+    fn select_range(&mut self) {
+        let (from, to) = (self.ruler_pos(25.0), self.ruler_pos(50.0));
+        self.drag(from, to);
+        assert!(self.app().selection().is_some(), "前提: 範囲選択");
+    }
+
     fn shutting_down(&self) -> bool {
         self.app().shutting_down_for_test()
     }
-}
-
-fn overwrite_project_question(dir: &Path) -> String {
-    format!(
-        "「{}」には別のプロジェクトがあります。上書きしますか?",
-        dir.display()
-    )
 }
 
 const EXPORT_QUESTION: &str = "「mix.wav」はすでにあります。 上書きしますか？";
@@ -624,6 +627,7 @@ fn t16_reopening_the_current_project_switches_to_the_saved_content() {
     for opening in OPENINGS {
         let mut scene = reopening_p0("sw-t16", Entrance::Recent);
         scene.set_volume(-6.0);
+        scene.select_range();
 
         if opening == Opening::Running {
             scene.save();
@@ -642,6 +646,7 @@ fn t16_reopening_the_current_project_switches_to_the_saved_content() {
 
         assert!(!scene.has_label(&question("p0.voxproj")), "{opening:?}");
         assert!(!scene.session().is_opening(), "{opening:?}");
+        assert_eq!(scene.app().selection(), None, "{opening:?}: 差し替わった");
         assert_eq!(scene.volume(), -6.0, "{opening:?}");
         assert!(!scene.session().is_dirty(), "{opening:?}");
         // 続けて保存して開き直しても、残っている
@@ -655,6 +660,7 @@ fn t16_reopening_the_current_project_switches_to_the_saved_content() {
 fn t17_saving_from_the_question_reads_it_again() {
     let mut scene = reopening_p0("sw-t17", Entrance::Open);
     scene.set_volume(-6.0);
+    scene.select_range();
     scene.finish_reading();
     assert!(scene.has_label(&question("p0.voxproj")), "確認");
 
@@ -662,6 +668,7 @@ fn t17_saving_from_the_question_reads_it_again() {
     scene.wait_switched();
 
     assert!(!scene.has_label(&question("p0.voxproj")));
+    assert_eq!(scene.app().selection(), None, "差し替わった");
     assert_eq!(scene.volume(), -6.0);
     assert!(!scene.session().is_dirty());
     let p0 = scene.tmp.path().join("p0.voxproj");
@@ -709,6 +716,7 @@ fn t17_a_cancelled_quit_after_the_save_reads_it_again() {
             let what = format!("{entrance:?} {opening:?}");
             let mut scene = reopening_a_project_with_a_lost_source();
             scene.set_volume(-6.0);
+            scene.select_range();
 
             scene.choose_entrance(entrance);
             assert!(scene.has_label(CONFIRM), "{what}: 終了の確認");
@@ -724,6 +732,7 @@ fn t17_a_cancelled_quit_after_the_save_reads_it_again() {
             assert!(!scene.shutting_down(), "{what}: 終了しない");
             assert!(!scene.has_label(CONFIRM), "{what}");
             assert!(!scene.has_label(&question("p.voxproj")), "{what}");
+            assert_eq!(scene.app().selection(), None, "{what}: 差し替わった");
             assert_eq!(scene.volume(), -6.0, "{what}: 保存した内容");
             assert!(!scene.session().is_dirty(), "{what}");
             assert_eq!(
@@ -791,6 +800,7 @@ fn t18_the_row_of_the_rereading_can_be_cancelled() {
 fn t18_another_save_during_the_rereading_switches_to_that_content() {
     let (mut scene, read) = rereading_p0("sw-t18-again", Entrance::Open);
     scene.set_volume(-9.0);
+    scene.select_range();
 
     // 保存は、読み直しがフォルダを手放すのを待つ。 キャンセルした 1 回目の開くジョブは、止めたままにする
     scene.ctrl_s();
@@ -801,6 +811,7 @@ fn t18_another_save_during_the_rereading_switches_to_that_content() {
 
     assert!(!scene.has_label(&question("p0.voxproj")));
     assert!(!scene.session().is_opening());
+    assert_eq!(scene.app().selection(), None, "差し替わった");
     assert_eq!(scene.volume(), -9.0);
     assert!(!scene.session().is_dirty());
     let p0 = scene.tmp.path().join("p0.voxproj");
