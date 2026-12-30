@@ -548,7 +548,7 @@
 | フォルダが見つからない | `OpenError::FolderNotFound` (vox-io)、`ProjectOpenFailure::FolderNotFound` (vox-core) | プロジェクトのフォルダそのものがない、開くジョブの失敗の種類。 `project.json` を読めず、フォルダの metadata が `NotFound` のときだけ。 フォルダはあるが `project.json` がない・壊れているときは `CannotOpen`。 復旧のジョブでは使わず、`RecoveryBroken` で知らせる |
 | 見つからないときの確認 | `confirm_dialog::missing_recent_project`、`MissingRecentChoice` (`Remove`・`Keep`)、`Flow::missing_recent` (vox-app) | 一覧から開こうとしたフォルダが見つからないときに出す、`一覧から消す`・`残す` の確認。 Esc は `残す`。 モーダルで、「開く…」で選んだフォルダでは出さない |
 | 切り替えの確認 | `Operation::Switch`、`messages::switch_question`、`VoxApp::advance_switch`、`Flow::discarded` (vox-app)、`Session::opening_name`・`can_replace_now`・`replace_now`・`edit_state`、`EditState` (vox-core) | プロジェクトを開き終えたとき、変更が残っていれば、切り替える前に出す `保存する`・`保存しない`・`キャンセル` の確認。 `キャンセル` と Esc は開くのをやめる。 変更が残っているとは、未保存の変更があり、開く前の確認で「保存しない」を選んだ時点の状態 (版と再リンクの回数) と違うこと |
-| 読み直し | `Session::reload_opening` (vox-core の内部)、`OpenRequest`、`superseded_opens` | 開いている途中のプロジェクトと同じ場所への保存が成功したら、読んだ内容を捨てて、同じ内容の開くジョブを始め直すこと。 復旧では行わない |
+| 読み直し | `Session::reload_opening` (vox-core の内部)、`OpenRequest`、`superseded_opens` | 開いている途中のプロジェクトと同じ場所への保存が成功したら、読んだ内容を捨てて、同じフォルダを開くジョブを初めから始め直すこと。 復旧では行わない |
 | ログ | `logging` | アプリの動作の記録。 アプリ全体のログのフォルダ (`%LOCALAPPDATA%\Utattemix\logs\`) にファイルで残す。 ログの専用のスレッドが書き、上限は今回を含めて 10 個・1 ファイル 10 MiB |
 
 ## テスト

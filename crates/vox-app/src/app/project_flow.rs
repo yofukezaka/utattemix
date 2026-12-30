@@ -76,9 +76,9 @@ pub(super) struct Flow {
     pub(super) confirm: Option<Operation>,
     /// 上書きの確認を出している、保存先。
     pub(super) overwrite: Option<PathBuf>,
-    /// 保存に成功し、進むのを待っている元の操作 (`continue_after_save` が進める)。 新規・開くは、書き出し先の
-    /// 上書きの確認と「手で直した音符も補正する…」の画面が閉じるまで残る。 その保存でプロジェクトに写せない中に置く
-    /// 音源があると、空に戻して操作をやめる。
+    /// 保存に成功し、進むのを待っている元の操作 (`continue_after_save` が進める)。 新規・開く・切り替えは、
+    /// 書き出し先の上書きの確認と「手で直した音符も補正する…」の画面が閉じるまで残る。 その保存でプロジェクトに
+    /// 写せない中に置く音源があると、空に戻して操作をやめる。
     after_save: Option<Operation>,
     /// 実行中 (または上書きの確認の待ち) の保存の要求。
     pub(super) save: Option<SaveRequest>,
