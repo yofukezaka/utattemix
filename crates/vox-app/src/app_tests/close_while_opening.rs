@@ -251,6 +251,10 @@ fn d13_a_recovery_keeps_its_folder() {
 #[test]
 fn d13_a_close_in_the_frame_the_save_ends_does_not_replace() {
     let (mut fixture, fs) = saved_scene("cwo-frame");
+    // 保存の後の掃除のスレッドも `fs` を持つので、数える前に終わるのを待つ
+    fixture.step_until("掃除が終わらない", |f| {
+        f.session().source_cleanups_idle_for_test()
+    });
     let idle = Arc::strong_count(&fs);
     let open = begin_opening(&mut fixture, &fs);
     let save = fixture.start_plain_save(&fs);

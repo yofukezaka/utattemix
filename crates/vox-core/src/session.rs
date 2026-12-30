@@ -3458,8 +3458,9 @@ impl Session {
     }
 
     /// 掃除がどちらの側も動いておらず、始める予定もないか (テスト用)。
-    #[cfg(test)]
-    pub(crate) fn source_cleanups_idle_for_test(&self) -> bool {
+    /// 機能 `test-hooks` を有効にすると、別のクレートのテストからも呼べる (本番のビルドには入らない)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn source_cleanups_idle_for_test(&self) -> bool {
         self.project_cleanup.is_idle() && self.session_cleanup.is_idle()
     }
 

@@ -100,7 +100,7 @@ impl<R> CleanupThread<R> {
     }
 
     /// 動いておらず、始める依頼もないか (テスト用)。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn is_idle(&self) -> bool {
         self.running.is_none() && self.wanted.is_none()
     }
