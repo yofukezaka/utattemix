@@ -255,6 +255,25 @@ try {
         Set-DllList $f @()
         Assert-Failure (Invoke-Get $f) 'separator-dlls.json に DLL が 1 つもない'
     }
+    Invoke-Case 'D9' {
+        $f = New-Fixture 'd9'
+        # 一時の失敗とはみなされない失敗 (入手元が少しの間ない) も、curl にやり直させる
+        [System.IO.File]::Delete($f.FirstSource)
+        Set-DllList $f @((New-DllList $f)[0])
+        $restore = Start-ThreadJob -ArgumentList $f.FirstSource, $firstContent {
+            param($Path, $Content)
+            Start-Sleep -Seconds 3
+            [System.IO.File]::WriteAllText($Path, $Content)
+        }
+        try {
+            Assert-Success (Invoke-Get $f)
+        } finally {
+            [void]($restore | Wait-Job)
+            $restore | Remove-Job
+        }
+        Assert-Equal $firstContent ([System.IO.File]::ReadAllText((Get-CachePath $f $firstHash $firstName), $utf8)) "$firstName の中身が違う"
+    }
+
 } finally {
     if ([System.IO.Directory]::Exists($workDirectory)) {
         Remove-Item -LiteralPath $workDirectory -Recurse -Force

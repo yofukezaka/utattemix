@@ -79,6 +79,19 @@ ADR 0052 の `#### 中身` の 4 つに、3 つを足して 7 つにする。 �
 - 次のどれかがあると失敗する。 Visual C++ のランタイム、UCRT、通信の DLL (`winhttp.dll`、`wininet.dll`) の読み込み。 DLL の中の、`<ドライブ>:\Users\` の形や、ADR 0052 の 3 つのフォルダの場所。
 - 成果物は、起動のときに指定したときだけ残す。 公開リポジトリの成果物は外から取れるので、ユーザーの了承を得てから指定する。
 
+#### GitHub の上の全体のビルドの結果
+
+実行 52743583063 (2026-12-30。 成果物は残さない指定) で、全体のビルドが成功した。
+
+- 環境: `windows-2022` (Image Version 20261213.394.1)、Visual Studio Enterprise 2022 17.14.37930.15、MSVC 14.44.35207、Windows SDK 10.0.26100.0
+- 道具: CMake 3.31.10、Ninja 1.13.2、patch 2.8.1 (Git for Windows)
+- 時間: DLL を作る段に約 69 分 (ジョブの制限は 350 分)
+- できた DLL: 29,346,816 バイト、SHA-256 `ed85fe1ff8d2fe6a0652c9aa42e771fc7133c3c237d6d65f5e6f2a4a4441592b`
+- 読み込みの DLL は、通常が 44 個、遅延が 1 個。 リンクの指定にある `.lib` は 164 個。 どちらも手元の確認用の DLL と同じ
+- フォルダの場所と、読み込んではいけない DLL の検査は合格
+
+成果物を残していないので、この DLL はもうない。 配る DLL は了承の後にもう一度作るので、SHA-256 は変わりうる。 このため `separator-dlls.json` の仮の値は変えていない。
+
 ### onnxruntime.dll の置き場所
 
 **ユーザーの了承待ちである。** 了承があるまで、DLL は Release、成果物、コミットなど、外から取れる所へ置かない。 置き場所を書く文書はこの節だけにし、ほかの文書はここを指す。
@@ -126,16 +139,23 @@ Copy-Item "$package\build\native\bin\x64\dxcompiler.dll" target\debug
 1. 使い捨てのブランチで、`on:` にそのブランチへの `push` を足す。
 2. 同じブランチで、成果物を残すステップの条件を、`push` でも成り立つように変える (例: `if: inputs.keep_artifact == true || github.event_name == 'push'`)。 `push` では `inputs.keep_artifact` が空なので、そのままでは残らない。
 3. ブランチを送って実行し、成果物を `gh run download <実行の ID> -n onnxruntime -D <新しい空のフォルダ>` で取る。 中の `onnxruntime.dll.sha256` の値と、DLL の値が合うことを確かめる。
-4. 取ったら、成果物 ([release.md](../release.md) の「試しの実行の成果物を消す」のコマンド) と、使い捨てのブランチ (`git push origin --delete <ブランチ>`) を消す。 ブランチを消しても、成果物は残る。 公開リポジトリの成果物は外から取れるので、残しておかない。
+4. 取って値を確かめたら、成果物を消す ([release.md](../release.md) の「試しの実行の成果物を消す」のコマンド)。 使い捨てのブランチも消す (`git push origin --delete <ブランチ>`)。 ブランチを消しても、成果物は残る。 公開リポジトリの成果物は外から取れるので、残しておかない。
+5. 実行の記録を、[release.md](../release.md) の「分離の DLL を作り直す、版を上げる」の手順 3 のとおりに確かめてから置く。
+6. 下の「置くときのコマンド」で置き、「置いた後に直す所」を直す。
+7. この変更をマージする前に、`gh workflow run release.yml --ref <この変更のブランチ>` で、配布物の作成を 1 回試す。 手での実行はリリースを作らず、ZIP を成果物として作るだけである。 成果物は外から取れるので、了承の後に行う。 使い終わったら、[release.md](../release.md) の「試しの実行の成果物を消す」のとおりに消す。
 
-`push` を足したブランチでの実行はしたが、成果物を残す形では流していない。
+`push` を足したブランチでの全体のビルドは成功したが、成果物を残す形では流していない。
 
 #### 置くときのコマンド
 
-**ユーザーの了承の後に実行する。** この ADR を書いた時点では実行していない。 `<フォルダ>` は、DLL を取ったフォルダである。 リポジトリのルートで実行する。
+**ユーザーの了承の後に実行する。** この ADR を書いた時点では実行していない。 `<フォルダ>` は DLL を取ったフォルダ、`<実行の ID>` はその DLL を作った実行の ID である。
+
+DLL の許諾文が入った、この変更のブランチの作業ツリーのルートで実行する。 マージの前の main の作業ツリーで実行すると、DLL の許諾文のない古い `THIRD-PARTY-NOTICES.txt` が付く。
+
+`--target` は付けない。 ブランチは squash でマージされて消えるためである。 タグは実行した時点の main の先頭に付き、DLL を作ったコミットではない。 どこから作ったかは、リリースの説明に書く、実行の ID、ONNX Runtime の commit、`build.ps1` のパスで示す。
 
 ```powershell
-gh release create onnxruntime-1.31.1-1 '<フォルダ>\onnxruntime.dll' THIRD-PARTY-NOTICES.txt --prerelease --latest=false --title 'onnxruntime.dll 1.31.1-1 (アプリではありません)' --notes 'Utattemix の配布物に入れる onnxruntime.dll です。 アプリではありません。 アプリは、v で始まる版のリリースから取ってください。 許諾文は添付の THIRD-PARTY-NOTICES.txt にあります。'
+gh release create onnxruntime-1.31.1-1 '<フォルダ>\onnxruntime.dll' THIRD-PARTY-NOTICES.txt --prerelease --latest=false --title 'onnxruntime.dll 1.31.1-1 (アプリではありません)' --notes 'Utattemix の配布物に入れる onnxruntime.dll です。 アプリではありません。 アプリは、v で始まる版のリリースから取ってください。 許諾文は添付の THIRD-PARTY-NOTICES.txt にあります。 ONNX Runtime の commit 6af1a932e2286d5c58166085d24c68783033edee から、このリポジトリの packaging/onnxruntime/build.ps1 を使い、GitHub Actions の実行 <実行の ID> で作りました。'
 ```
 
 #### 置いた後に直す所
@@ -231,7 +251,7 @@ ADR 0058 の表は、部品の本体のライセンスを書いている。 ソ�
 
 ## 確かめていないこと
 
-- GitHub の上の `onnxruntime.dll` の全体のビルドは、この ADR を書いた時点で結果が出ていない。 できる DLL の大きさ、SHA-256、読み込みの表、フォルダの場所の検査の結果は分からない。 許す DLL の一覧は、手元で作った確認用の DLL の読み込みに合わせたものである。
+- 配る `onnxruntime.dll` は、まだ作っていない。 大きさと SHA-256 は決まっていない (全体のビルドの結果は `#### GitHub の上の全体のビルドの結果`)。
 - GitHub で作った DLL での分離の動作。
 - 配布物の実機での確認 ([release.md](../release.md) の 5)。 結果は、確かめてから書き足す。
 - 10.0.19045 より古い Windows 10。 AMD と Intel の GPU、GPU が 2 枚ある PC。

@@ -125,19 +125,27 @@ pwsh scripts/test-decide-main-ci.ps1
 
 どれも、1 件ごとに `ok` (流さない件は `skip`) が出て、`NG` がなければ成功です。
 
+`vox-separator` の実行ファイル (引数、出力の書き方、`windows_subsystem`) を変えた PR では、次も流します。 CI のテストは debug の形だけなので、配る形 (コンソールの窓が出ない形) の実行ファイルの標準出力がパイプに届くことは、これでしか確かめられません。
+
+```powershell
+cargo test --release -p vox-separator --test executable
+```
+
+`test result: ok.` が出れば成功です。
+
 ### 分離の DLL を作り直す、版を上げる
 
 版や作り方を変えて `onnxruntime.dll` を作り直すときの手順です。 [build-onnxruntime.yml](../.github/workflows/build-onnxruntime.yml) が main に入った後に使います。 ワークフローが main にない間の初回の作り方は、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にあります。
 
 1. 版を上げるときは、[packaging/onnxruntime/build.ps1](../packaging/onnxruntime/build.ps1) の版 (`$ortCommit` と道具の版)、同じフォルダの `no-dxc.patch`、Dawn の置き換えを直します。
-2. 試しに作ります。 成果物は残りません。 手で起動するワークフローは、main にあるものだけを起動できます。
+2. 試しに作ります。 成果物は残りません。 手で起動するワークフローは、main にあるものだけを起動できます。 DLL を作る段に約 69 分かかります (2026-12-30 の実行の値。 ジョブの制限は 350 分)。
 
-```powershell
-gh workflow run build-onnxruntime.yml --ref <PR のブランチ>
-gh run list --workflow build-onnxruntime.yml --limit 3
-gh run watch <実行の ID>
-gh run view <実行の ID> --log
-```
+   ```powershell
+   gh workflow run build-onnxruntime.yml --ref <PR のブランチ>
+   gh run list --workflow build-onnxruntime.yml --limit 3
+   gh run watch <実行の ID>
+   gh run view <実行の ID> --log
+   ```
 
 3. 実行の記録を確かめます。 次が出ます。 読み込んではいけない DLL か、フォルダの場所があると、実行は失敗します。
    - Visual Studio、MSVC、Windows SDK の版。 [ADR 0052](adr/0052-release-distribution.md) の `#### 確かめた版` の `windows-2022` の行と比べます。 違えば、下の「ビルドに使われた版と条項を確かめる」の手順 4 と同じ扱いにします。
@@ -146,12 +154,13 @@ gh run view <実行の ID> --log
    - リンクの指定にある `.lib`。 部品が増えたか変わったときは、[ADR 0058](adr/0058-onnxruntime-webgpu.md) の部品の表、`licenses/dll-*.txt` を直します。
 4. ユーザーの了承を得てから、成果物を残して作ります。 公開リポジトリの成果物は、外から取れます。
 
-```powershell
-gh workflow run build-onnxruntime.yml --ref <PR のブランチ> -f keep_artifact=true
-gh run download <実行の ID> -n onnxruntime -D <新しい空のフォルダ>
-```
+   ```powershell
+   gh workflow run build-onnxruntime.yml --ref <PR のブランチ> -f keep_artifact=true
+   gh run download <実行の ID> -n onnxruntime -D <新しい空のフォルダ>
+   ```
 
-   作るたびに SHA-256 が変わることがあるので、配るのは、この実行で取った DLL です。 中の `onnxruntime.dll.sha256` の値と、DLL の値が合うことを確かめます。
+   作るたびに SHA-256 が変わることがあるので、配るのは、この実行で取った DLL です。 中の `onnxruntime.dll.sha256` の値と、DLL の値が合うことを確かめます。 実行の記録は、手順 3 のとおりに確かめます。
+   取って値を確かめたら、成果物を消します。 コマンドは下の「試しの実行の成果物を消す」と同じですが、5 の確認を待たずに消します。
 5. [ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` のとおりに置き、`packaging/separator-dlls.json` の `version`、`url`、`sha256` を直します。
 6. 版を上げたときは、`licenses/dll-*.txt` の文を新しい版で確かめて、`含むもの:` の DLL の版を直します。 部品の版が変わったときは、`対象:` の版と `確かめた場所:` も直します。 [crates/vox-app/tests/license_notices.rs](../crates/vox-app/tests/license_notices.rs) の、版を書いた期待値も直します。
 7. ライセンスの一覧を作り直し (`pwsh scripts/update-license-notices.ps1`。 `licenses/` の文の版が JSON と違うと失敗します)、`cargo test -p vox-app --test license_notices` が通ることを確かめます。 ZIP を作って確かめ、5 の「ボーカルの分離の確認」をします。

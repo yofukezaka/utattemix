@@ -24,7 +24,7 @@ function Test-Hash([string]$Path, [string]$Sha256) {
 
 # $Dll の url の先を $Path に取る
 function Save-Download($Dll, [string]$Path) {
-    & $curl --fail --location --proto '=https,file' --retry 3 --silent --show-error --output $Path $Dll.url
+    & $curl --fail --location --proto '=https,file' --retry 3 --retry-all-errors --silent --show-error --output $Path $Dll.url
     if ($LASTEXITCODE -ne 0) {
         throw "$($Dll.name) を取れない (curl exit $LASTEXITCODE): $($Dll.url)。 ネットと $listName の url を確かめて、もう一度実行する"
     }
