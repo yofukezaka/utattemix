@@ -1,6 +1,8 @@
 //! vox-analysis: 音声の解析 (ボーカルの F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置)。
 
 mod alignment;
+#[cfg_attr(not(test), allow(dead_code))]
+mod center_focus;
 mod expression;
 mod f0;
 mod karaoke;
