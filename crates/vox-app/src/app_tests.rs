@@ -622,6 +622,7 @@ impl Fixture {
             settings_dir: tmp.path().join("settings"),
             models_dir: tmp.path().join("models"),
             model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
+            vocal_separator: vox_core::test_doubles::separation::FakeSeparator::answering(Ok(None)),
             auto_analyze: false,
             ..SessionConfig::default()
         };

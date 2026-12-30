@@ -6,7 +6,7 @@ use vox_core::{
     AlignmentReport, AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice,
     DeviceOption, LoadError, MissingKind, ModelDownloadFailure, NoteSide, Notice, OnsetStop,
     ProjectOpenFailure, RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds,
-    TimingStop, format_saved_at,
+    SeparationModel, TimingStop, format_saved_at,
 };
 
 /// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J でステータス表示に出す。
@@ -164,6 +164,27 @@ pub fn notice_message(notice: &Notice) -> String {
                 .to_string()
         }
     }
+}
+
+/// 分離のモデルのラジオボタンの説明。 GPU の専用メモリの下限は GB (10⁹ バイト) で、割り切れなければ小数 1 桁に切り上げる。
+pub fn separation_model_hint(model: &SeparationModel) -> String {
+    const GIGABYTE: u64 = 1_000_000_000;
+    if model.runs_on_cpu {
+        return "GPU がない PC でも使えます".to_string();
+    }
+    let bytes = model.min_gpu_bytes;
+    let gigabytes = if bytes.is_multiple_of(GIGABYTE) {
+        (bytes / GIGABYTE).to_string()
+    } else {
+        let tenths = bytes.div_ceil(GIGABYTE / 10);
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    format!("専用メモリが {gigabytes} GB 以上の GPU が要ります")
+}
+
+/// 分離のモデル `name` に使える GPU がないため選べない理由。
+pub fn separation_model_no_gpu_reason(name: &str) -> String {
+    format!("この PC には、{name}に使える GPU がありません")
 }
 
 /// 使う直前の検証に落ちた分離のモデル `name` を消したときの、「エラー」ウィンドウの文。
@@ -507,7 +528,7 @@ pub fn project_line(name: &str, dirty: bool) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use vox_core::TrackId;
+    use vox_core::{SEPARATION_MODELS, TrackId};
 
     const FILE_NAME: &str = "a.wav";
     const PATH: &str = r"C:\t\a.wav";
@@ -935,6 +956,39 @@ mod tests {
     }
 
     // ---- 分離のモデル (f225) ----
+
+    #[test]
+    fn separation_model_hint_names_the_cpu_or_the_dedicated_memory() {
+        let model = SEPARATION_MODELS[0];
+        assert_eq!(separation_model_hint(&model), "GPU がない PC でも使えます");
+        for (bytes, gigabytes) in [
+            (6_000_000_000, "6"),
+            (6_000_000_001, "6.1"),
+            (6_100_000_000, "6.1"),
+            (6_500_000_000, "6.5"),
+            (6_999_999_999, "7.0"),
+            (8_000_000_000, "8"),
+        ] {
+            let needs_gpu = SeparationModel {
+                min_gpu_bytes: bytes,
+                runs_on_cpu: false,
+                ..model
+            };
+            assert_eq!(
+                separation_model_hint(&needs_gpu),
+                format!("専用メモリが {gigabytes} GB 以上の GPU が要ります"),
+                "{bytes}"
+            );
+        }
+    }
+
+    #[test]
+    fn separation_model_no_gpu_reason_names_the_model() {
+        assert_eq!(
+            separation_model_no_gpu_reason("本家版"),
+            "この PC には、本家版に使える GPU がありません"
+        );
+    }
 
     #[test]
     fn separation_model_not_saved_message() {

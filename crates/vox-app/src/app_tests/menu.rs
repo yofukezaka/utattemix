@@ -378,7 +378,11 @@ fn m2_settings_menu_items() {
     fixture.open_menu(&["設定"]);
     assert_eq!(
         fixture.popup_labels(),
-        ["オーディオ設定…", "キャッシュ設定…"]
+        [
+            "オーディオ設定…",
+            "キャッシュ設定…",
+            "ボーカル分離のモデル…"
+        ]
     );
     assert_eq!(fixture.popup_separators(), pairs(&[]));
     assert_eq!(fixture.popup_disabled_labels(), strings(&[]));
