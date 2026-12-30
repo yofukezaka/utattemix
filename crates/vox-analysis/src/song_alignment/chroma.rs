@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_below_one_percent_of_the_loudest_frame_is_silent() {
+    fn a_frame_below_one_percent_of_the_95th_percentile_frame_is_silent() {
         // 前の 1.5 秒は大きく、後ろの 1.5 秒は `ratio` 倍。 フレーム 20 の窓は後ろの中に収まる
         let quiet_part_is_active = |ratio: f64| {
             let mut pcm = sine(440.0, 0.5, 18_000);

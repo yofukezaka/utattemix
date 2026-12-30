@@ -8,7 +8,7 @@ use crate::karaoke_tuning::MIN_SECONDS;
 use crate::onset_envelope::{OnsetEnvelope, envelope_of};
 use crate::progress::{OverallProgress, StageProgress};
 
-use periodicity::fit_beat;
+use periodicity::{fit_beat, halved};
 use sections::find_sections;
 
 mod downbeat;
@@ -24,8 +24,13 @@ const ENVELOPE_END: f64 = 0.80;
 const BEAT_FIT_END: f64 = 0.90;
 
 /// 発音の強さの曲線全体に拍を当てはめた、1 拍の秒。 拍が分からなければ `None`。
+///
+/// 遅い曲は 2 倍の速さが選ばれることがあるので、半分の速さのほうが合うなら直す (`halved`)。
 pub(crate) fn beat_seconds(envelope: &OnsetEnvelope) -> Option<f64> {
-    fit_beat(envelope, 0..envelope.values().len()).map(|fit| fit.frequency.recip())
+    let frames = 0..envelope.values().len();
+    let fit = fit_beat(envelope, frames.clone())?;
+    let fit = halved(envelope, frames, &fit).unwrap_or(fit);
+    Some(fit.frequency.recip())
 }
 
 /// テンポの判定の結果。
@@ -123,5 +128,16 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(beat_of(&vec![0.0; 360_000]), None);
+    }
+
+    #[test]
+    fn a_beat_of_80_bpm_is_not_taken_as_half_of_it() {
+        // 8 分音符のハイハットがある遅い曲は、2 倍の速さが一番強く出る
+        let pcm = accompaniment(&AccompanimentSpec::new(12_000, 30.0, 80.0)).pcm;
+        let found = envelope_of(&pcm, &NoProgress).and_then(|envelope| beat_seconds(&envelope));
+        assert!(
+            found.is_some_and(|beat| (beat - 0.75).abs() <= 0.005),
+            "{found:?}"
+        );
     }
 }

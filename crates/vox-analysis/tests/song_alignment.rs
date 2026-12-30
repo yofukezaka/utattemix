@@ -772,6 +772,11 @@ fn a_sample_rate_outside_the_range_panics() {
 /// 長さ 240 秒の、ハ長調の 6 つの三和音 (C、Dm、Em、F、G、Am) だけを `seed` で並べた伴奏。
 /// 違う箇所の和音が似るので、長い曲では、誤った位置の候補が正しい位置と競う。
 fn diatonic(seed: u64) -> Vec<f32> {
+    diatonic_of(seed, 240.0, BPM)
+}
+
+/// `diatonic` の、長さとテンポを指定する形。
+fn diatonic_of(seed: u64, seconds: f64, bpm: f64) -> Vec<f32> {
     let triads = [
         [48.0, 52.0, 55.0],
         [50.0, 53.0, 57.0],
@@ -780,7 +785,7 @@ fn diatonic(seed: u64) -> Vec<f32> {
         [55.0, 59.0, 62.0],
         [57.0, 60.0, 64.0],
     ];
-    let mut spec = AccompanimentSpec::new(RATE, 240.0, BPM);
+    let mut spec = AccompanimentSpec::new(RATE, seconds, bpm);
     spec.chords = noise(seed, 1.0, 200)
         .iter()
         .map(|&x| {
@@ -827,4 +832,12 @@ fn a_right_position_is_not_reported_as_another_tempo() {
         )),
         "{results:?}"
     );
+}
+
+#[test]
+fn a_whole_slow_song_with_few_kinds_of_chords_is_aligned() {
+    // 1 拍が半分に求められると、正しい位置から 1 拍に満たないずれの位置が競合に数えられる
+    let karaoke = diatonic_of(1, 80.0, 80.0);
+    let result = align(&with_melody(RATE, &karaoke), &karaoke);
+    assert_same_tempo(&result, 0.0, false);
 }
