@@ -22,14 +22,16 @@ use vox_model::{
 
 use crate::fs_ops::{FileOps, RealFileOps};
 use crate::project::{
-    HistoryData, Migrations, OpenError, OpenedProject, ProjectData, SaveError,
-    ensure_voxproj_suffix, has_voxproj_suffix, migrate_history_v1_to_v2, migrate_history_v3_to_v4,
-    migrate_history_v4_to_v5, migrate_history_v5_to_v6, migrate_history_v7_to_v8,
-    migrate_history_v8_to_v9, migrate_history_v9_to_v10, migrate_project_v1_to_v2,
-    migrate_project_v3_to_v4, migrate_project_v4_to_v5, migrate_project_v5_to_v6,
-    migrate_project_v7_to_v8, migrate_project_v8_to_v9, migrate_project_v9_to_v10, read_project,
-    serialize_history, serialize_project, write_project,
+    HistoryData, Migrations, OpenError, OpenedProject, ProjectData, ProjectFiles, SaveError,
+    SavedSources, ensure_voxproj_suffix, has_voxproj_suffix, migrate_history_v1_to_v2,
+    migrate_history_v3_to_v4, migrate_history_v4_to_v5, migrate_history_v5_to_v6,
+    migrate_history_v7_to_v8, migrate_history_v8_to_v9, migrate_history_v9_to_v10,
+    migrate_project_v1_to_v2, migrate_project_v3_to_v4, migrate_project_v4_to_v5,
+    migrate_project_v5_to_v6, migrate_project_v7_to_v8, migrate_project_v8_to_v9,
+    migrate_project_v9_to_v10, read_project, serialize_history, serialize_project, write_project,
+    write_project_with_files,
 };
+use crate::source_files::SourceFile;
 use crate::test_support::TempDir;
 
 const HASH_AA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -344,6 +346,8 @@ struct FaultyFs {
     /// 書き出しとリネームの記録 (呼ばれた順の (操作名, ファイル名)。 リネームは元のファイル名)。
     /// フォルダの削除 (`remove_dir`) も、フォルダの名前で記録する。
     log: Mutex<Vec<(&'static str, String)>>,
+    /// `open_read` で開こうとしたパス (呼ばれた順)。 `log` には含めない。
+    opened: Mutex<Vec<PathBuf>>,
 }
 
 /// パスで操作の失敗を決める条件。
@@ -501,6 +505,7 @@ impl FileOps for FaultyFs {
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn crate::decode::ReadSeek + Send>> {
+        self.opened.lock().unwrap().push(path.to_path_buf());
         if self.fail_open_read.is_some_and(|name| is_named(path, name)) {
             return Err(injected(io::ErrorKind::PermissionDenied));
         }
@@ -11647,4 +11652,380 @@ fn v10_a_version_9_project_opens_with_its_track_settings_and_history() {
     assert_eq!(written["schema_version"], json!(10));
     assert_eq!(written["sources"][0]["generated"], Value::Null);
     assert_eq!(history_header(&resaved)[8..], [0x0A, 0x00, 0x00, 0x00]);
+}
+
+// ---- f223: 中に置く音源を `sources\` にそろえる ----
+
+/// `dir` に `name` で `bytes` を置き、その内容のハッシュを持つ写す音源にする。
+fn source_file_at(dir: &Path, name: &str, bytes: &[u8]) -> SourceFile {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    SourceFile {
+        hash: SourceHash(*blake3::hash(bytes).as_bytes()),
+        path,
+    }
+}
+
+fn wav_name_of(bytes: &[u8]) -> String {
+    format!("{}.wav", blake3::hash(bytes).to_hex())
+}
+
+fn wav_tmp_name_of(bytes: &[u8]) -> String {
+    format!("{}.wav.tmp", blake3::hash(bytes).to_hex())
+}
+
+const WAV_1: &[u8] = b"generated audio 1";
+const WAV_2: &[u8] = b"generated audio 2";
+const WAV_3: &[u8] = b"generated audio 3";
+
+/// `file_names` と同じ。 フォルダがなければ `None`。
+fn names_in(dir: &Path) -> Option<Vec<String>> {
+    dir.is_dir().then(|| file_names(dir))
+}
+
+fn sorted_names(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names
+}
+
+/// 解析のフレームの値 1 つ。 `analysis\` に書かせるためのもの。
+fn one_frame() -> Arc<AnalysisFrames> {
+    let frames = AnalysisFrames::new(
+        48000,
+        480,
+        1,
+        vec![None],
+        vec![None],
+        vec![0.0],
+        vec![-20.0],
+        vec![FrameClass::Unvoiced],
+    );
+    Arc::new(frames.unwrap())
+}
+
+/// 音量 `volume` の版 1 つを、`sources` と `analysis` を付けて版 1 で保存する。
+fn save_with_files(
+    dir: &Path,
+    volume: f64,
+    sources: &[SourceFile],
+    analysis: &[Arc<AnalysisFrames>],
+    fs: &dyn FileOps,
+) -> Result<SavedSources, SaveError> {
+    write_project_with_files(
+        dir,
+        &project_with(doc(volume)),
+        &history_of(&[volume], 0),
+        &ProjectFiles {
+            analysis,
+            pitch_marks: &[],
+            sources,
+        },
+        fs,
+        1,
+    )
+}
+
+#[test]
+fn f223_saving_copies_the_sources_and_reports_them_in_the_given_order() {
+    let tmp = TempDir::new("f223-copy");
+    let dir = tmp.path().join("song.voxproj");
+    let outside = tmp.path().join("session");
+    let first = source_file_at(&outside, "a.wav", WAV_2);
+    let second = source_file_at(&outside, "b.wav", WAV_1);
+    let sources = [first.clone(), second.clone()];
+
+    let result = save_with_files(&dir, 1.0, &sources, &[], &RealFileOps);
+
+    assert_eq!(
+        result,
+        Ok(SavedSources {
+            copied: vec![first.hash, second.hash],
+            unusable: vec![],
+        })
+    );
+    assert_eq!(
+        names_in(&dir.join("sources")),
+        Some(sorted_names(vec![wav_name_of(WAV_1), wav_name_of(WAV_2)]))
+    );
+    assert_eq!(
+        std::fs::read(dir.join("sources").join(wav_name_of(WAV_1))).ok(),
+        Some(WAV_1.to_vec())
+    );
+    assert_eq!(
+        std::fs::read(dir.join("sources").join(wav_name_of(WAV_2))).ok(),
+        Some(WAV_2.to_vec())
+    );
+    assert!(dir.join("project.json").is_file());
+}
+
+#[test]
+fn f223_the_sources_are_placed_before_the_analysis_files_and_the_project_files() {
+    let tmp = TempDir::new("f223-order");
+    let dir = tmp.path().join("song.voxproj");
+    let source = source_file_at(&tmp.path().join("session"), "a.wav", WAV_1);
+    let fs = FaultyFs::default();
+
+    let result = save_with_files(&dir, 1.0, &[source], &[one_frame()], &fs);
+
+    assert!(result.is_ok(), "{result:?}");
+    let renamed: Vec<String> = fs
+        .log()
+        .into_iter()
+        .filter(|(op, _)| *op == "rename")
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(renamed.len(), 4, "{renamed:?}");
+    assert_eq!(renamed[0], wav_tmp_name_of(WAV_1));
+    assert!(renamed[1].ends_with(".bin.tmp"), "{renamed:?}");
+    assert_eq!(renamed[2..], ["history.bin.tmp", "project.json.tmp"]);
+}
+
+#[test]
+fn f223_t5_a_source_read_from_the_destination_is_not_opened_or_reported() {
+    let tmp = TempDir::new("f223-t5-inside");
+    let dir = tmp.path().join("song.voxproj");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::write(dir.join("project.json"), b"previous").unwrap();
+    std::fs::write(dir.join("sources").join(wav_name_of(WAV_1)), WAV_1).unwrap();
+    // 大文字・小文字の違う書き方でも、同じ場所として扱う
+    let inside = SourceFile {
+        hash: SourceHash(*blake3::hash(WAV_1).as_bytes()),
+        path: tmp
+            .path()
+            .join("SONG.voxproj")
+            .join("Sources")
+            .join(wav_name_of(WAV_1)),
+    };
+    let fs = FaultyFs::default();
+
+    let result = save_with_files(&dir, 2.0, &[inside], &[], &fs);
+
+    assert_eq!(result, Ok(SavedSources::default()));
+    assert_eq!(volume_of(&open_ok(&dir)), 2.0);
+    assert_eq!(*fs.opened.lock().unwrap(), Vec::<PathBuf>::new());
+    assert!(
+        fs.log()
+            .iter()
+            .all(|(_, name)| *name != wav_tmp_name_of(WAV_1))
+    );
+    assert_eq!(
+        std::fs::read(dir.join("sources").join(wav_name_of(WAV_1))).ok(),
+        Some(WAV_1.to_vec())
+    );
+}
+
+#[test]
+fn f223_t5_a_source_read_from_elsewhere_replaces_even_a_correct_file_of_the_same_name() {
+    let tmp = TempDir::new("f223-t5-outside");
+    let dir = tmp.path().join("song.voxproj");
+    let source = source_file_at(&tmp.path().join("session"), "a.wav", WAV_1);
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::write(dir.join("project.json"), b"previous").unwrap();
+    std::fs::write(dir.join("sources").join(wav_name_of(WAV_1)), WAV_1).unwrap();
+    let fs = FaultyFs::default();
+
+    let result = save_with_files(&dir, 2.0, std::slice::from_ref(&source), &[], &fs);
+
+    assert_eq!(
+        result,
+        Ok(SavedSources {
+            copied: vec![source.hash],
+            unusable: vec![],
+        })
+    );
+    let renames = fs
+        .log()
+        .iter()
+        .filter(|(op, name)| *op == "rename" && *name == wav_tmp_name_of(WAV_1))
+        .count();
+    assert_eq!(renames, 1);
+}
+
+#[test]
+fn f223_no_sources_make_no_sources_folder() {
+    let tmp = TempDir::new("f223-none");
+    let dir = tmp.path().join("song.voxproj");
+
+    let result = save_with_files(&dir, 1.0, &[], &[], &RealFileOps);
+
+    assert_eq!(result, Ok(SavedSources::default()));
+    assert_eq!(
+        names_in(&dir),
+        Some(vec!["history.bin".to_string(), "project.json".to_string()])
+    );
+}
+
+#[test]
+fn f223_a_save_with_only_unusable_sources_succeeds_and_leaves_no_empty_folder() {
+    let tmp = TempDir::new("f223-unusable");
+    let outside = tmp.path().join("session");
+    // 元がないものと、内容が変わったもの
+    let missing = SourceFile {
+        hash: SourceHash(*blake3::hash(WAV_1).as_bytes()),
+        path: outside.join("gone.wav"),
+    };
+    let mut changed = source_file_at(&outside, "changed.wav", b"changed");
+    changed.hash = SourceHash(*blake3::hash(WAV_2).as_bytes());
+
+    for (label, source) in [("missing", missing), ("changed", changed)] {
+        let dir = tmp.path().join(format!("{label}.voxproj"));
+
+        let result = save_with_files(&dir, 1.0, std::slice::from_ref(&source), &[], &RealFileOps);
+
+        assert_eq!(
+            result,
+            Ok(SavedSources {
+                copied: vec![],
+                unusable: vec![source.hash],
+            }),
+            "{label}"
+        );
+        assert_eq!(
+            names_in(&dir),
+            Some(vec!["history.bin".to_string(), "project.json".to_string()]),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn f223_a_missing_file_read_from_the_destination_is_unusable_without_being_opened() {
+    let tmp = TempDir::new("f223-inside-missing");
+    let dir = tmp.path().join("song.voxproj");
+    let inside = SourceFile {
+        hash: SourceHash(*blake3::hash(WAV_1).as_bytes()),
+        path: dir.join("sources").join(wav_name_of(WAV_1)),
+    };
+    let fs = FaultyFs::default();
+
+    let result = save_with_files(&dir, 1.0, std::slice::from_ref(&inside), &[], &fs);
+
+    assert_eq!(
+        result,
+        Ok(SavedSources {
+            copied: vec![],
+            unusable: vec![inside.hash],
+        })
+    );
+    assert_eq!(*fs.opened.lock().unwrap(), Vec::<PathBuf>::new());
+    assert_eq!(
+        names_in(&dir),
+        Some(vec!["history.bin".to_string(), "project.json".to_string()])
+    );
+}
+
+/// 保存を失敗させる 3 つの場所。 2 つ目の音源の書き込み、`analysis\` の書き込み、`project.json.tmp` のリネーム。
+fn f223_failures() -> [(&'static str, FaultyFs); 3] {
+    [
+        (
+            "2 つ目の音源",
+            FaultyFs::create_new_if(|path| is_named(path, &wav_tmp_name_of(WAV_2))),
+        ),
+        (
+            "analysis",
+            FaultyFs::create_new_if(|path| {
+                path.parent()
+                    .is_some_and(|parent| is_named(parent, "analysis"))
+            }),
+        ),
+        (
+            "project.json.tmp のリネーム",
+            FaultyFs::rename_from("project.json.tmp"),
+        ),
+    ]
+}
+
+#[test]
+fn f223_t6_a_failed_save_keeps_the_previous_files_and_removes_the_new_sources() {
+    for (label, fs) in f223_failures() {
+        let (tmp, dir, project, history) = saved_volume_one("f223-t6-previous");
+        let outside = tmp.path().join("session");
+        let sources = [
+            source_file_at(&outside, "a.wav", WAV_1),
+            source_file_at(&outside, "b.wav", WAV_2),
+        ];
+
+        let result = save_with_files(&dir, 2.0, &sources, &[one_frame()], &fs);
+
+        assert_eq!(result, Err(SaveError::WriteFailed), "{label}");
+        assert_previous_save_untouched(&dir, &project, &history);
+        assert!(!dir.join("sources").exists(), "{label}");
+    }
+}
+
+#[test]
+fn f223_t6_a_failed_first_save_leaves_an_empty_folder_that_can_be_saved_into_again() {
+    for (label, fs) in f223_failures() {
+        let tmp = TempDir::new("f223-t6-first");
+        let dir = tmp.path().join("new.voxproj");
+        let outside = tmp.path().join("session");
+        let sources = [
+            source_file_at(&outside, "a.wav", WAV_1),
+            source_file_at(&outside, "b.wav", WAV_2),
+        ];
+
+        let result = save_with_files(&dir, 2.0, &sources, &[one_frame()], &fs);
+
+        assert_eq!(result, Err(SaveError::WriteFailed), "{label}");
+        assert_eq!(names_in(&dir), Some(Vec::new()), "{label}");
+        let again = save_with_files(&dir, 2.0, &sources, &[one_frame()], &RealFileOps);
+        assert_eq!(
+            again.map(|saved| saved.copied),
+            Ok(vec![sources[0].hash, sources[1].hash]),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn f223_t6_a_failed_save_keeps_the_sources_folder_and_the_files_that_were_there() {
+    for (label, fs) in f223_failures() {
+        let tmp = TempDir::new("f223-t6-existing");
+        let dir = tmp.path().join("song.voxproj");
+        let outside = tmp.path().join("session");
+        let sources = [
+            source_file_at(&outside, "a.wav", WAV_1),
+            source_file_at(&outside, "b.wav", WAV_2),
+        ];
+        std::fs::create_dir_all(dir.join("sources")).unwrap();
+        std::fs::write(dir.join("project.json"), b"previous").unwrap();
+        std::fs::write(dir.join("sources").join(wav_name_of(WAV_3)), WAV_3).unwrap();
+
+        let result = save_with_files(&dir, 2.0, &sources, &[one_frame()], &fs);
+
+        assert_eq!(result, Err(SaveError::WriteFailed), "{label}");
+        assert_eq!(
+            names_in(&dir.join("sources")),
+            Some(vec![wav_name_of(WAV_3)]),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn f223_t6_a_replaced_broken_file_stays_replaced_when_the_save_fails() {
+    for (label, fs) in f223_failures() {
+        let tmp = TempDir::new("f223-t6-replaced");
+        let dir = tmp.path().join("song.voxproj");
+        let outside = tmp.path().join("session");
+        let sources = [
+            source_file_at(&outside, "a.wav", WAV_1),
+            source_file_at(&outside, "b.wav", WAV_2),
+        ];
+        std::fs::create_dir_all(dir.join("sources")).unwrap();
+        std::fs::write(dir.join("project.json"), b"previous").unwrap();
+        let placed = dir.join("sources").join(wav_name_of(WAV_1));
+        std::fs::write(&placed, b"broken audio data").unwrap();
+
+        let result = save_with_files(&dir, 2.0, &sources, &[one_frame()], &fs);
+
+        assert_eq!(result, Err(SaveError::WriteFailed), "{label}");
+        assert_eq!(std::fs::read(&placed).ok(), Some(WAV_1.to_vec()), "{label}");
+        assert_eq!(
+            names_in(&dir.join("sources")),
+            Some(vec![wav_name_of(WAV_1)]),
+            "{label}"
+        );
+    }
 }

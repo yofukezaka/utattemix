@@ -38,6 +38,9 @@ pub mod project;
 mod project_format;
 #[cfg(test)]
 mod project_tests;
+pub mod source_files;
+#[cfg(test)]
+mod source_files_tests;
 mod symphonia_decoder;
 #[cfg(test)]
 mod test_flac;

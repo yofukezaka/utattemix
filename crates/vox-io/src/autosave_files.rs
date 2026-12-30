@@ -14,6 +14,7 @@ use crate::analysis_file::{
     analysis_hash_in_file_name, check_existing_analysis_file, encode_analysis_frames,
 };
 use crate::pitch_marks_file::{encode_pitch_marks, pitch_marks_file_name};
+use crate::source_files::SOURCES_DIR;
 
 /// セッションのフォルダの中の `session.lock`。
 pub const LOCK_FILE: &str = "session.lock";
@@ -192,9 +193,9 @@ fn removed(result: io::Result<()>) -> bool {
     }
 }
 
-/// `analysis\` の中のファイルを名前の順にすべて消してから、`analysis\` を消す。 1 つ失敗しても残りのファイルは
-/// 試みる。 すべて消せたら `true`。
-fn remove_analysis_dir(fs: &dyn AutosaveFs, dir: &Path) -> bool {
+/// `dir` (`analysis\` か `sources\`) の中のファイルを名前の順にすべて消してから、`dir` を消す。 1 つ失敗しても残りの
+/// ファイルは試みる。 すべて消せたら `true`。
+fn remove_files_dir(fs: &dyn AutosaveFs, dir: &Path) -> bool {
     let mut files = match fs.list_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -459,10 +460,12 @@ impl SessionDir {
         remaining.sort();
         let mut all_removed = true;
         for path in remaining {
-            let is_analysis_dir =
-                path.file_name().is_some_and(|name| name == ANALYSIS_DIR) && fs.is_dir(&path);
-            all_removed &= if is_analysis_dir {
-                remove_analysis_dir(fs, &path)
+            let is_files_dir = path
+                .file_name()
+                .is_some_and(|name| name == ANALYSIS_DIR || name == SOURCES_DIR)
+                && fs.is_dir(&path);
+            all_removed &= if is_files_dir {
+                remove_files_dir(fs, &path)
             } else {
                 removed(fs.remove_file(&path))
             };
@@ -2013,6 +2016,49 @@ mod tests {
         assert_eq!(dir.remove(&fs), RemoveOutcome::Removed);
         assert_eq!(fs.names("remove_dir"), vec!["1000-42"]);
         assert!(!folder.exists());
+    }
+
+    /// `sources\` に、音源、分離の一時ファイル、そのほかのファイルを置く。
+    fn put_sources(folder: &Path) {
+        std::fs::create_dir(folder.join("sources")).unwrap();
+        for name in [
+            format!("{}.wav", "ab".repeat(32)),
+            "separation-1.wav".to_string(),
+            "note.txt".to_string(),
+        ] {
+            std::fs::write(folder.join("sources").join(name), b"x").unwrap();
+        }
+    }
+
+    #[test]
+    fn remove_deletes_the_files_in_the_sources_folder_then_the_folder() {
+        let tmp = TempDir::new("autosave-remove-sources");
+        let fs = ScriptFs::new();
+        let mut dir = written(&tmp, &fs);
+        let folder = dir.folder().unwrap().to_path_buf();
+        put_sources(&folder);
+
+        let outcome = dir.remove(&fs);
+
+        assert_eq!(outcome, RemoveOutcome::Removed);
+        assert_eq!(fs.names("remove_dir"), vec!["sources", "1000-42"]);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn remove_keeps_partial_when_a_file_in_the_sources_folder_cannot_be_removed() {
+        let tmp = TempDir::new("autosave-remove-sources-fails");
+        let fs = ScriptFs::new();
+        let mut dir = written(&tmp, &fs);
+        let folder = dir.folder().unwrap().to_path_buf();
+        put_sources(&folder);
+        fs.fail("remove_file", "note.txt");
+
+        let outcome = dir.remove(&fs);
+
+        assert_eq!(outcome, RemoveOutcome::KeptPartial);
+        assert_eq!(entries(&folder), vec!["session.lock", "sources"]);
+        assert_eq!(entries(&folder.join("sources")), vec!["note.txt"]);
     }
 
     #[test]
