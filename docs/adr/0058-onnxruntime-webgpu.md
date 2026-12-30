@@ -48,7 +48,7 @@
 
 - 参考: 蒸留版の CPU と GPU の差は 48.75 dB である (npm の DLL 1.31.1 での値)。
 - 配る 2 つの DLL の組でも、GPU の 2 組を曲 1 の全体で測った。 蒸留版 51.70 dB、本家版 68.78 dB で、出力は表の値を測ったときのものとビット単位で一致した。
-- 表の時間とメモリ、確認 2、3 は、`Microsoft.ML.OnnxRuntime.EP.WebGpu` 0.6.0 の `dxcompiler.dll` (版は同じ 1.8.2502.8 で、ファイルは異なる) での値である。 蒸留版の CPU の組は `dxcompiler.dll` を使わない。
+- 表の時間とメモリ、確認 2、3 は、`Microsoft.ML.OnnxRuntime.EP.WebGpu` 0.6.0 の `dxcompiler.dll` (版は同じ 1.8.2502.8 で、ファイルは異なる) での値である。 蒸留版の CPU の組は `dxcompiler.dll` を使わない。 確認 2 の WARP での推論は、npm の DLL で確かめた。
 
 ### 既存ライブラリとの競合
 
@@ -70,7 +70,7 @@
 | 確認 | 結果 | 内容 |
 | --- | --- | --- |
 | 1. 蒸留版は CPU と WebGPU、本家版は WebGPU で動き、数値の差の基準を満たす | 合格 | 上の表のとおり、3 組とも 40 dB 以上 |
-| 2. 選んだ GPU を名指しして使わせられる | 合格 | `adapterIndex` で指定できた。 実物の GPU は 1 枚なので、2 つ目にはソフトウェアの WARP を使った。 WARP を指定すると、RTX の使用量は列挙の分 (9 MiB) から増えない。 GPU が 2 枚ある PC では試していない |
+| 2. 選んだ GPU を名指しして使わせられる | 合格 | `adapterIndex` で指定できた。 実物の GPU は 1 枚なので、2 つ目にはソフトウェアの WARP を使った。 npm の DLL では WARP を指定して推論まで行い、RTX の使用量は列挙の分 (自プロセスの計測で 13 MiB、性能カウンタで 17 MiB) から増えなかった。 自前のビルドでは、WARP を指定したセッションの作成までを確かめた (RTX は 9 MiB)。 GPU が 2 枚ある PC では試していない |
 | 3. CPU への切り替わりを検出できる | 合格 | 範囲外の番号、WebGPU のない DLL (公式の CPU 版 1.32.0)、`dxcompiler.dll` の不足が、どれも失敗になる。 正常なときは、両モデルとも全ノードが WebGPU に載る (蒸留版 3135、本家版 5964)。 確かめたのはセッションを作る時点までである |
 | 4. DLL が、Visual C++ のランタイムのない Windows 10 と 11 で動く | **未実施** (ユーザーの環境の用意待ち) | 読み込みの表の確認だけ済んだ。 `onnxruntime.dll` は、Visual C++ のランタイムも `api-ms-win-crt-*` も読み込まない。 `dxcompiler.dll` は、Visual C++ のランタイムを読み込まず、UCRT (`api-ms-win-crt-*`。 Windows 10 から OS の一部) を読み込む |
 | 5. 配るすべての DLL の再配布が許され、許諾文を載せられる | 合格 | `## 配る DLL の再配布`。 残る不確かさも同じ節にある |
@@ -79,12 +79,16 @@
 確かめていないこと。
 
 - 確認 4 の実行
+- 自前のビルドでの、WARP を指定した推論
 - GPU が 2 枚ある PC、AMD と Intel の GPU (使うメモリも測っていない)
 - 実行中の GPU の失敗 (メモリ不足、デバイスの喪失)
 
 ### 終了で止まった 1 回
 
-npm の DLL で、本家版の GPU の実行のうち 1 回だけ、出力を書いた後に `onnxruntime.dll` の終了の処理で止まり、プロセスが残った。 npm の DLL で 64 回、自前のビルドで 40 回 (両モデル 20 回ずつ) 繰り返しても再現せず、原因は分からない。
+npm の DLL で、本家版の GPU の実行のうち 1 回だけ、出力を書いた後に `onnxruntime.dll` の終了の処理で止まり、プロセスが残った。 その後の繰り返しでは再現せず、原因は分からない。
+
+- npm の DLL: 64 回 (本家版 52 回、蒸留版 12 回)。 止まったときと同じ指定の実行を含む。 回ごとの指定と入力の長さは記録していない。
+- 自前のビルド: 40 回 (両モデル 20 回ずつ)。 5 秒の切り抜きを GPU で分離し、`--terminate-on-exit` を付けず、普通の終了の処理を通した。
 
 ### モデルのライセンス
 
@@ -130,11 +134,14 @@ npm の DLL で、本家版の GPU の実行のうち 1 回だけ、出力を書
 - 出典は NuGet の [Microsoft.Direct3D.DXC 1.8.2502.8](https://www.nuget.org/packages/Microsoft.Direct3D.DXC/1.8.2502.8) の中の文書である。
   - `ReleaseNotes.md` の表は、`d3d12shader.h` を除くすべてのファイルに `LICENSE-LLVM.txt` (University of Illinois/NCSA) が当たるとする。
   - `distributable_files.txt` に `dxcompiler.dll` がある。
+  - `.nuspec` は `<license type="file">LICENSE-LLVM.txt</license>` と宣言している。
 - NCSA は表の例にないので、「個別に判断」とする。 条件は、著作権の表示、条件の一覧、免責の文を配布物に載せることと、作者の名前を宣伝に使わないことである。
 - DXC のリポジトリの `LICENSE.TXT` にある LLVM の第三者の部分の表示と、`ThirdPartyNotices.txt` も載せる。
 - DLL には SPIR-V のコードの生成が入っている。 SPIRV-Tools ([Apache-2.0](https://github.com/KhronosGroup/SPIRV-Tools/blob/4d2f0b40bfe290dea6c6904dafdf7fd8328ba346/LICENSE)) と SPIRV-Headers ([Khronos の MIT 形式](https://github.com/KhronosGroup/SPIRV-Headers/blob/3f17b2af6784bfa2c5aa5dbb8e0e74a607dd8b3b/LICENSE)) の許諾文も載せる。 リンクは DXC v1.8.2502 が固定する commit である。 パッケージの文書には、この 2 つの記載がない。
+- DirectX-Headers ([MIT](https://github.com/microsoft/DirectX-Headers/blob/980971e835876dc0cde415e8f9bc646e64667bf7/LICENSE)。 DXC v1.8.2502 が固定する commit) の許諾文も載せる。 DXC の `CMakeLists.txt` が include に足すので DLL に入っている可能性が高いが、ビルドの記録では確かめていない。
 - 残る不確かさ:
   - 同じパッケージに Microsoft の条件 (`LICENSE-MS.txt`) も入っていて、どのファイルに当たるか書かれていない。
+  - `LICENSE-MS.txt` には情報の収集の条項もある。 `dxcompiler.dll` の読み込みの表に、通信用の DLL はない。
   - 当たるとしても、`distributable_files.txt` のファイルは配布できる。 ただし、主要な機能を加えること、配る人と使う人に同じ程度に守る条件への同意を求めること、Microsoft を請求から守り補償すること、Microsoft の商標で公認と思わせないこと、などの条件がある。
   - このため、C ランタイムと同じ形の例外 (ライセンスの一覧に条件を書く) で受ける。 同意のボタンと使う人への補償は、ADR 0052 と同じく扱う。
   - ただし、この DLL について公開する人が Microsoft への補償の条件を受けることは、ユーザーの了承がまだない (了承待ち。 ADR 0052 の了承は C ランタイムの分である)。
@@ -159,6 +166,7 @@ npm の DLL で、本家版の GPU の実行のうち 1 回だけ、出力を書
 - `dxil.dll` と `d3dcompiler_47.dll` は配らない。 どちらも隣に置かずに動いた。
 - 配る `onnxruntime.dll` は、ADR 0052 で条項を確かめた Visual Studio (GitHub の上の Enterprise) で作る。 Build Tools で作ったものを配るときは、条項を改めて確かめる。
 - どこでビルドして置くかは、f224 と f248 で決める。
+- この ADR の値は、手元の 1 回のビルドのものである。 配る DLL を別の環境で初めて作るときも、読み込みの表、パス、静的に入る部品を調べ直す。
 - ビルドは、確認では MSVC 14.44 (Build Tools 2022) の開発用の環境で、CMake 3.31 と Ninja を使い、次の指定で行った。
 
 ```text
@@ -175,7 +183,10 @@ python tools\ci_build\build.py --build_dir <ビルドのフォルダ> --config R
 
 #### 配布物の検査 (f248)
 
-- `dxcompiler.dll` だけは、UCRT (`api-ms-win-crt-*`) の読み込みを許す。 Windows 10 から OS の一部だからである。 `utattemix.exe`、`vox-separator.exe`、`onnxruntime.dll` では、今までどおり許さない。
+- `dxcompiler.dll` だけは、UCRT (`api-ms-win-crt-*`) の読み込みを許す。 Windows 10 から OS の一部だからである。 `utattemix.exe`、`vox-separator.exe`、`onnxruntime.dll` では、今までどおり許さない。 これは、C ランタイムの DLL を足さないとする ADR 0052 の「[許す DLL の足し方](0052-release-distribution.md#許す-dll-の足し方)」の例外で、f248 の ADR で改める。
+- 2 つの DLL は、`scripts/check-package.ps1` の許す一覧にない DLL を多く読み込む。 ADR 0052 の上の足し方に従い、1 つずつ出典と最初の版を確かめる。 今回のビルドでは次のとおりである (通常と遅延の読み込みの表)。
+  - `onnxruntime.dll`: 40 個。 `api-ms-win-core-*` が 38 個 (`api-ms-win-core-kernel32-legacy-l1-1-6.dll`、`api-ms-win-core-path-l1-1-0.dll` など) と、`api-ms-win-eventing-provider-l1-1-0.dll`、`dbghelp.dll`。
+  - `dxcompiler.dll`: 12 個。 `advapi32.dll` と、上の例外に当たる `api-ms-win-crt-*` の 11 個。
 - ライセンスの一覧に、`## 配る DLL の再配布` の表示を載せる。
 
 #### パスの埋め込み (f248)
