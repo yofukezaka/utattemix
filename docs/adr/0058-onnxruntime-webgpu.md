@@ -10,7 +10,7 @@
 
 ボーカル分離のモデル (蒸留版と本家版) を、Rust の ort から ONNX Runtime の WebGPU で動かして配る。 実装 (f224) の前に、動くことと配れることを確かめた (Issue #511、[feature doc](../superpowers/specs/2026-12-30-f247-separator-feasibility.md))。 選んだ経緯は [docs/thoughts/2026-12-30-separator-runtime-choices.md](../thoughts/2026-12-30-separator-runtime-choices.md) にある。
 
-確認 4 の、Visual C++ のランタイムがない Windows での実行は、まだ行っていない。
+確認 4 (Visual C++ のランタイムがない Windows での実行) は、Windows 11 では合格した。 Windows 10 は未実施 (結果待ち) で、確認 4 の全体の合否はまだ決めていない。
 
 依存を足すのは f224 である。
 
@@ -48,7 +48,7 @@
 
 - 参考: 蒸留版の CPU と GPU の差は 48.75 dB である (npm の DLL 1.31.1 での値)。
 - 配る 2 つの DLL の組でも、GPU の 2 組を曲 1 の全体で測った。 蒸留版 51.70 dB、本家版 68.78 dB で、出力は表の値を測ったときのものとビット単位で一致した。
-- 表の時間とメモリ、確認 2、3 は、`Microsoft.ML.OnnxRuntime.EP.WebGpu` 0.6.0 の `dxcompiler.dll` (版は同じ 1.8.2502.8 で、ファイルは異なる) での値である。 蒸留版の CPU の組は `dxcompiler.dll` を使わない。 確認 2 の WARP での推論は、npm の DLL で確かめた。
+- 表の時間とメモリ、確認 2、3 は、`Microsoft.ML.OnnxRuntime.EP.WebGpu` 0.6.0 の `dxcompiler.dll` (版は同じ 1.8.2502.8 で、ファイルは異なる) での値である。 蒸留版の CPU の組は `dxcompiler.dll` を使わない。 確認 2 の、WARP での推論の間に RTX の使用量が増えないことは、npm の DLL で確かめた。
 
 ### 既存ライブラリとの競合
 
@@ -70,18 +70,35 @@
 | 確認 | 結果 | 内容 |
 | --- | --- | --- |
 | 1. 蒸留版は CPU と WebGPU、本家版は WebGPU で動き、数値の差の基準を満たす | 合格 | 上の表のとおり、3 組とも 40 dB 以上 |
-| 2. 選んだ GPU を名指しして使わせられる | 合格 | `adapterIndex` で指定できた。 実物の GPU は 1 枚なので、2 つ目にはソフトウェアの WARP を使った。 npm の DLL では WARP を指定して推論まで行い、RTX の使用量は列挙の分 (自プロセスの計測で 13 MiB、性能カウンタで 17 MiB) から増えなかった。 自前のビルドでは、WARP を指定したセッションの作成までを確かめた (RTX は 9 MiB)。 GPU が 2 枚ある PC では試していない |
+| 2. 選んだ GPU を名指しして使わせられる | 合格 | `adapterIndex` で指定できた。 実物の GPU は 1 枚なので、2 つ目にはソフトウェアの WARP を使った。 npm の DLL では WARP を指定して推論まで行い、RTX の使用量は列挙の分 (自プロセスの計測で 13 MiB、性能カウンタで 17 MiB) から増えなかった。 自前のビルドでは、RTX のある PC で確かめたのは WARP を指定したセッションの作成まで (RTX は 9 MiB) である。 WARP での推論は、GPU のない仮想マシンで通った (`### 確認 4 の Windows 11 での実行`)。 GPU が 2 枚ある PC では試していない |
 | 3. CPU への切り替わりを検出できる | 合格 | 範囲外の番号、WebGPU のない DLL (公式の CPU 版 1.32.0)、`dxcompiler.dll` の不足が、どれも失敗になる。 正常なときは、両モデルとも全ノードが WebGPU に載る (蒸留版 3135、本家版 5964)。 確かめたのはセッションを作る時点までである |
-| 4. DLL が、Visual C++ のランタイムのない Windows 10 と 11 で動く | **未実施** (ユーザーの環境の用意待ち) | 読み込みの表の確認だけ済んだ。 `onnxruntime.dll` は、Visual C++ のランタイムも `api-ms-win-crt-*` も読み込まない。 `dxcompiler.dll` は、Visual C++ のランタイムを読み込まず、UCRT (`api-ms-win-crt-*`。 Windows 10 から OS の一部) を読み込む |
+| 4. DLL が、Visual C++ のランタイムのない Windows 10 と 11 で動く | Windows 11 は合格。 Windows 10 は**未実施** (結果待ち) | Windows 11 の内容は下の `### 確認 4 の Windows 11 での実行`。 読み込みの表では、`onnxruntime.dll` は、Visual C++ のランタイムも `api-ms-win-crt-*` も読み込まない。 `dxcompiler.dll` は、Visual C++ のランタイムを読み込まず、UCRT (`api-ms-win-crt-*`。 Windows 10 から OS の一部) を読み込む |
 | 5. 配るすべての DLL の再配布が許され、許諾文を載せられる | 合格 | `## 配る DLL の再配布`。 残る不確かさも同じ節にある |
 | 6. DLL が `<ドライブ>:\Users\` の形のパスを含まない | 合格 | 2 つの DLL を、ASCII と UTF-16 で探した。 ただし `onnxruntime.dll` には、ビルドしたフォルダの絶対パスが約 960 か所入る (`## 決定` の `### パスの埋め込み`) |
 
 確かめていないこと。
 
-- 確認 4 の実行
-- 自前のビルドでの、WARP を指定した推論
+- 確認 4 の Windows 10 での実行
 - GPU が 2 枚ある PC、AMD と Intel の GPU (使うメモリも測っていない)
 - 実行中の GPU の失敗 (メモリ不足、デバイスの喪失)
+
+### 確認 4 の Windows 11 での実行
+
+ユーザーの仮想マシン (Windows 11 Pro build 26300、メモリ約 4 GB、GPU なし) で、2026-12-30 に確かめた。 Visual C++ のランタイムのファイルも、レジストリの登録もないことを、スクリプトで確かめてから実行した。 配る 2 つの DLL の組と、10 秒の切り抜きを使い、次のすべてが終了コード 0 だった。 「小さなモデル」は、入出力の形が蒸留版と同じで、重みが乱数のモデルである。
+
+| 実行 | 時間 |
+| --- | --- |
+| 蒸留版の CPU の推論 | 32 秒 |
+| 小さなモデルの CPU の推論 | 1 秒 |
+| 小さなモデルの WARP の推論 | 20 秒 |
+| 蒸留版の WARP での読み込み | 2 秒 |
+| 蒸留版の WARP での推論 | 1,662 秒 |
+| 本家版の WARP での推論 | 1,310 秒 |
+
+- WARP の 4 つでは、配る `dxcompiler.dll` が読み込まれた。
+- 出力の差は次のとおりである。
+  - 小さなモデルの CPU と WARP (仮想マシンの中): 125.65 dB
+  - 仮想マシンと開発用の PC: 蒸留版の CPU どうし 71.13 dB、蒸留版の WARP と RTX 45.86 dB、本家版の WARP と RTX 129.48 dB
 
 ### 終了で止まった 1 回
 
@@ -207,6 +224,7 @@ python tools\ci_build\build.py --build_dir <ビルドのフォルダ> --config R
   1. `EnumAdapters1` の一覧から、使う GPU を選び、その LUID を覚える。
   2. `IDXGIFactory6::EnumAdapterByGpuPreference(HIGH_PERFORMANCE)` の順で、D3D12 のデバイスを作れるものだけを 0 から数え、LUID が一致する番号を使う。
 - 番号は、推論するのと同じプロセスで求める。 Dawn が GPU を飛ばす条件はこれより厳しいので、番号がずれる余地は残る。 `IDXGIFactory6` がない古い Windows 10 は、確かめていない。
+- ソフトウェアの旗だけでは、ソフトウェアの GPU を除けない。 確認 4 の仮想マシンでは、Microsoft Basic Render Driver (vendor `0x1414`、device `0x008c`、専用メモリ 0) が 3 つ列挙され、うち 2 つにはソフトウェアの旗が立っていなかった。 これを GPU と扱うと、10 秒の音の分離に約 28 分かかる (蒸留版)。 [設計](../superpowers/specs/2026-12-28-vocal-separation-design.md)の専用メモリの下限で「使える GPU」からは外れるので、f224 は下限の判定を必ず通し、旗だけに頼らない。
 - WebGPU の登録には `error_on_failure` を付ける。 ort の既定は、失敗すると黙って全ノードを CPU に替える。
 - GPU で動かすときは、`session.disable_cpu_ep_fallback=1` も付ける。 CPU で動かすときに付けると失敗する。
 - 環境は `with_telemetry(false)` で作る。
