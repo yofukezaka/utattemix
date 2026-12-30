@@ -84,6 +84,7 @@ design doc の `### 文書の更新` の f239 の欄のとおりとする。
 
 - `Session::note_matching` の戻り値の型の名前と形
 - 結果の使い回しの方法 (版、使うお手本とその組、移調量を入力に含めることは、design doc で決めた)
+- 50 ms の目安を測る条件 (ビルド、PC、測る範囲が `match_notes` だけか `Session::note_matching` の全体か、使う曲の音符の数)
 - 今の始まりを読む所 (`Session::time_map` の `ResolvedNote`)
 - 明るい枠を描く関数の分け方と、選んだ音符が多いときの引き方
 - `hover_text` への渡し方

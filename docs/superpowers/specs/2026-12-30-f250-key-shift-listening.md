@@ -3,7 +3,7 @@
 - 日付: 2026-12-30
 - design doc: [2026-12-29-compare-original-design.md](2026-12-29-compare-original-design.md)。 f244 から分けた経緯は [Phase 4 の設計の見直し](2026-12-30-phase4-review-fixes-design.md) の A-4
 - 対象: vox-core (試聴のコマンドだけ)、`docs/`
-- 依存: [f227](2026-12-29-f227-reference-analysis-method.md) (`analyze_reference_vocal`)。 そのマージの直後に行う
+- 依存: [f227](2026-12-29-f227-reference-analysis-method.md) (`analyze_reference_vocal`)。 そのマージの直後に行う。 着手の条件は design doc の `## 着手の条件`
 
 ## 目的
 
@@ -51,7 +51,7 @@ design doc の `### 文書の更新` の f250 の欄のとおりとする。
 | ID | 確かめること | 境界の位置 | 対応する合意要件 |
 | --- | --- | --- | --- |
 | T1 | `### 試聴` に挙げた曲と合わせる量で作った音をユーザーが聴き、使えるか使えないかを決めた | 合わせる量の ±3 と ±4 の間、上げる向きと下げる向き | 12、見直しの A-3 |
-| T2 | 所見と合否が `docs/thoughts/` にあり、曲名、ファイル名、音源がリポジトリに入っていない | なし | 12 |
+| T2 | 所見 (解析とピッチマークの元の音の違いが音に出たかを含む) と合否が `docs/thoughts/` にあり、曲名、ファイル名、音源がリポジトリに入っていない | なし | 12 |
 | T3 | `shift_vocal` が、お手本の解析の音符でも音を作る。 歌ってみたボーカルの解析での出力は、変更の前とビット単位で同じである | 解析の選び方の切り替わり | 12 |
 
 ## 受け入れ条件
@@ -62,7 +62,8 @@ design doc の `### 文書の更新` の f250 の欄のとおりとする。
 ## 実装計画で決めること
 
 - `shift_vocal` で解析を選ぶ引数の形
-- `analyze_base` (`crates/vox-core/src/dev/shift_vocal.rs` 78 行) は `shift_timing` とも共有している。 お手本の解析への切り替えを、どこに入れるか
+- `analyze_base` (`crates/vox-core/src/dev/shift_vocal.rs` 78 行) は `shift_timing` とも共有している。 お手本の解析への切り替えを、どこに入れるか。 `analyze_base` や `shift_vocal::prepare` を呼ぶほかの側 (`crates/vox-core/src/dev/measure_timing_correction.rs`、`measure_downshift.rs`、`crates/vox-core/tests/`) も、今の解析のまま変えない
+- 試聴に使う声を、どちらの分離モデルで作るか (f227 で分離した声を兼ねるなら蒸留版)。 使ったモデルを所見に書く
 - 各検証項目の具体値
 
 ## 範囲外
