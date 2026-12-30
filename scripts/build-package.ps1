@@ -2,6 +2,8 @@
 # 配布する ZIP と照合用の値を dist/ に作る。
 # PowerShell 7 で `pwsh scripts/build-package.ps1` として実行する。 引数はない。 版は vox-app の版から取る。
 #
+# ZIP に入れる DLL は get-package-dlls.ps1 が取り寄せる (target/package-dlls にあれば取り寄せない)。
+#
 # 出力: dist/utattemix-<版>-windows-x64.zip と .zip.sha256。 最後の行に ZIP のパスを出す。
 # 失敗したときは 0 でない終了コードで終わり、その版の ZIP と .sha256 を、前に作ったものも含めて残さない。
 # 版が取れずに失敗したときだけは、dist/ に触れない。
@@ -27,6 +29,8 @@ $documents = [ordered]@{
     'LICENSE.txt'                = 'LICENSE.md'
     'THIRD-PARTY-NOTICES.txt'    = 'THIRD-PARTY-NOTICES.txt'
 }
+# ZIP に入れる実行ファイル。 vox-app と vox-separator がビルドする
+$executables = 'utattemix.exe', 'vox-separator.exe'
 # package-paths.ps1 が返す順の、置き換えた後の名前
 $remapNames = 'user', 'cargo', 'utattemix'
 
@@ -91,7 +95,7 @@ function Invoke-ReleaseBuild {
     $previousCargoHome = $env:CARGO_HOME
     $env:CARGO_HOME = $places[1].Path
     try {
-        cargo build --release -p vox-app --locked --target $target --target-dir $targetDirectory --config $config
+        cargo build --release -p vox-app -p vox-separator --locked --target $target --target-dir $targetDirectory --config $config
         $exitCode = $LASTEXITCODE
     } finally {
         $env:CARGO_HOME = $previousCargoHome
@@ -140,11 +144,17 @@ try {
             }
         }
 
+        # 取り寄せに失敗するときに長いビルドを待たせないように、ビルドの前に行う
+        $dllPaths = @(& (Join-Path $PSScriptRoot 'get-package-dlls.ps1'))
+
         Invoke-ReleaseBuild
 
-        $exePath = Join-Path $targetDirectory "$target/release/utattemix.exe"
-        if (-not [System.IO.File]::Exists($exePath)) {
-            throw "ビルドの後に utattemix.exe がない。 target/package を消してから、もう一度実行する"
+        $exePaths = foreach ($executable in $executables) {
+            $exePath = Join-Path $targetDirectory "$target/release/$executable"
+            if (-not [System.IO.File]::Exists($exePath)) {
+                throw "ビルドの後に $executable がない。 target/package を消してから、もう一度実行する"
+            }
+            $exePath
         }
 
         try {
@@ -154,7 +164,9 @@ try {
                 # 日本語の名前を UTF-8 として記録する
                 $archive = [System.IO.Compression.ZipArchive]::new($zipStream, [System.IO.Compression.ZipArchiveMode]::Create, $false, [System.Text.Encoding]::UTF8)
                 try {
-                    Add-ZipEntry $archive "$name/utattemix.exe" ([System.IO.File]::ReadAllBytes($exePath))
+                    foreach ($path in @($exePaths) + $dllPaths) {
+                        Add-ZipEntry $archive "$name/$([System.IO.Path]::GetFileName($path))" ([System.IO.File]::ReadAllBytes($path))
+                    }
                     foreach ($entryName in $documents.Keys) {
                         $text = [System.IO.File]::ReadAllText((Join-Path $root $documents[$entryName]), [System.Text.Encoding]::UTF8)
                         if ($documents[$entryName] -eq 'packaging/readme.txt') { $text = $text.Replace('{{VERSION}}', $version) }

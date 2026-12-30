@@ -1,10 +1,10 @@
 #Requires -Version 7
 # scripts/build-package.ps1 と scripts/check-package.ps1 を確かめる。
-# PowerShell 7 で `pwsh scripts/test-package.ps1 [-WithBuild]` として実行する。 ネットは使わない。
+# PowerShell 7 で `pwsh scripts/test-package.ps1 [-WithBuild]` として実行する。
 # P1〜P11 は、作り物の cargo で build-package.ps1 を確かめる。 偽の cargo は、引数の渡り方を本物と同じにするため、
-# rustc でこの場で実行ファイルにする。
+# rustc でこの場で実行ファイルにする。 DLL も作り物を file:/// の URL から取るので、ネットは使わない。
 # C1〜C16 は、本物の build-package.ps1 で作った ZIP から、1 か所だけ変えた ZIP を check-package.ps1 に掛ける。
-# このため、このリポジトリの dist/ の ZIP と .sha256 は作り直される。
+# このため、このリポジトリの dist/ の ZIP と .sha256 は作り直される。 本物の DLL が target/package-dlls にないと、取りに行く。
 # -WithBuild を付けると、違う設定で実物をビルドする C2〜C4 も流す (target/package-test を使う。 数分かかる)。
 # 環境変数は、子のプロセスの中で変えるか、変えた後で戻すので、呼んだ側には残らない。
 #
@@ -58,9 +58,11 @@ fn main() {
             let position = args.iter().position(|a| a == "--target-dir").expect("--target-dir");
             let out = PathBuf::from(&args[position + 1]).join("x86_64-pc-windows-msvc/release");
             fs::create_dir_all(&out).expect("target");
-            let built = state.join("utattemix.exe");
-            if built.exists() {
-                fs::copy(built, out.join("utattemix.exe")).expect("copy");
+            for name in ["utattemix.exe", "vox-separator.exe"] {
+                let built = state.join(name);
+                if built.exists() {
+                    fs::copy(built, out.join(name)).expect("copy");
+                }
             }
         }
         _ => exit(2),
@@ -104,6 +106,17 @@ function New-Fixture([string]$Name) {
     }
     Set-TextFile (Join-Path $state 'metadata.json') '{"packages":[{"name":"vox-core","version":"0.0.1"},{"name":"vox-app","version":"9.8.7"}]}'
     Set-TextFile (Join-Path $state 'utattemix.exe') 'fake exe 1'
+    Set-TextFile (Join-Path $state 'vox-separator.exe') 'fake separator 1'
+    # 作り物の DLL の一覧と中身。 本物の一覧を上書きする
+    $dlls = @(
+        foreach ($dll in @{ Name = 'onnxruntime.dll'; Content = 'fake onnxruntime'; Hash = '050ca5b117232f94f7c4f79246879fabc7ba783faf0a391c5bbfe3d2f560f893' },
+            @{ Name = 'dxcompiler.dll'; Content = 'fake dxcompiler'; Hash = '1bac14c966c35f33ce26115a83a854afbd28a21ad29756ff743788ceff4894f5' }) {
+            $source = Join-Path $root "fake-dlls/$($dll.Name)"
+            Set-TextFile $source $dll.Content
+            [ordered]@{ name = $dll.Name; version = '1.0.0'; url = ([uri]$source).AbsoluteUri; entry = $null; sha256 = $dll.Hash }
+        }
+    )
+    Set-TextFile (Join-Path $root 'packaging/separator-dlls.json') (ConvertTo-Json -InputObject $dlls)
     return @{ Root = $root; State = $state; Dist = Join-Path $root 'dist' }
 }
 
@@ -271,6 +284,9 @@ $scenarios = @(
     @{ Id = 'empty-license'; Source = 'LICENSE.md'; Content = [byte[]]@(); Message = 'LICENSE.md が空' }
     @{ Id = 'blank-readme'; Source = 'packaging/readme.txt'; Content = "`r`n  `t`n"; Message = 'packaging/readme.txt が空' }
     @{ Id = 'bom-notices'; Source = 'THIRD-PARTY-NOTICES.txt'; Content = [byte[]](0xEF, 0xBB, 0xBF); Message = 'THIRD-PARTY-NOTICES.txt が空' }
+    # DLL の SHA-256 が違う、DLL を取れない。 ビルドは始めない
+    @{ Id = 'dll-hash'; Source = 'fake-dlls/dxcompiler.dll'; Content = 'tampered'; Message = 'dxcompiler.dll の SHA-256 が合わない'; BeforeBuild = $true }
+    @{ Id = 'dll-missing'; Delete = 'fake-dlls/onnxruntime.dll'; Message = 'onnxruntime.dll を取れない'; BeforeBuild = $true }
 )
 
 function New-ScenarioFixture([string]$Name, $Scenario) {
@@ -332,8 +348,12 @@ try {
         $entries = Read-Zip $main
         $names = [string[]]@($entries.Keys)
         [System.Array]::Sort($names, [System.StringComparer]::Ordinal)
-        Assert-Equal "$folderName/LICENSE.txt / $folderName/THIRD-PARTY-NOTICES.txt / $folderName/utattemix.exe / $folderName/$readmeName" ($names -join ' / ') 'ZIP の項目が違う'
+        $expected = 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'dxcompiler.dll', 'onnxruntime.dll', 'utattemix.exe', 'vox-separator.exe', $readmeName
+        Assert-Equal (($expected | ForEach-Object { "$folderName/$_" }) -join ' / ') ($names -join ' / ') 'ZIP の項目が違う'
         Assert-Equal 'fake exe 1' ($utf8.GetString($entries["$folderName/utattemix.exe"])) '実行ファイルがビルドの結果でない'
+        Assert-Equal 'fake separator 1' ($utf8.GetString($entries["$folderName/vox-separator.exe"])) 'vox-separator.exe がビルドの結果でない'
+        Assert-Equal 'fake onnxruntime' ($utf8.GetString($entries["$folderName/onnxruntime.dll"])) 'onnxruntime.dll の中身が違う'
+        Assert-Equal 'fake dxcompiler' ($utf8.GetString($entries["$folderName/dxcompiler.dll"])) 'dxcompiler.dll の中身が違う'
         $flags = Read-ZipFlags (Join-Path $main.Dist $zipName)
         Assert-True ($flags.Contains("$folderName/$readmeName")) '日本語の名前が UTF-8 で記録されていない'
         Assert-True (($flags["$folderName/$readmeName"] -band 0x800) -ne 0) '日本語の名前に UTF-8 の印がない'
@@ -429,6 +449,10 @@ try {
                     Assert-Contains $result.Output '今回のものではない' "$($scenario.Id): 残る ZIP の注意がない"
                 }
                 Assert-Equal $expected (Get-DistNames $f) "$($scenario.Id) (前のもの: $hasPrevious): dist の中身が違う"
+                if ($scenario.BeforeBuild) {
+                    Assert-Contains $result.Output 'もう一度実行する' "$($scenario.Id): することがない"
+                    Assert-True (-not [System.IO.File]::Exists((Join-Path $f.State 'build-args.txt'))) "$($scenario.Id): ビルドを始めている"
+                }
             }
         }
 
@@ -439,6 +463,13 @@ try {
         Add-DistFile $f $sumName
         Assert-Failure (Invoke-Build $f) 'utattemix.exe がない'
         Assert-Equal '' (Get-DistNames $f) '実行ファイルがないとき、dist に残っている'
+
+        $f = New-Fixture 'p9-no-separator'
+        Remove-Item -LiteralPath (Join-Path $f.State 'vox-separator.exe')
+        Add-DistFile $f $zipName
+        Add-DistFile $f $sumName
+        Assert-Failure (Invoke-Build $f) 'vox-separator.exe がない'
+        Assert-Equal '' (Get-DistNames $f) 'vox-separator.exe がないとき、dist に残っている'
 
         # ZIP を置いた後の失敗 (.sha256 の場所がフォルダで、置けない)。 置いた ZIP も残さない
         $f = New-Fixture 'p9-late'
@@ -504,7 +535,7 @@ try {
             '"--remap-path-prefix=' + $pair[0].Replace('\', '/') + '=' + $pair[1] + '"'
         }
         $expected = @(
-            'build', '--release', '-p', 'vox-app', '--locked', '--target', 'x86_64-pc-windows-msvc',
+            'build', '--release', '-p', 'vox-app', '-p', 'vox-separator', '--locked', '--target', 'x86_64-pc-windows-msvc',
             '--target-dir', (Join-Path $root 'target\package'),
             '--config', ('target.x86_64-pc-windows-msvc.rustflags=[' + ($flags -join ', ') + ']')
         )
