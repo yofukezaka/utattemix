@@ -1,4 +1,4 @@
-# 0063: ボーカル分離のモデルに蒸留版と本家版を採り、使う人がダウンロードする
+# 0065: ボーカル分離のモデルに蒸留版と本家版を採り、使う人がダウンロードする
 
 - 日付: 2026-12-30
 - 対象クレート: なし
@@ -55,7 +55,7 @@
   - 作者の回答: `I have changed the license to MIT on huggingface, that can apply to the Kim_Vocal_2 too, you are free to use these models and redistribute them in any way you like.` (質問は Kim_Vocal_2 の重みのライセンスについてである)。
 - audiojs の README は、ONNX の元が、上の版の `MelBandRoformer.ckpt` (SHA-256 `87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e`) だと書いている。 元の重みのその版のファイルと一致する。
 - 元の重みのリポジトリには、LICENSE のファイルも著作権の行もない。 著作権の行を求める Issue #18 のコメント (2026-12-25) には、確認した日の時点で回答がない。
-- 学習データ: 作者は、約 1400 曲で、公開していないものと回答し、`the dataset does include the tracks from open datasets MUSDB18 and MoisesDB though.` と書いている ([Issue #3](https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3))。 MUSDB18 には非商用の条件があり、その条件が重みに及ぶかは決着していない ([モデルの調査](../thoughts/2026-12-22-vocal-separation-model-survey.md))。
+- 学習データ: 作者は、約 1400 曲で、公開していないものと回答し、`the dataset does include the tracks from open datasets MUSDB18 and MoisesDB though.` と書いている ([Issue #3](https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3))。 MUSDB18 には非商用の条件があり、その条件が重みに及ぶかは決着していない。 学習済みモデルで商用の推論をするときにもデータセットの制限が及ぶかという問いに、MUSDB18 の管理側の 1 人 (sigsep のメンバー) は 2026-10-21 に「及ぶ」(`yes, they are`) と答えている ([モデルの調査](../thoughts/2026-12-22-vocal-separation-model-survey.md))。
 
 ### 処理速度と音質
 

@@ -705,7 +705,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 
 ### 分離モデルの管理（f225）
 
-分離のモデルを、使う人の操作でダウンロードし、選び、消す。画面の決まりは [spec.md](spec.md) の `## 設定画面`、HTTP と SHA-256 の選び方は [ADR 0062](adr/0062-model-download-winhttp-sha2.md)、モデルの採用は [ADR 0063](adr/0063-separation-models.md) による。
+分離のモデルを、使う人の操作でダウンロードし、選び、消す。画面の決まりは [spec.md](spec.md) の `## 設定画面`、HTTP と SHA-256 の選び方は [ADR 0062](adr/0062-model-download-winhttp-sha2.md)、モデルの採用は [ADR 0065](adr/0065-separation-models.md) による。
 
 #### ファイル（vox-io の `ModelFiles`）
 
