@@ -57,6 +57,7 @@ pub(crate) enum PlaceError {
 }
 
 /// `place` の結果。
+#[must_use = "登録せずに捨てると、置いた音源はすぐに掃除から守られなくなる"]
 pub(crate) struct PlacedSource {
     content: Placed,
     hold: SourceHold,
@@ -82,6 +83,7 @@ impl PlacedSource {
 }
 
 /// 登録した分離の結果。 トラックの追加が確定するか、結果を捨てるまで持つ。
+#[must_use = "トラックを加える前に捨てると、音源はすぐに掃除から守られなくなる"]
 pub(crate) struct AcceptedSource {
     #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) source: Source,

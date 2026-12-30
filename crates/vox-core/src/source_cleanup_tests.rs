@@ -1115,6 +1115,26 @@ fn f223_a_source_of_the_previous_project_is_removed_after_new_and_an_autosave() 
     assert!(!own.exists());
 }
 
+#[test]
+fn f223_the_sources_of_the_saved_project_survive_a_new_project_while_it_is_cleaned() {
+    let fs = ScriptFs::new();
+    let g = generated_project();
+    let mut rig = rig_with(&fs);
+    rig.open(&g.project);
+    put(&g.project.join("sources"), &junk_first());
+    let cleanup = fs.stop(Op::RemoveFile, &junk_first());
+    rig.start_save(&g.project, false);
+    assert_eq!(finish_save(&mut rig), vec![saved(&g.project)]);
+    cleanup.wait_arrived();
+
+    assert!(rig.session.new_project());
+    cleanup.release();
+    wait_cleanups(&mut rig.session);
+
+    assert!(source_in(&g.project, &l1_wav()).exists());
+    assert_reopens_with_the_sound(&g.project, &g.hash);
+}
+
 // ---- 掃除のスレッド ----
 
 #[test]

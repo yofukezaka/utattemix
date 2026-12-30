@@ -3036,6 +3036,11 @@ impl Session {
         self.registry = registry;
         self.loaded_paths.clear();
         self.publish_source_places();
+        // 掃除の最中の差し替え (復旧など) で参照の増えた音源は、始めた掃除が消さないようにする。 復旧の直後の
+        // 強制の自動保存が、同じ掃除より先に写すことがある
+        for hash in referenced_source_hashes(self.history.versions()) {
+            self.keep_from_running_cleanups(hash);
+        }
         self.render_stores.analysis = analysis;
         self.render_stores.pitch_marks = pitch_marks;
         self.vocal_alignments = vocal_alignments;
@@ -3680,7 +3685,9 @@ impl Session {
         ))
     }
 
-    /// `GeneratedIntake::place` の結果を登録する。 `None` は、もう登録簿にない (差し替えた後) ので捨てたこと。
+    /// `GeneratedIntake::place` の結果を登録する。 `None` は、「今あるものを使う」結果で、その登録がもうない
+    /// (差し替えた後の) とき。 新しく置いた結果は、差し替えた後の登録簿にも登録する (そのため、分離のジョブは差し替えで
+    /// キャンセルする)。
     #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn accept_placed(&mut self, placed: PlacedSource) -> Option<AcceptedSource> {
         let (content, hold) = placed.into_parts();

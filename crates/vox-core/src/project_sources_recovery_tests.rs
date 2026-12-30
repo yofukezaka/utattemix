@@ -12,7 +12,7 @@ use crate::generated_intake::{PlaceError, PlacedSource};
 use crate::generated_intake_tests::{
     accept, add_track, assert_reopens_with_the_sound, intake_of, place,
 };
-use crate::project_session::is_folder_locked;
+use crate::project_session::{is_folder_locked, lock_folder};
 use crate::project_sources_tests::{
     Generated, corrupted, file_name, generated_project, generated_project_with, place_of,
     put_source, relink, rig_with, sound, source_in,
@@ -1036,6 +1036,48 @@ fn f223_the_normal_autosave_does_not_copy_a_source_no_version_uses() {
     assert_eq!(rig.count(), 1);
     assert_eq!(fs.count(Op::CreateNew, &tmp_name(&l1_wav())), 0);
     assert_eq!(place_of(&rig.rig, &g.hash), d);
+}
+
+#[test]
+fn f223_a_source_recovered_while_the_session_cleanup_waits_is_not_removed_by_it() {
+    let fs = ScriptFs::new();
+    let Prepared {
+        g,
+        writer,
+        base,
+        origin: _origin,
+    } = prepared(State::Correct, State::Absent, &fs);
+    let mut app = app_with(base, writer, &fs);
+    // 復旧の前の自動保存で、自分のセッションのフォルダを作る
+    app.rig.rig.add_track(&[0.5]);
+    app.rig.tick_at(s(60));
+    let own = app.rig.folder();
+    // 次の自動保存の後の掃除は、残すものを決めてから、排他を取れるまで待つ
+    let guard = lock_folder(&own.join("sources"));
+    app.rig.set_volume(-3.0);
+    app.rig.tick_without_waiting(s(120));
+    app.poll_until("復旧の前の自動保存が終わらない", |session| {
+        !session.autosave_in_flight()
+    });
+    assert!(app.session().source_cleanup_running());
+
+    let leftover = app.only();
+    app.recover(&leftover);
+    app.poll_until("復旧で開けない", |session| !session.is_opening());
+
+    assert!(app.session().source_holds_for_test().holds_source(&g.hash));
+
+    drop(guard);
+    app.settle();
+
+    let copy = source_in(&own, &l1_wav());
+    assert_eq!(std::fs::read(&copy).ok(), Some(l1_wav()));
+    let mut again = crashed_again(&mut app);
+    let leftover = again.only();
+    again.recover(&leftover);
+    again.settle();
+    assert_eq!(again.session().registry().missing(&g.hash), None);
+    assert_eq!(sound(&mut again.rig.rig), L1_SAMPLES);
 }
 
 // ---- ログ ----

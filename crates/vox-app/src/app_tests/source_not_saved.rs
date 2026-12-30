@@ -11,7 +11,7 @@ use super::edit_during_save::{Entrance, SAVE, stayed};
 use super::project::{CONFIRM, poll_until};
 use super::*;
 
-const LEAD_MESSAGE: &str = "「lead」の音声をプロジェクトに入れられませんでした。 音声のファイルが見つからないか、読み込めないか、内容が変わっています。 ほかの内容は保存しました。";
+pub(super) const LEAD_MESSAGE: &str = "「lead」の音声をプロジェクトに入れられませんでした。 音声のファイルが見つからないか、読み込めないか、内容が変わっています。 ほかの内容は保存しました。";
 const CHORUS_MESSAGE: &str = "「chorus」の音声をプロジェクトに入れられませんでした。 音声のファイルが見つからないか、読み込めないか、内容が変わっています。 ほかの内容は保存しました。";
 const INST_MESSAGE: &str = "「inst」の音声をプロジェクトに入れられませんでした。 音声のファイルが見つからないか、読み込めないか、内容が変わっています。 ほかの内容は保存しました。";
 
@@ -108,7 +108,7 @@ fn removed_sources_scene(label: &str, tracks: &[(TrackRole, &str, Vec<u8>)]) -> 
 
 /// 「other」(音量 2 dB) を保存してから、中に置く音源の `lead` があるプロジェクトを開いて、音量を -3 dB にした場面。
 /// 音源のファイルは `file_state` のとおりにする。
-fn lead_scene(label: &str, file_state: LeadFile) -> (Fixture, Arc<ScriptFs>) {
+pub(super) fn lead_scene(label: &str, file_state: LeadFile) -> (Fixture, Arc<ScriptFs>) {
     let fs = ScriptFs::new();
     let mut fixture = Fixture::with_fs(label, Arc::clone(&fs));
     fixture.load_a();
@@ -136,7 +136,7 @@ fn lead_scene(label: &str, file_state: LeadFile) -> (Fixture, Arc<ScriptFs>) {
 
 /// `lead` の音源のファイルの状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LeadFile {
+pub(super) enum LeadFile {
     /// そのまま。 保存できる。
     Kept,
     /// 開いた後に消えた。 保存で写せない。
@@ -276,6 +276,27 @@ fn f223_t8_closing_during_the_save_stays_open_and_closes_the_second_time() {
 
             fixture.assert_went_on(entrance);
         }
+    }
+}
+
+#[test]
+fn f223_t8_an_edit_during_the_save_is_asked_only_when_the_operation_is_chosen_again() {
+    for entrance in ENTRANCES {
+        let (mut fixture, fs) = lead_scene("sns-edit", LeadFile::RemovedAfterOpening);
+        let stop = fixture.save_then(&fs, entrance);
+        fixture.set_volume(-6.0);
+
+        fixture.finish_save(&stop);
+        fixture.harness.run_steps(5);
+
+        assert_eq!(fixture.error_messages(), [LEAD_MESSAGE], "{entrance:?}");
+        assert!(!fixture.has_label(CONFIRM), "{entrance:?}: 確認は出ない");
+        assert_eq!(fixture.progress(), stayed(-6.0), "{entrance:?}: 進まない");
+
+        fixture.choose_entrance(entrance);
+
+        assert!(fixture.has_label(CONFIRM), "{entrance:?}: 確認が出る");
+        assert_eq!(fixture.progress(), stayed(-6.0), "{entrance:?}");
     }
 }
 
