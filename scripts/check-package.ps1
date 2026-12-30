@@ -17,7 +17,8 @@ $executableName = 'utattemix.exe'   # 版と、必ず入っている文字を確
 $documentNames = 'はじめにお読みください.txt', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt'
 # 許すのは、Windows 10 に最初から入っているものだけ。 VCRUNTIME、MSVCP、api-ms-win-crt-*、ucrtbase は入れない。
 # 例外は 2 つ。 dxcompiler.dll の api-ms-win-crt-* (ADR 0058) と、$onnxruntimeDlls の終わりの 4 つである。
-# この 4 つは、Windows 10 の最初の版 (10.0.10240) にあることを文書から確かめられないまま許している。
+# この 4 つは、Windows 10 の最初の版 (10.0.10240) にあることを文書から確かめられない。 分離を動かすのは
+# Windows 10 の 22H2 (10.0.19045) と Windows 11 だけなので、許す (ADR 0064)。
 # $allowedDlls はどのファイルにも許すので、実行ファイル (utattemix.exe、vox-separator.exe) が読み込むものだけを置く。
 # DLL だけが読み込むものは、$onnxruntimeDlls と $dxcompilerDlls に分け、その DLL にだけ許す。
 # 通信の DLL は、実行ファイルが読み込むものでも $allowedDlls に置かず、$utattemixDlls に分ける。
@@ -110,7 +111,8 @@ $onnxruntimeDlls = @(
     'api-ms-win-core-processtopology-l1-1-0.dll'         # 版の記載はない。 推定
 
     # 次の 4 つは、1507 (10.0.10240) にあることを、文書から推定できない。 古い Windows 10 では onnxruntime.dll を
-    # 読み込めないおそれがある。 確かめた実物の Windows 10 は 10.0.19045 (ADR 0058)
+    # 読み込めないおそれがあるが、10.0.19045 より古い Windows では分離を動かさない (ADR 0064。 判定は #468 が作る)。
+    # 確かめた実物の Windows 10 は 10.0.19045 (ADR 0058)
     'api-ms-win-core-file-l1-2-2.dll'                    # all devices で 10.0.10586 から
     'api-ms-win-core-libraryloader-l1-2-1.dll'           # all devices で 10.0.10586 から
     'api-ms-win-core-heap-l2-1-0.dll'                    # all devices で 10.0.14393 から

@@ -337,9 +337,10 @@ gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/<成果物の ID>"
 | 蒸留版の GPU | `melband-roformer-distilled-1` | `gpu` | 3 GB 以上が要る |
 | 本家版の GPU | `melband-roformer-full-1` | `gpu` | 6 GB 以上が要る |
 
-- 3 つの組は、Visual C++ のランタイムのない Windows 10 と 11 で確かめます。 片方しか用意できないときは、上の「確認の決まり」のとおりです。
-- その環境で GPU を使えないときは、蒸留版の CPU だけをそこで確かめ、GPU の 2 つの組は GPU のある PC で確かめます。 GPU の組をランタイムのない環境で確かめていないことを記録し、進めるかはユーザーが決めます。
-- **GPU のない仮想マシンでは、CPU だけを確かめます。** ソフトウェアの GPU での計算は、数時間かかっても終わらないことがありました ([ADR 0058](adr/0058-onnxruntime-webgpu.md) の「確認 4 の実行」)。 `vox-separator` はソフトウェアの GPU と専用メモリの足りない GPU を使わないので、`--device gpu` は終了コード 4 で終わる作りですが、仮想マシンでは確かめていません。
+- 分離を確かめる Windows は、Windows 10 の 22H2 (10.0.19045) と Windows 11 です。 ほかの Windows は、分離の対象にしません ([ADR 0064](adr/0064-separator-package.md) の `### 古い Windows 10`)。
+- 蒸留版の CPU は、Visual C++ のランタイムのない Windows 10 (22H2) と 11 で確かめます。 片方しか用意できないときは、上の「確認の決まり」のとおりです。
+- GPU の 2 つの組は、GPU のある PC で確かめます。 GPU の組をランタイムのない環境で確かめていないときは、そのことを記録し、進めるかはユーザーが決めます。
+- **仮想マシンと Windows サンドボックスでは、Windows 10 (22H2) と 11 のどちらも、蒸留版の CPU だけを確かめます。** ソフトウェアの GPU での計算は、数時間かかっても終わらないことがありました ([ADR 0058](adr/0058-onnxruntime-webgpu.md) の「確認 4 の実行」)。 `vox-separator` はソフトウェアの GPU と専用メモリの足りない GPU を使わないので、`--device gpu` は終了コード 4 で終わる作りですが、仮想マシンでは確かめていません。
 - GPU のある PC で CPU の動きを確かめるときも、`--device cpu` を指定します。 本家版は CPU では動きません。
 - 蒸留版の CPU は、メインメモリを 2 GB より多く使います。
 

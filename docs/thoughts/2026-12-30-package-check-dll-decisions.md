@@ -21,6 +21,8 @@
 
 A を選んだ。 依頼が、1507 より後の版のものは版を書いて報告すると定めている。 実物は Windows 10 の 10.0.19045 と Windows 11 で動いた (ADR 0058)。 どの版までを対象にするかは、このタスクの範囲では決めない。
 
+追記 (2026-12-31): 分離できるのは Windows 11 と Windows 10 の 22H2 (10.0.19045) だけとする方針になった。 それより古い Windows では分離を動かさないので、この 4 つが 1507 にあると言えないことは影響しない。 判定と画面は #468 が作る ([ADR 0064](../adr/0064-separator-package.md) の `### 古い Windows 10`)。
+
 ## 2. dev ビルドだけが読み込む `userenv.dll`
 
 `test-package.ps1 -WithBuild` の C4 で、dev の `utattemix.exe` が `userenv.dll` (`GetUserProfileDirectoryW`) を読み込み、「黒い窓」のほかに「追加の部品」でも落ちた。 配布のビルドは読み込まない。
