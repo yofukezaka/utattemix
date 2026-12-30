@@ -9,8 +9,9 @@
 | カラオケ音源 | `Karaoke` | 伴奏だけの音源。テンポ・拍の解析元 |
 | オリジナル音源 | `OriginalMix` | 原曲の完成音源（ボーカル入り）。ボーカル分離の入力 |
 | オリジナルボーカル | `OriginalVocal` | 原曲のボーカル。分離した結果か、ユーザーが別に読み込んだ音源 |
+| オリジナルカラオケ | `OriginalKaraoke` | 原曲から歌声を除いた伴奏。 ボーカル分離で作る。 テンポ、キー、歌い出しの判定には使わない |
 | 歌ってみたボーカル | `CoverVocal` | ユーザーが歌ったボーカル。編集・補正の対象 |
-| トラックの役割 | `TrackRole` | トラックがカラオケ音源・オリジナル音源・オリジナルボーカル・歌ってみたボーカルのどれか |
+| トラックの役割 | `TrackRole` | トラックがカラオケ音源・オリジナル音源・オリジナルボーカル・オリジナルカラオケ・歌ってみたボーカルのどれか |
 
 「ボーカル」とだけ書くと、オリジナルボーカルと歌ってみたボーカルのどちらか分からない。コードでも文書でも必ずどちらかを明記する。
 
@@ -306,7 +307,7 @@
 | パネルの境界の押し | `border_press` (`Borders`、`BorderPressPlugin`、`show`) (vox-app) | 右ペイン・下段・トラック一覧の境界の範囲の左ボタンの押し。 境界の操作だけを始め、下や近くの部品と自前の操作は始めない (f183) |
 | 配置の記憶 | `layout_memory` (`PaneSizes`、`SavedLayout`、`load`、`save`、`WindowMemory`、`normal_geometry_or_place`、`file_path`、`warn_if_unreadable`)、`log_bridge::EframeStorageLog` (vox-app) | ウィンドウの位置・大きさ・最大化と、上段の元の高さ、トラック一覧と右ペインの幅を覚え、次の起動で戻すこと。 プロジェクトには保存せず、設定フォルダの `window_layout.ron` に置く。 `WindowMemory` は、最小化していない間のウィンドウの状態の写しを持つ (#340) |
 | 行の縮小・展開 | `TimelineState::is_collapsed`・`toggle_collapsed`、`track_list::toggled_track`、`LANE_HEIGHT`・`COLLAPSED_LANE_HEIGHT` | トラック一覧の行と波形のレーンを、高さ 96 px (展開) と 44 px (縮小) で切り替えること (f209)。 行の最上段を押して切り替える。 時間の軸の拡大・縮小 (`ホイールの拡大・縮小` など) とは別のもの。 UI の状態で、保存せず、「元に戻す」の対象にしない |
-| 種類の表記 | `track_list::kind_labels` | トラック一覧の行の最上段に出す英字の表記。 `KARAOKE`、`VOCAL nn` (歌ってみたボーカルだけを表示の順に数えた番号)、`ORIGINAL`、`ORIGINAL VOCAL`。 メニューの日本語の役割名 (`ROLE_LABELS`) とは別 |
+| 種類の表記 | `track_list::kind_labels` | トラック一覧の行の最上段に出す英字の表記。 `KARAOKE`、`VOCAL nn` (歌ってみたボーカルだけを表示の順に数えた番号)、`ORIGINAL`、`ORIGINAL VOCAL`、`ORIGINAL KARAOKE`。 メニューの日本語の役割名 (`ROLE_LABELS`) とは別 |
 | `MUTE`・`SOLO` | `theme::toggle_button` (`widgets.rs`)、`TrackListAction::SetMute`・`SetSolo` | トラック一覧の行の、ミュートとソロを切り替えるボタン。 「詳細」のチェックボックス「ミュート」「ソロ」と同じ値を変える |
 | 音量の吹き出し | `volume_text`、`InspectorState::pressed_track_volume`、`VoxApp::track_volume_key`、`TrackVolumeSlider`、`Layout::track_volume_sliders` | トラック一覧の音量スライダーを押している間と、枠のあるこのスライダーで ← / → を押してから 1 秒間 (f212) だけ、今の音量を `-6.0 dB` の形で最前面に出す吹き出し (f209)。 見た目はツールチップと同じで、押す操作は受けない。 「詳細」の音量には出さない |
 | 下段のタブ | `LowerTab` | 下段で表示するもの。 ボーカル編集 (`VocalEditor`) とミキサー (`MixerTab`) |

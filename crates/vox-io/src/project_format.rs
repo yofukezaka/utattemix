@@ -494,6 +494,7 @@ fn role_name(role: TrackRole) -> &'static str {
         TrackRole::Karaoke => "Karaoke",
         TrackRole::OriginalMix => "OriginalMix",
         TrackRole::OriginalVocal => "OriginalVocal",
+        TrackRole::OriginalKaraoke => "OriginalKaraoke",
         TrackRole::CoverVocal => "CoverVocal",
     }
 }
@@ -503,6 +504,7 @@ fn role_from_name(name: &str) -> Option<TrackRole> {
         "Karaoke" => Some(TrackRole::Karaoke),
         "OriginalMix" => Some(TrackRole::OriginalMix),
         "OriginalVocal" => Some(TrackRole::OriginalVocal),
+        "OriginalKaraoke" => Some(TrackRole::OriginalKaraoke),
         "CoverVocal" => Some(TrackRole::CoverVocal),
         _ => None,
     }

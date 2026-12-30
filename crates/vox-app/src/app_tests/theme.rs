@@ -417,6 +417,63 @@ fn c6_reorder_is_display_only() {
     assert_eq!(fixture.row_ids(), [TrackId(3), TrackId(4), TrackId(2)]);
 }
 
+// ---- f222: オリジナルカラオケの行 (T1) ----
+
+#[test]
+fn original_karaoke_row_shows_its_kind_and_takes_the_usual_operations() {
+    let mut fixture = Fixture::new("original-karaoke-row");
+    fixture.load_roles(&[KARAOKE_ITEM]);
+    // このトラックを読み込む項目はないので、読み込んだ音源を指すトラックをコマンドで加える
+    let source = fixture.track_at(0).source;
+    assert!(fixture.session_mut().apply(Command::AddTrack {
+        role: TrackRole::OriginalKaraoke,
+        source,
+        name: "ok".to_string(),
+    }));
+    fixture.harness.run();
+    assert_eq!(fixture.label_count("ORIGINAL KARAOKE"), 1);
+    assert_eq!(
+        fixture.app().layout().track_strips,
+        [
+            (TrackId(1), KARAOKE_COLOR),
+            (TrackId(2), ORIGINAL_KARAOKE_COLOR)
+        ]
+    );
+
+    assert!(!fixture.track_at(1).mute);
+    fixture.click_button("「ok」をミュート");
+    assert!(fixture.track_at(1).mute);
+    assert!(!fixture.track_at(1).solo);
+    fixture.click_button("「ok」をソロ");
+    assert!(fixture.track_at(1).solo);
+
+    // 音量、名前、開始位置、削除
+    let track = TrackId(2);
+    for command in [
+        Command::SetVolume { track, db: -6.0 },
+        Command::SetName {
+            track,
+            name: "renamed".to_string(),
+        },
+        Command::SetOffset {
+            track,
+            samples: FrameOffset(8000),
+        },
+    ] {
+        assert!(fixture.session_mut().apply(command.clone()), "{command:?}");
+    }
+    fixture.harness.run();
+    let changed = fixture.track_at(1);
+    assert_eq!(changed.volume_db, -6.0);
+    assert_eq!(changed.name, "renamed");
+    assert_eq!(changed.offset, FrameOffset(8000));
+    assert!(fixture.has_label("renamed"));
+    assert!(fixture.session_mut().apply(Command::RemoveTrack { track }));
+    fixture.harness.run();
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(fixture.label_count("ORIGINAL KARAOKE"), 0);
+}
+
 // ---- f193: 役割の段の順 (T1、T3、T5、T7) ----
 
 #[test]

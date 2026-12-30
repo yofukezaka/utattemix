@@ -136,12 +136,14 @@ const COVER_VOCAL_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
 const KARAOKE_COLOR: Color32 = Color32::from_rgb(0x4F, 0xD1, 0xC5);
 const ORIGINAL_MIX_COLOR: Color32 = Color32::from_rgb(0xB7, 0x9C, 0xFF);
 const ORIGINAL_VOCAL_COLOR: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
-/// 4 つの役割の色 (波形を見つけるときに、どの役割の色でもよい場合に使う)。
-const ROLE_COLORS: [Color32; 4] = [
+const ORIGINAL_KARAOKE_COLOR: Color32 = Color32::from_rgb(0xB8, 0xD4, 0x5A);
+/// 5 つの役割の色 (波形を見つけるときに、どの役割の色でもよい場合に使う)。
+const ROLE_COLORS: [Color32; 5] = [
     COVER_VOCAL_COLOR,
     KARAOKE_COLOR,
     ORIGINAL_MIX_COLOR,
     ORIGINAL_VOCAL_COLOR,
+    ORIGINAL_KARAOKE_COLOR,
 ];
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。
@@ -977,7 +979,7 @@ impl Fixture {
             .count()
     }
 
-    /// 波形の縦線 (役割の色 4 つのどれかの縦線) の `(タイムラインの左端からの x, 長さ)`。
+    /// 波形の縦線 (役割の色 5 つのどれかの縦線) の `(タイムラインの左端からの x, 長さ)`。
     fn waveform_lines(&self) -> Vec<(f32, f32)> {
         ROLE_COLORS
             .into_iter()

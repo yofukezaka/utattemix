@@ -43,7 +43,7 @@ impl Fixture {
         fixture
     }
 
-    /// 色が役割の色 4 つのどれかの縦線 (波形) のうち、y が `top` 以上 `bottom` 以下にあるものの個数。
+    /// 色が役割の色 5 つのどれかの縦線 (波形) のうち、y が `top` 以上 `bottom` 以下にあるものの個数。
     fn waveform_lines_between(&self, top: f32, bottom: f32) -> usize {
         ROLE_COLORS
             .into_iter()

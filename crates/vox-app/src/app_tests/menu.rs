@@ -593,6 +593,27 @@ fn m3_track_menu_loads_each_role() {
 }
 
 #[test]
+fn m3_track_menu_has_no_item_to_load_an_original_karaoke() {
+    let mut fixture = Fixture::new("m3-no-original-karaoke");
+    fixture.open_menu(&["トラック"]);
+    let loads: Vec<String> = fixture
+        .popup_labels()
+        .into_iter()
+        .filter(|label| label.ends_with("を読み込む…"))
+        .collect();
+    assert_eq!(
+        loads,
+        [
+            "カラオケ音源を読み込む…",
+            "歌ってみたボーカルを読み込む…",
+            "オリジナル音源を読み込む…",
+            "オリジナルボーカルを読み込む…",
+        ]
+    );
+    assert!(fixture.menu_item("オリジナルカラオケを読み込む…").is_none());
+}
+
+#[test]
 fn m3_delete_track_enabled_only_with_selection() {
     let mut fixture = Fixture::new("m3-delete");
     // トラックがないとき

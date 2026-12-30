@@ -400,6 +400,17 @@ mod tests {
     }
 
     #[test]
+    fn an_original_karaoke_is_not_the_used_karaoke() {
+        let only =
+            Document::new().with_track_added(TrackRole::OriginalKaraoke, hash(1), "o".to_string());
+        assert!(only.used_karaoke().is_none());
+        assert_eq!(only.tempo().origin, TempoOrigin::Fixed(Seconds(0.0)));
+
+        let both = only.with_track_added(TrackRole::Karaoke, hash(2), "k".to_string());
+        assert_eq!(both.used_karaoke().map(|track| track.id), Some(TrackId(2)));
+    }
+
+    #[test]
     fn add_track_keeps_previous_version_unchanged() {
         let first = Document::new().with_track_added(TrackRole::Karaoke, hash(1), "a".to_string());
         let _second = first.with_track_added(TrackRole::CoverVocal, hash(2), "b".to_string());

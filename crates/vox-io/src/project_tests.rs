@@ -567,6 +567,7 @@ fn s1_project_json_writes_every_role_name() {
         TrackRole::Karaoke,
         TrackRole::OriginalMix,
         TrackRole::OriginalVocal,
+        TrackRole::OriginalKaraoke,
         TrackRole::CoverVocal,
     ];
     let tracks: Vec<Arc<Track>> = roles
@@ -578,7 +579,7 @@ fn s1_project_json_writes_every_role_name() {
             Arc::new(t)
         })
         .collect();
-    let document = Document::from_parts(tracks, TrackId(5));
+    let document = Document::from_parts(tracks, TrackId(6));
     let history = HistoryData {
         versions: vec![document.clone()],
         current: 0,
@@ -594,8 +595,23 @@ fn s1_project_json_writes_every_role_name() {
         .collect();
     assert_eq!(
         names,
-        vec!["Karaoke", "OriginalMix", "OriginalVocal", "CoverVocal"]
+        vec![
+            "Karaoke",
+            "OriginalMix",
+            "OriginalVocal",
+            "OriginalKaraoke",
+            "CoverVocal"
+        ]
     );
+    // 開き直すと、役割は同じに戻る
+    let reopened: Vec<TrackRole> = open_ok(&dir)
+        .project
+        .document
+        .tracks()
+        .iter()
+        .map(|t| t.role)
+        .collect();
+    assert_eq!(reopened, roles);
 }
 
 #[test]

@@ -8,6 +8,7 @@ pub enum TrackRole {
     Karaoke,
     OriginalMix,
     OriginalVocal,
+    OriginalKaraoke,
     CoverVocal,
 }
 
