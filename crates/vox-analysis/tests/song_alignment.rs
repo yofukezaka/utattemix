@@ -465,6 +465,29 @@ fn a_different_long_song_does_not_align() {
     assert_not_aligned(&align(&LONG_ORIGINAL, &karaoke), &NO_MATCH);
 }
 
+#[test]
+fn a_different_song_whose_chords_are_only_partly_alike_does_not_align() {
+    // 違う曲でも、和音がときどき重なると、短い続きや点の少ない対応ができる組
+    let random = |seed, seconds| backing(RATE, seed, seconds, BPM, 0);
+    let diatonic_90 = diatonic(104)[..at(90.0)].to_vec();
+    for (name, song, karaoke) in [
+        ("ハ長調 4", diatonic(4), diatonic_90),
+        ("乱数 17", random(17, 240.0), random(117, 240.0)),
+        ("乱数 23", random(23, 240.0), random(123, 240.0)),
+        ("乱数 23、90 秒", random(23, 240.0), random(123, 90.0)),
+    ] {
+        let result = align(&with_melody(RATE, &song), &karaoke);
+        assert!(
+            matches!(
+                &result,
+                Some((SongAlignment::NotAligned, details))
+                    if details.reason.is_some_and(|reason| NO_MATCH.contains(&reason))
+            ),
+            "{name}: {result:?}"
+        );
+    }
+}
+
 /// (和音の種、小節の数) の区間を順に並べた伴奏。 同じ種の区間は、同じ和音の列になる。
 fn arranged(sections: &[(u64, usize)]) -> Vec<f32> {
     let list: Vec<Vec<f64>> = sections
@@ -681,7 +704,7 @@ fn a_right_position_is_not_reported_as_another_tempo() {
         })
         .collect();
     assert!(
-        results.iter().any(|result| matches!(
+        results.iter().all(|result| matches!(
             result,
             Some((SongAlignment::Aligned(songs), _))
                 if (songs.position.0 + 40.0).abs() <= 0.01
