@@ -71,7 +71,7 @@ use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderStores;
-use crate::separation_job::SeparationFailure;
+use crate::separation_job::{SeparationFailure, SeparationOrder};
 use crate::separation_models::SeparationState;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::source_cleanup::{CleanupThread, SourceCleanup};
@@ -386,6 +386,8 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     pub(crate) deferred_events: Vec<SessionEvent>,
     pub(crate) separation: SeparationState,
+    /// 分離のプロセスを同時に 1 つにする順番の錠。
+    pub(crate) separation_order: Arc<SeparationOrder>,
     registry: SourceRegistry,
     /// 登録簿の写し。 ワーカーが読む。 `publish_source_places` だけが入れ替える。
     places: RegisteredPlaces,
@@ -600,6 +602,7 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             separation: SeparationState::default(),
+            separation_order: Arc::default(),
             registry: SourceRegistry::new(),
             places: RegisteredPlaces::default(),
             holds: SourceHolds::default(),

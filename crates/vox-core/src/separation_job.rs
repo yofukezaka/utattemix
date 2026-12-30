@@ -2,7 +2,10 @@
 //! `Session::complete_separation` が反映する。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::Duration;
 
 use vox_io::{Flow, ModelCheck, ModelFiles, PcmMap};
 use vox_model::{GeneratedFrom, SeparationModel, SourceHash, TrackId};
@@ -21,6 +24,9 @@ const CHECK_STAGE: usize = 0;
 const SEPARATE_STAGE: usize = 1;
 const VOCALS_STAGE: usize = 2;
 const INSTRUMENTAL_STAGE: usize = 5;
+
+/// 順番を待つ間に、キャンセルを見る間隔。
+const ORDER_POLL: Duration = Duration::from_millis(10);
 
 /// 分離が失敗した理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +47,62 @@ pub struct SeparationStatus {
     pub source: SourceHash,
     pub percent: u8,
     pub on_cpu_after_gpu: bool,
+}
+
+/// 分離のプロセスを同時に 1 つにする順番の錠。 `Session` が持ち、ジョブが共有する。
+#[derive(Default)]
+pub(crate) struct SeparationOrder {
+    running: Mutex<()>,
+    /// 順番が空かずに待った回数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) blocked: AtomicUsize,
+}
+
+impl SeparationOrder {
+    /// 順番が来るまで待つ。 待つ間もキャンセルを見て、要求されたら `None`。
+    fn wait(&self, is_cancelled: impl Fn() -> bool) -> Option<MutexGuard<'_, ()>> {
+        while !is_cancelled() {
+            match self.running.try_lock() {
+                Ok(turn) => return Some(turn),
+                // 前のジョブが panic しても、錠で守る値はないので続ける
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    self.blocked.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(ORDER_POLL);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// 分離の入力と出力の一時ファイル。 捨てると、消してから返す (成功、失敗、キャンセル、panic のどれも同じ)。
+struct TemporaryFiles<'a> {
+    intake: &'a GeneratedIntake,
+    input: SeparationFile,
+    vocals: SeparationFile,
+    instrumental: SeparationFile,
+}
+
+impl<'a> TemporaryFiles<'a> {
+    /// 場所を登録する。 ファイルは作らない。
+    fn register(intake: &'a GeneratedIntake) -> TemporaryFiles<'a> {
+        TemporaryFiles {
+            intake,
+            input: intake.separation_file(),
+            vocals: intake.separation_file(),
+            instrumental: intake.separation_file(),
+        }
+    }
+}
+
+impl Drop for TemporaryFiles<'_> {
+    fn drop(&mut self) {
+        for file in [&self.input, &self.vocals, &self.instrumental] {
+            self.intake.remove_separation_file(file);
+        }
+    }
 }
 
 /// 分離するオリジナル音源。 名前は始めた時点のもの。
@@ -74,6 +136,7 @@ pub(crate) struct SeparationJob {
     pub(crate) files: ModelFiles,
     pub(crate) separator: Arc<dyn VocalSeparator>,
     pub(crate) intake: GeneratedIntake,
+    pub(crate) order: Arc<SeparationOrder>,
     /// 音源のファイル (ログ用)。
     pub(crate) path: PathBuf,
     pub(crate) pcm: Arc<PcmMap>,
@@ -105,10 +168,11 @@ impl SeparationJob {
     }
 
     fn separate(&self, ctx: &JobContext) -> SeparationOutput {
+        let Some(_turn) = self.order.wait(|| ctx.is_cancelled()) else {
+            return Err(SeparationStop::Cancelled);
+        };
         self.check_model(ctx)?;
-        let input = self.intake.separation_file();
-        let vocals = self.intake.separation_file();
-        let instrumental = self.intake.separation_file();
+        let files = TemporaryFiles::register(&self.intake);
         let failed = SeparationStop::Failed(SeparationFailure::Other);
         self.intake.create_folder().map_err(|_| failed)?;
         let model_dir = self.files.model_dir(self.model);
@@ -120,9 +184,9 @@ impl SeparationJob {
             model: self.model,
             model_dir: &model_dir,
             device: self.device,
-            input: input.path(),
-            vocals: vocals.path(),
-            instrumental: instrumental.path(),
+            input: files.input.path(),
+            vocals: files.vocals.path(),
+            instrumental: files.instrumental.path(),
         };
         let progress = JobProgress {
             ctx,
@@ -132,8 +196,8 @@ impl SeparationJob {
             .separate(&request, &progress)
             .map_err(|_| failed)?;
         Ok(Box::new(SeparatedSources {
-            vocals: self.place(ctx, VOCALS_STAGE, &vocals)?,
-            instrumental: self.place(ctx, INSTRUMENTAL_STAGE, &instrumental)?,
+            vocals: self.place(ctx, VOCALS_STAGE, &files.vocals)?,
+            instrumental: self.place(ctx, INSTRUMENTAL_STAGE, &files.instrumental)?,
         }))
     }
 

@@ -9,15 +9,17 @@ use vox_engine::FakeOutput;
 use vox_io::{Flow, LoadObserver, Stage};
 use vox_model::{FrameOffset, GeneratedFrom, SourceHash, TrackId};
 
-use crate::autosave_tests::AutosaveRig;
+use crate::autosave_tests::{AutosaveRig, s};
 use crate::project_tests::{Rig, device};
 use crate::test_doubles::autosave_fs::ScriptAutosaveFs;
-use crate::test_doubles::separation::{FakeSeparator, SMALL_MODELS, place_small_model};
+use crate::test_doubles::separation::{
+    FakeSeparator, SMALL_MODELS, SeparateStep, place_small_model,
+};
 use crate::test_doubles::stop::StopSignal;
 use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, wait_idle};
 use crate::{
     Command, JobId, JobKind, JobStatus, ObserverHook, RemoveModelError, SeparationDevice,
-    SeparationStatus, Session, SessionConfig, SessionEvent, TrackRole,
+    SeparationError, SeparationStatus, Session, SessionConfig, SessionEvent, TrackRole,
 };
 
 // ---- 治具 ----
@@ -469,4 +471,174 @@ fn the_model_in_use_cannot_be_removed() {
         h.session().remove_separation_model(&SMALL_MODELS[0]),
         Ok(())
     );
+}
+
+// ---- 一時ファイル ----
+
+/// 自分のセッションの `sources\` にある、分離の一時ファイルの名前 (並べ替え済み)。
+fn temporary_files(harness: &mut Harness) -> Vec<String> {
+    let folder = harness.auto.folder().join("sources");
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("separation-"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn t6_no_temporary_file_remains() {
+    for step in [
+        SeparateStep::Succeed,
+        SeparateStep::Fail(SeparationError::Input),
+        SeparateStep::SucceedWithoutFiles,
+        SeparateStep::Panic,
+    ] {
+        let mut h = Harness::new();
+        h.separator.plan_separations([step]);
+        let hold = h.separator.hold_separation_at(0.5);
+        h.start();
+        hold.wait_arrived();
+        assert_eq!(temporary_files(&mut h).len(), 3, "{step:?}");
+        hold.release();
+
+        h.finish();
+
+        assert_eq!(temporary_files(&mut h), Vec::<String>::new(), "{step:?}");
+    }
+}
+
+// ---- キャンセル ----
+
+#[test]
+fn t6_cancel_adds_nothing_and_can_start_again() {
+    let mut h = Harness::new();
+    let history = h.session().history_len();
+    let hold = h.separator.hold_separation_at(0.5);
+    let id = h.start();
+    hold.wait_arrived();
+
+    h.session().cancel_job(id);
+
+    assert_eq!(h.session().separation_status(), None);
+    assert_eq!(h.finish(), []);
+    assert_eq!(h.session().history_len(), history);
+    assert_eq!(
+        tracks(h.session()),
+        vec![row("song", TrackRole::OriginalMix, 0)]
+    );
+    assert_eq!(temporary_files(&mut h), Vec::<String>::new());
+    assert_eq!(h.separate(), []);
+    assert_eq!(tracks(h.session()), separated("song", 0));
+}
+
+#[test]
+fn t6_closing_the_app_stops_the_separation() {
+    let mut h = Harness::new();
+    let hold = h.separator.hold_separation_at(0.5);
+    h.start();
+    hold.wait_arrived();
+
+    h.session().cancel_all_and_wait();
+
+    assert!(!h.session().has_running_jobs());
+    assert_eq!(h.session().separation_status(), None);
+    assert_eq!(temporary_files(&mut h), Vec::<String>::new());
+}
+
+/// 順番を待っているジョブがあるか、2 回目の分離が呼ばれるまで `poll` する。
+fn wait_for_the_second(h: &mut Harness) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while h.session().separation_waiting_for_test() == 0 && h.separator.separations().len() < 2 {
+        h.session().poll();
+        assert!(Instant::now() < deadline, "2 つ目が待たない");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn cancelled_and_restarted_never_run_together() {
+    let mut h = Harness::new();
+    let hold = h.separator.hold_separation_at(0.5);
+    let ending = h.separator.linger_after_cancel();
+    let first = h.start();
+    hold.wait_arrived();
+    h.session().cancel_job(first);
+    ending.wait_arrived();
+
+    h.start();
+    wait_for_the_second(&mut h);
+
+    assert_eq!(h.separator.separations().len(), 1, "前のプロセスが終わる前");
+    ending.release();
+    assert_eq!(h.finish(), []);
+    assert_eq!(h.separator.most_running_at_once(), 1);
+    assert_eq!(h.separator.separations().len(), 2);
+    assert_eq!(tracks(h.session()), separated("song", 0));
+}
+
+#[test]
+fn a_waiting_separation_stops_when_cancelled_while_the_other_process_runs() {
+    let mut h = Harness::new();
+    let hold = h.separator.hold_separation_at(0.5);
+    let ending = h.separator.linger_after_cancel();
+    let first = h.start();
+    hold.wait_arrived();
+    h.session().cancel_job(first);
+    ending.wait_arrived();
+    let second = h.start();
+    wait_for_the_second(&mut h);
+    assert_eq!(h.separator.separations().len(), 1);
+
+    h.session().cancel_job(second);
+
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while h.session().jobs().iter().any(|job| job.id == second) {
+        h.session().poll();
+        assert!(Instant::now() < deadline, "待っているジョブが終わらない");
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        h.session()
+            .jobs()
+            .iter()
+            .map(|job| job.id)
+            .collect::<Vec<_>>(),
+        [first]
+    );
+    ending.release();
+    assert_eq!(h.finish(), []);
+    assert_eq!(h.separator.separations().len(), 1);
+}
+
+#[test]
+fn t6_cleanups_during_the_separation_keep_the_files() {
+    let mut h = Harness::new();
+    let hold = h.separator.hold_separation_at(0.5);
+    h.start();
+    hold.wait_arrived();
+    let running = temporary_files(&mut h);
+    assert_eq!(running.len(), 3);
+    // 守られていない一時ファイルは掃除が消すので、掃除が走ったことが分かる
+    let stray = h
+        .auto
+        .folder()
+        .join("sources")
+        .join("separation-999999.wav");
+
+    for (step, name) in ["first", "second"].into_iter().enumerate() {
+        std::fs::write(&stray, b"stray").unwrap();
+        let project = h.auto.rig.dir(name);
+        h.auto.rig.save(&project);
+        h.auto.set_volume(-1.0 - step as f64);
+        h.auto.tick_at(s(60 * (step as u64 + 1)));
+        assert_eq!(temporary_files(&mut h), running, "{name}");
+    }
+
+    hold.release();
+    h.finish();
+    assert_eq!(tracks(h.session())[1..], separated("song", 0)[1..]);
 }

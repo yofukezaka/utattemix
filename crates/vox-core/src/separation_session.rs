@@ -54,6 +54,7 @@ impl Session {
             files: self.separation_model_files(),
             separator: Arc::clone(&self.config.vocal_separator),
             intake: self.generated_intake()?,
+            order: Arc::clone(&self.separation_order),
             path,
             pcm,
             sample_rate,
@@ -62,6 +63,14 @@ impl Session {
             target,
         };
         Some(self.start_job(job))
+    }
+
+    /// 順番を待っている分離のジョブの数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn separation_waiting_for_test(&self) -> usize {
+        self.separation_order
+            .blocked
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 自動で解析や分離を始める設定か。

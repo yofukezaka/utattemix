@@ -115,6 +115,20 @@ impl GeneratedIntake {
         SeparationFile { path, _hold: hold }
     }
 
+    /// 分離の一時ファイルを消す (ワーカーで呼ぶ)。 なければ何もしない。 消せなければログに残し、残りは掃除に任せる。
+    pub(crate) fn remove_separation_file(&self, file: &SeparationFile) {
+        match self.env.fs.remove_file(file.path()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    error = %error,
+                    path = %file.path().display(),
+                    "separation file not removed"
+                );
+            }
+            _ => {}
+        }
+    }
+
     /// `sources\` を作る (ワーカーで呼ぶ)。
     pub(crate) fn create_folder(&self) -> io::Result<()> {
         self.env.fs.create_dir_all(&self.sources_dir)
