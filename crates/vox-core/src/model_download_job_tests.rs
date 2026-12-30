@@ -5,10 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use vox_io::autosave_files::AutosaveFs;
 use vox_io::{FileOps, ReadSeek, RealFileOps};
 use vox_model::{SEPARATION_MODELS, SeparationModel};
 
+use crate::autosave::AutosaveSession;
+use crate::autosave_tests::PID;
+use crate::clock::Clock;
 use crate::model_download_job::file_url;
+use crate::recovery_tests::Writer;
+use crate::test_doubles::autosave_fs::ScriptAutosaveFs;
+use crate::test_doubles::clock::FakeClock;
 use crate::test_doubles::model_transport::{FakeTransport, Reply, Step};
 use crate::test_doubles::separation::{
     FakeSeparator, SMALL_MODELS, place_small_model, small_content,
@@ -17,7 +24,7 @@ use crate::test_doubles::stop::{StopHandle, StopPoint};
 use crate::test_support::{TempDir, WAIT_LIMIT, config, wait_idle};
 use crate::{
     JobKind, ModelDownloadFailure, ModelDownloadResult, Session, SessionConfig, SessionEvent,
-    TransportError,
+    TransportError, ViewSettings,
 };
 
 const DISTILLED: &SeparationModel = &SMALL_MODELS[0];
@@ -670,6 +677,24 @@ fn model_download_again_takes_only_the_files_that_are_not_right() {
 
 // ---- プロジェクトの差し替え ----
 
+/// `done` が成り立つまで `poll` し、出来事を `events` に足す。
+#[track_caller]
+fn poll_until(
+    session: &mut Session,
+    events: &mut Vec<SessionEvent>,
+    done: impl Fn(&Session, &[SessionEvent]) -> bool,
+) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        events.extend(session.poll());
+        if done(session, events) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "差し替えが終わらない");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn model_download_continues_across_a_new_project() {
     let tmp = TempDir::new("download-new-project");
@@ -683,6 +708,82 @@ fn model_download_continues_across_a_new_project() {
     waiting.release();
     assert_eq!(
         finished(wait_idle(&mut session)),
+        [("本家版", ModelDownloadResult::Completed)]
+    );
+    assert!(session.separation_model_is_downloaded(FULL));
+}
+
+#[test]
+fn model_download_continues_when_a_project_is_opened() {
+    let tmp = TempDir::new("download-open");
+    let transport = FakeTransport::new();
+    let (point, waiting) = StopPoint::new();
+    transport.hold_response("full.onnx", point);
+    let mut session = session(&tmp, &transport);
+    let project = tmp.path().join("p.voxproj");
+    assert!(session.save_project(
+        project.clone(),
+        ViewSettings::default(),
+        tmp.path().to_path_buf(),
+        false
+    ));
+    let mut events = Vec::new();
+    poll_until(&mut session, &mut events, |session, _| !session.is_saving());
+
+    start(&mut session, FULL);
+    waiting.wait_arrived();
+    assert!(session.open_project(project).is_some());
+    poll_until(&mut session, &mut events, |_, events| {
+        events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::ProjectOpened { .. }))
+    });
+    waiting.release();
+    events.extend(wait_idle(&mut session));
+    assert_eq!(
+        finished(events),
+        [("本家版", ModelDownloadResult::Completed)]
+    );
+    assert!(session.separation_model_is_downloaded(FULL));
+}
+
+#[test]
+fn model_download_continues_across_a_recovery() {
+    let tmp = TempDir::new("download-recover");
+    let root = tmp.path().join("autosave");
+    // 音源は書き手の一時フォルダにあるので、書き手は最後まで持つ
+    let mut writer = Writer::new();
+    writer.leftover(&root, "1000-42", 1000, None);
+    let transport = FakeTransport::new();
+    let (point, waiting) = StopPoint::new();
+    transport.hold_response("full.onnx", point);
+    let mut session = session(&tmp, &transport);
+    let mut autosave = AutosaveSession::start(
+        root,
+        FakeClock::new(0) as Arc<dyn Clock>,
+        ScriptAutosaveFs::new() as Arc<dyn AutosaveFs>,
+        PID,
+    );
+    let leftovers = autosave.scan_leftovers();
+    session.attach_autosave(autosave);
+
+    start(&mut session, FULL);
+    waiting.wait_arrived();
+    assert!(session.recover(&leftovers[0]).is_some());
+    let mut events = Vec::new();
+    poll_until(&mut session, &mut events, |session, events| {
+        events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::ProjectRecovered { .. }))
+            && !session.recovery_in_progress()
+            && !session.leftover_cleanup_running()
+            && !session.autosave_in_flight()
+    });
+    assert_eq!(session.document().tracks().len(), 2);
+    waiting.release();
+    events.extend(wait_idle(&mut session));
+    assert_eq!(
+        finished(events),
         [("本家版", ModelDownloadResult::Completed)]
     );
     assert!(session.separation_model_is_downloaded(FULL));

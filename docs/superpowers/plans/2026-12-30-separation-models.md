@@ -37,7 +37,7 @@
 | ジョブの種類 | `JobKind::DownloadModel` と `JobKind::ProbeGpu` を足す。 `ProbeGpu` は `PitchMarks` と同じく行を出さない。 どちらも `install` でキャンセルしない |
 | ホバーの説明 | `SeparationModel` の列から作る。 `runs_on_cpu` なら `GPU がない PC でも使えます`、そうでなければ `専用メモリが <n> GB 以上の GPU が要ります`。 列は必ずあるので、説明がないモデルはない |
 | 大きさの数 `<n>` | `min_gpu_bytes` を 10 億で割る。 割り切れれば整数、割り切れなければ小数 1 桁に切り上げる |
-| ウィンドウの幅 | 中身の幅 480 px。 まとまりの間 12 px、名前より下の行の字下げ 24 px (印 16 + 間 8) |
+| ウィンドウの幅 | 中身の幅 560 px。 まとまりの間 12 px、名前より下の行の字下げ 24 px (印 16 + 間 8) |
 | 応答の番号 | 200 は成功。 401、404、410 は「ファイルがない」(Hugging Face は、ないリポジトリに 401 を返す。 2026-12-30 に確認)。 ほかは「ほかの応答」。 HTTPS から HTTP への転送は WinHTTP がたどらず 3xx のまま返るので「ほかの応答」になる |
 | 契約の型と関数 | Task 1〜4 の Interfaces |
 
@@ -337,7 +337,7 @@ impl SeparationModelsWindow {
 - `削除` は、使用中は押せず `分離が終わると削除できます`。 押せるときのホバーは `もう一度ダウンロードすると、また使えます`。
 - `ダウンロード` を押せない理由は、`GPU を調べ終わるとダウンロードできます` → `ダウンロード済みです` の順に見る。 ダウンロードの間は `ダウンロードしています… <n>%` と `キャンセル` に替わる。
 - 選べないラジオボタンの理由は `GPU を調べ終わると選べます` と `この PC には、<名前>に使える GPU がありません`。
-- 長い文は 480 px で折り返す。
+- 長い文は 560 px で折り返す。
 
 - [ ] **Step 1: 画面のテストを書く**。 Task 2・3 の偽物を `SessionConfig` に渡す。 本物の一覧 (文面) と、小さなモデルの一覧 (動き) を使い分ける
   - T1: メニューが `["オーディオ設定…", "キャッシュ設定…", "ボーカル分離のモデル…"]`。 自己責任の文と、2 つのモデルの全行の literal。 3 つのホバー。 開いたまま再生と編集ができる
@@ -360,10 +360,12 @@ impl SeparationModelsWindow {
 ### Task 5: 文書とモデルの採用の ADR
 
 **Files:**
-- Create: `docs/adr/0063-separation-models.md`
+- Create: `docs/adr/0065-separation-models.md`
 - Modify: `docs/spec.md`、`docs/tech-spec.md`、`docs/tech-stack.md`、`docs/glossary.md`、`docs/design-system.md`、`docs/release.md` (配布物の確認に通信の項目が要る場合だけ)、`packaging/readme.txt`
 
-- [ ] **Step 1: ADR 0063** (`- 対象クレート: なし`)。 確認した日は 2026-12-30。 モデルごとに、出典の URL と版、許諾文の引用、学習データの条件の扱いを書く
+- ADR の番号は、0063 を #491、0064 を #512 が使うため、0065 にする。
+
+- [ ] **Step 1: ADR 0065** (`- 対象クレート: なし`)。 確認した日は 2026-12-30。 モデルごとに、出典の URL と版、許諾文の引用、学習データの条件の扱いを書く
   - 蒸留版: `musetric/mel-band-roformer-duality-student-onnx` @ `741b477ba585290d0a5ca6310ad44230be544c62` の README。 メタデータ `license: apache-2.0`、本文 `Apache-2.0, as the weights it is exported from.`。 LICENSE のファイルはない。 元の重み `musetric/mel-band-roformer-duality-student` の README に `Apache-2.0, as the teacher's weights it starts from.` と、学習の曲 2,829 曲が公開ライセンスで MUSDB18-HQ は評価だけに使うこと。 教師の `Aname-Tommy/Mel-Band-Roformer_Duality` は `license: apache-2.0`。 教師の学習データは、musetric の教師の ONNX の README が `Training-data provenance of the upstream weights is undocumented.` としている
   - 本家版: `audiojs/mel-roformer` @ `c1aba02c00a0bee852d6754fe6ede8164f90a4b3` の `LICENSE` (MIT、`Copyright (c) Kimberley Jensen`) と README の `MIT (LICENSE), as the checkpoint's repository states.`。 元の重み `KimberleyJSN/melbandroformer` @ `ac9b0614ab3cd7f77219e18ba494dfd93956c348` は `license: mit`。 作者の回答 (KimberleyJensen/Mel-Band-Roformer-Vocal-Model の Issue #18) `you are free to use these models and redistribute them in any way you like`。 学習データは、調査の記録のとおり MUSDB18 と MoisesDB を含む
   - 決定: 同梱せず、使う人がダウンロードする。 重みのライセンスで採用を判断し、学習データの条件は画面の文で知らせる。 版と SHA-256 を固定する。 既定は蒸留版
