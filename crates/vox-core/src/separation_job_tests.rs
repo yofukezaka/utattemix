@@ -1245,6 +1245,33 @@ fn t10_a_broken_model_starts_no_separation() {
     }
 }
 
+#[test]
+fn a_broken_model_is_told_even_when_cancelled_while_it_is_removed() {
+    let fs = ScriptFs::new();
+    let for_session = fs.clone();
+    let mut h = Harness::configured(FakeSeparator::with_gpu(GPU_BYTES), |config| {
+        config.models_fs = for_session;
+    });
+    let model = &SMALL_MODELS[0];
+    let core = h.session().separation_model_files().model_dir(model);
+    std::fs::write(core.join("core.onnx"), b"distilled corE").unwrap();
+    let removal = fs.stop(Op::RemoveFile, "core.onnx");
+    let id = h.start();
+    removal.wait_arrived();
+
+    h.session().cancel_job(id);
+    removal.release();
+
+    assert_eq!(
+        h.finish(),
+        [SessionEvent::SeparationModelBroken {
+            model,
+            removed: true
+        }]
+    );
+    assert!(!h.session().separation_model_is_downloaded(model));
+}
+
 // ---- 始める前の失敗 ----
 
 #[test]

@@ -377,6 +377,11 @@ impl JobDefinition for SeparationJob {
         }
     }
 
+    /// モデルを消した (消せなかった) ことは、途中でキャンセルされても知らせて、ダウンロード済みの状態を直す。
+    fn keeps_result_when_cancelled(&self, output: &SeparationOutput) -> bool {
+        matches!(output, Err(SeparationStop::ModelBroken(_)))
+    }
+
     fn apply(
         &self,
         _id: JobId,
