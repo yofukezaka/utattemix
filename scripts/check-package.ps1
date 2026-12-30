@@ -16,7 +16,10 @@ $ErrorActionPreference = 'Stop'
 $executableName = 'utattemix.exe'   # 版と、必ず入っている文字を確かめる実行ファイル
 $documentNames = 'はじめにお読みください.txt', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt'
 # 許すのは、Windows 10 に最初から入っているものだけ。 VCRUNTIME、MSVCP、api-ms-win-crt-*、ucrtbase は入れない。
-# dxcompiler.dll の api-ms-win-crt-* だけは例外で、下の $dxcompilerCrtDlls に分ける (ADR 0058)。
+# 例外は 2 つ。 dxcompiler.dll の api-ms-win-crt-* (ADR 0058) と、$onnxruntimeDlls の終わりの 4 つである。
+# この 4 つは、Windows 10 の最初の版 (10.0.10240) にあることを文書から確かめられないまま許している。
+# $allowedDlls はどのファイルにも許すので、実行ファイル (utattemix.exe、vox-separator.exe) が読み込むものだけを置く。
+# DLL だけが読み込むものは、$onnxruntimeDlls と $dxcompilerDlls に分け、その DLL にだけ許す。
 # 足すときは、Windows 10 に入っていることを Microsoft の文書で確かめ、理由をここに書く。
 # 下の各行は、「推定」と書いた行を除き、確かめた文書 (https://learn.microsoft.com/en-us/ の下) と、そこに書かれた最初の版。
 #   関数の文書は、Requirements の表の DLL の行を見た
@@ -49,11 +52,12 @@ $allowedDlls = @(
     #   10.0.10240 で l1-1-1 に入り、10.0.16299 で l1-1-0 に移った)
     'api-ms-win-core-winrt-error-l1-1-0.dll'  # 8 と 8.1 の一覧にある。 1507〜1703 は推定
     'd3d12.dll'             # all devices の D3D12CreateDevice (10.0.10240)
-    'advapi32.dll'          # windows/win32/api/evntprov/nf-evntprov-eventregister (Windows Vista)
-    'dbghelp.dll'           # windows/win32/debug/dbghelp-versions (サポートされるすべての版の Windows にある。 版の記載はない)
+)
 
-    # ここから下は onnxruntime.dll が読み込む API セット。 版は、出典がその名前を載せる最初の版。
-    # 10.0.10240 が 1507、10.0.10586 が 1511、10.0.14393 が 1607、10.0.16299 が 1709
+# onnxruntime.dll だけに許すもの。 版は、出典がその名前を載せる最初の版。
+# 10.0.10240 が 1507、10.0.10586 が 1511、10.0.14393 が 1607、10.0.16299 が 1709
+$onnxruntimeDlls = @(
+    'dbghelp.dll'           # windows/win32/debug/dbghelp-versions (サポートされるすべての版の Windows にある。 版の記載はない)
 
     # all devices が、この名前を 10.0.10240 で載せる
     'api-ms-win-core-handle-l1-1-0.dll'                  # 10.0.10240
@@ -109,8 +113,10 @@ $allowedDlls = @(
     'api-ms-win-core-kernel32-legacy-l1-1-6.dll'
 )
 
-# dxcompiler.dll だけに許す UCRT。 cpp/windows/universal-crt-deployment: Windows 10 からは OS の一部 (10.0.10240)
-$dxcompilerCrtDlls = @(
+# dxcompiler.dll だけに許すもの
+$dxcompilerDlls = @(
+    'advapi32.dll'          # windows/win32/api/evntprov/nf-evntprov-eventregister (Windows Vista)
+    # ここから UCRT。 cpp/windows/universal-crt-deployment: Windows 10 からは OS の一部 (10.0.10240)
     'api-ms-win-crt-convert-l1-1-0.dll'
     'api-ms-win-crt-environment-l1-1-0.dll'
     'api-ms-win-crt-filesystem-l1-1-0.dll'
@@ -124,15 +130,15 @@ $dxcompilerCrtDlls = @(
     'api-ms-win-crt-utility-l1-1-0.dll'
 )
 
-# ZIP に入れる実行ファイルと DLL。 中身が増えるときは、ここに行を足す。 ここにある DLL は、どれから読み込んでもよい
+# ZIP に入れる実行ファイルと DLL。 中身が増えるときは、ここに行を足す
 #   CheckSubsystem: 黒い窓が出ない形かを見るか。 DLL は見ない
 #   ExtraAllowed:   このファイルだけに、追加で許す DLL
 #   Required:       検査が壊れて、いつも合格になることを防ぐ。 必ず読み込むので、同じ読み方で見つけられること
 $binaries = [ordered]@{
     'utattemix.exe'     = @{ CheckSubsystem = $true; ExtraAllowed = @(); Required = 'KERNEL32.dll' }
     'vox-separator.exe' = @{ CheckSubsystem = $true; ExtraAllowed = @(); Required = 'KERNEL32.dll' }
-    'onnxruntime.dll'   = @{ CheckSubsystem = $false; ExtraAllowed = @(); Required = 'KERNEL32.dll' }
-    'dxcompiler.dll'    = @{ CheckSubsystem = $false; ExtraAllowed = $dxcompilerCrtDlls; Required = 'KERNEL32.dll' }
+    'onnxruntime.dll'   = @{ CheckSubsystem = $false; ExtraAllowed = $onnxruntimeDlls; Required = 'KERNEL32.dll' }
+    'dxcompiler.dll'    = @{ CheckSubsystem = $false; ExtraAllowed = $dxcompilerDlls; Required = 'KERNEL32.dll' }
 }
 
 # 検査が壊れて、いつも合格になることを防ぐ。 utattemix.exe に必ずある文字を、同じ探し方で見つけられること
@@ -366,7 +372,7 @@ function Test-Binary([string]$Path, [byte[]]$Bytes, [string]$Name, [string]$Vers
         Add-Failure '追加の部品' "${Name}: 読み込みの表を読めない: $($_.Exception.Message)"
         return
     }
-    $allowed = $allowedDlls + @($binaries.Keys) + $rule.ExtraAllowed
+    $allowed = $allowedDlls + $rule.ExtraAllowed
     foreach ($dll in @($imported) + @($delayed) | Where-Object { $_ }) {
         if ($dll -notin $allowed) { Add-Failure '追加の部品' "${Name}: 許した一覧にない DLL を読み込む: $dll" }
     }

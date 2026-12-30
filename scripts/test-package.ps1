@@ -614,9 +614,13 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         Set-TextFile (Join-Path $f.Root 'scripts/get-package-dlls.ps1') @'
 $directory = Join-Path (Split-Path -Parent $PSScriptRoot) 'stub-dlls'
 [void][System.IO.Directory]::CreateDirectory($directory)
-foreach ($pair in @(, @('onnxruntime.dll', 'fake onnxruntime')) + @(, @('dxcompiler.dll', 'changed after the check'))) {
-    $path = Join-Path $directory $pair[0]
-    [System.IO.File]::WriteAllText($path, $pair[1])
+$contents = [ordered]@{
+    'onnxruntime.dll' = 'fake onnxruntime'
+    'dxcompiler.dll'  = 'changed after the check'
+}
+foreach ($name in $contents.Keys) {
+    $path = Join-Path $directory $name
+    [System.IO.File]::WriteAllText($path, $contents[$name])
     Write-Output $path
 }
 '@
@@ -1093,8 +1097,21 @@ foreach ($pair in @(, @('onnxruntime.dll', 'fake onnxruntime')) + @(, @('dxcompi
             Assert-Check $result @('追加の部品')
             Assert-Contains $result.Output "NG 追加の部品: dxcompiler.dll: 許した一覧にない DLL を読み込む: $denied" "許している: $($result.Output)"
         }
-        # 同じ ZIP に入れた DLL は読み込んでよい
-        Assert-Check (Test-Replaced $separatorKey (Add-DelayImport (Copy-Entries)[$separatorKey] 'onnxruntime.dll'))
+        # DLL だけが読み込むものは、実行ファイルには許さない
+        $heap = 'api-ms-win-core-heap-l2-1-0.dll'
+        Assert-Check (Test-Replaced $onnxKey (Add-DelayImport (Copy-Entries)[$onnxKey] $heap))
+        foreach ($key in $exeKey, $separatorKey) {
+            # advapi32.dll は dxcompiler.dll だけが読み込む
+            foreach ($denied in $heap, 'advapi32.dll') {
+                $result = Test-Replaced $key (Add-DelayImport (Copy-Entries)[$key] $denied)
+                Assert-Check $result @('追加の部品')
+                Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $denied" "実行ファイルに許している: $($result.Output)"
+            }
+        }
+        # 同じ ZIP の DLL も、読み込みの表では読み込まないので、許さない (onnxruntime.dll は実行時にフォルダを付けて読む)
+        $result = Test-Replaced $separatorKey (Add-DelayImport (Copy-Entries)[$separatorKey] 'onnxruntime.dll')
+        Assert-Check $result @('追加の部品')
+        Assert-Contains $result.Output 'NG 追加の部品: vox-separator.exe: 許した一覧にない DLL を読み込む: onnxruntime.dll' "同じ ZIP の DLL を許している: $($result.Output)"
     }
 
     Invoke-Case 'C14' {
