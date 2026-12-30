@@ -4,7 +4,7 @@
 # -AllowBuildTools は、Enterprise がないときに Build Tools を使う。 確認用で、作った DLL は配ってはいけない。
 #
 # 出力: <WorkDirectory>/out/onnxruntime.dll と .sha256。 標準出力に、大きさ、SHA-256、読み込む DLL、
-# リンクした静的ライブラリを出す。 どの段も、失敗したら 0 でない終了コードで終わる。
+# リンクの指定にある .lib を出す。 どの段も、失敗したら 0 でない終了コードで終わる。
 # DLL にはビルドしたフォルダの絶対パスが入るので、ユーザーのフォルダ、CARGO_HOME、リポジトリの下では作らない。
 
 param(
@@ -33,7 +33,7 @@ $pythonPackages = @(
 
 # 読み込んではいけない DLL。 Visual C++ のランタイム、UCRT、通信 (使用状況の収集) に使うもの
 $forbiddenImports = [ordered]@{
-    'Visual C++ のランタイム' = '\A(vcruntime|msvcp|msvcr|concrt|vccorlib|vcomp|vcamp)[0-9]'
+    'Visual C++ のランタイム' = '\A((vcruntime|msvcp|msvcr|concrt|vccorlib|vcomp|vcamp|mfcm?|atl)[0-9]|libomp|msvcrtd?\.dll\z)'
     'UCRT'                    = '\A(api-ms-win-crt-|ucrtbase)'
     '通信'                    = '\A(winhttp|wininet)\.dll\z'
 }
@@ -114,7 +114,9 @@ function Get-OrtSource([string]$Directory) {
     Assert-ExitCode 'git init'
     # 確認に使ったビルドと同じ行末にする
     git -C $Directory config core.autocrlf true
+    Assert-ExitCode 'git config core.autocrlf'
     git -C $Directory config core.longpaths true
+    Assert-ExitCode 'git config core.longpaths'
     git -C $Directory fetch --quiet --depth 1 $ortRepository $ortCommit
     Assert-ExitCode 'ONNX Runtime の取得'
     git -C $Directory checkout --quiet --detach FETCH_HEAD
@@ -222,7 +224,8 @@ function Find-PrivatePlaces([byte[]]$Bytes, [string]$Root) {
     }
 }
 
-# build.ninja から、onnxruntime.dll のリンクに渡す静的ライブラリの名前を読む
+# build.ninja から、onnxruntime.dll のリンクの指定にある .lib の名前を読む。 静的ライブラリのほかに、DLL を読み込むための
+# .lib (kernel32.lib など) も含む。 指定に書かれない C と C++ のランタイムと、ヘッダーだけの部品は出ない
 function Get-LinkedLibraries([string]$NinjaContent) {
     $block = [regex]::Match($NinjaContent,
         '(?m)^build onnxruntime\.dll[^\r\n]*: CXX_SHARED_LIBRARY_LINKER__onnxruntime_[^\r\n]*(?:\r?\n  [^\r\n]*)*')
@@ -276,7 +279,7 @@ $dependencies.Normal | ForEach-Object { "  $_" }
 Write-Output "遅延の読み込み ($($dependencies.Delayed.Count) 個):"
 $dependencies.Delayed | ForEach-Object { "  $_" }
 $libraries = @(Get-LinkedLibraries ([System.IO.File]::ReadAllText((Join-Path $releaseDirectory 'build.ninja'))))
-Write-Output "リンクした静的ライブラリ ($($libraries.Count) 個):"
+Write-Output "リンクの指定にある .lib ($($libraries.Count) 個。 読み込み用を含む。 C と C++ のランタイムとヘッダーだけの部品は出ない):"
 $libraries | ForEach-Object { "  $_" }
 
 $failures = @(
@@ -293,5 +296,9 @@ $outDirectory = Join-Path $work 'out'
 [void][System.IO.Directory]::CreateDirectory($outDirectory)
 Copy-Item -LiteralPath $dll -Destination $outDirectory
 [System.IO.File]::WriteAllText((Join-Path $outDirectory 'onnxruntime.dll.sha256'), "$hash  onnxruntime.dll`n")
-Write-Output '合格: out/onnxruntime.dll'
+if ($visualStudio.Product -eq 'Enterprise') {
+    Write-Output '合格: out/onnxruntime.dll'
+} else {
+    Write-Output "確認用。 配ってはいけない ($($visualStudio.Product) で作った): out/onnxruntime.dll"
+}
 exit 0

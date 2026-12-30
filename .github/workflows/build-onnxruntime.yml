@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       keep_artifact:
-        description: 作った DLL を成果物として残す
+        description: 作った DLL を成果物として残す (公開リポジトリなので、誰でも取れるようになる。 了承を得てから使う)
         type: boolean
         default: false
 
