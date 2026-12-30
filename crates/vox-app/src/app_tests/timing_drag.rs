@@ -727,7 +727,7 @@ fn losing_focus_during_a_horizontal_drag_commits_it() {
 }
 
 #[test]
-fn replacing_the_document_during_a_horizontal_drag_does_not_commit_it() {
+fn replacing_the_document_during_a_horizontal_drag_asks_and_leaves_the_new_document_alone() {
     let mut fixture = lone("td-replace");
     let press = at(&fixture, 115.0, BODY_Y);
     fixture.press_with(press, NONE);

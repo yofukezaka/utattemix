@@ -918,7 +918,7 @@ fn rf6_closing_the_window_commits_a_drag_and_ends_the_press() {
 }
 
 #[test]
-fn rf6_replacing_the_document_during_a_drag_discards_it() {
+fn rf6_replacing_the_document_during_a_drag_asks_and_leaves_the_new_document_alone() {
     let mut fixture = Fixture::scale_fixture("rf6-replace", &[]);
     fixture.select_notes_for_scale(&[1], Some(1));
     let start = fixture.scale_slider_at(NoteScaleKind::Modulation, 100.0);

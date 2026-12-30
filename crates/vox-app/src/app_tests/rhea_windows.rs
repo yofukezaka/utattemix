@@ -485,7 +485,7 @@ fn dialogs() -> Vec<(&'static str, Harness<'static, ()>, Vec<&'static str>)> {
         (
             "変更の保存",
             dialog_scene(|ctx| {
-                confirm_dialog::unsaved_changes(ctx);
+                confirm_dialog::unsaved_changes(ctx, "変更を保存しますか?");
             }),
             vec!["保存する", "保存しない", "キャンセル"],
         ),

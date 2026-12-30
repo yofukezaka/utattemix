@@ -59,7 +59,7 @@ fn overwrite_scene(kind: Overwritten) -> (Harness<'static, ()>, Rc<RefCell<Vec<O
 
 fn unsaved_scene() -> Harness<'static, ()> {
     scene(|ui| {
-        confirm_dialog::unsaved_changes(ui.ctx());
+        confirm_dialog::unsaved_changes(ui.ctx(), "変更を保存しますか?");
     })
 }
 

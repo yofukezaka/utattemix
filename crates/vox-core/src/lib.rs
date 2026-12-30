@@ -236,7 +236,9 @@ pub use recent_projects::{
 };
 pub use recovery::LeftoverSession;
 pub use registry::{MissingKind, SourceRegistry};
-pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
+pub use session::{
+    EditState, ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir,
+};
 pub use settings_store::{
     RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,

@@ -113,6 +113,7 @@ mod slider_keys;
 mod snap_unit;
 mod source_not_saved;
 mod split_merge_mute;
+mod switch_confirm;
 mod tempo_window;
 mod theme;
 mod time_map_view;

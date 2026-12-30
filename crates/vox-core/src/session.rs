@@ -490,6 +490,14 @@ struct PendingReplacement {
     recovered: Option<Option<PathBuf>>,
 }
 
+/// ある時点の編集の状態の目印 (`Session::edit_state`)。 最後に commit した版の識別子と、完了した再リンクの回数。
+/// 中身は読めず、2 つの時点が同じ状態かを比べるためだけに使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditState {
+    version: VersionId,
+    relink_count: u64,
+}
+
 /// 実行中の保存。 `version` は保存を始めた時点の版 (最後に commit した版) の識別子、`relink_count` はそのときの
 /// 完了した再リンクの回数。
 struct Saving {
@@ -2833,6 +2841,36 @@ impl Session {
         self.history.current_id()
     }
 
+    /// 今の編集の状態の目印。 編集と再リンクで変わり、「元に戻す」「やり直す」でその版に戻れば同じ値になる。
+    pub fn edit_state(&self) -> EditState {
+        EditState {
+            version: self.history.current_id(),
+            relink_count: self.relink_count,
+        }
+    }
+
+    /// 開き終えた中身があり、保存の最中でも、保存先の掃除の最中でもないか。 保留の印 (`hold_replacement`) は見ない。
+    pub fn can_replace_now(&self) -> bool {
+        // 掃除の最中は、残すものを決めたときの内容のままにする
+        self.pending_replacement.is_some()
+            && self.saving.is_none()
+            && !self.project_cleanup.is_running()
+    }
+
+    /// `can_replace_now` なら、保留していてもその場で差し替えて、出来事を返す。 そうでなければ何もせず空。
+    /// 呼び出し側は、変更の有無を確かめた直後に、`poll` も編集も挟まずに切り替えるために使う。
+    #[must_use]
+    pub fn replace_now(&mut self) -> Vec<SessionEvent> {
+        let mut events = Vec::new();
+        if self.can_replace_now() {
+            self.install_pending_replacement(&mut events);
+            // `poll` の差し替えの後と同じ後始末
+            self.settle_waiting();
+            self.advance_recovery();
+        }
+        events
+    }
+
     /// プロジェクトを開くジョブを始める。 保存の最中、開くジョブの最中、フォルダの名前が `.voxproj` で終わらない
     /// 場合は始めず `None` (名前が違う場合は `ProjectOpenFailed` を次の `poll` が返す)。
     pub fn open_project(&mut self, dir: PathBuf) -> Option<JobId> {
@@ -2906,8 +2944,7 @@ impl Session {
         }
     }
 
-    /// 開くジョブが完了し、差し替えを保留している (保存の最中、確認のダイアログの表示中、保存に続く操作が
-    /// 残っている間) か。
+    /// 開くジョブが完了し、差し替えを待っている (保存の最中、保存先の掃除の最中、差し替えの保留中) か。
     pub fn has_pending_replacement(&self) -> bool {
         self.pending_replacement.is_some()
     }
@@ -2931,9 +2968,9 @@ impl Session {
         true
     }
 
-    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 確認のダイアログの表示中、
-    /// 保存に続く操作が残っている間、終了を続きの操作にする保存の最中に使う。
-    /// 保留をやめると、次の `poll` が (保存の最中でなければ) 差し替える。
+    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 保留していなければ `poll` が
+    /// 差し替える。 切り替える前に変更の有無を確かめる呼び出し側は、保留したままにして `replace_now` で切り替える。
+    /// 保留をやめると、次の `poll` が (保存の最中でも掃除の最中でもなければ) 差し替える。
     pub fn hold_replacement(&mut self, hold: bool) {
         self.hold = hold;
     }
@@ -2943,9 +2980,10 @@ impl Session {
         self.pending_replacement = None;
     }
 
-    /// 開くのをやめる (終了の確認を出し直すときに使う)。 動いている開くジョブはキャンセルを要求し、待っている差し替えは
-    /// 捨てる。 どちらの場合も出来事は出さず、開くジョブが動いても待ってもいなければ何もしない。 復旧で開いている場合は、
-    /// 復旧のジョブの「キャンセル」と同じ扱いにする (元のセッションのフォルダは残る)。 差し替えた後の復旧には触らない。
+    /// 開くのをやめる (切り替えの確認の「キャンセル」と、終了の確認を出し直すときなどに使う)。 動いている開くジョブは
+    /// キャンセルを要求し、待っている差し替えは捨てる。 どちらの場合も出来事は出さず、開くジョブが動いても待っても
+    /// いなければ何もしない。 復旧で開いている場合は、復旧のジョブの「キャンセル」と同じ扱いにする (元のセッションの
+    /// フォルダは残る)。 差し替えた後の復旧には触らない。
     pub fn abandon_opening(&mut self) {
         // 動いているジョブの復旧の扱いは、結果を捨てたとき (`open_job_discarded`) に行う
         self.host.cancel_of::<OpenJob>(|_| true);
@@ -2962,12 +3000,15 @@ impl Session {
         self.history_lost
     }
 
-    /// 保留している差し替えを、保留をやめていて、保存の最中でもなければ適用する。
+    /// 保留している差し替えを、保留をやめていて、切り替えられる (`can_replace_now`) なら適用する。
     fn apply_pending_replacement(&mut self, events: &mut Vec<SessionEvent>) {
-        // 掃除の最中は、残すものを決めたときの内容のままにする
-        if self.hold || self.saving.is_some() || self.project_cleanup.is_running() {
-            return;
+        if !self.hold && self.can_replace_now() {
+            self.install_pending_replacement(events);
         }
+    }
+
+    /// 待っている中身があれば、差し替える。 差し替えてよいかは、呼び出し側が確かめる。
+    fn install_pending_replacement(&mut self, events: &mut Vec<SessionEvent>) {
         let Some(PendingReplacement {
             bundle,
             request,

@@ -1,4 +1,4 @@
-//! モーダルの確認のダイアログ: 未保存の変更の確認、別のプロジェクトへの上書きの確認、書き出し先のファイルの上書きの確認、
+//! モーダルの確認のダイアログ: 未保存の変更の確認 (切り替えの確認も同じ形)、別のプロジェクトへの上書きの確認、書き出し先のファイルの上書きの確認、
 //! 最近使ったプロジェクトが見つからないときの確認、手で直した値の上書きの確認。
 //! 題の横に閉じるボタン (×) は置かない。 Esc キーは「キャンセル」と同じ。 背景のクリックでは閉じない。
 
@@ -10,9 +10,8 @@ use crate::availability::{Availability, BOTH_STRENGTHS_OFF};
 use crate::export_messages::export_overwrite_question;
 use crate::messages::{
     DISCARD_UNSAVED_HINT, MANUAL_OVERWRITE_EXPLANATION, MANUAL_OVERWRITE_QUESTION,
-    OVERWRITE_EXPORT_HINT, OVERWRITE_PROJECT_HINT, UNSAVED_CHANGES_QUESTION,
-    manual_overwrite_all_label, manual_overwrite_selected_label, missing_recent_project_question,
-    overwrite_question,
+    OVERWRITE_EXPORT_HINT, OVERWRITE_PROJECT_HINT, manual_overwrite_all_label,
+    manual_overwrite_selected_label, missing_recent_project_question, overwrite_question,
 };
 use crate::theme;
 
@@ -74,11 +73,12 @@ fn escape_pressed(ctx: &egui::Context) -> bool {
     ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
 }
 
-/// `変更を保存しますか?` と「保存する」「保存しない」「キャンセル」のダイアログ。 選ばれたら、その選択を返す。
-pub fn unsaved_changes(ctx: &egui::Context) -> Option<UnsavedChoice> {
+/// `question` と「保存する」「保存しない」「キャンセル」のダイアログ (未保存の変更の確認と、切り替えの確認)。
+/// 選ばれたら、その選択を返す。
+pub fn unsaved_changes(ctx: &egui::Context, question: &str) -> Option<UnsavedChoice> {
     let mut choice = None;
     theme::show_modal(ctx, egui::Id::unique("unsaved_changes_dialog"), |ui| {
-        ui.label(UNSAVED_CHANGES_QUESTION);
+        ui.label(question);
         ui.add_space(theme::DIALOG_BUTTON_GAP);
         ui.horizontal(|ui| {
             if theme::primary_button(ui, "保存する", true).clicked() {
