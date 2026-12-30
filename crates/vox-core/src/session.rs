@@ -422,7 +422,8 @@ pub struct Session {
     save_receiver: Receiver<SaveOutcome>,
     /// 開くジョブが完了したが、保存の最中か差し替えの保留中のため、まだ差し替えていない中身。
     pending_replacement: Option<PendingReplacement>,
-    /// 読み直しに替えて、止まる途中の開くジョブ。 ステータス表示の行に出さない。 結果を受け取ったら外す。
+    /// 読み直しに替えて、止まる途中の開くジョブ。 ステータス表示の行に出さず、開いている途中にも数えない。
+    /// 結果を受け取ったら外す。
     superseded_opens: Vec<JobId>,
     /// 真の間 (`hold_replacement(true)`) は、差し替えを保留する。
     hold: bool,
@@ -2882,9 +2883,15 @@ impl Session {
         self.start_open_named(dir, source_dirs, name)
     }
 
-    /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。
+    /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。 読み直しに替えて止まる途中のジョブは数えない
+    /// (`has_running_jobs` は数える)。
     pub fn is_opening(&self) -> bool {
-        self.pending_replacement.is_some() || self.host.any_of::<OpenJob>(|_| true)
+        // `jobs` は、読み直しに替えたジョブを含まない
+        self.pending_replacement.is_some()
+            || self
+                .jobs()
+                .iter()
+                .any(|job| job.kind == JobKind::OpenProject)
     }
 
     /// 開いている途中のプロジェクトの名前 (ステータス表示の行と同じ)。 差し替えを待っている間も返す。 開いていなければ

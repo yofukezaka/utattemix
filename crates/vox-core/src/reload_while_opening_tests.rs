@@ -309,6 +309,65 @@ fn the_row_of_the_new_reading_can_be_cancelled() {
 }
 
 #[test]
+fn the_old_job_still_stopping_is_not_opening_after_the_switch() {
+    let (mut rig, p0, fs) = rig_with_p0();
+    let stop = fs.stop(Op::OpenRead, "t1.wav");
+    rig.start_open(&p0);
+    stop.wait_arrived();
+    rig.set_volume(5.0);
+    let (guard, mut events) = save_and_hold_the_rereading(&mut rig, &p0);
+    // 読み直しの間は、開いている途中
+    assert!(rig.session.is_opening());
+
+    // 古いジョブを止めたまま、読み直した内容に切り替わるまで待つ
+    drop(guard);
+    step_until(
+        &mut rig.session,
+        "読み直した内容に切り替わらない",
+        |session| {
+            events.extend(session.poll());
+            events.contains(&opened(&p0))
+        },
+    );
+
+    // 前提: 古いジョブは、まだ止まる途中
+    assert!(rig.session.has_running_jobs());
+    assert!(!rig.session.is_opening());
+    assert!(rig.session.open_project(p0.clone()).is_some());
+    stop.release();
+    rig.wait_open();
+}
+
+#[test]
+fn the_old_job_still_stopping_is_not_opening_after_the_row_is_cancelled() {
+    let (mut rig, p0, fs) = rig_with_p0();
+    let stop = fs.stop(Op::OpenRead, "t1.wav");
+    rig.start_open(&p0);
+    stop.wait_arrived();
+    rig.set_volume(5.0);
+    let (guard, _events) = save_and_hold_the_rereading(&mut rig, &p0);
+    let row = open_rows(&rig.session)[0].clone();
+
+    rig.session.cancel_job(row.id);
+    drop(guard);
+    step_until(
+        &mut rig.session,
+        "読み直しの行が消えない",
+        |session| {
+            session.poll();
+            open_rows(session).is_empty()
+        },
+    );
+
+    // 前提: 古いジョブは、まだ止まる途中
+    assert!(rig.session.has_running_jobs());
+    assert!(!rig.session.is_opening());
+    assert!(rig.session.open_project(p0.clone()).is_some());
+    stop.release();
+    rig.wait_open();
+}
+
+#[test]
 fn a_second_save_during_the_reading_reads_once_more() {
     // ジョブは始めた順に、音源の読み込み (`p0`)、開く、読み直し
     let (hook, rereading) = stop_job_hook(2, Stage::Hash);
