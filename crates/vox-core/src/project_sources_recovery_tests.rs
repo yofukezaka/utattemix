@@ -18,7 +18,7 @@ use crate::recovery_tests::{App, Writer, recovered, recovery_events};
 use crate::test_doubles::autosave_fs::{Op as AutosaveOp, ScriptAutosaveFs};
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_doubles::stop::StopHandle;
-use crate::test_support::{L1_SAMPLES, TempDir, WAIT_LIMIT, l1_wav, load_and_wait};
+use crate::test_support::{Capture, L1_SAMPLES, TempDir, WAIT_LIMIT, l1_wav, load_and_wait};
 use crate::{Command, MissingKind, SessionEvent, TrackId, TrackRole};
 use vox_model::SourceHash;
 use vox_testkit::wav_f32;
@@ -218,7 +218,8 @@ fn assert_origin_kept(origin: &Path, label: &str) {
     assert!(lock_is_free(&origin.join("session.lock")), "{label}");
 }
 
-fn unmoved(app: &mut App, hash: &SourceHash) -> PathBuf {
+/// `app` の登録簿の `hash` の読む場所。
+fn app_place_of(app: &App, hash: &SourceHash) -> PathBuf {
     place_of(&app.rig.rig, hash)
 }
 
@@ -429,11 +430,11 @@ fn f223_t9_a_recovery_opens_with_the_same_sound_and_so_does_a_second_one() {
             Place::NewSession => {
                 let copy = source_in(&own, &l1_wav());
                 assert_eq!(std::fs::read(&copy).ok(), Some(l1_wav()), "{label}");
-                assert_eq!(unmoved(&mut app, &g.hash), copy, "{label}");
+                assert_eq!(app_place_of(&app, &g.hash), copy, "{label}");
             }
             Place::Project => {
                 assert!(!own.join("sources").exists(), "{label}");
-                assert_eq!(unmoved(&mut app, &g.hash), project_file, "{label}");
+                assert_eq!(app_place_of(&app, &g.hash), project_file, "{label}");
             }
         }
         assert_eq!(std::fs::read(&project_file).ok(), project_before, "{label}");
@@ -564,7 +565,7 @@ fn f223_the_original_session_is_kept_when_its_source_cannot_be_copied() {
         assert_eq!(app.rig.count(), 1, "{label}");
         assert_eq!(app.session().autosave_status(), AutosaveStatus::Ok);
         assert_eq!(
-            unmoved(&mut app, &g.hash),
+            app_place_of(&app, &g.hash),
             source_in(&origin, &l1_wav()),
             "{label}"
         );
@@ -704,7 +705,7 @@ fn f223_the_original_session_is_removed_only_after_the_save_in_progress() {
         Some(l1_wav())
     );
     let own = app.rig.folder();
-    assert_eq!(unmoved(&mut app, &g.hash), source_in(&own, &l1_wav()));
+    assert_eq!(app_place_of(&app, &g.hash), source_in(&own, &l1_wav()));
 }
 
 #[test]
@@ -756,4 +757,163 @@ fn f223_closing_after_the_save_removes_the_original_session_that_was_waiting() {
     app.session().shutdown_autosave();
 
     assert!(!origin.exists());
+}
+
+// ---- 参照がなくなって移さなかった音源 ----
+
+#[test]
+fn f223_a_source_left_in_the_removed_session_is_read_from_the_file_loaded_later() {
+    // 版が [空, 別の音源を追加, 中に置く音源を追加] のプロジェクト
+    let mut writer = Rig::new();
+    writer.add_track(&[0.25]);
+    let (original, _) = writer.add_file("a.wav", &l1_wav());
+    let hash = writer.session.document().tracks()[1].source;
+    writer.save(&writer.dir("m"));
+    let project = writer.dir("m.voxproj");
+    write_generated_mark(&project, &hash);
+    put_source(&project, &l1_wav());
+    std::fs::remove_file(&original).unwrap();
+    let g = Generated {
+        writer,
+        project,
+        hash,
+    };
+    let mut rig = AutosaveRig::new();
+    rig.rig.open(&g.project);
+    change(&mut rig.rig);
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let Prepared {
+        g,
+        writer,
+        base,
+        origin,
+    } = leave_behind(g, rig);
+    let fs = ScriptFs::new();
+    arrange(&origin, State::Correct, &fs);
+    arrange(&g.project, State::Absent, &fs);
+    let auto_fs = ScriptAutosaveFs::new();
+    let write_stop = auto_fs.stop(AutosaveOp::WriteFile, "history.bin.tmp");
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        auto_fs,
+        RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        },
+    );
+    // 通常の自動保存の書き込みの最中にして、強制の自動保存を待たせる
+    app.rig.rig.add_track(&[0.5]);
+    app.rig.tick_without_waiting(s(60));
+    write_stop.wait_arrived();
+    let leftover = app.only();
+    app.recover(&leftover);
+    app.poll_until("復旧で開けない", |session| !session.is_opening());
+
+    // 強制の自動保存を始める前に、中に置く音源を使う版をなくす
+    assert!(app.session().recovery_in_progress());
+    assert!(app.session().undo());
+    assert!(app.session().undo());
+    app.rig.rig.set_volume(-3.0);
+    write_stop.release();
+    app.settle();
+
+    let gone = source_in(&origin, &l1_wav());
+    assert!(!origin.exists());
+    assert_eq!(app_place_of(&app, &g.hash), gone);
+    let user = app.rig.rig.tmp.write("u.wav", &l1_wav());
+
+    load_and_wait(app.session(), TrackRole::CoverVocal, &user);
+
+    assert_eq!(app_place_of(&app, &g.hash), user);
+}
+
+// ---- ログ ----
+
+const NOT_COPIED: &str = "autosave could not copy sources";
+const ORIGIN_KEPT: &str = "original session kept";
+
+#[test]
+fn f223_the_autosave_logs_one_line_when_it_cannot_copy_a_source() {
+    let Relinked { fs, mut rig, .. } = relinked();
+    let capture = Capture::start();
+    fs.fail(Op::OpenRead, "d.wav", io::ErrorKind::PermissionDenied, 1);
+
+    rig.tick_at(s(60));
+
+    assert_eq!(capture.lines(NOT_COPIED).len(), 1);
+
+    // 写せたときは書かない
+    change(&mut rig.rig);
+    rig.tick_at(s(120));
+
+    assert_eq!(rig.count(), 2);
+    assert_eq!(capture.lines(NOT_COPIED).len(), 1);
+}
+
+#[test]
+fn f223_keeping_the_original_session_is_logged_once() {
+    for closing in CLOSINGS {
+        for kept in [true, false] {
+            let label = format!("{closing:?} {kept}");
+            let fs = ScriptFs::new();
+            let Prepared {
+                g: _g,
+                writer,
+                base,
+                origin,
+            } = prepared(State::Correct, State::Absent, &fs);
+            if kept {
+                fs.fail(
+                    Op::CreateNew,
+                    &tmp_name(&l1_wav()),
+                    io::ErrorKind::PermissionDenied,
+                    u64::MAX,
+                );
+            }
+            let auto_fs = ScriptAutosaveFs::new();
+            let write_stop = auto_fs.stop(AutosaveOp::WriteFile, "history.bin.tmp");
+            let mut app = App::start_with(
+                base,
+                vec![writer],
+                auto_fs,
+                RigOptions {
+                    fs: Some(fs.clone()),
+                    ..RigOptions::default()
+                },
+            );
+            let capture = Capture::start();
+
+            finish_recovery(&mut app, &write_stop, closing);
+
+            assert_eq!(origin.exists(), kept, "{label}");
+            assert_eq!(
+                capture.lines(ORIGIN_KEPT).len(),
+                usize::from(kept),
+                "{label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn f223_keeping_the_original_session_for_a_save_in_progress_is_logged_at_shutdown() {
+    let SavingAfterRecovery {
+        mut app,
+        g: _g,
+        origin,
+        out: _out,
+        write_stop,
+        save_stop,
+    } = saving_after_recovery();
+    finish_forced_write(&mut app, &write_stop);
+    let capture = Capture::start();
+
+    app.session().shutdown_autosave();
+
+    assert!(origin.exists());
+    assert_eq!(capture.lines(ORIGIN_KEPT).len(), 1);
+    save_stop.release();
+    app.session().cancel_all_and_wait();
 }

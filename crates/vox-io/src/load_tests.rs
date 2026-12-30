@@ -17,7 +17,7 @@ use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek};
 use crate::error::{DecodeError, LoadError};
 use crate::fs_ops::{FileOps, FileStamp, RealFileOps};
 use crate::load::{
-    LoadEnv, LoadOutcome, LoadRequest, cache_dir_under, default_cache_dir, hash_reader,
+    LoadEnv, LoadOutcome, LoadRequest, cache_dir_under, default_cache_dir, hash_file, hash_reader,
     load_source, load_source_expecting,
 };
 use crate::pins::PcmPins;
@@ -3089,4 +3089,44 @@ fn c4_other_bad_headers_are_still_broken() {
             "{label}"
         );
     }
+}
+
+// ---- ファイルのハッシュ (f223) ----
+
+#[test]
+fn f223_the_hash_of_a_file_is_the_blake3_of_its_bytes_and_reports_the_hash_stage() {
+    let fx = Fixture::new("hash-file");
+    let bytes = l1_wav();
+    let path = fx.write("a.wav", &bytes);
+    let recorder = Recorder::new();
+
+    let found = hash_file(&RealFileOps, &path, &recorder);
+
+    assert_eq!(
+        found
+            .map_err(|error| error.kind())
+            .map(|hash| hash.map(|hash| hash.to_string())),
+        Ok(Some(blake3_hex(&bytes)))
+    );
+    assert_eq!(recorder.fractions(Stage::Hash).last(), Some(&1.0));
+    assert_eq!(recorder.fractions(Stage::Decode), Vec::<f64>::new());
+}
+
+#[test]
+fn f223_hashing_a_file_stops_on_cancel_and_fails_when_the_file_is_missing() {
+    let fx = Fixture::new("hash-file-stop");
+    let path = fx.write("a.wav", &l1_wav());
+
+    let cancelled = hash_file(&RealFileOps, &path, &Recorder::cancel_at(Stage::Hash, 1.0));
+    let missing = hash_file(
+        &RealFileOps,
+        &path.with_file_name("none.wav"),
+        &Recorder::new(),
+    );
+
+    assert_eq!(cancelled.map_err(|error| error.kind()), Ok(None));
+    assert_eq!(
+        missing.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
 }

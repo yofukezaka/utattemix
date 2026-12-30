@@ -39,9 +39,10 @@ struct Entry {
 
 /// ソースの登録簿 (ハッシュ → ソースの情報)。
 ///
-/// 同じハッシュのソースは 1 件だけ持つ。 パス (読む場所) は最初に登録したままで、替えるのは、参照切れの解消と、
-/// 保存で中に置く音源を写した後の `set_place` だけ。 プロジェクトを開いたときの参照切れのソースは、`project.json` の
-/// 値で登録し (中に置く音源のパスは、先頭の候補の場所)、サンプルとピークを持たない。
+/// 同じハッシュのソースは 1 件だけ持つ。 パス (読む場所) は最初に登録したままで、替えるのは、参照切れの解消、
+/// 中に置く音源を写した後と同じ内容を読み込んだときの `set_place`、分離の結果を取り込む `adopt_generated` だけ。
+/// プロジェクトを開いたときの参照切れのソースは、`project.json` の値で登録し (中に置く音源のパスは、先頭の候補の
+/// 場所)、サンプルとピークを持たない。
 #[derive(Default)]
 pub struct SourceRegistry {
     entries: HashMap<SourceHash, Entry>,
@@ -128,6 +129,34 @@ impl SourceRegistry {
             },
         };
         true
+    }
+
+    /// 分離の結果を、登録済みの同じハッシュのソースに取り込む。 読む場所を `source.path` に替え、印がなければ付ける。
+    /// 参照切れなら、サンプルを用意できた内容に置き換えて `true` を返す。 登録していなければ何もせず `false`。
+    pub(crate) fn adopt_generated(
+        &mut self,
+        mut source: Source,
+        pcm: PcmMap,
+        peaks: WaveformPeaks,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&source.hash) else {
+            return false;
+        };
+        source.generated = entry.source.generated.take().or(source.generated);
+        if matches!(entry.content, Content::Missing { .. }) {
+            *entry = Entry {
+                source,
+                content: Content::Ready {
+                    pcm: Arc::new(pcm),
+                    peaks,
+                },
+            };
+            return true;
+        }
+        // 内容は同じなので、使っているサンプルはそのままにする
+        entry.source.path = source.path;
+        entry.source.generated = source.generated;
+        false
     }
 
     /// 参照切れのソースを、`source` のまま登録する。 `pin` は要素が持ち続ける

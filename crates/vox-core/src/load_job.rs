@@ -5,12 +5,13 @@
 use std::path::{Path, PathBuf};
 
 use vox_io::{LoadEnv, LoadError, PcmMap};
-use vox_model::{Source, TrackRole};
+use vox_model::{Source, SourceHash, TrackRole};
 
 use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome, file_name_of};
 use crate::peaks::WaveformPeaks;
 use crate::session::{Session, SessionEvent};
+use crate::source_holds::RegisteredPlaces;
 use crate::source_load::{PreparedSource, SourceToPrepare, prepare_source};
 
 /// 読み込みのジョブの結果。
@@ -22,11 +23,19 @@ pub(crate) enum LoadOutput {
         source: Source,
         pcm: PcmMap,
         peaks: WaveformPeaks,
+        /// 同じ中身の中に置く音源が登録されていたら、その読む場所。
+        registered: Option<CheckedPlace>,
     },
     /// 失敗した (panic とスレッドを作れなかった場合を含む)。
     Failed(LoadError),
     /// キャンセルで止まった。
     Cancelled,
+}
+
+/// ワーカーが調べた、登録している読む場所と、そこにファイルがあるか。
+pub(crate) struct CheckedPlace {
+    pub(crate) path: PathBuf,
+    pub(crate) exists: bool,
 }
 
 /// 読み込みのジョブ。 完了したら、`role` のトラックを加える。
@@ -35,6 +44,8 @@ pub(crate) struct LoadJob {
     path: PathBuf,
     cache_dir: PathBuf,
     env: LoadEnv,
+    /// 登録簿の写し。
+    places: RegisteredPlaces,
     file_name: String,
     /// 読むファイルを使用中にする印。 定義が持つので、結果の反映が済むまで残る。
     _reading: ReadingGuard,
@@ -46,6 +57,7 @@ impl LoadJob {
         path: PathBuf,
         cache_dir: PathBuf,
         env: LoadEnv,
+        places: RegisteredPlaces,
         files_in_use: &FilesInUse,
     ) -> LoadJob {
         let file_name = file_name_of(&path);
@@ -55,9 +67,22 @@ impl LoadJob {
             path,
             cache_dir,
             env,
+            places,
             file_name,
             _reading: reading,
         }
+    }
+
+    /// `hash` が参照切れでない中に置く音源として登録されていれば、読む場所のファイルの有無を調べる。
+    fn check_registered(&self, hash: &SourceHash) -> Option<CheckedPlace> {
+        let place = self
+            .places
+            .get(hash)
+            .filter(|place| place.generated && !place.missing)?;
+        Some(CheckedPlace {
+            exists: self.env.fs.exists(&place.path),
+            path: place.path,
+        })
     }
 
     fn failed(&self) -> LoadOutput {
@@ -105,6 +130,7 @@ impl JobDefinition for LoadJob {
             // 期待するハッシュを渡さない読み込みでは起きない
             Ok(PreparedSource::HashMismatch) => LoadOutput::Cancelled,
             Ok(PreparedSource::Ready { info, pcm, peaks }) => LoadOutput::Loaded {
+                registered: self.check_registered(&info.hash),
                 source: info,
                 pcm,
                 peaks,
@@ -136,8 +162,21 @@ impl JobDefinition for LoadJob {
         events: &mut Vec<SessionEvent>,
     ) {
         match output {
-            LoadOutput::Loaded { source, pcm, peaks } => {
-                session.complete_load(self.role, &self.file_name, source, pcm, peaks, events);
+            LoadOutput::Loaded {
+                source,
+                pcm,
+                peaks,
+                registered,
+            } => {
+                session.complete_load(
+                    self.role,
+                    &self.file_name,
+                    source,
+                    pcm,
+                    peaks,
+                    registered,
+                    events,
+                );
             }
             LoadOutput::Failed(error) => events.push(SessionEvent::LoadFailed(error)),
             LoadOutput::Cancelled => {}

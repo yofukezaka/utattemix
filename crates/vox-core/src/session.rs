@@ -42,10 +42,11 @@ use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::export_job::{ExistingDest, ExportFailure, ExportJob, StartExportError};
 use crate::export_request::PreparedExport;
 use crate::files_in_use::{FilesInUse, SourceFileHold};
+use crate::generated_intake::{AcceptedSource, GeneratedIntake, Placed, PlacedSource};
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
-use crate::load_job::LoadJob;
+use crate::load_job::{CheckedPlace, LoadJob};
 use crate::logging;
 use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
@@ -65,6 +66,7 @@ use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderStores;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
+use crate::source_holds::{RegisteredPlaces, SourceHolds};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
 use crate::tempo_edit::grid_of;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
@@ -231,6 +233,13 @@ fn resampler_policy(cmd: &Command) -> ResamplerPolicy {
     }
 }
 
+/// 復旧の元のセッションのフォルダ `dir` を残すことを書く。
+fn log_origin_kept(dir: &SessionDir) {
+    if let Some(folder) = dir.folder() {
+        tracing::warn!(path = %folder.display(), "original session kept");
+    }
+}
+
 /// プロジェクトのパスを持たない (一度も保存していない) ときの、ジョブの行の名前。
 const UNTITLED_NAME: &str = "無題";
 
@@ -307,6 +316,10 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     deferred_events: Vec<SessionEvent>,
     registry: SourceRegistry,
+    /// 登録簿の写し。 ワーカーが読む。 `publish_source_places` だけが入れ替える。
+    places: RegisteredPlaces,
+    /// 掃除から守る音源と分離の一時ファイル。 ワーカーと共有する。
+    holds: SourceHolds,
     /// 使用中の音源のファイルの一覧。 ジョブと共有する。
     files_in_use: FilesInUse,
     /// 今のプロジェクトで、読み込みと再リンクに成功したファイルの場所。 登録簿は、同じ中身なら最初の場所だけを
@@ -489,6 +502,8 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
+            places: RegisteredPlaces::default(),
+            holds: SourceHolds::default(),
             files_in_use: FilesInUse::default(),
             loaded_paths: Vec::new(),
             render_stores: RenderStores::default(),
@@ -1228,6 +1243,7 @@ impl Session {
             path,
             self.config.cache_dir.clone(),
             self.load_env(),
+            self.places.clone(),
             &self.files_in_use,
         );
         self.start_job(job)
@@ -3082,8 +3098,9 @@ impl Session {
     /// 終了の 1 段目 (待たずに戻る)。 以後、通常の自動保存も復旧の強制の自動保存も新しく始めない。
     /// まだ決めていない残りのセッションと、復旧の開くジョブの最中・強制の自動保存を待っている間の元のセッションは、
     /// `session.lock` を閉じてフォルダを残す (開くジョブはキャンセルする)。 書き込みの最中のもの (通常の書き込みと、
-    /// 強制の自動保存の書き込み) は続き、強制の自動保存が成功していれば、結果を受け取った `poll` が元のセッションの
-    /// フォルダを消し、失敗していれば残す。
+    /// 強制の自動保存の書き込み) は続く。 結果を受け取った `poll` は、強制の自動保存が成功し、元のセッションから読んでいた
+    /// 音源をすべて移せて、元のセッションの音源をすべて用意できていたときだけ、元のセッションのフォルダを消し (保存の
+    /// 最中なら、保存が終わった後)、そうでなければ残す。
     pub fn begin_shutdown_autosave(&mut self) {
         let Some(autosave) = &mut self.autosave else {
             return;
@@ -3123,16 +3140,20 @@ impl Session {
             return;
         };
         let writing = self.recovery.take();
-        let retired = self.retired_origin.take();
+        let mut removable: Vec<SessionDir> = self.retired_origin.take().into_iter().collect();
         autosave.shutdown();
-        let written = writing
-            .filter(|recovery| {
-                autosave.take_forced_result() == Some(true) && !recovery.keep_original
-            })
-            .map(|recovery| recovery.dir);
-        if self.saving.is_none() {
-            for mut dir in retired.into_iter().chain(written) {
+        if let Some(recovery) = writing {
+            if autosave.take_forced_result() == Some(true) && !recovery.keep_original {
+                removable.push(recovery.dir);
+            } else {
+                log_origin_kept(&recovery.dir);
+            }
+        }
+        for mut dir in removable {
+            if self.saving.is_none() {
                 autosave.remove_now(&mut dir);
+            } else {
+                log_origin_kept(&dir);
             }
         }
     }
@@ -3324,6 +3345,8 @@ impl Session {
         if succeeded && !recovery.keep_original {
             self.retired_origin = Some(recovery.dir);
             self.remove_retired_origin();
+        } else {
+            log_origin_kept(&recovery.dir);
         }
     }
 
@@ -3411,6 +3434,7 @@ impl Session {
     /// 使用中の音源の一覧に、今の場所を写す。 登録簿か `loaded_paths` を変えた直後に呼ぶ。
     fn publish_source_places(&self) {
         self.files_in_use.set_registered(self.source_places());
+        self.places.replace(&self.registry);
     }
 
     /// 読み込みか再リンクに成功したファイルの場所を覚えて、一覧に写す。
@@ -3421,10 +3445,79 @@ impl Session {
         self.publish_source_places();
     }
 
+    // ---- 分離の結果の受け口 (f223) ----
+
+    /// 分離の結果と一時ファイルの受け口。 自動保存のセッションのフォルダと `session.lock` がなければ `None`
+    /// (分離を始める前に尋ねる)。
+    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
+    pub(crate) fn generated_intake(&self) -> Option<GeneratedIntake> {
+        let folder = self.autosave.as_ref()?.locked_folder()?;
+        Some(GeneratedIntake::new(
+            folder,
+            self.config.cache_dir.clone(),
+            self.load_env(),
+            self.holds.clone(),
+            self.places.clone(),
+        ))
+    }
+
+    /// `GeneratedIntake::place` の結果を登録する。 `None` は、もう登録簿にない (差し替えた後) ので捨てたこと。
+    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
+    pub(crate) fn accept_placed(&mut self, placed: PlacedSource) -> Option<AcceptedSource> {
+        let (content, hold) = placed.into_parts();
+        let hash = match content {
+            Placed::Existing(hash) => hash,
+            Placed::New { source, pcm, peaks } => {
+                let hash = source.hash;
+                if self.registry.get(&hash).is_none() {
+                    // 未保存の変更は、続くトラックの追加が作る
+                    self.registry.register(source, pcm, peaks);
+                    self.publish_source_places();
+                } else {
+                    let repaired = self.registry.adopt_generated(source, pcm, peaks);
+                    self.publish_source_places();
+                    if repaired {
+                        self.source_relinked(hash);
+                    } else {
+                        self.relink_count += 1;
+                    }
+                }
+                hash
+            }
+        };
+        let source = self.registry.get(&hash)?.clone();
+        Some(AcceptedSource {
+            source,
+            _hold: hold,
+        })
+    }
+
+    /// 完了した再リンクの回数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn relink_count_for_test(&self) -> u64 {
+        self.relink_count
+    }
+
+    /// ワーカーが読む登録簿の写しの、`hash` の音源 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn registered_place_for_test(
+        &self,
+        hash: &SourceHash,
+    ) -> Option<crate::source_holds::RegisteredPlace> {
+        self.places.get(hash)
+    }
+
+    /// 掃除から守る印の一覧 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn source_holds_for_test(&self) -> SourceHolds {
+        self.holds.clone()
+    }
+
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
 
     /// 読み込みの完了を反映する: ソースを登録し、`role` のトラックを加える。 ドラッグの最中は、ソースの登録だけを
     /// 済ませ、追加は commit の後に適用する。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn complete_load(
         &mut self,
         role: TrackRole,
@@ -3432,12 +3525,16 @@ impl Session {
         source: vox_model::Source,
         pcm: vox_io::PcmMap,
         peaks: WaveformPeaks,
+        registered: Option<CheckedPlace>,
         events: &mut Vec<SessionEvent>,
     ) {
         let hash = source.hash;
         // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
         let path = source.path.clone();
         let relinked = self.registry.register_or_relink(source, pcm, peaks);
+        if !relinked {
+            self.read_from_loaded_file(hash, &path, registered.as_ref());
+        }
         self.keep_loaded_path(path);
         if relinked {
             self.source_relinked(hash);
@@ -3457,6 +3554,45 @@ impl Session {
         debug_assert!(added, "読み込みの完了によるトラックの追加は必ず成功する");
         // 追加の出来事 (`apply_now` が積む) を、ほかのジョブの結果との順番を保って返す
         events.append(&mut self.deferred_events);
+    }
+
+    /// 登録している中に置く音源と同じ内容を読み込んだ。 読む場所にファイルがないか (`checked` はワーカーが調べた場所と
+    /// 有無)、どの版も保留したコマンドもその音源を参照していなければ、読む場所を読み込んだ `loaded` に替える。
+    /// 参照していないときも替えるのは、掃除で消えたか、消える途中のことがあるため。 呼び出し元が一覧に写す。
+    fn read_from_loaded_file(
+        &mut self,
+        hash: SourceHash,
+        loaded: &Path,
+        checked: Option<&CheckedPlace>,
+    ) {
+        let Some(source) = self.registry.get(&hash) else {
+            return;
+        };
+        if source.generated.is_none() {
+            return;
+        }
+        let current = source.path.clone();
+        let gone = checked.is_some_and(|checked| !checked.exists && checked.path == current);
+        if (gone || !self.is_referenced(&hash))
+            && self
+                .registry
+                .set_place(&hash, &current, loaded.to_path_buf())
+        {
+            self.relink_count += 1;
+        }
+    }
+
+    /// 編集履歴のどれかの版か、保留したトラックの追加が、音源 `hash` を使うか。
+    fn is_referenced(&self, hash: &SourceHash) -> bool {
+        let in_history = self
+            .history
+            .versions()
+            .iter()
+            .any(|version| version.tracks().iter().any(|track| track.source == *hash));
+        in_history
+            || self.pending_commands.iter().any(
+                |command| matches!(command, Command::AddTrack { source, .. } if source == hash),
+            )
     }
 
     /// 再リンクの完了を反映する: 「音声を読み込む」でこのソースの参照切れが解消済みなら、パスを変えない。

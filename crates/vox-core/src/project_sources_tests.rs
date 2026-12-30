@@ -145,7 +145,7 @@ fn not_saved(source: SourceHash, document: &Arc<Document>) -> SessionEvent {
 }
 
 /// `dir` の下のすべてのファイルの (相対パス, 中身)。 並べ替え済み。
-fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn collect(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();

@@ -343,6 +343,11 @@ impl AutosaveSession {
         self.folder.as_deref()
     }
 
+    /// `session.lock` を開いている自分のセッションのフォルダ。 なければ `None`。 書き込みの最中でも読める写し。
+    pub(crate) fn locked_folder(&self) -> Option<&Path> {
+        self.folder().filter(|_| self.ready)
+    }
+
     /// ワーカーの結果を受け取って反映する。 待たない。
     pub(crate) fn poll(&mut self) {
         while let Ok(outcome) = self.receiver.try_recv() {
@@ -588,6 +593,7 @@ fn copy_sources(session: &Path, snapshot: &AutosaveSnapshot, copied: &mut Vec<So
     }
     let folder = session.join(SOURCES_DIR);
     let _guard = lock_folder(&folder);
+    let mut failed = 0;
     for source in elsewhere {
         let outcome = copy_source_file(
             snapshot.source_fs.as_ref(),
@@ -597,7 +603,14 @@ fn copy_sources(session: &Path, snapshot: &AutosaveSnapshot, copied: &mut Vec<So
         );
         if matches!(outcome, Ok(CopyOutcome::Copied)) {
             copied.push(source.clone());
+        } else {
+            failed += 1;
         }
+    }
+    if failed > 0 {
+        tracing::warn!(
+            path = %session.display(), count = failed, "autosave could not copy sources"
+        );
     }
 }
 

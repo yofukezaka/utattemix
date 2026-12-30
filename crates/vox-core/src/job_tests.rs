@@ -786,6 +786,7 @@ fn the_three_definitions_name_their_threads_with_the_existing_prefixes() {
         "a.wav".into(),
         "cache".into(),
         env(),
+        Default::default(),
         &files,
     );
     let open = OpenJob::new(
