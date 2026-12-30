@@ -298,6 +298,10 @@
 | オニオンスキン | `OnionSkin` | オリジナルのピッチを歌ってみたのピッチに重ねて表示すること |
 | ボーカル分離 | `separation` | オリジナル音源からボーカルを取り出す処理 |
 | 分離した音源の印 | `GeneratedFrom`、`Source::generated` | 分離で作った音源に付く印。分離元の音源のハッシュ (`from`) とモデルの識別子 (`model`) を持つ。音源の登録 (`SourceRegistry`) に付くので、「元に戻す」の対象ではない |
+| 分離モデル | `SeparationModel`、`SEPARATION_MODELS` | ボーカル分離に使う学習済みモデル。 一覧の 1 行が 1 つで、識別子 (`id`)、ファイル、版、GPU の専用メモリの下限などを持つ。 UI の題と項目は「ボーカル分離のモデル」 |
+| 蒸留版 | `melband-roformer-distilled-1` (設定の値は `distilled`) | 既定の分離モデル。 使える GPU がない PC でも使える |
+| 本家版 | `melband-roformer-full-1` (設定の値は `full`) | 使える GPU が要る分離モデル |
+| 使える GPU | `SeparationModel::gpu_is_sufficient`、`model_usability` | ソフトウェアで動くものを除いて専用メモリが最も大きい GPU の専用メモリが、そのモデルの下限以上であること。 モデルごとに決まる。 1 GB は 1,000,000,000 バイト |
 
 ## 画面
 
