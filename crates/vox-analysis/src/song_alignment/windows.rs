@@ -7,7 +7,7 @@ use super::parallel::map_in_chunks;
 use super::tuning::{
     CANDIDATE_MAX, CANDIDATE_RELATIVE_MIN, CANDIDATE_SCORE_MIN, CHROMA_FRAME_SECONDS,
     COARSE_FRAMES, RATIO_LIMIT, RATIO_STEPS, WINDOW_FRAMES, WINDOW_HOP_FRAMES,
-    WINDOW_MIN_ACTIVE_FRAMES,
+    WINDOW_MIN_ACTIVE_FRAMES, WINDOW_MIN_LAST_HOP_FRAMES,
 };
 
 /// 探索を区切る窓の数。 区切りごとにキャンセルを確かめ、進捗を報告する。
@@ -43,8 +43,12 @@ pub(crate) fn windows_of(frames: usize) -> Vec<Window> {
         return Vec::new();
     };
     let mut starts: Vec<usize> = (0..=last).step_by(WINDOW_HOP_FRAMES).collect();
-    // 曲の終わりにちょうど終わる窓
-    if starts.last() != Some(&last) {
+    // 曲の終わりにちょうど終わる窓。 直前の窓に近いと、位置の 0.1 秒の刻みで進みの比が範囲を外れ、
+    // 直前の窓が続きから抜けるので、足さない
+    if starts
+        .last()
+        .is_some_and(|&start| last - start >= WINDOW_MIN_LAST_HOP_FRAMES)
+    {
         starts.push(last);
     }
     starts
@@ -340,6 +344,18 @@ mod tests {
         assert_eq!(starts(320), vec![0, 50, 100, 120]);
         assert_eq!(starts(200), vec![0]);
         assert_eq!(starts(199), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_window_at_the_end_is_added_only_a_second_or_more_after_the_previous_one() {
+        let starts = |frames| {
+            windows_of(frames)
+                .iter()
+                .map(|w| w.start)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(309), vec![0, 50, 100]);
+        assert_eq!(starts(310), vec![0, 50, 100, 110]);
     }
 
     #[test]

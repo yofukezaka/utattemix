@@ -20,6 +20,8 @@ pub(super) const CHROMA_BAND_FLOOR_RATIO: f64 = 1e-5;
 pub(super) const WINDOW_FRAMES: usize = 200;
 /// 窓をずらす間隔 (フレーム。 5 秒)。 f232 の初期値。
 pub(super) const WINDOW_HOP_FRAMES: usize = 50;
+/// 曲の終わりに足す窓は、直前の窓からこのフレーム数 (1 秒) 以上離れるときだけ足す。 f232 の初期値。
+pub(super) const WINDOW_MIN_LAST_HOP_FRAMES: usize = 10;
 /// 原曲の窓の無音でないフレームがこの数に満たない窓は、候補を持たない。 f232 の初期値。
 pub(super) const WINDOW_MIN_ACTIVE_FRAMES: usize = 100;
 /// 速さの比の、1.0 から片側の刻みの数。 f232 の初期値。

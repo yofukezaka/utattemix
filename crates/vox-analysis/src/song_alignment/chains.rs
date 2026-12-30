@@ -242,10 +242,7 @@ pub(crate) fn closest_competitor(
             });
             for (p, i) in predecessors(&others, candidate, windows) {
                 // またいだ窓は、競合の度合いが 0
-                let skipped: f64 = (p + 1..window)
-                    .filter(|m| (first..=last).contains(m))
-                    .map(|m| own[m])
-                    .sum();
+                let skipped: f64 = own[p + 1..window].iter().sum();
                 for (slot, from) in of_start.iter_mut().zip(&paths[p][i]) {
                     let Some(from) = from else { continue };
                     let extended = from.gain - skipped + gain;
@@ -287,7 +284,8 @@ pub(crate) fn closest_competitor(
     Some(Competitor {
         position_difference: median(differences),
         margin: chosen_sum / path.sum - 1.0,
-        wins: chosen_sum < COMPETITOR_SCORE_FACTOR * path.sum,
+        // ちょうど 10% 高いときは、丸めの誤差があっても勝ちにしない
+        wins: chosen_sum < COMPETITOR_SCORE_FACTOR * path.sum - ROUNDING,
     })
 }
 
@@ -678,6 +676,103 @@ mod tests {
         // 40 秒と 35 秒
         assert!(found_with(0..5));
         assert!(!found_with(0..4));
+    }
+
+    /// 窓 4 から 12 (フレーム 200..800) に度合い 0.8 の選んだ続き (ずれ 0) と、窓 `competitor_windows` に
+    /// ずれ 4.0 秒の競合。 競合の度合いは 0.8 / 1.11。
+    fn compared_overhanging(competitor_windows: Range<usize>) -> Option<Competitor> {
+        let windows = windows_of(1000);
+        let chosen = chain(&windows, &run(4..13, 0.0, 0.8));
+        assert_eq!(chosen.window_frames(&windows), 200..800);
+        let entries = [
+            run(4..13, 0.0, 0.8),
+            run(competitor_windows, 4.0, 0.8 / 1.11),
+        ]
+        .concat();
+        closest_competitor(&chosen, &lists(&windows, &entries), &windows, 0.5)
+    }
+
+    #[test]
+    fn a_competitor_reaching_before_the_chosen_windows_is_compared_inside_them() {
+        let found = compared_overhanging(0..8);
+        assert!(
+            found.is_some_and(|c| !c.wins && (c.margin - 0.11).abs() < 1e-9),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_overlap_of_a_competitor_reaching_before_is_counted_from_the_chosen_start() {
+        // 重なりは 300 と 250 フレーム (下限は 300)
+        assert!(compared_overhanging(0..7).is_some());
+        assert_eq!(compared_overhanging(0..6), None);
+    }
+
+    #[test]
+    fn a_competitor_reaching_after_the_chosen_windows_is_compared_inside_them() {
+        // 重なりは 350 フレーム
+        let found = compared_overhanging(9..17);
+        assert!(
+            found.is_some_and(|c| !c.wins && (c.margin - 0.11).abs() < 1e-9),
+            "{found:?}"
+        );
+        // 重なりは 300 と 250 フレーム
+        assert!(compared_overhanging(10..17).is_some());
+        assert_eq!(compared_overhanging(11..17), None);
+    }
+
+    #[test]
+    fn a_competitor_that_is_strong_from_the_middle_is_compared_from_there() {
+        // 窓 0 から数えると A / C は 10.4 / 8.6 で競合が負けるが、窓 6 からは同じ度合い
+        let windows = windows_of(800);
+        let chosen = chain(&windows, &run(0..13, 0.0, 0.8));
+        let entries = [
+            run(0..13, 0.0, 0.8),
+            run(0..6, 4.0, 0.5),
+            run(6..13, 4.0, 0.8),
+        ]
+        .concat();
+        let found = closest_competitor(&chosen, &lists(&windows, &entries), &windows, 0.5);
+        assert!(
+            found.is_some_and(|c| c.wins && c.margin.abs() < 1e-9),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_position_difference_ignores_the_windows_outside_the_chosen_ones() {
+        let windows = windows_of(700);
+        let chosen = chain(&windows, &run(6..11, 0.0, 0.8));
+        // 競合の窓 0 から 5 は、選んだ続きの外
+        let difference = |outside: [f64; 6]| {
+            let before: Vec<(usize, f64, f64)> = outside
+                .iter()
+                .enumerate()
+                .map(|(window, &offset)| (window, offset, 0.8))
+                .collect();
+            let entries = [run(6..11, 0.0, 0.8), before, run(6..11, 4.0, 0.8)].concat();
+            closest_competitor(&chosen, &lists(&windows, &entries), &windows, 0.5)
+                .map(|c| c.position_difference)
+        };
+        for outside in [[4.0; 6], [5.5, 5.25, 5.0, 4.75, 4.5, 4.25]] {
+            let found = difference(outside);
+            assert!(
+                found.is_some_and(|d| (d - 4.0).abs() < 1e-9),
+                "{outside:?}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chosen_sum_exactly_ten_percent_higher_is_not_beaten() {
+        let windows = windows_of(200);
+        let wins_with = |own: f64| {
+            let chosen = chain(&windows, &[(0, 0.0, own)]);
+            let entries = [(0, 0.0, own), (0, 4.0, 0.8)];
+            closest_competitor(&chosen, &lists(&windows, &entries), &windows, 0.5).map(|c| c.wins)
+        };
+        assert_eq!(wins_with(0.88), Some(false));
+        assert_eq!(wins_with(0.879), Some(true));
     }
 
     #[test]
