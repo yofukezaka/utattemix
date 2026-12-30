@@ -17,11 +17,12 @@ use crate::file_dialog::audio_title;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
     open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
-    save_error_message, vocal_alignment_failed_message,
+    save_error_message, source_not_saved_message, vocal_alignment_failed_message,
 };
 use crate::project_menu::FileAction;
 use crate::selection::NoteSelection;
 use crate::status::ProjectStatus;
+use crate::track_list::display_order;
 
 /// プロジェクトの名前を持たない (一度も保存していない) ときの名前。
 const UNTITLED: &str = "無題";
@@ -356,6 +357,19 @@ impl VoxApp {
                 // 元の操作はやめる (アプリを終了せず、ドキュメントを変えない)
                 self.flow.save = None;
             }
+            SessionEvent::ProjectSourceNotSaved { source, document } => {
+                // 名前は、画面でいちばん上に並ぶトラックのもの
+                if let Some(track) = display_order(document.tracks())
+                    .iter()
+                    .find(|track| track.source == source)
+                {
+                    self.errors.push(source_not_saved_message(&track.name));
+                }
+                // 文を見ないまま進むと音声を失うおそれがあるので、保存に続く操作をやめる。 この出来事は同じ `poll` の
+                // `ProjectSaved` の後に届くため、そこで入れた続きの操作は `continue_after_save` より先に消える
+                self.flow.after_save = None;
+                self.flow.close_waiting = false;
+            }
             SessionEvent::ProjectOverwriteConfirmNeeded { path } => {
                 self.flow.overwrite = Some(path);
                 self.sync_hold();
@@ -408,8 +422,7 @@ impl VoxApp {
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice
-            | SessionEvent::OutputUnusable { .. }
-            | SessionEvent::ProjectSourceNotSaved { .. } => {}
+            | SessionEvent::OutputUnusable { .. } => {}
             SessionEvent::ExportOverwriteConfirmNeeded { path } => {
                 self.queue_export_overwrite_question(env.ctx, path);
             }
