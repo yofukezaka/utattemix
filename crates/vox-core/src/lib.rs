@@ -132,6 +132,8 @@ mod relink;
 mod relink_tests;
 #[cfg(test)]
 mod reload_during_analysis_tests;
+#[cfg(test)]
+mod reload_while_opening_tests;
 mod render_jobs;
 #[cfg(test)]
 mod render_playback_tests;
@@ -257,7 +259,9 @@ pub use separation_choice::{
     ActiveModel, GpuState, ModelUsability, active_model, model_usability, shown_model,
 };
 pub use separation_models::{ModelUse, RemoveModelError};
-pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
+pub use session::{
+    EditState, ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir,
+};
 pub use settings_store::{
     RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsRead, SettingsWriteError,
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,

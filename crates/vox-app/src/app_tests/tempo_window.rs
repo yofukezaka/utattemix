@@ -787,7 +787,7 @@ fn saving_commits_the_typed_value_first() {
 }
 
 #[test]
-fn a_replaced_document_drops_the_typed_value() {
+fn a_typed_value_is_committed_and_asked_about_before_switching() {
     let mut fixture = Fixture::new("tw-replace");
     let source = fixture.write_a();
     let dir = make_project(fixture.tmp.path(), "replacement", &[&source], &[]);
@@ -797,6 +797,14 @@ fn a_replaced_document_drops_the_typed_value() {
     // ポインターを使わずに差し替える (メニューを押すと、欄が外れて確定してしまう)
     assert!(fixture.session_mut().open_project(dir).is_some());
     fixture.wait_jobs_and_reopen();
+    // 打った値は確定し、切り替える前に確認が出る
+    assert!(fixture.has_label(
+        "「replacement.voxproj」に切り替える前に、今のプロジェクトの変更を保存しますか?"
+    ));
+    assert_eq!(fixture.bpms(), [100.0]);
+    fixture.click_button("保存しない");
+    fixture.wait_jobs_and_reopen();
+    // 新しいドキュメントに、打った値は入らない
     assert!(!fixture.tempo_window_open());
     assert_eq!(fixture.sections(), []);
     assert!(!fixture.session().can_redo());

@@ -603,6 +603,21 @@ impl JobHost {
         })
     }
 
+    /// 定義の型が `D` で、キャンセルを要求していないジョブのうち、`pick` が値を返す最初のもの (始めた順) の
+    /// 識別子と、その値。
+    pub(crate) fn pick_active_of<D: JobDefinition, T>(
+        &self,
+        pick: impl Fn(&D) -> Option<T>,
+    ) -> Option<(JobId, T)> {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.cancel.load(Ordering::SeqCst))
+            .find_map(|entry| {
+                let definition = entry.definition.as_any().downcast_ref::<D>()?;
+                pick(definition).map(|value| (entry.id, value))
+            })
+    }
+
     /// 定義の型が `D` で、条件に合うジョブがあるか。
     pub(crate) fn any_of<D: JobDefinition>(&self, matches: impl Fn(&D) -> bool) -> bool {
         self.entries.iter().any(|entry| {
@@ -671,7 +686,7 @@ impl JobHost {
     }
 
     /// 届いて、まだ受け取っていない結果の数 (テスト用)。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn delivered_count(&self) -> usize {
         self.receiver.len()
     }

@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, ViewportCommand};
 use vox_core::{
-    ModelDownloadResult, PanelVisibility, ProjectOpenFailure, SessionEvent, SnapUnit, SourceHash,
-    ViewSettings,
+    EditState, ModelDownloadResult, PanelVisibility, ProjectOpenFailure, SessionEvent, SnapUnit,
+    SourceHash, ViewSettings,
 };
 
 use super::VoxApp;
@@ -30,7 +30,7 @@ use crate::track_list::display_order;
 /// プロジェクトの名前を持たない (一度も保存していない) ときの名前。
 const UNTITLED: &str = "無題";
 
-/// 未保存の変更の確認のあとに続ける、元の操作。
+/// 未保存の変更の確認のあとに続ける、元の操作 (切り替えの確認では、開き終えた後の切り替え)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
     /// ウィンドウを閉じる。
@@ -41,6 +41,8 @@ pub(super) enum Operation {
     Open,
     /// 「最近使ったプロジェクト」の一覧から選んだフォルダを開く (フォルダの選択を通さない)。
     OpenRecent(PathBuf),
+    /// 開き終えたプロジェクトに切り替える (切り替えの確認)。
+    Switch,
 }
 
 /// 始めた保存の要求。 上書きの確認の後に同じ要求をもう一度出せるよう、保存先と、保存を始めた時点の表示設定を持つ。
@@ -48,7 +50,7 @@ pub(super) enum Operation {
 pub(super) struct SaveRequest {
     pub(super) dir: PathBuf,
     pub(super) view: ViewSettings,
-    /// 保存が成功したら続ける元の操作 (未保存の変更の確認で「保存する」を選んだとき)。
+    /// 保存が成功したら続ける元の操作 (未保存の変更の確認か、切り替えの確認で「保存する」を選んだとき)。
     then: Option<Operation>,
 }
 
@@ -72,16 +74,20 @@ pub(super) struct Flow {
     shutdown: Shutdown,
     /// このフレームは閉じる途中 (閉じる操作を通した、または自動保存の書き込みを待っている)。 新しいジョブを始めない。
     pub(super) closing: bool,
-    /// 未保存の変更の確認を出している、元の操作。
+    /// 未保存の変更の確認か、切り替えの確認を出している、元の操作。
     pub(super) confirm: Option<Operation>,
     /// 上書きの確認を出している、保存先。
     pub(super) overwrite: Option<PathBuf>,
-    /// 保存に成功し、進むのを待っている元の操作 (`continue_after_save` が進める)。 新規・開くは、書き出し先の
-    /// 上書きの確認と「手で直した音符も補正する…」の画面が閉じるまで残る。 その保存でプロジェクトに写せない中に置く
-    /// 音源があると、空に戻して操作をやめる。
+    /// 保存に成功し、進むのを待っている元の操作 (`continue_after_save` が進める)。 新規・開く・切り替えは、
+    /// 書き出し先の上書きの確認と「手で直した音符も補正する…」の画面が閉じるまで残る。 その保存でプロジェクトに
+    /// 写せない中に置く音源があると、空に戻して操作をやめる。
     after_save: Option<Operation>,
     /// 実行中 (または上書きの確認の待ち) の保存の要求。
     pub(super) save: Option<SaveRequest>,
+    /// 「保存しない」を選んだ時点の編集の状態 (開く前の確認で選んで開くジョブが始まったときと、切り替えの確認で
+    /// 選んだとき)。 切り替えるときもこの状態なら、未保存の変更があっても聞かない。 保存に成功したときと、開いている
+    /// 途中でなくなったときに忘れる。
+    pub(super) discarded: Option<EditState>,
     /// 一覧から開き始めたフォルダ。 開くジョブが「フォルダが見つからない」で終わり、そのフォルダがこれと同じときだけ、
     /// 一覧から消すかの確認を出す (「開く…」で選んだフォルダでは出さない)。
     recent_open: Option<PathBuf>,
@@ -111,8 +117,8 @@ pub(super) struct Env<'a> {
 }
 
 impl VoxApp {
-    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない、書き出し先の上書き、手で直した値の上書き)
-    /// を出しているか。
+    /// 確認のダイアログ (未保存の変更、切り替え、上書き、一覧のプロジェクトが見つからない、書き出し先の上書き、
+    /// 手で直した値の上書き) を出しているか。
     /// 出している間は、メニュー、パネル、ショートカット、ウィンドウを閉じる操作を受け付けない。
     fn confirm_open(&self) -> bool {
         self.flow.confirm.is_some()
@@ -205,8 +211,8 @@ impl VoxApp {
         // 上書きの確認の対象は、差し替える前のドキュメントの音符。 新しいドキュメントには何もせずに閉じる。
         // 差し替えは画面が閉じるまで起きないので、ふつうは通らない (保険として残す)
         self.flow.manual_overwrite = None;
-        // 押している操作は、確定せずに終える (vox-core は差し替えでトランザクションを捨てている)。
-        // パネルの境界のドラッグは、その時点の幅のまま終わる
+        // 押している操作は、切り替える前に確定している (`advance_switch`)。 切り替えの確認の表示中も残った分は、確定せずに
+        // 終える。 パネルの境界のドラッグは、その時点の幅のまま終わる
         self.cancel_tools(CancelKind::Discard);
         self.timeline.lane_axis.vertical_scroll = 0.0;
         // 同じ TrackId が別のトラックを指しうるため、縮小の状態と行の高さも引き継がない
@@ -277,8 +283,6 @@ impl VoxApp {
         } else {
             self.flow.confirm = Some(Operation::Close);
         }
-        // このフレームの `poll` で差し替えないように、ここで保留する
-        self.sync_hold();
         false
     }
 
@@ -351,6 +355,8 @@ impl VoxApp {
     pub(super) fn on_project_event(&mut self, event: SessionEvent, env: Env<'_>) {
         match event {
             SessionEvent::ProjectSaved { .. } => {
+                // 保存の後は、最後に保存した版だけで変更の有無を見る
+                self.flow.discarded = None;
                 if let Some(request) = self.flow.save.take() {
                     // 進むかどうかは、出来事をすべて処理した後に決める (`continue_after_save`)
                     self.flow.after_save = request.then;
@@ -359,7 +365,7 @@ impl VoxApp {
             SessionEvent::ProjectSaveFailed { path, error } => {
                 self.errors.push(save_error_message(&path, &error));
                 // 元の操作はやめる (アプリを終了せず、ドキュメントを変えない)
-                self.flow.save = None;
+                self.drop_save_request();
             }
             SessionEvent::ProjectSourceNotSaved { source, document } => {
                 // 名前は、画面でいちばん上に並ぶトラックのもの
@@ -374,18 +380,21 @@ impl VoxApp {
                 let closing =
                     self.flow.close_waiting || self.flow.after_save == Some(Operation::Close);
                 if closing {
-                    // `continue_after_save` を通らないので、同じく、開くジョブの差し替えで残った変更が消えないようにする
+                    // `continue_after_save` を通らないので、同じく、終了をやめて変更が残るときは開くのもやめる
                     self.commit_work_in_progress();
                     if self.session.is_dirty() {
                         self.abandon_opening();
                     }
+                }
+                // 切り替えの確認の「保存する」は、終了を待たせていても、開くのをやめる
+                if self.flow.after_save == Some(Operation::Switch) {
+                    self.abandon_opening();
                 }
                 self.flow.after_save = None;
                 self.flow.close_waiting = false;
             }
             SessionEvent::ProjectOverwriteConfirmNeeded { path } => {
                 self.flow.overwrite = Some(path);
-                self.sync_hold();
             }
             SessionEvent::ProjectOpened { view, .. }
             | SessionEvent::ProjectRecovered { view, .. } => {
@@ -398,7 +407,6 @@ impl VoxApp {
                     && from_recent.as_ref() == Some(&path)
                 {
                     self.flow.missing_recent = Some(path);
-                    self.sync_hold();
                 } else {
                     self.errors.push(open_failure_message(&path, &failure));
                 }
@@ -470,18 +478,46 @@ impl VoxApp {
         }
     }
 
-    /// 出来事を処理した後に、保存に続く操作を進め、順番を待つ上書きの確認を出し、差し替えの保留を合わせる。 保存に
-    /// 続く操作が、待っている確認より先に進む。
+    /// 出来事を処理した後に、保存に続く操作を進め、開き終えていれば切り替え、順番を待つ上書きの確認を出す。 保存に
+    /// 続く操作と切り替えが、待っている確認より先に進む。
     pub(super) fn after_poll(&mut self, env: Env<'_>) {
+        // 切り替わった、開くのに失敗した、開くのをやめた、のどれでも、「保存しない」の時点の状態を忘れる
+        if !self.session.is_opening() {
+            self.flow.discarded = None;
+        }
         self.continue_after_save(env);
+        self.advance_switch(env);
         self.show_waiting_export_question();
-        self.sync_hold();
+    }
+
+    /// 開き終えた中身があれば、切り替える。 保存の最中、保存先の掃除の最中、ほかの確認の画面の表示中、保存に続く操作が
+    /// 残っている間、終了の処理の間は待つ。 待つものがなくなったら、入力とドラッグの途中を確定し、変更が残っていれば
+    /// 切り替えの確認を出す。 残っていなければ、間に `poll` も編集も挟まずに切り替える。
+    fn advance_switch(&mut self, env: Env<'_>) {
+        if !self.session.can_replace_now()
+            || self.confirm_open()
+            || self.shutting_down()
+            || self.flow.close_waiting
+            || self.flow.after_save.is_some()
+        {
+            return;
+        }
+        self.commit_work_in_progress();
+        if self.session.is_dirty() && self.flow.discarded != Some(self.session.edit_state()) {
+            self.flow.confirm = Some(Operation::Switch);
+            return;
+        }
+        for event in self.session.replace_now() {
+            self.on_project_event(event, env);
+        }
+        // 確認の答えから呼ばれたときは、このフレームの描画が済んでいる
+        env.ctx.request_repaint();
     }
 
     /// 保存の後に続ける元の操作を進める。 続きの操作は 1 つだけで、後から選んだ終了を優先する。 保存の最中と、
-    /// 別のプロジェクトへの上書きの確認の間は進めない。 新規・開くは、確認のダイアログが閉じるまで待つ (終了は
+    /// 別のプロジェクトへの上書きの確認の間は進めない。 新規・開く・切り替えは、確認のダイアログが閉じるまで待つ (終了は
     /// 待たない。 復旧の提案は待たない)。 進むときは、入力とドラッグの途中を確定してから、未保存の変更があれば確認を
-    /// 出し直す。 終了の確認を出し直すときは、その時点で開くのをやめる。
+    /// 出し直す。 終了の確認を出し直すときは、その時点で開くのをやめる。 切り替えは、ここでは外すだけにする。
     fn continue_after_save(&mut self, env: Env<'_>) {
         if self.session.is_saving() || self.flow.overwrite.is_some() {
             return;
@@ -493,9 +529,13 @@ impl VoxApp {
             return;
         }
         if let Some(operation) = self.flow.after_save.take() {
+            // 切り替えは、続く `advance_switch` が初めから決め直す (待つものがある間は、入力とドラッグを確定しない)
+            if operation == Operation::Switch {
+                return;
+            }
             // 保存の最中に始めた入力とドラッグも、未保存の変更に数える
             self.commit_work_in_progress();
-            // 出し直す終了の確認で「キャンセル」を選んだ後に差し替わると、残すはずの変更が消える
+            // 終了の確認を出し直すときは、開くのもやめる (終了をやめた後に切り替えない)
             if operation == Operation::Close && self.session.is_dirty() {
                 self.abandon_opening();
             }
@@ -504,23 +544,18 @@ impl VoxApp {
     }
 
     /// 開くのをやめる。 一覧から開いていた場合は、そのフォルダも忘れる。
-    fn abandon_opening(&mut self) {
+    pub(super) fn abandon_opening(&mut self) {
         self.session.abandon_opening();
         self.flow.recent_open = None;
     }
 
-    /// 開くジョブの差し替えを保留するか。 確認のダイアログの表示中、保存に続く操作が残っている間、終了を続きの
-    /// 操作にする保存の最中は保留する。
-    pub(super) fn sync_hold(&mut self) {
-        let hold = self.confirm_open()
-            || self.flow.close_waiting
-            || self.flow.after_save.is_some()
-            || self
-                .flow
-                .save
-                .as_ref()
-                .is_some_and(|request| matches!(request.then, Some(Operation::Close)));
-        self.session.hold_replacement(hold);
+    /// 始めた保存の要求を捨てる (保存の失敗、上書きの取りやめ)。 切り替えの確認の「保存する」の保存なら、開くのも
+    /// やめる。
+    pub(super) fn drop_save_request(&mut self) {
+        let request = self.flow.save.take();
+        if request.is_some_and(|request| request.then == Some(Operation::Switch)) {
+            self.abandon_opening();
+        }
     }
 
     /// 「ファイル」メニューの項目を実行する。
@@ -574,7 +609,6 @@ impl VoxApp {
     fn request_operation(&mut self, operation: Operation, env: Env<'_>) {
         if self.session.is_dirty() {
             self.flow.confirm = Some(operation);
-            self.sync_hold();
         } else {
             self.perform(operation, env);
         }
@@ -615,17 +649,28 @@ impl VoxApp {
                     self.flow.recent_open = Some(path);
                 }
             }
+            // 切り替えの確認の「保存しない」。 今の状態を覚えて切り替える (掃除が始まっていて切り替えられなければ、終わった
+            // 後の `after_poll` が切り替える)
+            Operation::Switch => {
+                self.flow.discarded = Some(self.session.edit_state());
+                self.advance_switch(env);
+            }
         }
     }
 
-    /// 保存用のダイアログで保存先を決めて保存を始める。 キャンセルしたら何もしない (`then` の元の操作もやめる)。
+    /// 保存用のダイアログで保存先を決めて保存を始める。 キャンセルしたら何もしない (`then` の元の操作もやめる。
+    /// 切り替えなら、開くのもやめる)。
     pub(super) fn save_to_chosen_folder(&mut self, then: Option<Operation>, env: Env<'_>) {
         let picked = match env.frame {
             Some(frame) => self.dialog.pick_save_project_modal(frame),
             None => self.dialog.pick_save_project(),
         };
-        if let Some(dir) = picked {
-            self.start_save(dir, then);
+        match picked {
+            Some(dir) => {
+                self.start_save(dir, then);
+            }
+            None if then == Some(Operation::Switch) => self.abandon_opening(),
+            None => {}
         }
     }
 
@@ -639,7 +684,6 @@ impl VoxApp {
         if started {
             self.flow.save = Some(SaveRequest { dir, view, then });
         }
-        self.sync_hold();
         started
     }
 

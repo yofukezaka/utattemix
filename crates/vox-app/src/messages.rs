@@ -265,6 +265,11 @@ pub fn buffer_option_label(option: &BufferOption) -> String {
 /// 未保存の変更の確認のダイアログの文。
 pub const UNSAVED_CHANGES_QUESTION: &str = "変更を保存しますか?";
 
+/// 切り替えの確認のダイアログの文。 `name` は開き終えたプロジェクトの名前 (ステータス表示の行と同じもの)。
+pub fn switch_question(name: &str) -> String {
+    format!("「{name}」に切り替える前に、今のプロジェクトの変更を保存しますか?")
+}
+
 /// 確認のダイアログの、元に戻せないボタンのホバーの文: 未保存の変更の確認の「保存しない」。
 pub const DISCARD_UNSAVED_HINT: &str = "保存していない変更は消えて、元に戻せません";
 
