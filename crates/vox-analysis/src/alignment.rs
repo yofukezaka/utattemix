@@ -150,7 +150,7 @@ impl Curve {
     /// 曲線が空か、ならした曲線に変化がなければ `None`。
     fn of(envelope: &OnsetEnvelope) -> Option<Curve> {
         let roots: Vec<f64> = envelope.values().iter().map(|value| value.sqrt()).collect();
-        let mut values = smooth(&roots);
+        let mut values = smooth(&roots, ALIGN_SMOOTHING_FRAMES);
         // 平均と標準偏差は、最初の値との差から求める (一定の曲線の標準偏差が、丸めで 0 でなくならない)。
         let origin = *values.first()?;
         let count = values.len() as f64;
@@ -175,15 +175,10 @@ impl Curve {
 
     /// 時刻 `time` (秒) の値。 フレームの間は直線で補う。 曲線の外と、有限でない時刻は 0。
     fn at(&self, time: f64) -> f64 {
-        let position = (time - self.start) / OnsetEnvelope::FRAME_SECONDS;
-        let end = self.values.len().saturating_sub(1) as f64;
-        if !(0.0..=end).contains(&position) {
-            return 0.0;
-        }
-        let index = position as usize;
-        let value = self.values[index];
-        let next = self.values.get(index + 1).copied().unwrap_or(value);
-        value + (next - value) * (position - index as f64)
+        value_at(
+            &self.values,
+            (time - self.start) / OnsetEnvelope::FRAME_SECONDS,
+        )
     }
 
     /// `times` を `shift` 秒ずらした時刻の値の平均。
@@ -192,11 +187,25 @@ impl Curve {
     }
 }
 
-/// 標準偏差 `ALIGN_SMOOTHING_FRAMES` のガウス窓でならす。 端は、ある分の重みの和で割る。
-fn smooth(values: &[f64]) -> Vec<f64> {
-    let radius = (SMOOTHING_CUT_SIGMAS * ALIGN_SMOOTHING_FRAMES).round() as usize;
+/// 列の位置 `position` (添字。 小数) の値。 間は直線で補う。 列の外と、有限でない位置は 0。
+pub(crate) fn value_at(values: &[f64], position: f64) -> f64 {
+    let end = values.len().saturating_sub(1) as f64;
+    if !(0.0..=end).contains(&position) {
+        return 0.0;
+    }
+    let index = position as usize;
+    let Some(&value) = values.get(index) else {
+        return 0.0;
+    };
+    let next = values.get(index + 1).copied().unwrap_or(value);
+    value + (next - value) * (position - index as f64)
+}
+
+/// 標準偏差 `sigma` (添字の数) のガウス窓でならす。 端は、ある分の重みの和で割る。
+pub(crate) fn smooth(values: &[f64], sigma: f64) -> Vec<f64> {
+    let radius = (SMOOTHING_CUT_SIGMAS * sigma).round() as usize;
     let weights: Vec<f64> = (0..=radius)
-        .map(|distance| (-0.5 * (distance as f64 / ALIGN_SMOOTHING_FRAMES).powi(2)).exp())
+        .map(|distance| (-0.5 * (distance as f64 / sigma).powi(2)).exp())
         .collect();
     values
         .iter()
@@ -318,7 +327,7 @@ mod tests {
     fn the_curve_is_smoothed_with_a_gaussian_of_three_frames_cut_at_twelve() {
         let mut values = vec![0.0; 100];
         values[50] = 1.0;
-        let smoothed = smooth(&values);
+        let smoothed = smooth(&values, ALIGN_SMOOTHING_FRAMES);
         assert_eq!(smoothed.len(), 100);
         let center = smoothed[50];
         assert!(center > 0.13 && center < 0.14, "{center}");
@@ -334,12 +343,12 @@ mod tests {
 
     #[test]
     fn the_smoothing_at_the_edges_divides_by_the_weights_that_exist() {
-        assert_near(&smooth(&[2.0; 30]), &[2.0; 30]);
+        assert_near(&smooth(&[2.0; 30], ALIGN_SMOOTHING_FRAMES), &[2.0; 30]);
         // 先頭の 1 だけの列: 中央の重み 1 を、ある分の重み (距離 k = 0〜12 の exp(−k²/18)) の和
         // 4.259835582759 で割る
         let mut values = vec![0.0; 100];
         values[0] = 1.0;
-        let smoothed = smooth(&values);
+        let smoothed = smooth(&values, ALIGN_SMOOTHING_FRAMES);
         assert_eq!(smoothed.len(), 100);
         assert!(
             (smoothed[0] - 0.234_750_844_386_431).abs() < 1e-12,

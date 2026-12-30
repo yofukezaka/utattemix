@@ -58,3 +58,27 @@ pub(super) const SPAN_SNAP_FRAMES: usize = 10;
 pub(super) const SAME_LENGTH_FRAMES: usize = 10;
 /// 範囲の中の鳴っているフレームが、全体のこの比に満たなければ「一部だけ」。 f232 の初期値。
 pub(super) const PARTIAL_COVERAGE_RATIO: f64 = 0.9;
+
+/// 細かい直しで点の前後に比べる秒。 範囲の端から最初と最後の点までの秒でもある。 f232 の初期値。
+pub(super) const REFINE_HALF_WINDOW_SECONDS: f64 = 4.0;
+/// 細かい直しの点を置く間隔 (秒)。 f232 の初期値。
+pub(super) const REFINE_POINT_STEP_SECONDS: f64 = 5.0;
+/// 発音の強さの平方根をならすガウス窓の標準偏差 (フレーム。 3 フレームで 12 ms)。 f232 の初期値。
+pub(super) const REFINE_SMOOTHING_FRAMES: f64 = 3.0;
+/// 1 回目に合わせるずれの、片側の幅 (秒)。 f232 の初期値。
+pub(super) const REFINE_COARSE_LAG_SECONDS: f64 = 0.25;
+/// 2 回目に合わせ直すずれの、片側の幅 (秒)。 f232 の初期値。
+pub(super) const REFINE_FINE_LAG_SECONDS: f64 = 0.06;
+/// 相関の列の平均と、近くの点の線に使う、前後それぞれの点の数。 f232 の初期値。
+pub(super) const REFINE_NEIGHBOR_POINTS: usize = 4;
+/// 山の相関がこれに満たない点は使わない。 f232 の初期値。
+pub(super) const REFINE_CORRELATION_MIN: f64 = 0.2;
+/// 近くの点の線から、この秒を超えて外れる点は使わない。 f232 の初期値。
+pub(super) const REFINE_LINE_TOLERANCE_SECONDS: f64 = 0.02;
+
+/// 残る点がこの数に満たなければ、対応を決めない。 f232 の初期値。
+pub(super) const TIME_POINT_MIN: usize = 3;
+/// すべての点のずれが中央値からこの秒以内なら、テンポが同じとする。 f232 の初期値。
+pub(super) const SAME_TEMPO_TOLERANCE_SECONDS: f64 = 0.03;
+/// 点の列を間引くときに、直線から許すずれ (秒)。 f232 の初期値。
+pub(super) const THINNING_TOLERANCE_SECONDS: f64 = 0.01;
