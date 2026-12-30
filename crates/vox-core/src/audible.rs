@@ -2,12 +2,23 @@
 
 use std::sync::Arc;
 
-use vox_model::Track;
+use vox_model::{Document, Track};
 
 /// 音が出るトラックか (ソロが 1 つでもあれば、ソロでミュートでないトラック。 なければ、ミュートでないトラック) を返す関数。
 pub(crate) fn audible_in(tracks: &[Arc<Track>]) -> impl Fn(&Track) -> bool + use<> {
     let any_solo = tracks.iter().any(|track| track.solo);
     move |track: &Track| (!any_solo || track.solo) && !track.mute
+}
+
+/// 書き出しの対象のトラック。 オリジナルのトラック (`TrackRole::is_original`) を除いたもの (ドキュメントの順)。
+/// 書き出しは、この列だけに `audible_in` を当てる。 当ててから除くと、オリジナルのソロで全部が無音になる。
+pub(crate) fn export_tracks(document: &Document) -> Vec<Arc<Track>> {
+    document
+        .tracks()
+        .iter()
+        .filter(|track| !track.role.is_original())
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -61,5 +72,28 @@ mod tests {
 
             assert_eq!(actual, expected, "{settings:?}");
         }
+    }
+
+    #[test]
+    fn export_tracks_drop_the_original_roles_and_keep_the_order() {
+        let roles = [
+            TrackRole::CoverVocal,
+            TrackRole::OriginalMix,
+            TrackRole::Karaoke,
+            TrackRole::OriginalVocal,
+            TrackRole::OriginalKaraoke,
+            TrackRole::CoverVocal,
+        ];
+        let mut document = Document::new();
+        for (index, role) in (1..).zip(roles) {
+            document = document.with_track_added(role, SourceHash([index; 32]), String::new());
+        }
+
+        let ids: Vec<TrackId> = export_tracks(&document)
+            .iter()
+            .map(|track| track.id)
+            .collect();
+
+        assert_eq!(ids, [TrackId(1), TrackId(3), TrackId(6)]);
     }
 }

@@ -257,6 +257,35 @@ fn j1_only_a_karaoke_load_starts_it_and_a_load_in_a_transaction_starts_it_after_
     assert_eq!(rows(&fx.session), vec![karaoke_row("karaoke")]);
 }
 
+#[test]
+fn an_original_karaoke_starts_nothing_and_a_karaoke_loaded_later_is_analyzed() {
+    let mut fx = Fixture::new();
+    // 歌ってみたボーカルは、カラオケが加わるまで歌い出しの探索を待つ
+    fx.load(TrackRole::CoverVocal, "vocal.wav", &karaoke_wav(1));
+    wait_idle(&mut fx.session);
+    let counts = |session: &Session| {
+        [
+            JobKind::Analyze,
+            JobKind::AnalyzeKaraoke,
+            JobKind::AlignVocal,
+        ]
+        .map(|kind| session.started_job_count_for_test(kind))
+    };
+    assert_eq!(counts(&fx.session), [1, 0, 0]);
+
+    fx.load(TrackRole::OriginalKaraoke, "original.wav", &karaoke_wav(2));
+    wait_idle(&mut fx.session);
+    assert_eq!(counts(&fx.session), [1, 0, 0]);
+    assert!(fx.session.committed_document().used_karaoke().is_none());
+    assert!(!fx.session.can_start_karaoke_analysis());
+
+    fx.load(TrackRole::Karaoke, "karaoke.wav", &karaoke_wav(100));
+    assert_eq!(rows(&fx.session), vec![karaoke_row("karaoke")]);
+    // 待っていた歌い出しの探索は、カラオケ音源が加わると始まる
+    fx.release_and_wait();
+    assert_eq!(counts(&fx.session), [1, 1, 1]);
+}
+
 // ---- J2: 進み具合と、判定中の操作 ----
 
 #[test]

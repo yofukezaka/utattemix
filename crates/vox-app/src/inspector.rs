@@ -727,6 +727,7 @@ mod tests {
             sample_rate,
             channels: 1,
             frames: FrameCount(frames),
+            generated: None,
         }
     }
 

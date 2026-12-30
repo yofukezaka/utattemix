@@ -8,7 +8,18 @@ pub enum TrackRole {
     Karaoke,
     OriginalMix,
     OriginalVocal,
+    OriginalKaraoke,
     CoverVocal,
+}
+
+impl TrackRole {
+    /// オリジナルのトラック (原曲の完成音源、ボーカル、伴奏) かどうか。
+    pub fn is_original(self) -> bool {
+        match self {
+            TrackRole::OriginalMix | TrackRole::OriginalVocal | TrackRole::OriginalKaraoke => true,
+            TrackRole::Karaoke | TrackRole::CoverVocal => false,
+        }
+    }
 }
 
 /// ドキュメントの中で一意なトラックの識別子。
@@ -69,6 +80,19 @@ pub fn track_name_from_file_name(file_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_original_is_true_only_for_the_three_original_roles() {
+        for (role, original) in [
+            (TrackRole::Karaoke, false),
+            (TrackRole::OriginalMix, true),
+            (TrackRole::OriginalVocal, true),
+            (TrackRole::OriginalKaraoke, true),
+            (TrackRole::CoverVocal, false),
+        ] {
+            assert_eq!(role.is_original(), original, "{role:?}");
+        }
+    }
 
     #[test]
     fn name_strips_single_extension() {

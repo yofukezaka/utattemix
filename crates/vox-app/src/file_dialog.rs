@@ -9,7 +9,8 @@ pub fn audio_title(role: Option<TrackRole>) -> &'static str {
     match role {
         Some(TrackRole::CoverVocal) => "歌ってみたボーカルのファイルを選ぶ",
         Some(TrackRole::Karaoke) => "カラオケ音源のファイルを選ぶ",
-        Some(TrackRole::OriginalMix | TrackRole::OriginalVocal) | None => "音声ファイルを選ぶ",
+        Some(TrackRole::OriginalMix | TrackRole::OriginalVocal | TrackRole::OriginalKaraoke)
+        | None => "音声ファイルを選ぶ",
     }
 }
 
@@ -123,5 +124,18 @@ impl FileDialog for RfdFileDialog {
         Self::export_dialog(default_name)
             .set_parent(parent)
             .save_file()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_title_of_the_original_karaoke_is_the_same_as_the_other_originals() {
+        assert_eq!(
+            audio_title(Some(TrackRole::OriginalKaraoke)),
+            "音声ファイルを選ぶ"
+        );
     }
 }

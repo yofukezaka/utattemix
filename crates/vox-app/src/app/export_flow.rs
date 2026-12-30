@@ -74,6 +74,7 @@ impl VoxApp {
                 .into_iter()
                 .map(|id| analyzing_message(&self.track_name(id)))
                 .collect(),
+            original_audible: self.session.has_audible_original(),
             refusal: self
                 .session
                 .export_refusal(&self.export.window.choices.settings(), self.export_range())

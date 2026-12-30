@@ -14,6 +14,8 @@ use crate::session::{Session, SessionEvent};
 use crate::source_load::{PreparedSource, SourceToPrepare, prepare_source};
 
 /// 読み込みのジョブの結果。
+// `PcmMap` が保護を持つので大きい。 結果は音源 1 つにつき 1 回だけ受け渡すので、箱にはしない
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum LoadOutput {
     /// 読み込みが完了した。
     Loaded {

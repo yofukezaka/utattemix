@@ -717,6 +717,7 @@ fn h3_the_gap_hides_the_hint_of_a_part_under_the_window() {
                 loop_range: None,
                 match_rate: None,
                 analyzing: Vec::new(),
+                original_audible: false,
                 refusal: Vec::new(),
                 enabled: true,
             };

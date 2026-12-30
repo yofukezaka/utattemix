@@ -307,6 +307,7 @@ mod tests {
             TrackRole::Karaoke,
             TrackRole::OriginalMix,
             TrackRole::OriginalVocal,
+            TrackRole::OriginalKaraoke,
         ] {
             let track = track(role, Some(analysis.clone()));
             assert_eq!(planned_analysis(&track), None, "{role:?}");

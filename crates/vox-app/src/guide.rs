@@ -1364,6 +1364,10 @@ mod tests {
             !karaoke_step_done(&document(&[TrackRole::OriginalVocal])),
             "オリジナル音源 (ボーカル) だけ"
         );
+        assert!(
+            !karaoke_step_done(&document(&[TrackRole::OriginalKaraoke])),
+            "オリジナルカラオケだけ"
+        );
         // ソースを登録せずに作ったトラックでも、ドキュメントにあれば真 (参照切れと同じ)
         assert!(
             karaoke_step_done(&document(&[TrackRole::Karaoke])),
@@ -1424,6 +1428,7 @@ mod tests {
             TrackRole::Karaoke,
             TrackRole::OriginalMix,
             TrackRole::OriginalVocal,
+            TrackRole::OriginalKaraoke,
         ] {
             let other = with_notes(&document(&[role]), 1, vec![note(6000.0, Some(6005.0))])
                 .with_auto_pitch(record());

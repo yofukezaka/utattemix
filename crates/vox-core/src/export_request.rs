@@ -8,7 +8,7 @@ use vox_engine::MAX_RESAMPLER_TRACKS;
 use vox_io::{WavFormat, WavSpec};
 use vox_model::{Seconds, Track, TrackId};
 
-use crate::audible::audible_in;
+use crate::audible::{audible_in, export_tracks};
 use crate::audio_settings::{RateChoice, cover_vocal_rate};
 use crate::export_audio::{ExportContent, MissingExportSources, frames_in, song_end};
 use crate::session::Session;
@@ -77,6 +77,8 @@ pub struct ExportSettings {
 pub enum ExportRefusal {
     AlreadyRunning,
     NoAudibleTrack,
+    /// トラックはあるが、すべてオリジナルのトラック。 `NoAudibleTrack` と同じ所で調べる。
+    OnlyOriginalTracks,
     MissingSources(Vec<TrackId>),
     TooManyTracks,
     EmptyRange,
@@ -124,9 +126,10 @@ impl PreparedExport {
 
 impl Session {
     /// 「ボーカル音源に合わせる」のレートと、何に合わせたか。 並びの最初の歌ってみたボーカルの音源のレートで
-    /// (ミュートも参照切れも見ない)、なければ、音が出るトラックのうち並びの最初の音源のレート。 どちらもなければ `None`。
+    /// (ミュートも参照切れも見ない)、なければ、書き出しの対象 (`export_tracks`) で音が出るトラックのうち並びの
+    /// 最初の音源のレート。 どちらもなければ `None`。
     pub fn export_match_rate(&self) -> Option<ExportMatchRate> {
-        let tracks = self.committed_document().tracks();
+        let tracks = export_tracks(self.committed_document());
         let rate_of = |track: &Track| {
             self.registry()
                 .get(&track.source)
@@ -143,7 +146,7 @@ impl Session {
                 source: ExportRateSource::CoverVocal,
             });
         }
-        let audible = audible_in(tracks);
+        let audible = audible_in(&tracks);
         tracks
             .iter()
             .filter(|track| audible(track))
@@ -152,6 +155,18 @@ impl Session {
                 rate,
                 source: ExportRateSource::FirstAudible,
             })
+    }
+
+    /// 聴こえているオリジナルのトラックが 1 本以上あるか。 すべてのトラックに再生のミュートとソロの規則を当てて、
+    /// 鳴る側に残るかで決める。 参照切れは鳴らないので数えない。 音量と比較の設定は見ない。
+    pub fn has_audible_original(&self) -> bool {
+        let tracks = self.committed_document().tracks();
+        let audible = audible_in(tracks);
+        tracks.iter().any(|track| {
+            track.role.is_original()
+                && audible(track)
+                && self.registry().pcm(&track.source).is_some()
+        })
     }
 
     /// 書き出さない理由。 書き出せるなら `None`。 内容を写し取らず、ファイルも調べないので、画面が描くたびに呼べる。
@@ -183,12 +198,12 @@ impl Session {
         })
     }
 
-    /// 音が出るトラックのうち、音符の解析・テンポとキーの判定・歌い出しの探索のどれかが動いているもの
+    /// 書き出しの対象で音が出るトラックのうち、音符の解析・テンポとキーの判定・歌い出しの探索のどれかが動いているもの
     /// (並びの順。 重複なし)。 条件が揃うのを待っているだけのものは含めない。 書き出しは断らない。
     pub fn analyzing_export_tracks(&self) -> Vec<TrackId> {
         let document = self.committed_document();
-        let tracks = document.tracks();
-        let audible = audible_in(tracks);
+        let tracks = export_tracks(document);
+        let audible = audible_in(&tracks);
         // テンポとキーを判定するのは、使うカラオケだけ
         let judged = self
             .karaoke_analysis_percent()
@@ -219,7 +234,8 @@ impl Session {
                 .export_match_rate()
                 .map_or(FALLBACK_RANGE_RATE, |matched| matched.rate),
         };
-        let end = song_end(self.committed_document(), self.registry(), rate);
+        let tracks = export_tracks(self.committed_document());
+        let end = song_end(&tracks, self.registry(), rate);
         frames_in(Some(range), end, rate)?;
         let (from, to) = range;
         Some((from, Seconds(to.0.min(end as f64 / f64::from(rate)))))
@@ -234,9 +250,10 @@ impl Session {
         if self.export_running() {
             return Err(ExportRefusal::AlreadyRunning);
         }
-        let tracks = self.committed_document().tracks();
+        let document = self.committed_document();
+        let tracks = export_tracks(document);
         let registry = self.registry();
-        let audible = audible_in(tracks);
+        let audible = audible_in(&tracks);
         let mut count = 0;
         let mut missing = Vec::new();
         for track in tracks.iter().filter(|track| audible(track)) {
@@ -246,7 +263,11 @@ impl Session {
             }
         }
         if count == 0 {
-            return Err(ExportRefusal::NoAudibleTrack);
+            return Err(if tracks.is_empty() && !document.tracks().is_empty() {
+                ExportRefusal::OnlyOriginalTracks
+            } else {
+                ExportRefusal::NoAudibleTrack
+            });
         }
         if !missing.is_empty() {
             return Err(ExportRefusal::MissingSources(missing));
@@ -263,7 +284,7 @@ impl Session {
                     .rate
             }
         };
-        let end = song_end(self.committed_document(), registry, rate);
+        let end = song_end(&tracks, registry, rate);
         let frames = frames_in(range, end, rate).ok_or(ExportRefusal::EmptyRange)?;
         let spec = WavSpec {
             sample_rate: rate,

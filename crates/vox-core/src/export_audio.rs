@@ -22,14 +22,14 @@ use vox_engine::{
 use vox_io::PcmMap;
 use vox_model::{
     AnalysisFrames, Document, PitchMarks, PitchMarksHash, Seconds, SourceFrame, SourceHash,
-    SourceRange, TimeMap, TimeMapInput, TimeMapParams, TrackFrame, TrackId, VocalAnalysis,
+    SourceRange, TimeMap, TimeMapInput, TimeMapParams, Track, TrackFrame, TrackId, VocalAnalysis,
     resolve_time_map,
 };
 use vox_render::{RenderedSegment, Segment, SourceSamples};
 
 use crate::analysis_store::AnalysisStore;
 use crate::analyze_job::to_mono;
-use crate::audible::audible_in;
+use crate::audible::{audible_in, export_tracks};
 use crate::logging::{inherit, log_panic, panic_message};
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::plan_elements::{PlanElement, PlanKind};
@@ -210,11 +210,10 @@ impl ContentTrack {
     }
 }
 
-/// 書き出しのレート `rate` での曲の終わりのフレーム番号。 音が出ないトラックも数える。 参照切れのトラックは、
-/// 再生と同じく数えない。
-pub(crate) fn song_end(document: &Document, registry: &SourceRegistry, rate: u32) -> u64 {
-    document
-        .tracks()
+/// 書き出しのレート `rate` での曲の終わりのフレーム番号。 `tracks` は書き出しの対象 (`export_tracks`)。 音が出ない
+/// トラックも数える。 参照切れのトラックは、再生と同じく数えない。
+pub(crate) fn song_end(tracks: &[Arc<Track>], registry: &SourceRegistry, rate: u32) -> u64 {
+    tracks
         .iter()
         .filter_map(|track| {
             let pcm = registry.pcm(&track.source)?;
@@ -265,10 +264,11 @@ impl ExportContent {
         playback: &Playback,
         pool: Arc<WorkerPool>,
     ) -> Result<ExportContent, MissingExportSources> {
-        let audible = audible_in(document.tracks());
+        let targets = export_tracks(document);
+        let audible = audible_in(&targets);
         let mut tracks = Vec::new();
         let mut missing = Vec::new();
-        for track in document.tracks() {
+        for track in &targets {
             if !audible(track) {
                 continue;
             }

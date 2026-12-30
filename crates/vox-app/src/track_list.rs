@@ -19,11 +19,12 @@ use crate::slider::{KNOB_RADIUS, SLIDER_HEIGHT, SliderLayout, draw_slider, knob_
 use crate::theme;
 use crate::time_axis::RULER_HEIGHT;
 
-/// 役割の表示名 (メニューの項目に使う。 一覧の行の表記は `kind_labels`)。
-pub const ROLE_LABELS: [(&str, TrackRole); 4] = [
+/// 役割の表示名 (メニューの項目に使う。 一覧の行の表記は `kind_labels`)。 オリジナルカラオケは読み込みの項目がない。
+pub const ROLE_LABELS: [(&str, TrackRole); 5] = [
     ("カラオケ音源", TrackRole::Karaoke),
     ("オリジナル音源", TrackRole::OriginalMix),
     ("オリジナルボーカル", TrackRole::OriginalVocal),
+    ("オリジナルカラオケ", TrackRole::OriginalKaraoke),
     ("歌ってみたボーカル", TrackRole::CoverVocal),
 ];
 
@@ -38,18 +39,18 @@ pub fn role_label(role: TrackRole) -> &'static str {
 /// 行の左端の役割の色の帯の幅 (px)。
 pub const ROLE_STRIP_WIDTH: f32 = 4.0;
 
-/// 表示の順の段。 小さい段ほど上に並ぶ。 オリジナル音源とオリジナルボーカルは同じ段にする。
+/// 表示の順の段。 小さい段ほど上に並ぶ。 オリジナル音源、オリジナルボーカル、オリジナルカラオケは同じ段にする。
 fn display_tier(role: TrackRole) -> u8 {
     match role {
         TrackRole::Karaoke => 0,
         TrackRole::CoverVocal => 1,
-        TrackRole::OriginalMix | TrackRole::OriginalVocal => 2,
+        TrackRole::OriginalMix | TrackRole::OriginalVocal | TrackRole::OriginalKaraoke => 2,
     }
 }
 
-/// 表示の順のトラック。 カラオケ音源、歌ってみたボーカル、オリジナル (オリジナル音源とオリジナルボーカル) の順に
-/// 並べる。 同じ段の中はドキュメントの順。 トラック一覧とレーンはこの順で描く。 入力処理は、描いたときのこの順の
-/// 写し (`Layout::lane_tracks`) で、押したレーンのトラックを引く。
+/// 表示の順のトラック。 カラオケ音源、歌ってみたボーカル、オリジナル (オリジナル音源、オリジナルボーカル、
+/// オリジナルカラオケ) の順に並べる。 同じ段の中はドキュメントの順。 トラック一覧とレーンはこの順で描く。
+/// 入力処理は、描いたときのこの順の写し (`Layout::lane_tracks`) で、押したレーンのトラックを引く。
 pub fn display_order(tracks: &[Arc<Track>]) -> Vec<Arc<Track>> {
     let mut ordered = tracks.to_vec();
     // `sort_by_key` は安定ソートなので、同じ段の中はドキュメントの順が残る
@@ -99,6 +100,7 @@ pub fn kind_labels(tracks: &[Arc<Track>]) -> Vec<String> {
             TrackRole::Karaoke => "KARAOKE".to_string(),
             TrackRole::OriginalMix => "ORIGINAL".to_string(),
             TrackRole::OriginalVocal => "ORIGINAL VOCAL".to_string(),
+            TrackRole::OriginalKaraoke => "ORIGINAL KARAOKE".to_string(),
             TrackRole::CoverVocal => {
                 vocals += 1;
                 format!("VOCAL {vocals:02}")
@@ -479,10 +481,17 @@ mod tests {
             track(2, TrackRole::CoverVocal),
             track(3, TrackRole::OriginalMix),
             track(4, TrackRole::OriginalVocal),
+            track(5, TrackRole::OriginalKaraoke),
         ];
         assert_eq!(
             kind_labels(&tracks),
-            ["KARAOKE", "VOCAL 01", "ORIGINAL", "ORIGINAL VOCAL"]
+            [
+                "KARAOKE",
+                "VOCAL 01",
+                "ORIGINAL",
+                "ORIGINAL VOCAL",
+                "ORIGINAL KARAOKE"
+            ]
         );
     }
 
@@ -524,6 +533,23 @@ mod tests {
             track(7, TrackRole::OriginalVocal),
         ];
         assert_eq!(ids(&display_order(&tracks)), [4, 6, 2, 5, 1, 3, 7]);
+    }
+
+    #[test]
+    fn display_order_puts_the_original_karaoke_with_the_other_originals() {
+        let tracks = [
+            track(1, TrackRole::OriginalKaraoke),
+            track(2, TrackRole::CoverVocal),
+            track(3, TrackRole::OriginalMix),
+            track(4, TrackRole::Karaoke),
+            track(5, TrackRole::OriginalVocal),
+        ];
+        assert_eq!(ids(&display_order(&tracks)), [4, 2, 1, 3, 5]);
+    }
+
+    #[test]
+    fn role_label_names_the_original_karaoke() {
+        assert_eq!(role_label(TrackRole::OriginalKaraoke), "オリジナルカラオケ");
     }
 
     #[test]
