@@ -47,7 +47,8 @@
 | 本家版 GPU どうし | 68.78 dB | 合格 | 18 秒 | 3625 MiB |
 
 - 参考: 蒸留版の CPU と GPU の差は 48.75 dB である (npm の DLL 1.31.1 での値)。
-- 表の値と確認 2、3 は、`Microsoft.ML.OnnxRuntime.EP.WebGpu` 0.6.0 の `dxcompiler.dll` で測った。 版は配るものと同じ 1.8.2502.8 だが、ファイルは異なる。 配る `dxcompiler.dll` では、開発用の PC で 10 秒の切り抜きを使い、蒸留版と本家版が GPU で終了コード 0 で終わることを確かめた (差は測っていない)。
+- 配る 2 つの DLL の組でも、GPU の 2 組を曲 1 の全体で測った。 蒸留版 51.70 dB、本家版 68.78 dB で、出力は表の値を測ったときのものとビット単位で一致した。
+- 表の時間とメモリ、確認 2、3 は、`Microsoft.ML.OnnxRuntime.EP.WebGpu` 0.6.0 の `dxcompiler.dll` (版は同じ 1.8.2502.8 で、ファイルは異なる) での値である。 蒸留版の CPU の組は `dxcompiler.dll` を使わない。
 
 ### 既存ライブラリとの競合
 
@@ -131,11 +132,12 @@ npm の DLL で、本家版の GPU の実行のうち 1 回だけ、出力を書
   - `distributable_files.txt` に `dxcompiler.dll` がある。
 - NCSA は表の例にないので、「個別に判断」とする。 条件は、著作権の表示、条件の一覧、免責の文を配布物に載せることと、作者の名前を宣伝に使わないことである。
 - DXC のリポジトリの `LICENSE.TXT` にある LLVM の第三者の部分の表示と、`ThirdPartyNotices.txt` も載せる。
-- DLL には SPIR-V のコードの生成が入っている。 SPIRV-Tools ([Apache-2.0](https://github.com/KhronosGroup/SPIRV-Tools/blob/main/LICENSE)) と SPIRV-Headers ([Khronos の MIT 形式](https://github.com/KhronosGroup/SPIRV-Headers/blob/main/LICENSE)) の許諾文も載せる。 パッケージの文書には、この 2 つの記載がない。
+- DLL には SPIR-V のコードの生成が入っている。 SPIRV-Tools ([Apache-2.0](https://github.com/KhronosGroup/SPIRV-Tools/blob/4d2f0b40bfe290dea6c6904dafdf7fd8328ba346/LICENSE)) と SPIRV-Headers ([Khronos の MIT 形式](https://github.com/KhronosGroup/SPIRV-Headers/blob/3f17b2af6784bfa2c5aa5dbb8e0e74a607dd8b3b/LICENSE)) の許諾文も載せる。 リンクは DXC v1.8.2502 が固定する commit である。 パッケージの文書には、この 2 つの記載がない。
 - 残る不確かさ:
   - 同じパッケージに Microsoft の条件 (`LICENSE-MS.txt`) も入っていて、どのファイルに当たるか書かれていない。
   - 当たるとしても、`distributable_files.txt` のファイルは配布できる。 ただし、主要な機能を加えること、配る人と使う人に同じ程度に守る条件への同意を求めること、Microsoft を請求から守り補償すること、Microsoft の商標で公認と思わせないこと、などの条件がある。
   - このため、C ランタイムと同じ形の例外 (ライセンスの一覧に条件を書く) で受ける。 同意のボタンと使う人への補償は、ADR 0052 と同じく扱う。
+  - ただし、この DLL について公開する人が Microsoft への補償の条件を受けることは、ユーザーの了承がまだない (了承待ち。 ADR 0052 の了承は C ランタイムの分である)。
 
 ## 決定
 
