@@ -34,13 +34,15 @@ pub fn model_usability(model: &SeparationModel, gpu: &GpuState) -> ModelUsabilit
     }
     match gpu {
         GpuState::Probing => ModelUsability::Probing,
-        GpuState::Known(adapter) if is_on_gpu(model, adapter.as_ref()) => ModelUsability::Usable,
+        GpuState::Known(adapter) if has_sufficient_gpu(model, adapter.as_ref()) => {
+            ModelUsability::Usable
+        }
         GpuState::Known(_) => ModelUsability::NoUsableGpu,
     }
 }
 
 /// `adapter` が `model` に使える GPU か。
-fn is_on_gpu(model: &SeparationModel, adapter: Option<&GpuAdapter>) -> bool {
+fn has_sufficient_gpu(model: &SeparationModel, adapter: Option<&GpuAdapter>) -> bool {
     adapter.is_some_and(|adapter| model.gpu_is_sufficient(adapter.dedicated_bytes))
 }
 
@@ -81,7 +83,7 @@ pub fn active_model(
         return None;
     };
     let model = shown_model(models, saved, gpu);
-    let device = if is_on_gpu(model, adapter.as_ref()) {
+    let device = if has_sufficient_gpu(model, adapter.as_ref()) {
         SeparationDevice::Gpu
     } else {
         SeparationDevice::Cpu

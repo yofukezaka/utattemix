@@ -520,6 +520,7 @@ mod tests {
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
             settings_dir: dir.path().join("settings"),
             models_dir: dir.path().join("models"),
+            model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
             auto_analyze: false,
             ..SessionConfig::default()
         };

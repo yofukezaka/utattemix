@@ -51,6 +51,8 @@ pub enum JobKind {
     Export,
     /// GPU の調べ (f225)。 ステータス表示に行を出さず、失敗はログだけ。 `file_name` は空。
     ProbeGpu,
+    /// 分離のモデルのダウンロード (f225)。 `file_name` はモデルの名前。 プロジェクトを差し替えても続ける。
+    DownloadModel,
 }
 
 /// ステータス表示の 1 行に出すジョブの状態。
@@ -254,6 +256,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::AlignVocal => "align_vocal",
         JobKind::Export => "export",
         JobKind::ProbeGpu => "probe_gpu",
+        JobKind::DownloadModel => "download_model",
     }
 }
 
@@ -590,6 +593,14 @@ impl JobHost {
             })
             .map(|entry| entry.id)
             .collect()
+    }
+
+    /// 定義の型が `D` の最初のジョブの、識別子、定義、進捗。 キャンセルを要求したジョブも含む。
+    pub(crate) fn first_of<D: JobDefinition>(&self) -> Option<(JobId, &D, u8)> {
+        self.entries.iter().find_map(|entry| {
+            let definition = entry.definition.as_any().downcast_ref::<D>()?;
+            Some((entry.id, definition, entry.percent.load(Ordering::SeqCst)))
+        })
     }
 
     /// 定義の型が `D` で、条件に合うジョブがあるか。

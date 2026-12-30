@@ -73,6 +73,10 @@ mod logging_events_tests;
 mod logging_tests;
 #[cfg(test)]
 mod loop_range_tests;
+mod model_download_job;
+#[cfg(test)]
+mod model_download_job_tests;
+mod model_transport;
 mod note_edit;
 #[cfg(test)]
 mod note_targets_tests;
@@ -192,6 +196,7 @@ mod vocal_alignment_store;
 #[cfg(test)]
 mod vocal_alignment_tests;
 mod vocal_separator;
+mod winhttp_transport;
 mod worker_pool;
 mod write_worker;
 
@@ -229,6 +234,8 @@ pub use files_in_use::SourceFileHold;
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
+pub use model_download_job::{ModelDownload, ModelDownloadFailure, ModelDownloadResult};
+pub use model_transport::{ModelTransport, TransportError, TransportResponse};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
@@ -274,6 +281,7 @@ pub use vox_engine::{
     fake_device,
 };
 pub use vox_io::LoadError;
+pub use winhttp_transport::WinHttpTransport;
 // アプリのデータを置くフォルダの基準。 vox-app は vox-io に依存しない。
 pub use vox_io::{app_data_base, app_data_base_from};
 pub use vox_render::{

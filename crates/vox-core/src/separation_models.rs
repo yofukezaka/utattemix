@@ -10,6 +10,7 @@ use vox_model::SeparationModel;
 
 use crate::analyze_job::JobProgress;
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
+use crate::model_download_job::{ModelDownload, ModelDownloadJob};
 use crate::separation_choice::{
     ActiveModel, GpuState, ModelUsability, active_model, model_usability, shown_model,
 };
@@ -110,6 +111,31 @@ impl Session {
             .filter(|model| files.is_complete(model))
             .map(|model| model.id)
             .collect();
+    }
+
+    /// `model` のダウンロードを始める。 動いているダウンロードがあるか、ダウンロード済みなら始めない。
+    pub fn start_model_download(&mut self, model: &'static SeparationModel) -> Option<JobId> {
+        // 別のアプリが置いたり消したりしていることがあるので、ディスクを見直す
+        self.refresh_separation_models();
+        if self.model_download().is_some() || self.separation_model_is_downloaded(model) {
+            return None;
+        }
+        let job = ModelDownloadJob::new(
+            model,
+            self.separation_model_files(),
+            Arc::clone(&self.config.model_transport),
+        );
+        Some(self.start_job(job))
+    }
+
+    /// 動いているダウンロード。 キャンセルを要求したものも、終わるまで含める。
+    pub fn model_download(&self) -> Option<ModelDownload> {
+        let (job, running, percent) = self.first_job_of::<ModelDownloadJob>()?;
+        Some(ModelDownload {
+            job,
+            model: running.model,
+            percent,
+        })
     }
 
     /// 返す印を捨てるまで、`model` を消させない。

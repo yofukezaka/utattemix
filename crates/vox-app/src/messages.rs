@@ -4,9 +4,9 @@ use std::path::Path;
 
 use vox_core::{
     AlignmentReport, AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice,
-    DeviceOption, LoadError, MissingKind, NoteSide, Notice, OnsetStop, ProjectOpenFailure,
-    RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds, TimingStop,
-    format_saved_at,
+    DeviceOption, LoadError, MissingKind, ModelDownloadFailure, NoteSide, Notice, OnsetStop,
+    ProjectOpenFailure, RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds,
+    TimingStop, format_saved_at,
 };
 
 /// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J でステータス表示に出す。
@@ -178,6 +178,28 @@ pub fn separation_model_remove_failed_message(name: &str) -> String {
     format!(
         "「{name}」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
     )
+}
+
+/// 分離のモデル `name` のダウンロードが失敗したときの、「エラー」ウィンドウの文。
+pub fn model_download_failure_message(name: &str, failure: ModelDownloadFailure) -> String {
+    let cannot = format!("「{name}」をダウンロードできませんでした。");
+    match failure {
+        ModelDownloadFailure::Connection => format!(
+            "{cannot} インターネットにつながっているか確かめてから、もう一度ダウンロードしてください。"
+        ),
+        ModelDownloadFailure::NotFound => format!(
+            "{cannot} ダウンロード元にファイルが見つかりません。 公開が終わったか、場所が変わった可能性があります。"
+        ),
+        ModelDownloadFailure::BadResponse => format!(
+            "{cannot} ダウンロード元から正しい応答がありませんでした。 時間をおいて、もう一度ダウンロードしてください。"
+        ),
+        ModelDownloadFailure::Write => format!(
+            "「{name}」を保存できませんでした。 ディスクの空き容量を確かめてから、もう一度ダウンロードしてください。"
+        ),
+        ModelDownloadFailure::Corrupted => {
+            format!("ダウンロードした「{name}」が壊れています。 もう一度ダウンロードしてください。")
+        }
+    }
 }
 
 /// 出力デバイスを使えないときの、「エラー」ウィンドウの文。
@@ -932,6 +954,36 @@ mod tests {
             separation_model_remove_failed_message("蒸留版"),
             "「蒸留版」を削除できませんでした。 ほかに開いている Utattemix があれば閉じて、もう一度削除してください。"
         );
+    }
+
+    #[test]
+    fn model_download_failure_messages_name_the_model_and_the_remedy() {
+        use ModelDownloadFailure::{BadResponse, Connection, Corrupted, NotFound, Write};
+
+        for (failure, expected) in [
+            (
+                Connection,
+                "「蒸留版」をダウンロードできませんでした。 インターネットにつながっているか確かめてから、もう一度ダウンロードしてください。",
+            ),
+            (
+                NotFound,
+                "「蒸留版」をダウンロードできませんでした。 ダウンロード元にファイルが見つかりません。 公開が終わったか、場所が変わった可能性があります。",
+            ),
+            (
+                BadResponse,
+                "「蒸留版」をダウンロードできませんでした。 ダウンロード元から正しい応答がありませんでした。 時間をおいて、もう一度ダウンロードしてください。",
+            ),
+            (
+                Write,
+                "「蒸留版」を保存できませんでした。 ディスクの空き容量を確かめてから、もう一度ダウンロードしてください。",
+            ),
+            (
+                Corrupted,
+                "ダウンロードした「蒸留版」が壊れています。 もう一度ダウンロードしてください。",
+            ),
+        ] {
+            assert_eq!(model_download_failure_message("蒸留版", failure), expected);
+        }
     }
 
     // ---- 出力デバイスのエラー (E1、E6、E7、D19 の文) ----

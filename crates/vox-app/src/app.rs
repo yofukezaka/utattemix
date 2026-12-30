@@ -2662,6 +2662,7 @@ mod tests {
             )])),
             settings_dir: dir.join("settings"),
             models_dir: dir.join("models"),
+            model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
             auto_analyze: false,
             ..Default::default()
         };

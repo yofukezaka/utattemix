@@ -191,6 +191,7 @@ fn start_leftover(
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: tmp.path().join(format!("leftover-settings-{n}")),
         models_dir: tmp.path().join("models"),
+        model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
         auto_analyze: false,
         ..SessionConfig::default()
     };
@@ -863,6 +864,7 @@ fn a24_a_drag_in_progress_is_not_written_and_continues() {
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: fixture.tmp.path().join("reader-settings"),
         models_dir: fixture.tmp.path().join("reader-models"),
+        model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
         auto_analyze: false,
         ..SessionConfig::default()
     });

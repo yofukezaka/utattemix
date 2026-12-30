@@ -26,7 +26,8 @@ vox-io = { path = "../vox-io" }
 vox-model = { path = "../vox-model" }
 vox-render = { path = "../vox-render" }
 # 分離の子のプロセスを、アプリと一緒に終わらせる (`child_job.rs`)。 docs/adr/0016-app-windows-sys.md
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# 分離のモデルを受け取る (`winhttp_transport.rs`)。 docs/adr/0062-model-download-winhttp-sha2.md
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Networking_WinHttp", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 blake3 = "1"

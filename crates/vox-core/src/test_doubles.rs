@@ -4,6 +4,7 @@
 
 pub mod autosave_fs;
 pub mod clock;
+pub mod model_transport;
 pub mod project_fs;
 pub mod separation;
 pub mod stop;

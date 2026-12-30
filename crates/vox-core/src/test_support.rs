@@ -29,6 +29,7 @@ use crate::logging::{Logging, RealLogFs, start};
 use crate::peaks::WaveformPeaks;
 use crate::registry::SourceRegistry;
 use crate::test_doubles::clock::FakeClock;
+use crate::test_doubles::model_transport::FakeTransport;
 use crate::test_doubles::stop::{StopHandle, StopPoint, StopSignal};
 use crate::{
     JobId, KeyMode, MusicalKey, ObserverHook, ProcessSeparator, RealSettingsFs, Session,
@@ -177,6 +178,7 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         separation_models: SEPARATION_MODELS,
         models_dir,
         models_fs: Arc::new(RealFileOps),
+        model_transport: FakeTransport::new(),
     }
 }
 

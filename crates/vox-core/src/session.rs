@@ -50,6 +50,8 @@ use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done}
 use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
 use crate::load_job::{CheckedPlace, LoadJob};
 use crate::logging;
+use crate::model_download_job::ModelDownloadResult;
+use crate::model_transport::ModelTransport;
 use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
 use crate::peaks::WaveformPeaks;
@@ -84,6 +86,7 @@ use crate::vocal_alignment::{
 use crate::vocal_alignment_job::{AlignOutput, VocalAligner, VocalAlignmentJob};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::vocal_separator::VocalSeparator;
+use crate::winhttp_transport::WinHttpTransport;
 use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
@@ -170,6 +173,11 @@ pub enum SessionEvent {
     ExportOverwriteConfirmNeeded { path: PathBuf },
     /// GPU の調べが終わった。 結果は `Session::gpu_state`。
     GpuProbeFinished,
+    /// 分離モデル `model` のダウンロードが終わった。
+    ModelDownloadFinished {
+        model: &'static SeparationModel,
+        result: ModelDownloadResult,
+    },
     /// 分離モデル `model` が、使う直前の検証に落ちた。 `removed` はファイルを消せたか。
     SeparationModelBroken {
         model: &'static SeparationModel,
@@ -217,6 +225,8 @@ pub struct SessionConfig {
     pub models_dir: PathBuf,
     /// 分離のモデルのファイル操作 (テストは偽の操作を与える)。
     pub models_fs: Arc<dyn FileOps>,
+    /// 分離のモデルを受け取る通信 (既定は WinHTTP)。 テストは通信しない偽物を与える。
+    pub model_transport: Arc<dyn ModelTransport>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -245,6 +255,7 @@ impl Default for SessionConfig {
             separation_models: SEPARATION_MODELS,
             models_dir: default_settings_dir().join("models"),
             models_fs: Arc::new(RealFileOps),
+            model_transport: Arc::new(WinHttpTransport),
         }
     }
 }
@@ -2146,6 +2157,11 @@ impl Session {
         }
     }
 
+    /// 定義の型が `D` の最初のジョブの、識別子、定義、進捗。
+    pub(crate) fn first_job_of<D: JobDefinition>(&self) -> Option<(JobId, &D, u8)> {
+        self.host.first_of::<D>()
+    }
+
     /// 共通の部品でジョブを始める。 採番 → 「job started」 → `ObserverHook` → スレッドの作成の順。
     pub(crate) fn start_job<D: JobDefinition>(&mut self, definition: D) -> JobId {
         let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
@@ -3028,7 +3044,7 @@ impl Session {
     ) {
         // 読み込み・再リンク・解析・判定・歌い出しの探索のジョブはキャンセルする (差し替えた後のドキュメントに
         // トラックを加えたり、パスを変えたり、解析結果や判定値や試した結果を入れたりしない)。 書き出しは、始めた
-        // 時点の内容を持つので続ける
+        // 時点の内容を持つので続ける。 GPU の調べとモデルのダウンロードは、ドキュメントによらないので続ける
         self.host.cancel_matching(|kind| match kind {
             JobKind::Load
             | JobKind::Relink
@@ -3036,7 +3052,9 @@ impl Session {
             | JobKind::AnalyzeKaraoke
             | JobKind::AlignVocal
             | JobKind::PitchMarks => true,
-            JobKind::OpenProject | JobKind::Export | JobKind::ProbeGpu => false,
+            JobKind::OpenProject | JobKind::Export | JobKind::ProbeGpu | JobKind::DownloadModel => {
+                false
+            }
         });
         self.transaction = None;
         self.pending_commands.clear();
@@ -3052,6 +3070,7 @@ impl Session {
                 SessionEvent::ProjectOpenFailed { .. }
                     | SessionEvent::GpuProbeFinished
                     | SessionEvent::SeparationModelBroken { .. }
+                    | SessionEvent::ModelDownloadFinished { .. }
             )
         });
         self.history_lost = history_lost;
