@@ -160,8 +160,9 @@ fn assert_not_aligned(result: &Result, reasons: &[SongMismatch]) {
 }
 
 /// 違う曲などの「合わない」の理由。
-const NO_MATCH: [SongMismatch; 4] = [
+const NO_MATCH: [SongMismatch; 5] = [
     SongMismatch::NoCandidate,
+    SongMismatch::LowSimilarity,
     SongMismatch::ShortMatch,
     SongMismatch::Ambiguous,
     SongMismatch::NoOnset,
@@ -181,6 +182,12 @@ fn the_position_of_a_karaoke_with_a_longer_or_shorter_intro_is_found() {
         let (songs, details) = aligned(&result);
         assert_eq!(details.rotation, Some(0), "{details:?}");
         assert!(details.point_count >= 3, "{details:?}");
+        assert!(
+            details
+                .similarity
+                .is_some_and(|similarity| (0.65..=1.0).contains(&similarity)),
+            "{details:?}"
+        );
         assert!(
             details
                 .ratio_range
@@ -477,11 +484,13 @@ fn a_different_song_whose_chords_are_only_partly_alike_does_not_align() {
         ("乱数 23、90 秒", random(23, 240.0), random(123, 90.0)),
     ] {
         let result = align(&with_melody(RATE, &song), &karaoke);
+        // 合わないとしたときも、分かった度合いが残る
         assert!(
             matches!(
                 &result,
                 Some((SongAlignment::NotAligned, details))
-                    if details.reason.is_some_and(|reason| NO_MATCH.contains(&reason))
+                    if details.reason == Some(SongMismatch::LowSimilarity)
+                        && details.similarity.is_some_and(|similarity| similarity < 0.65)
             ),
             "{name}: {result:?}"
         );

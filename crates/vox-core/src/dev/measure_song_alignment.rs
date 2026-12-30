@@ -66,6 +66,7 @@ fn mismatch_text(reason: SongMismatch) -> &'static str {
         SongMismatch::Silent => "無音",
         SongMismatch::NoCandidate => "候補がない",
         SongMismatch::ShortMatch => "続きが短い",
+        SongMismatch::LowSimilarity => "似ている度合いが低い",
         SongMismatch::Ambiguous => "位置を 1 つに決められない",
         SongMismatch::NoOnset => "発音の強さで合わせられない",
     }
@@ -118,6 +119,12 @@ fn song_lines(
         item(
             "一番近い競合との度合いの差",
             competitor.map(|found| margin_text(found.margin)),
+        ),
+        item(
+            "度合いの平均",
+            details
+                .similarity
+                .map(|similarity| format!("{similarity:.3}")),
         ),
         item("対応の点の数", Some(details.point_count.to_string())),
     ];
@@ -295,6 +302,7 @@ mod tests {
             rotation: Some(3),
             ratio_range: Some((0.999, 1.001)),
             span: Some((Seconds(4.0), Seconds(76.5))),
+            similarity: Some(0.8766),
             competitor: Some(CompetitorDetails {
                 position: Seconds(-6.766),
                 margin: 0.1234,
@@ -314,6 +322,7 @@ mod tests {
                 "続きの終わり: 76.500 秒",
                 "一番近い競合の位置: -6.766 秒",
                 "一番近い競合との度合いの差: 12.3%",
+                "度合いの平均: 0.877",
                 "対応の点の数: 15",
                 "かかった時間: 2.500 秒",
             ]
@@ -346,6 +355,7 @@ mod tests {
                 "続きの終わり: なし",
                 "一番近い競合の位置: なし",
                 "一番近い競合との度合いの差: なし",
+                "度合いの平均: なし",
                 "対応の点の数: 20",
                 "点 1: 原曲 4.000 秒 → カラオケ 2.500 秒",
                 "点 2: 原曲 10.000 秒 → カラオケ 9.100 秒",
@@ -362,6 +372,7 @@ mod tests {
             (SongMismatch::Silent, "無音"),
             (SongMismatch::NoCandidate, "候補がない"),
             (SongMismatch::ShortMatch, "続きが短い"),
+            (SongMismatch::LowSimilarity, "似ている度合いが低い"),
             (SongMismatch::Ambiguous, "位置を 1 つに決められない"),
             (SongMismatch::NoOnset, "発音の強さで合わせられない"),
         ] {
@@ -382,6 +393,7 @@ mod tests {
                     "続きの終わり: なし",
                     "一番近い競合の位置: なし",
                     "一番近い競合との度合いの差: なし",
+                    "度合いの平均: なし",
                     "対応の点の数: 0",
                     "かかった時間: 1.000 秒",
                 ]

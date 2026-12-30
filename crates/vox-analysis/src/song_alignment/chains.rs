@@ -50,12 +50,10 @@ impl Chain {
         }
     }
 
-    /// 候補の度合いの平均。 候補がなければ 0。
-    pub(crate) fn mean_score(&self) -> f64 {
-        if self.nodes.is_empty() {
-            return 0.0;
-        }
-        self.nodes.iter().map(|node| node.score).sum::<f64>() / self.nodes.len() as f64
+    /// 候補の度合いの平均。 候補がなければ `None`。
+    pub(crate) fn mean_score(&self) -> Option<f64> {
+        let sum: f64 = self.nodes.iter().map(|node| node.score).sum();
+        (!self.nodes.is_empty()).then(|| sum / self.nodes.len() as f64)
     }
 
     /// 最初の窓の始まりから、最後の窓の終わりまでの、原曲の音高クラスのフレーム。
@@ -335,11 +333,15 @@ mod tests {
     }
 
     #[test]
-    fn the_mean_score_averages_the_candidates_and_is_zero_without_any() {
+    fn the_mean_score_averages_the_candidates_and_is_none_without_any() {
         let windows = windows_of(2000);
         let mixed = chain(&windows, &[(0, 0.0, 0.5), (1, 0.0, 0.6), (2, 0.0, 1.0)]);
-        assert!((mixed.mean_score() - 0.7).abs() < 1e-9);
-        assert_eq!(chain(&windows, &[]).mean_score(), 0.0);
+        assert!(
+            mixed
+                .mean_score()
+                .is_some_and(|mean| (mean - 0.7).abs() < 1e-9)
+        );
+        assert_eq!(chain(&windows, &[]).mean_score(), None);
     }
 
     /// 窓 `range` のすべてに、同じずれと度合いの候補。

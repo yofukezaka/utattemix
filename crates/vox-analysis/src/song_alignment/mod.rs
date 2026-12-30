@@ -73,6 +73,9 @@ pub struct SongAlignmentDetails {
     pub ratio_range: Option<(f64, f64)>,
     /// 選んだ続きが合う、原曲の範囲。
     pub span: Option<(Seconds, Seconds)>,
+    /// 選んだ続きの、合う範囲の中の窓の候補の度合いの平均。 続きがないか、範囲の中に候補がなければ
+    /// `None`。
+    pub similarity: Option<f64>,
     pub competitor: Option<CompetitorDetails>,
     /// 直せた点の数。
     pub point_count: usize,
@@ -95,10 +98,12 @@ pub enum SongMismatch {
     TooShort,
     /// どちらかの音に、鳴っているフレームがない。
     Silent,
-    /// 合う位置の候補がないか、一番合う候補でも度合いが低い。
+    /// 合う位置の候補がない。
     NoCandidate,
     /// 一番長く合う範囲が短い。
     ShortMatch,
+    /// 合う範囲の中の、似ている度合いが低い。
+    LowSimilarity,
     /// 競合する続きと見分けられないか、一番長く合う続きでないものを選んでテンポが違った。
     Ambiguous,
     /// 発音の強さで直せた点が足りない。
@@ -221,7 +226,7 @@ fn compare(
     )?;
 
     let chains = longest_chains(&candidates, &windows, beat);
-    // 続きごとの、合う範囲と、競合と「合わない」の理由
+    // 続きごとの、合う範囲と、度合い、競合、「合わない」の理由
     let (spans, judged): (Vec<Range<usize>>, Vec<_>) = chains
         .iter()
         .map(|chain| {
@@ -229,26 +234,32 @@ fn compare(
             // 範囲の外の窓 (カラオケにない所にはみ出す窓) は、どの位置でも度合いが低いので、度合いと
             // 競合は範囲の中の窓で調べる。 短いか度合いの低い続きは、競合を調べるまでもなく合わない
             let inside = chain.within(&windows, &span);
-            let score = inside.mean_score();
+            // 範囲の中に候補のない続きは、度合いを 0 とする
+            let similarity = inside.mean_score();
+            let score = similarity.unwrap_or(0.0);
             let competitor = rejection(&span, score, None)
                 .is_none()
                 .then(|| closest_competitor(&inside, &candidates, &windows, beat))
                 .flatten();
             let reason = rejection(&span, score, competitor.as_ref());
-            (span, (competitor, reason))
+            (span, (similarity, competitor, reason))
         })
         .unzip();
     // 長いだけで合わない続きに、合う続きが隠れないように、合わない理由のないものから選ぶ
-    let rejected: Vec<bool> = judged.iter().map(|(_, reason)| reason.is_some()).collect();
+    let rejected: Vec<bool> = judged
+        .iter()
+        .map(|(_, _, reason)| reason.is_some())
+        .collect();
     let Some(chosen) = choose_chain(&spans, &rejected) else {
         return Some(Err(SongMismatch::NoCandidate));
     };
     let (chain, span) = (&chains[chosen], &spans[chosen]);
-    let (competitor, rejected_reason) = judged[chosen];
+    let (similarity, competitor, rejected_reason) = judged[chosen];
     let seconds_of = |frame: usize| frame as f64 * CHROMA_FRAME_SECONDS;
     let span_seconds = seconds_of(span.start)..seconds_of(span.end);
     details.span = Some((Seconds(span_seconds.start), Seconds(span_seconds.end)));
     details.ratio_range = range_of(chain.nodes.iter().map(|node| node.ratio));
+    details.similarity = similarity;
     // 相対の位置が決まる前は、続きの候補のずれの中央値で競合の位置を表す
     let chain_position = median(&offsets_of(chain, &windows));
     let competitor_at = |position: f64| {
@@ -317,7 +328,7 @@ fn rejection(
     if span.len() < MIN_MATCH_FRAMES {
         Some(SongMismatch::ShortMatch)
     } else if score < MATCH_SCORE_MIN {
-        Some(SongMismatch::NoCandidate)
+        Some(SongMismatch::LowSimilarity)
     } else if competitor.is_some_and(|found| found.wins) {
         Some(SongMismatch::Ambiguous)
     } else {
@@ -378,16 +389,16 @@ mod tests {
     }
 
     #[test]
-    fn a_span_of_too_low_similarity_has_no_candidate() {
+    fn a_long_span_of_too_low_similarity_is_rejected_for_it() {
         assert_eq!(rejection(&(0..300), 0.65, None), None);
         assert_eq!(
             rejection(&(0..300), 0.6499, None),
-            Some(SongMismatch::NoCandidate)
+            Some(SongMismatch::LowSimilarity)
         );
-        // 度合いが低ければ、競合より先に候補がないとする
+        // 度合いが低ければ、競合より先に度合いが低いとする
         assert_eq!(
             rejection(&(0..300), 0.5, Some(&competitor(true))),
-            Some(SongMismatch::NoCandidate)
+            Some(SongMismatch::LowSimilarity)
         );
         // 短ければ、度合いより先に短いとする
         assert_eq!(
