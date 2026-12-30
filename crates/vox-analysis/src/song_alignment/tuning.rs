@@ -54,7 +54,7 @@ pub(super) const CHROMA_HIGHEST_NOTE: u8 = 95;
 /// 音域の大きさが、基準のフレームのこの比に満たないフレームは無音とする。 f232 の初期値。
 pub(super) const CHROMA_LEVEL_GATE_RATIO: f64 = 0.01;
 /// 無音の判定の基準のフレームは、大きさが 0 でないフレームを小さい順に並べた、この百分率の位置。
-/// 合成の曲で直した値 (ADR 0059)。
+/// 合成の曲で直した値 (ADR 0060)。
 pub(super) const CHROMA_LEVEL_REFERENCE_PERCENT: usize = 95;
 /// 音域の大きさが、そのフレームの全ビンの大きさのこの比に満たないフレームは無音とする。 f232 の初期値。
 pub(super) const CHROMA_BAND_FLOOR_RATIO: f64 = 1e-5;
@@ -77,7 +77,7 @@ pub(super) const COARSE_FRAMES: usize = 4;
 pub(super) const CANDIDATE_MAX: usize = 24;
 /// この度合いに満たない候補は残さない。 f232 の初期値。
 pub(super) const CANDIDATE_SCORE_MIN: f64 = 0.2;
-/// その窓の最高の度合いのこの比に満たない候補は残さない。 合成の曲で直した値 (ADR 0059)。
+/// その窓の最高の度合いのこの比に満たない候補は残さない。 合成の曲で直した値 (ADR 0060)。
 pub(super) const CANDIDATE_RELATIVE_MIN: f64 = 0.8;
 
 /// 続きでつなぐ 2 つの候補の、窓の番号の差の上限 (15 秒)。 f232 の初期値。
@@ -117,7 +117,7 @@ pub(super) const REFINE_FINE_LAG_SECONDS: f64 = 0.06;
 /// 相関の列の平均と、近くの点の線に使う、前後それぞれの点の数。 f232 の初期値。
 pub(super) const REFINE_NEIGHBOR_POINTS: usize = 4;
 /// 前だけ、後ろだけの点の線を引く、その側の近い点の数。 その側の点がこれに満たなければ、線を
-/// 引かない。 合成の曲で直した値 (ADR 0059)。
+/// 引かない。 合成の曲で直した値 (ADR 0060)。
 ///
 /// 限界: 速さの比がなだらかに変わる曲では、線は正しい点から外れる。 変化が 120 秒で約 6% を超えると、
 /// どの線からも `REFINE_LINE_TOLERANCE_SECONDS` を超えて外れ、正しい点も落ちる。 また、隣り合う 2 点が

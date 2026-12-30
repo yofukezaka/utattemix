@@ -293,7 +293,7 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
-| 曲の位置合わせ | `align_songs` | 原曲のミックスとカラオケの演奏を比べて、時間の対応を求める vox-analysis の関数。 相対の位置は「組の開始位置 − カラオケの開始位置」の秒 (組は、同じ曲のオリジナルのトラックのまとまり。 [設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`)。 歌どうしを対応付ける「時間軸の同期」とは別である ([ADR 0059](adr/0059-song-alignment-method.md)) |
+| 曲の位置合わせ | `align_songs` | 原曲のミックスとカラオケの演奏を比べて、時間の対応を求める vox-analysis の関数。 相対の位置は「組の開始位置 − カラオケの開始位置」の秒 (組は、同じ曲のオリジナルのトラックのまとまり。 [設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`)。 歌どうしを対応付ける「時間軸の同期」とは別である ([ADR 0060](adr/0060-song-alignment-method.md)) |
 | 曲の位置合わせの結果 | `SongAlignment`、`AlignedSongs` | `Aligned(AlignedSongs)` (合った。 相対の位置 `position`、一部だけか `partial`、テンポの関係 `tempo`) か `NotAligned` (合わない。 誤りではない) |
 | 一部だけ | `AlignedSongs::partial` | 合った範囲が、原曲かカラオケの鳴っている時間の 90% に満たないこと。 間奏を省いたカラオケや短い版で起きる |
 | テンポの関係 | `SongTempo` | `Same` (1 つのずれで全体が 30 ms 以内に収まる) か `Different(Vec<TimePoint>)` (収まらない。 時間の対応の点の列を持つ) |
