@@ -16,6 +16,7 @@ use crate::clock::Clock;
 use crate::project_tests::{
     Rig, RigOptions, history_header, missing_project, newer_than_default_migrations, read_json,
 };
+use crate::source_cleanup_tests::wait_cleanups;
 use crate::test_doubles::autosave_fs::{Op, ScriptAutosaveFs, file_name};
 use crate::test_doubles::clock::FakeClock;
 use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
@@ -98,7 +99,7 @@ impl AutosaveRig {
             assert!(Instant::now() < deadline, "自動保存の書き込みが終わらない");
             std::thread::yield_now();
         }
-        self.rig.session.poll();
+        wait_cleanups(&mut self.rig.session);
     }
 
     pub(crate) fn set_volume(&mut self, db: f64) {

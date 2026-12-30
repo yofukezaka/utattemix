@@ -2,23 +2,31 @@
 //! 自分のセッションのフォルダに書く。 書き込みはワーカースレッドで行い、UI を止めない。
 //! ユーザー向けの文は持たず、状態の種類だけを返す (文は vox-app が組み立てる)。
 
+use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use crossbeam_channel::{Receiver, Sender};
+use vox_io::FileOps;
 use vox_io::autosave_files::{AutosaveFiles, AutosaveFs, SessionDir, session_json};
 use vox_io::project::{serialize_history, serialize_project};
+use vox_io::source_files::{
+    CopyOutcome, SOURCES_DIR, SourceFile, copy_source_file, source_file_path,
+};
 use vox_model::{
-    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, ViewSettings, VocalAlignment,
+    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
+    VocalAlignment,
 };
 
 use crate::analysis_store::referenced_hashes;
 use crate::clock::Clock;
 use crate::history::VersionId;
 use crate::logging;
-use crate::project_session::build_project_data;
+use crate::project_session::{
+    build_project_data, folder_key, lock_folder, referenced_source_hashes, same_folder,
+};
 use crate::recovery::{self, Held, LeftoverSession};
 
 /// 自動保存の間隔 (ナノ秒)。
@@ -93,6 +101,13 @@ pub(crate) struct AutosaveSnapshot {
     pub(crate) vocal_alignments: Vec<VocalAlignment>,
     /// ソースの登録簿の全ソースの写し。
     pub(crate) registry_sources: Vec<Source>,
+    /// 中に置く音源 (`generated_sources`。 復旧の強制の自動保存は、版が参照しなくても、元のセッションから読んでいる
+    /// ものも含む)。 読む場所がプロジェクトにも自分のセッションにもないものを、セッションに写す。
+    pub(crate) sources: Vec<SourceFile>,
+    /// `sources\` のファイル操作。
+    pub(crate) source_fs: Arc<dyn FileOps>,
+    /// 強制の自動保存で、消す予定の元のセッションのフォルダ。
+    pub(crate) origin: Option<PathBuf>,
     pub(crate) view: ViewSettings,
     /// 元のプロジェクトのフォルダ。 一度も保存していなければ `None`。
     pub(crate) project_path: Option<PathBuf>,
@@ -102,6 +117,16 @@ pub(crate) struct AutosaveSnapshot {
     pub(crate) saved_at: i64,
     /// 書くスキーマバージョン (`Migrations::current_version`)。
     pub(crate) schema_version: u32,
+}
+
+/// 成功した自動保存 1 回の内容。 掃除が、残すものを決めるのに使う。
+pub(crate) struct AutosavedSources {
+    /// その自動保存が `session.json` に書いた、プロジェクトのフォルダ。
+    pub(crate) project_path: Option<PathBuf>,
+    /// 始めた時点の、中に置く音源の読む場所。
+    pub(crate) places: Vec<SourceFile>,
+    /// 書いた編集履歴の版が参照するすべての音源 (印の有無、参照切れによらない)。
+    pub(crate) referenced: HashSet<SourceHash>,
 }
 
 /// ワーカーの結果の種類。
@@ -119,6 +144,10 @@ struct WriteOutcome {
     relink_count: u64,
     /// 復旧の強制の自動保存か。
     forced: bool,
+    /// セッションの `sources\` に写し終えた音源と、写した元の場所。 書き込みに失敗しても入る。
+    copied: Vec<SourceFile>,
+    /// 元のセッションのフォルダ (`origin`) の下から読んでいて、写せなかった音源があるか。
+    left_in_origin: bool,
 }
 
 /// 自動保存のセッション。 UI スレッドから使う。
@@ -157,6 +186,14 @@ pub struct AutosaveSession {
     closing: bool,
     /// 復旧の強制の自動保存の結果 (成功か)。 `poll` が結果を受け取ったときに入る。
     forced_result: Option<bool>,
+    /// 写し終えた音源のうち、`Session` がまだ受け取っていないもの。
+    copied_sources: Vec<SourceFile>,
+    /// 書いている途中の自動保存の内容。 成功したら `last_sources` にする。
+    writing_sources: Option<AutosavedSources>,
+    /// 最後に成功した自動保存の内容。 復旧の直後は、元のセッションの内容。
+    last_sources: Option<AutosavedSources>,
+    /// 自動保存が成功したことを、`Session` がまだ受け取っていないか。
+    written: bool,
 }
 
 impl AutosaveSession {
@@ -205,6 +242,10 @@ impl AutosaveSession {
             cleanups: Vec::new(),
             closing: false,
             forced_result: None,
+            copied_sources: Vec::new(),
+            writing_sources: None,
+            last_sources: None,
+            written: false,
         };
         session.mirror_dir();
         session
@@ -270,6 +311,16 @@ impl AutosaveSession {
         }
     }
 
+    /// 終了の 1 段目の後か。
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    /// 前に呼んだ後に、自動保存が成功したか。
+    pub(crate) fn take_written(&mut self) -> bool {
+        std::mem::take(&mut self.written)
+    }
+
     /// 残ったセッションのフォルダを消すワーカーが動いているか。
     pub(crate) fn cleanup_running(&self) -> bool {
         self.cleanups.iter().any(|handle| !handle.is_finished())
@@ -280,7 +331,13 @@ impl AutosaveSession {
         dir.remove(self.fs.as_ref());
     }
 
-    /// 復旧の強制の自動保存の結果を取り出す (成功か)。 まだ終わっていなければ `None`。
+    /// 写し終えた音源 (ハッシュ、写した元の場所) を取り出す。
+    pub(crate) fn take_copied_sources(&mut self) -> Vec<SourceFile> {
+        std::mem::take(&mut self.copied_sources)
+    }
+
+    /// 復旧の強制の自動保存の結果を取り出す。 書き込みに成功し、元のセッションの下から読んでいた音源をすべて写せたときだけ
+    /// `true`。 まだ終わっていなければ `None`。
     pub(crate) fn take_forced_result(&mut self) -> Option<bool> {
         self.forced_result.take()
     }
@@ -310,6 +367,28 @@ impl AutosaveSession {
         self.prepare_retries
     }
 
+    /// 最後に成功した自動保存。
+    pub(crate) fn last_sources(&self) -> Option<&AutosavedSources> {
+        self.last_sources.as_ref()
+    }
+
+    /// 書いている途中の自動保存が参照するもの。
+    pub(crate) fn in_flight_sources(&self) -> HashSet<SourceHash> {
+        self.writing_sources
+            .as_ref()
+            .map(|writing| writing.referenced.clone())
+            .unwrap_or_default()
+    }
+
+    /// 復旧の直後に、元のセッションの内容を入れる。 書いている途中の自動保存は差し替える前の内容なので、成功しても
+    /// 元のセッションの参照が残るように、その自動保存の参照に足す。
+    pub(crate) fn set_last_sources(&mut self, sources: AutosavedSources) {
+        if let Some(writing) = &mut self.writing_sources {
+            writing.referenced.extend(&sources.referenced);
+        }
+        self.last_sources = Some(sources);
+    }
+
     /// 書き込みの最中か (終わった書き込みも、`poll` が結果を受け取るまでは最中に数える)。
     pub fn in_flight(&self) -> bool {
         self.in_flight.is_some()
@@ -320,6 +399,11 @@ impl AutosaveSession {
         self.folder.as_deref()
     }
 
+    /// `session.lock` を開いている自分のセッションのフォルダ。 なければ `None`。 書き込みの最中でも読める写し。
+    pub(crate) fn locked_folder(&self) -> Option<&Path> {
+        self.folder().filter(|_| self.ready)
+    }
+
     /// ワーカーの結果を受け取って反映する。 待たない。
     pub(crate) fn poll(&mut self) {
         while let Ok(outcome) = self.receiver.try_recv() {
@@ -328,10 +412,15 @@ impl AutosaveSession {
                 let _ = handle.join();
             }
             if outcome.forced {
-                self.forced_result = Some(outcome.result == WriteResult::Written);
+                self.forced_result =
+                    Some(outcome.result == WriteResult::Written && !outcome.left_in_origin);
             }
+            self.copied_sources.extend(outcome.copied);
+            let writing = self.writing_sources.take();
             match outcome.result {
                 WriteResult::Written => {
+                    self.last_sources = writing;
+                    self.written = true;
                     self.count += 1;
                     self.last_version = Some(outcome.version);
                     self.last_relink_count = outcome.relink_count;
@@ -419,10 +508,19 @@ impl AutosaveSession {
         let sender = self.sender.clone();
         let version = snapshot.version;
         let relink_count = snapshot.relink_count;
+        self.writing_sources = Some(AutosavedSources {
+            project_path: snapshot.project_path.clone(),
+            places: snapshot.sources.clone(),
+            referenced: referenced_source_hashes(&snapshot.versions)
+                .into_iter()
+                .collect(),
+        });
         let spawned = std::thread::Builder::new()
             .name("autosave-write".to_string())
             .spawn(logging::inherit(move || {
                 let mut session_dir = std::mem::take(&mut *lock(&dir));
+                // 途中で panic しても、写し終えた音源は伝える
+                let mut copied = Vec::new();
                 // ワーカーの panic は、書き込みの失敗として報告する (アプリは落とさない)
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                     write_once(
@@ -431,6 +529,7 @@ impl AutosaveSession {
                         &root,
                         &folder_name,
                         &snapshot,
+                        &mut copied,
                     )
                 }))
                 .unwrap_or_else(|payload| {
@@ -438,11 +537,19 @@ impl AutosaveSession {
                     WriteResult::WriteFailed
                 });
                 *lock(&dir) = session_dir;
+                let left_in_origin = snapshot.origin.as_deref().is_some_and(|origin| {
+                    snapshot
+                        .sources
+                        .iter()
+                        .any(|source| is_under(&source.path, origin) && !copied.contains(source))
+                });
                 let _ = sender.send(WriteOutcome {
                     result,
                     version,
                     relink_count,
                     forced,
+                    copied,
+                    left_in_origin,
                 });
             }));
         match spawned {
@@ -453,6 +560,8 @@ impl AutosaveSession {
                     version,
                     relink_count,
                     forced,
+                    copied: Vec::new(),
+                    left_in_origin: false,
                 });
             }
         }
@@ -496,16 +605,21 @@ fn lock(dir: &Mutex<SessionDir>) -> MutexGuard<'_, SessionDir> {
 }
 
 /// 書き込み 1 回ぶん (ワーカースレッドで動く)。 セッションのフォルダか `session.lock` がなければ作ってから、
-/// 解析結果のファイル、続けて 3 つのファイルを書き、どの版も参照しない解析結果のファイルを消す。
+/// 中に置く音源 (`copied` に写し終えたものを足す)、解析結果のファイル、続けて 3 つのファイルを書き、どの版も参照しない
+/// 解析結果のファイルを消す。
 fn write_once(
     dir: &mut SessionDir,
     fs: &dyn AutosaveFs,
     root: &Path,
     folder_name: &str,
     snapshot: &AutosaveSnapshot,
+    copied: &mut Vec<SourceFile>,
 ) -> WriteResult {
     if !dir.has_lock() && dir.prepare(fs, root, folder_name).is_err() {
         return WriteResult::PrepareFailed;
+    }
+    if let Some(folder) = dir.folder() {
+        copy_sources(folder, snapshot, copied);
     }
     let Some(files) = build_files(snapshot) else {
         return WriteResult::WriteFailed;
@@ -521,6 +635,54 @@ fn write_once(
         Ok(()) => WriteResult::Written,
         Err(_) => WriteResult::WriteFailed,
     }
+}
+
+/// 中に置く音源のうち、読む場所が保存済みのプロジェクトの `sources\` でも `session` の `sources\` でもないものを、
+/// `session` の `sources\` に写す。 写し終えたものを `copied` に足す。 写せないものがあっても続ける。
+fn copy_sources(session: &Path, snapshot: &AutosaveSnapshot, copied: &mut Vec<SourceFile>) {
+    let is_in = |source: &SourceFile, dir: &Path| {
+        same_folder(&source.path, &source_file_path(dir, &source.hash))
+    };
+    let elsewhere: Vec<&SourceFile> = snapshot
+        .sources
+        .iter()
+        .filter(|source| {
+            let in_project = snapshot
+                .project_path
+                .as_deref()
+                .is_some_and(|project| is_in(source, project));
+            !in_project && !is_in(source, session)
+        })
+        .collect();
+    if elsewhere.is_empty() {
+        return;
+    }
+    let folder = session.join(SOURCES_DIR);
+    let _guard = lock_folder(&folder);
+    let mut failed = 0;
+    for source in elsewhere {
+        let outcome = copy_source_file(
+            snapshot.source_fs.as_ref(),
+            &source.path,
+            &folder,
+            &source.hash,
+        );
+        if matches!(outcome, Ok(CopyOutcome::Copied)) {
+            copied.push(source.clone());
+        } else {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        tracing::warn!(
+            path = %session.display(), count = failed, "autosave could not copy sources"
+        );
+    }
+}
+
+/// `path` が `dir` の下にあるか (`same_folder` と同じ規則で比べる)。
+pub(crate) fn is_under(path: &Path, dir: &Path) -> bool {
+    Path::new(&folder_key(path)).starts_with(folder_key(dir))
 }
 
 /// 写しから 3 つのファイルの中身を作る。 `project.json` と `history.bin` は f006 の保存と共用の関数で作る。

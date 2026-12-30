@@ -1,5 +1,6 @@
 //! 開くジョブの最中の終了の画面のテスト (feature doc
-//! `docs/superpowers/specs/2026-12-25-f187-edit-during-save.md` の検証項目 D13)。
+//! `docs/superpowers/specs/2026-12-25-f187-edit-during-save.md` の検証項目 D13)。 保存で中に置く音源を
+//! 写せなかったために終了をやめる場合 (f223) も同じに扱う。
 //!
 //! 開くジョブは `ScriptFs` で音源の読み取りの前に、保存は書き込みの前に止める。 期待値は literal で書く。 音量は、
 //! 保存済みのプロジェクト「p0」の上の編集が -3 dB、保存の最中の編集が -6 dB、開く「other」が 2 dB。
@@ -13,6 +14,7 @@ use vox_core::test_doubles::project_fs::{Op, ScriptFs};
 use super::autosave::{lock_is_free, recovering_scene};
 use super::edit_during_save::{Entrance, Progress, saved_scene, stayed};
 use super::project::CONFIRM;
+use super::source_not_saved::{LEAD_MESSAGE, LeadFile, lead_scene};
 use super::*;
 
 const CLOSE_ENTRANCES: [Entrance; 2] = [Entrance::WindowClose, Entrance::MenuQuit];
@@ -249,6 +251,10 @@ fn d13_a_recovery_keeps_its_folder() {
 #[test]
 fn d13_a_close_in_the_frame_the_save_ends_does_not_replace() {
     let (mut fixture, fs) = saved_scene("cwo-frame");
+    // 保存の後の掃除のスレッドも `fs` を持つので、数える前に終わるのを待つ
+    fixture.step_until("掃除が終わらない", |f| {
+        f.session().source_cleanups_idle_for_test()
+    });
     let idle = Arc::strong_count(&fs);
     let open = begin_opening(&mut fixture, &fs);
     let save = fixture.start_plain_save(&fs);
@@ -347,5 +353,117 @@ fn f006_a_failed_closing_save_still_replaces() {
             Some("プロジェクト: other.voxproj"),
             "{what}"
         );
+    }
+}
+
+/// 写せない音源のある「p」を開いて音量を -3 dB にしてから、「other」を開くジョブを止め、終了を `way` で選んで、
+/// 保存を書き込みの前で止めた場面。 `edit` があれば、保存の最中に音量をその値にする。 保存を終えるまで進める。
+#[track_caller]
+fn stop_closing_for_an_unsaved_source(
+    way: Way,
+    entrance: Entrance,
+    opening: Opening,
+    edit: Option<f64>,
+) -> (Fixture, Arc<StopHandle>) {
+    let (mut fixture, fs) = lead_scene("cwo-source", LeadFile::RemovedAfterOpening);
+    let open = begin_opening(&mut fixture, &fs);
+    let save = fixture.close_and_stop_save(&fs, way, entrance);
+    if let Some(volume) = edit {
+        fixture.set_volume(volume);
+    }
+    if opening == Opening::Waiting {
+        fixture.finish_opening(&open);
+    }
+
+    fixture.finish_save(&save);
+
+    (fixture, open)
+}
+
+/// 開くジョブを再開して、終わるまで進める。
+#[track_caller]
+fn finish_jobs(fixture: &mut Fixture, open: &StopHandle) {
+    open.release();
+    fixture.wait_jobs_and_reopen();
+    fixture.harness.run_steps(5);
+}
+
+#[test]
+fn f223_an_edit_left_after_stopping_the_close_abandons_the_opening() {
+    for way in WAYS {
+        for entrance in CLOSE_ENTRANCES {
+            for opening in OPENINGS {
+                let what = format!("{way:?} {entrance:?} {opening:?}");
+                let (mut fixture, open) =
+                    stop_closing_for_an_unsaved_source(way, entrance, opening, Some(-6.0));
+
+                finish_jobs(&mut fixture, &open);
+
+                assert_eq!(fixture.error_messages(), [LEAD_MESSAGE], "{what}");
+                assert!(!fixture.has_label(CONFIRM), "{what}");
+                assert_eq!(fixture.progress(), kept(-6.0, false), "{what}");
+                assert_eq!(
+                    fixture.project_line().as_deref(),
+                    Some("プロジェクト: p.voxproj (未保存の変更あり)"),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn f223_without_edits_stopping_the_close_still_replaces() {
+    for way in WAYS {
+        for entrance in CLOSE_ENTRANCES {
+            for opening in OPENINGS {
+                let what = format!("{way:?} {entrance:?} {opening:?}");
+                let (mut fixture, open) =
+                    stop_closing_for_an_unsaved_source(way, entrance, opening, None);
+
+                finish_jobs(&mut fixture, &open);
+
+                assert_eq!(fixture.error_messages(), [LEAD_MESSAGE], "{what}");
+                assert!(!fixture.has_label(CONFIRM), "{what}");
+                assert_eq!(fixture.progress(), kept(2.0, false), "{what}: 差し替わる");
+                assert_eq!(
+                    fixture.project_line().as_deref(),
+                    Some("プロジェクト: other.voxproj"),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn f223_a_drag_left_when_the_close_stops_is_committed_and_abandons_the_opening() {
+    for way in WAYS {
+        for opening in OPENINGS {
+            let what = format!("{way:?} {opening:?}");
+            let (mut fixture, fs) = lead_scene("cwo-drag", LeadFile::RemovedAfterOpening);
+            fixture.show_detail();
+            fixture.click_row(0);
+            let open = begin_opening(&mut fixture, &fs);
+            let save = fixture.close_and_stop_save(&fs, way, Entrance::WindowClose);
+            let (press, to) = (fixture.volume_pos(-3.0), fixture.volume_pos(-12.0));
+            fixture.hold_drag(press, &[to]);
+            assert!(fixture.session().in_transaction(), "{what}: 前提");
+            if opening == Opening::Waiting {
+                fixture.finish_opening(&open);
+            }
+
+            fixture.finish_save(&save);
+            finish_jobs(&mut fixture, &open);
+
+            assert_eq!(fixture.error_messages(), [LEAD_MESSAGE], "{what}");
+            assert!(!fixture.session().in_transaction(), "{what}");
+            assert_eq!(fixture.volume_text(), "-12.0", "{what}");
+            assert_eq!(
+                fixture.project_line().as_deref(),
+                Some("プロジェクト: p.voxproj (未保存の変更あり)"),
+                "{what}"
+            );
+        }
     }
 }

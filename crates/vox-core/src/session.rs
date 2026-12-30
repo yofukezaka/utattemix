@@ -18,6 +18,7 @@ use vox_io::autosave_files::SessionDir;
 use vox_io::project::{
     HistoryData, Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix,
 };
+use vox_io::source_files::{SOURCES_DIR, SourceFile, source_file_path};
 use vox_io::{
     Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps, app_data_base,
 };
@@ -31,7 +32,9 @@ use vox_model::{
 use crate::analysis_store::AnalysisStore;
 use crate::analyze_job::{AnalysisFailure, AnalyzeJob};
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
-use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
+use crate::autosave::{
+    AutosaveSession, AutosaveSnapshot, AutosaveStatus, AutosavedSources, is_under,
+};
 use crate::cache_cleaner::{CacheCleaner, CacheUsage};
 use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::{Command, cover_vocal_analysis};
@@ -41,10 +44,11 @@ use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::export_job::{ExistingDest, ExportFailure, ExportJob, StartExportError};
 use crate::export_request::PreparedExport;
 use crate::files_in_use::{FilesInUse, SourceFileHold};
+use crate::generated_intake::{AcceptedSource, GeneratedIntake, Placed, PlacedSource};
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
-use crate::load_job::LoadJob;
+use crate::load_job::{CheckedPlace, LoadJob};
 use crate::logging;
 use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
@@ -54,7 +58,8 @@ use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
 use crate::project_session::{
-    OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
+    OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, generated_sources,
+    referenced_source_hashes, run_save, same_folder,
 };
 use crate::recent_projects::{
     RecentOp, RecentProjects, RecentProjectsWriter, RecentWriteResult, read_recent_projects,
@@ -64,6 +69,8 @@ use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderStores;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
+use crate::source_cleanup::{CleanupThread, SourceCleanup};
+use crate::source_holds::{RegisteredPlaces, SourceHold, SourceHolds};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
 use crate::tempo_edit::grid_of;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
@@ -91,6 +98,13 @@ pub enum SessionEvent {
     ProjectSaved { path: PathBuf },
     /// `path` (プロジェクトのフォルダ) への保存が失敗した。 前回保存した内容は変わっていない。
     ProjectSaveFailed { path: PathBuf, error: SaveError },
+    /// 成功した保存で、中に置く音源 `source` のファイルをプロジェクトに入れられなかった。 `ProjectSaved` の直後に、
+    /// 音源ごとに 1 つ出す。 `document` はその音源を使う版で、今の版が使っていれば今の版、なければ編集履歴の中で
+    /// 最も後ろの版 (保存の最中の編集で編集履歴からなくなっていれば、保存を始めた時点の版)。
+    ProjectSourceNotSaved {
+        source: SourceHash,
+        document: Arc<Document>,
+    },
     /// 保存先 `path` に別のプロジェクトがある。 何も書いていない。 UI が確認し、「上書きする」なら
     /// `save_project` を `confirm_overwrite: true` でもう一度呼ぶ。
     ProjectOverwriteConfirmNeeded { path: PathBuf },
@@ -223,8 +237,42 @@ fn resampler_policy(cmd: &Command) -> ResamplerPolicy {
     }
 }
 
+/// 復旧の元のセッションのフォルダ `dir` を残すことを書く。
+fn log_origin_kept(dir: &SessionDir) {
+    if let Some(folder) = dir.folder() {
+        tracing::warn!(path = %folder.display(), "original session kept");
+    }
+}
+
 /// プロジェクトのパスを持たない (一度も保存していない) ときの、ジョブの行の名前。
 const UNTITLED_NAME: &str = "無題";
+
+/// 自動保存が移す対象の中に置く音源。 版が参照するもの。 復旧の強制の自動保存 (`origin` がある) は、版が参照して
+/// いなくても、元のセッションのフォルダ `origin` の下から読んでいる、参照切れでないものを足す。 分離の結果がその
+/// ファイルを「今あるもの」として使うことがあり、元のセッションと一緒に消えてはならないため。
+fn autosave_sources(
+    history: &History,
+    registry: &SourceRegistry,
+    origin: Option<&Path>,
+) -> Vec<SourceFile> {
+    let mut sources = generated_sources(history.versions(), registry);
+    let Some(origin) = origin else {
+        return sources;
+    };
+    for source in registry.all_sources() {
+        if source.generated.is_some()
+            && registry.missing(&source.hash).is_none()
+            && is_under(&source.path, origin)
+            && !sources.iter().any(|listed| listed.hash == source.hash)
+        {
+            sources.push(SourceFile {
+                hash: source.hash,
+                path: source.path,
+            });
+        }
+    }
+    sources
+}
 
 /// 自動保存を始めた時点の写し (最後に commit した版、編集履歴、編集履歴が参照する解析結果、登録簿のパス、表示設定)。
 #[allow(clippy::too_many_arguments)]
@@ -239,6 +287,8 @@ fn autosave_snapshot(
     relink_count: u64,
     saved_at: i64,
     schema_version: u32,
+    source_fs: &Arc<dyn FileOps>,
+    origin: Option<&Path>,
 ) -> AutosaveSnapshot {
     AutosaveSnapshot {
         version: history.current_id(),
@@ -249,6 +299,9 @@ fn autosave_snapshot(
         pitch_marks: pitch_marks.referenced_by(history.versions()),
         vocal_alignments: vocal_alignments.referenced_by(history.versions()),
         registry_sources: registry.all_sources(),
+        sources: autosave_sources(history, registry, origin),
+        source_fs: Arc::clone(source_fs),
+        origin: origin.map(Path::to_path_buf),
         view,
         project_path: project_path
             .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())),
@@ -294,6 +347,16 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     deferred_events: Vec<SessionEvent>,
     registry: SourceRegistry,
+    /// 登録簿の写し。 ワーカーが読む。 `publish_source_places` だけが入れ替える。
+    places: RegisteredPlaces,
+    /// 掃除から守る音源と分離の一時ファイル。 ワーカーと共有する。
+    holds: SourceHolds,
+    /// 保存先の `sources\` の掃除。
+    project_cleanup: CleanupThread<SavedProject>,
+    /// 自分のセッションの `sources\` の掃除。
+    session_cleanup: CleanupThread<()>,
+    /// 掃除を始めた後に参照の増えた音源の印。 掃除がどちらも動いていなくなるまで持つ。
+    cleanup_holds: Vec<SourceHold>,
     /// 使用中の音源のファイルの一覧。 ジョブと共有する。
     files_in_use: FilesInUse,
     /// 今のプロジェクトで、読み込みと再リンクに成功したファイルの場所。 登録簿は、同じ中身なら最初の場所だけを
@@ -374,6 +437,9 @@ pub struct Session {
     autosave_view: ViewSettings,
     /// 復旧の最中の状態 (開くジョブから、元のセッションのフォルダの扱いが決まるまで)。
     recovery: Option<Recovery>,
+    /// 強制の自動保存が終わって消すことにした元のセッションのフォルダ。 保存の最中は、保存が元のセッションの音源を
+    /// 読むことがあるので、ここに持って待つ。
+    retired_origin: Option<SessionDir>,
     /// 復旧した後で「最後に保存した版」を持たない状態か。 この間は、どの版でも未保存の変更あり。 次にプロジェクトの
     /// 保存に成功したとき、または開くジョブ (復旧を除く) の完了か新規プロジェクトで差し替えたときに終わる。
     recovered_dirty: bool,
@@ -409,6 +475,8 @@ struct Recovery {
     leftover: LeftoverSession,
     dir: SessionDir,
     phase: RecoveryPhase,
+    /// 元のセッションの音源を用意できなかったので、強制の自動保存が成功しても元のセッションのフォルダを残す。
+    keep_original: bool,
 }
 
 /// 完了した開くジョブの中身と、開いたフォルダ。
@@ -424,8 +492,19 @@ struct PendingReplacement {
 struct Saving {
     dir: PathBuf,
     version: VersionId,
+    /// 保存を始めた時点の編集履歴の版。 写せなかった音源を使う版を、後の編集で編集履歴からなくなっても示すため。
+    versions: Vec<Arc<Document>>,
     relink_count: u64,
+    /// 保存先へ写す音源を掃除から守る印。 読む場所を替えた後に捨てる。
+    _holds: Vec<SourceHold>,
     handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// 保存の後のプロジェクトの側の掃除の依頼。
+struct SavedProject {
+    dir: PathBuf,
+    /// 保存した版が参照する音源。
+    referenced: Vec<SourceHash>,
 }
 
 impl Session {
@@ -469,6 +548,11 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
+            places: RegisteredPlaces::default(),
+            holds: SourceHolds::default(),
+            project_cleanup: CleanupThread::default(),
+            session_cleanup: CleanupThread::default(),
+            cleanup_holds: Vec::new(),
             files_in_use: FilesInUse::default(),
             loaded_paths: Vec::new(),
             render_stores: RenderStores::default(),
@@ -507,6 +591,7 @@ impl Session {
             autosave: None,
             autosave_view: ViewSettings::default(),
             recovery: None,
+            retired_origin: None,
             recovered_dirty: false,
             recent_projects,
             recent_writer,
@@ -565,6 +650,12 @@ impl Session {
 
     pub fn registry(&self) -> &SourceRegistry {
         &self.registry
+    }
+
+    /// 保存の最中に読む場所が替わった状態を作る (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn registry_mut_for_test(&mut self) -> &mut SourceRegistry {
+        &mut self.registry
     }
 
     /// 最後に確定した版に、線とずれたトラックがあるか (`has_timing_off_the_lines`)。 ドラッグの途中の仮の版は見ない。
@@ -1201,6 +1292,7 @@ impl Session {
             path,
             self.config.cache_dir.clone(),
             self.load_env(),
+            self.places.clone(),
             &self.files_in_use,
         );
         self.start_job(job)
@@ -2048,9 +2140,12 @@ impl Session {
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
+        self.remove_retired_origin();
         self.poll_recent();
         self.cache_cleaner.poll();
         self.pump_autosave();
+        // 保存と自動保存で読む場所を替えた後に始める。 差し替えより先に始めて、差し替えを待たせる
+        self.pump_cleanups();
         // 終わったジョブの結果を、届いた順に、その種類の定義の反映の処理に渡す
         while let Some(done) = self.host.try_recv() {
             let Some(entry) = self.host.take(done.id) else {
@@ -2097,9 +2192,11 @@ impl Session {
             .collect()
     }
 
-    /// ジョブが 1 つ以上実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
+    /// ジョブが 1 つ以上実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。 開いた結果を
+    /// プロジェクトの側の掃除の終わりまで反映できない間も、実行中に数える。
     pub fn has_running_jobs(&self) -> bool {
         self.host.has_running()
+            || (self.pending_replacement.is_some() && self.project_cleanup.is_unreaped())
     }
 
     /// 決めた内容 `prepared` を `dest` に書き出すジョブを始める。 結果は、`poll` が `ExportCompleted`・
@@ -2460,11 +2557,17 @@ impl Session {
         }
         let dir = ensure_voxproj_suffix(&dir);
         let version = self.history.current_id();
+        let versions = self.history.versions().to_vec();
+        let sources = generated_sources(self.history.versions(), &self.registry);
+        let holds = sources
+            .iter()
+            .map(|source| self.holds.hold_source(source.hash))
+            .collect();
         let job = SaveJob {
             dir: dir.clone(),
             current_project: self.project_path.clone(),
             confirm_overwrite,
-            versions: self.history.versions().to_vec(),
+            versions: versions.clone(),
             position: self.history.position(),
             registry_sources: self.registry.all_sources(),
             analysis: self
@@ -2476,6 +2579,7 @@ impl Session {
                 .pitch_marks
                 .referenced_by(self.history.versions()),
             vocal_alignments: self.vocal_alignments.referenced_by(self.history.versions()),
+            sources,
             view,
             base_dir,
             fs: Arc::clone(&self.config.fs),
@@ -2504,7 +2608,9 @@ impl Session {
         self.saving = Some(Saving {
             dir,
             version,
+            versions,
             relink_count: self.relink_count,
+            _holds: holds,
             handle,
         });
         true
@@ -2613,7 +2719,7 @@ impl Session {
                 let _ = handle.join();
             }
             match outcome {
-                SaveOutcome::Saved => {
+                SaveOutcome::Saved { copied, unusable } => {
                     // 保存を始めた時点の版を「最後に保存した版」にし、保存先を新しいプロジェクトのパスにする
                     self.last_saved = saving.version;
                     self.saved_relink_count = saving.relink_count;
@@ -2622,7 +2728,16 @@ impl Session {
                     self.recovered_dirty = false;
                     tracing::info!(path = %saving.dir.display(), "project saved");
                     self.add_recent_project(&saving.dir);
+                    self.move_sources(&copied, &saving.dir);
+                    self.project_cleanup.wanted = Some(SavedProject {
+                        dir: saving.dir.clone(),
+                        referenced: referenced_source_hashes(&saving.versions),
+                    });
                     events.push(SessionEvent::ProjectSaved { path: saving.dir });
+                    events.extend(unusable.into_iter().filter_map(|source| {
+                        let document = self.document_using(&source, &saving.versions)?;
+                        Some(SessionEvent::ProjectSourceNotSaved { source, document })
+                    }));
                 }
                 SaveOutcome::Failed(error) => {
                     tracing::warn!(
@@ -2638,6 +2753,38 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// 写した音源の読む場所を `dir\sources\` に替え、使用中の一覧に写す。 写した元が今の読む場所でないものは
+    /// 替えない。 中身は同じなので、未保存の変更にしない (`relink_count` を増やさない)。
+    /// 印のない音源も替えない (写している間に、同じ内容のふつうの音源に差し替わることがある)。
+    fn move_sources(&mut self, copied: &[SourceFile], dir: &Path) {
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        for source in copied {
+            let generated = self
+                .registry
+                .get(&source.hash)
+                .is_some_and(|registered| registered.generated.is_some());
+            if generated {
+                let to = source_file_path(&dir, &source.hash);
+                self.registry.set_place(&source.hash, &source.path, to);
+            }
+        }
+        self.publish_source_places();
+    }
+
+    /// 音源 `source` を使う版。 最後に commit した版が使っていればその版、なければ編集履歴の中で最も後ろの版、
+    /// それもなければ `saved` (保存を始めた時点の版) の中で最も後ろの版。
+    fn document_using(
+        &self,
+        source: &SourceHash,
+        saved: &[Arc<Document>],
+    ) -> Option<Arc<Document>> {
+        std::iter::once(self.committed_document())
+            .chain(self.history.versions().iter().rev())
+            .chain(saved.iter().rev())
+            .find(|version| version.tracks().iter().any(|track| track.source == *source))
+            .cloned()
     }
 
     /// 現在の版 (最後に commit した版) の識別子。
@@ -2665,13 +2812,16 @@ impl Session {
     /// 開くジョブを始める (名前の確認なし)。
     fn start_open(&mut self, dir: PathBuf) -> JobId {
         let name = OpenJob::name_of(&dir);
-        self.start_open_named(dir, name)
+        let source_dirs = vec![dir.clone()];
+        self.start_open_named(dir, source_dirs, name)
     }
 
-    /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。
-    fn start_open_named(&mut self, dir: PathBuf, name: String) -> JobId {
+    /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。 中に置く音源は、
+    /// `source_dirs` の各フォルダの `sources\` から、先のものから探す。
+    fn start_open_named(&mut self, dir: PathBuf, source_dirs: Vec<PathBuf>, name: String) -> JobId {
         let job = OpenJob::new(
             dir,
+            source_dirs,
             name,
             self.config.cache_dir.clone(),
             self.load_env(),
@@ -2679,6 +2829,17 @@ impl Session {
             &self.files_in_use,
         );
         self.start_job(job)
+    }
+
+    /// 中に置く音源を `source_dirs` から探して開く (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn open_project_with_source_dirs_for_test(
+        &mut self,
+        dir: PathBuf,
+        source_dirs: Vec<PathBuf>,
+    ) -> JobId {
+        let name = OpenJob::name_of(&dir);
+        self.start_open_named(dir, source_dirs, name)
     }
 
     /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。
@@ -2744,7 +2905,8 @@ impl Session {
 
     /// 保留している差し替えを、保留をやめていて、保存の最中でもなければ適用する。
     fn apply_pending_replacement(&mut self, events: &mut Vec<SessionEvent>) {
-        if self.hold || self.saving.is_some() {
+        // 掃除の最中は、残すものを決めたときの内容のままにする
+        if self.hold || self.saving.is_some() || self.project_cleanup.is_running() {
             return;
         }
         let Some(PendingReplacement {
@@ -2764,6 +2926,7 @@ impl Session {
             pitch_marks,
             vocal_alignments,
             reading,
+            unread_in_first_dir,
         } = *bundle;
         let lost = history.is_none();
         match recovered {
@@ -2780,7 +2943,18 @@ impl Session {
                     project_path.clone(),
                 );
                 self.recovered_dirty = true;
-                self.recovery_opened();
+                // 次の自動保存の成功まで、元のセッションが参照する音源をプロジェクトに残す
+                let referenced = referenced_source_hashes(self.history.versions())
+                    .into_iter()
+                    .collect();
+                if let Some(autosave) = &mut self.autosave {
+                    autosave.set_last_sources(AutosavedSources {
+                        project_path: project_path.clone(),
+                        places: Vec::new(),
+                        referenced,
+                    });
+                }
+                self.recovery_opened(unread_in_first_dir);
                 events.push(SessionEvent::ProjectRecovered { project_path, view });
             }
             None => {
@@ -2862,6 +3036,11 @@ impl Session {
         self.registry = registry;
         self.loaded_paths.clear();
         self.publish_source_places();
+        // 掃除の最中の差し替え (復旧など) で参照の増えた音源は、始めた掃除が消さないようにする。 復旧の直後の
+        // 強制の自動保存が、同じ掃除より先に写すことがある
+        for hash in referenced_source_hashes(self.history.versions()) {
+            self.keep_from_running_cleanups(hash);
+        }
         self.render_stores.analysis = analysis;
         self.render_stores.pitch_marks = pitch_marks;
         self.vocal_alignments = vocal_alignments;
@@ -2898,6 +3077,7 @@ impl Session {
         self.pump_autosave();
         let schema_version = self.config.migrations.current_version();
         let Session {
+            config,
             autosave,
             history,
             registry,
@@ -2925,20 +3105,35 @@ impl Session {
                 relinks,
                 saved_at,
                 schema_version,
+                &config.fs,
+                None,
             )
         });
     }
 
-    /// 自動保存のワーカーの結果を受け取る。 復旧の強制の自動保存が終わっていれば、元のセッションのフォルダの
-    /// 扱いを決め、まだ始めていなければ強制の自動保存を始める。
+    /// 自動保存のワーカーの結果を受け取る。 セッションに写し終えた音源の読む場所を替える。 復旧の強制の自動保存が
+    /// 終わっていれば、元のセッションのフォルダの扱いを決め、まだ始めていなければ強制の自動保存を始める。
     fn pump_autosave(&mut self) {
-        let forced = match &mut self.autosave {
+        let (forced, copied, folder) = match &mut self.autosave {
             Some(autosave) => {
                 autosave.poll();
-                autosave.take_forced_result()
+                if autosave.take_written() {
+                    self.session_cleanup.wanted = Some(());
+                }
+                (
+                    autosave.take_forced_result(),
+                    autosave.take_copied_sources(),
+                    autosave.folder().map(Path::to_path_buf),
+                )
             }
             None => return,
         };
+        // 元のセッションのフォルダを消す前に、読む場所を替える
+        if let Some(folder) = folder
+            && !copied.is_empty()
+        {
+            self.move_sources(&copied, &folder);
+        }
         if let Some(succeeded) = forced {
             self.finish_forced_autosave(succeeded);
         }
@@ -2986,8 +3181,9 @@ impl Session {
     /// 終了の 1 段目 (待たずに戻る)。 以後、通常の自動保存も復旧の強制の自動保存も新しく始めない。
     /// まだ決めていない残りのセッションと、復旧の開くジョブの最中・強制の自動保存を待っている間の元のセッションは、
     /// `session.lock` を閉じてフォルダを残す (開くジョブはキャンセルする)。 書き込みの最中のもの (通常の書き込みと、
-    /// 強制の自動保存の書き込み) は続き、強制の自動保存が成功していれば、結果を受け取った `poll` が元のセッションの
-    /// フォルダを消し、失敗していれば残す。
+    /// 強制の自動保存の書き込み) は続く。 結果を受け取った `poll` は、強制の自動保存が成功し、元のセッションから読んでいた
+    /// 音源をすべて移せて、元のセッションの音源をすべて用意できていたときだけ、元のセッションのフォルダを消し (保存の
+    /// 最中なら、保存が終わった後)、そうでなければ残す。
     pub fn begin_shutdown_autosave(&mut self) {
         let Some(autosave) = &mut self.autosave else {
             return;
@@ -3018,19 +3214,33 @@ impl Session {
     ///
     /// アプリは、ジョブをキャンセルして終わるのを待ち、`begin_shutdown_autosave` を呼んでから、`autosave_in_flight` が
     /// `false` になるまで `poll` を続け、そのあとで本メソッドを呼ぶ。 1 段目を呼ばずに呼んでも、1 段目を先に行う。
-    /// 強制の自動保存の書き込みの最中なら、終わるのを待ち、成功していれば元のセッションのフォルダを消し、失敗して
-    /// いれば残す。
+    /// 強制の自動保存の書き込みの最中なら、終わるのを待ち、成功し、元のセッションから読んでいた音源をすべて移せて、
+    /// 元のセッションの音源をすべて用意できていたときだけ、元のセッションのフォルダを消し、そうでなければ残す。
+    /// プロジェクトの保存の最中に呼ぶと、保存が元のセッションの音源を読むことがあるので、元のセッションのフォルダは
+    /// 残す。
     pub fn shutdown_autosave(&mut self) {
         self.begin_shutdown_autosave();
+        // 掃除がフォルダの中を消している間に、フォルダを消さない
+        self.session_cleanup.wait();
         let Some(autosave) = &mut self.autosave else {
             return;
         };
         let writing = self.recovery.take();
+        let mut removable: Vec<SessionDir> = self.retired_origin.take().into_iter().collect();
         autosave.shutdown();
-        if let Some(mut recovery) = writing
-            && autosave.take_forced_result() == Some(true)
-        {
-            autosave.remove_now(&mut recovery.dir);
+        if let Some(recovery) = writing {
+            if autosave.take_forced_result() == Some(true) && !recovery.keep_original {
+                removable.push(recovery.dir);
+            } else {
+                log_origin_kept(&recovery.dir);
+            }
+        }
+        for mut dir in removable {
+            if self.saving.is_none() {
+                autosave.remove_now(&mut dir);
+            } else {
+                log_origin_kept(&dir);
+            }
         }
     }
 
@@ -3048,7 +3258,8 @@ impl Session {
     /// (f006) のと同じ開くジョブで開く。 ジョブの行の名前は、`project_path` のフォルダ名 (`None` なら `無題`)。
     /// 開けたら、`project_path` のプロジェクトに結び付け (`None` ならプロジェクトのパスを持たず)、「最後に保存した版」を
     /// 持たない状態 (未保存の変更あり) にして `ProjectRecovered` を返し、直後に強制の自動保存をする。 強制の自動保存が
-    /// 成功したら元のセッションのフォルダを消し、失敗したら残して `session.lock` を閉じる。
+    /// 成功し、元のセッションから読んでいた音源をすべて移せて、元のセッションの音源をすべて用意できていたときだけ、
+    /// 元のセッションのフォルダを消し、そうでなければ残して `session.lock` を閉じる。
     ///
     /// 保存の最中、開くジョブの最中、復旧の最中、`leftover` が提案するセッションにない場合は始めず `None`。
     pub fn recover(&mut self, leftover: &LeftoverSession) -> Option<JobId> {
@@ -3065,12 +3276,18 @@ impl Session {
                 || UNTITLED_NAME.to_string(),
                 |name| name.to_string_lossy().into_owned(),
             );
-        let job = self.start_open_named(held.leftover.folder.clone(), name);
+        let folder = held.leftover.folder.clone();
+        // 中に置く音源は、セッション、そのセッションが覚えているプロジェクトの順に探す
+        let source_dirs = std::iter::once(folder.clone())
+            .chain(held.leftover.project_path.clone())
+            .collect();
+        let job = self.start_open_named(folder, source_dirs, name);
         self.recovery = Some(Recovery {
             job,
             leftover: held.leftover,
             dir: held.dir,
             phase: RecoveryPhase::Opening,
+            keep_original: false,
         });
         Some(job)
     }
@@ -3153,9 +3370,10 @@ impl Session {
     }
 
     /// 復旧の開くジョブの完了で差し替えた。 残りの提案はこの起動では出さない (それらの `session.lock` は閉じる)。
-    fn recovery_opened(&mut self) {
+    fn recovery_opened(&mut self, keep_original: bool) {
         if let Some(recovery) = &mut self.recovery {
             recovery.phase = RecoveryPhase::WaitingForForcedAutosave;
+            recovery.keep_original = keep_original;
         }
         self.close_leftovers();
     }
@@ -3164,6 +3382,7 @@ impl Session {
     fn advance_recovery(&mut self) {
         let schema_version = self.config.migrations.current_version();
         let Session {
+            config,
             autosave,
             recovery,
             history,
@@ -3181,6 +3400,7 @@ impl Session {
         if recovery.phase != RecoveryPhase::WaitingForForcedAutosave {
             return;
         }
+        let origin = recovery.leftover.folder.as_path();
         let started = autosave.start_forced(|saved_at| {
             autosave_snapshot(
                 history,
@@ -3193,6 +3413,8 @@ impl Session {
                 *relink_count,
                 saved_at,
                 schema_version,
+                &config.fs,
+                Some(origin),
             )
         });
         if started {
@@ -3200,15 +3422,169 @@ impl Session {
         }
     }
 
-    /// 強制の自動保存が終わった。 成功したら元のセッションのフォルダをワーカーで消し、失敗したら残して
-    /// `session.lock` を閉じる (次回の起動で再び提案される)。
+    /// 強制の自動保存が終わった。 `succeeded` は、書き込みに成功し、元のセッションから読んでいた音源をすべて移せた
+    /// こと。 そのうえで元のセッションの音源をすべて用意できていれば、元のセッションのフォルダをワーカーで消す (保存の
+    /// 最中なら、保存が終わるまで待つ)。 そうでなければ、残して `session.lock` を閉じる (次回の起動で再び提案される)。
     fn finish_forced_autosave(&mut self, succeeded: bool) {
         let Some(recovery) = self.recovery.take() else {
             return;
         };
-        if succeeded && let Some(autosave) = &mut self.autosave {
-            autosave.spawn_cleanup(recovery.dir);
+        if succeeded && !recovery.keep_original {
+            self.retired_origin = Some(recovery.dir);
+            self.remove_retired_origin();
+        } else {
+            log_origin_kept(&recovery.dir);
         }
+    }
+
+    /// 消すのを待っている元のセッションのフォルダを、保存の最中でなければワーカーで消す。
+    fn remove_retired_origin(&mut self) {
+        if self.saving.is_some() {
+            return;
+        }
+        if let Some(autosave) = &mut self.autosave
+            && let Some(dir) = self.retired_origin.take()
+        {
+            autosave.spawn_cleanup(dir);
+        }
+    }
+
+    // ---- 中に置く音源の掃除 (f223) ----
+
+    /// セッションの側の掃除が動いているか。 動いている間に `shutdown_autosave` を呼ぶと、終わるまで UI スレッドが
+    /// 止まる。
+    pub fn source_cleanup_running(&self) -> bool {
+        self.session_cleanup.is_running()
+    }
+
+    /// 掃除がどちらの側も動いておらず、始める予定もないか (テスト用)。
+    /// 機能 `test-hooks` を有効にすると、別のクレートのテストからも呼べる (本番のビルドには入らない)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn source_cleanups_idle_for_test(&self) -> bool {
+        self.project_cleanup.is_idle() && self.session_cleanup.is_idle()
+    }
+
+    /// プロジェクトの側の掃除が動いているか (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn project_cleanup_running_for_test(&self) -> bool {
+        self.project_cleanup.is_running()
+    }
+
+    /// 終わった掃除を片付け、依頼があれば始める。
+    fn pump_cleanups(&mut self) {
+        self.project_cleanup.reap();
+        self.session_cleanup.reap();
+        if !self.project_cleanup.is_running() && !self.session_cleanup.is_running() {
+            self.cleanup_holds.clear();
+        }
+        self.start_project_cleanup();
+        self.start_session_cleanup();
+    }
+
+    /// 動いている掃除は、始めた時点で決めた残すもので消す。 その後に参照が増えた `hash` を、掃除が終わるまで守る。
+    fn keep_from_running_cleanups(&mut self, hash: SourceHash) {
+        if self.project_cleanup.is_running() || self.session_cleanup.is_running() {
+            self.cleanup_holds.push(self.holds.hold_source(hash));
+        }
+    }
+
+    /// 今の編集履歴の全版と、保留しているトラックの追加が参照する音源。
+    fn referenced_now(&self) -> HashSet<SourceHash> {
+        let pending = self
+            .pending_commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::AddTrack { source, .. } => Some(*source),
+                _ => None,
+            });
+        referenced_source_hashes(self.history.versions())
+            .into_iter()
+            .chain(pending)
+            .collect()
+    }
+
+    fn cleanup_of(
+        &self,
+        folder: PathBuf,
+        lock: PathBuf,
+        kept: HashSet<SourceHash>,
+        separation_files: bool,
+    ) -> SourceCleanup {
+        SourceCleanup {
+            folder,
+            lock,
+            kept,
+            separation_files,
+            holds: self.holds.clone(),
+            places: self.places.clone(),
+            files_in_use: self.files_in_use.clone(),
+            fs: Arc::clone(&self.config.fs),
+        }
+    }
+
+    /// 保存先の `sources\` の掃除を始める。 保存の最中は始めない (その保存が成功すれば、依頼が置き換わる)。
+    fn start_project_cleanup(&mut self) {
+        if self.saving.is_some() {
+            return;
+        }
+        let Some(saved) = self.project_cleanup.take_wanted() else {
+            return;
+        };
+        let mut kept = self.referenced_now();
+        kept.extend(saved.referenced);
+        // 次の自動保存の前に異常終了しても、復旧で見つけられるようにする
+        if let Some(autosave) = &self.autosave {
+            if let Some(last) = autosave.last_sources() {
+                kept.extend(last.referenced.iter().copied());
+            }
+            kept.extend(autosave.in_flight_sources());
+        }
+        // 始める前に受け取った結果は、掃除の最中にトラックを加えて印を捨てることがある
+        kept.extend(self.holds.held_sources());
+        let dir = std::path::absolute(&saved.dir).unwrap_or(saved.dir);
+        let job = self.cleanup_of(dir.join(SOURCES_DIR), dir, kept, false);
+        self.project_cleanup.start(job);
+    }
+
+    /// 自分のセッションの `sources\` の掃除を始める。 終了の 1 段目の後は始めない。
+    fn start_session_cleanup(&mut self) {
+        if self.session_cleanup.take_wanted().is_none() {
+            return;
+        }
+        let Some(autosave) = &self.autosave else {
+            return;
+        };
+        if autosave.is_closing() {
+            return;
+        }
+        let (Some(session), Some(last)) = (autosave.locked_folder(), autosave.last_sources())
+        else {
+            return;
+        };
+        let mut kept = self.referenced_now();
+        kept.extend(last.referenced.iter().copied());
+        // 読む場所がプロジェクトだと自動保存が書いた後は、セッションの写しは要らない。 保存の前に始めた自動保存
+        // (場所がプロジェクトでない) と、その後に読む場所が替わった音源は残す
+        if let Some(project) = &last.project_path {
+            for source in &last.places {
+                let target = source_file_path(project, &source.hash);
+                let still_there = self
+                    .registry
+                    .get(&source.hash)
+                    .is_some_and(|now| same_folder(&now.path, &target));
+                if still_there && same_folder(&source.path, &target) {
+                    kept.remove(&source.hash);
+                }
+            }
+        }
+        // 書いている途中の自動保存が参照するものと、始める前に取った印は、上で外したものでも残す。 この掃除の間に
+        // 版から外れても、その自動保存の後の復旧で要る。 印は、掃除の最中にトラックを加えて捨てることがある
+        kept.extend(autosave.in_flight_sources());
+        kept.extend(self.holds.held_sources());
+        let session = std::path::absolute(session).unwrap_or_else(|_| session.to_path_buf());
+        let folder = session.join(SOURCES_DIR);
+        let job = self.cleanup_of(folder.clone(), folder, kept, true);
+        self.session_cleanup.start(job);
     }
 
     // ---- 参照切れと再リンク ----
@@ -3283,6 +3659,7 @@ impl Session {
     /// 使用中の音源の一覧に、今の場所を写す。 登録簿か `loaded_paths` を変えた直後に呼ぶ。
     fn publish_source_places(&self) {
         self.files_in_use.set_registered(self.source_places());
+        self.places.replace(&self.registry, &self.loaded_paths);
     }
 
     /// 読み込みか再リンクに成功したファイルの場所を覚えて、一覧に写す。
@@ -3293,10 +3670,82 @@ impl Session {
         self.publish_source_places();
     }
 
+    // ---- 分離の結果の受け口 (f223) ----
+
+    /// 分離の結果と一時ファイルの受け口。 自動保存のセッションのフォルダと `session.lock` がなければ `None`
+    /// (分離を始める前に尋ねる)。
+    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
+    pub(crate) fn generated_intake(&self) -> Option<GeneratedIntake> {
+        let folder = self.autosave.as_ref()?.locked_folder()?;
+        Some(GeneratedIntake::new(
+            folder,
+            self.config.cache_dir.clone(),
+            self.load_env(),
+            self.holds.clone(),
+            self.places.clone(),
+        ))
+    }
+
+    /// `GeneratedIntake::place` の結果を登録する。 `None` は、「今あるものを使う」結果で、その登録がもうない
+    /// (差し替えた後の) とき。 新しく置いた結果は、差し替えた後の登録簿にも登録する (そのため、分離のジョブは差し替えで
+    /// キャンセルする)。
+    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
+    pub(crate) fn accept_placed(&mut self, placed: PlacedSource) -> Option<AcceptedSource> {
+        let (content, hold) = placed.into_parts();
+        let hash = match content {
+            Placed::Existing(hash) => hash,
+            Placed::New { source, pcm, peaks } => {
+                let hash = source.hash;
+                if self.registry.get(&hash).is_none() {
+                    // 未保存の変更は、続くトラックの追加が作る
+                    self.registry.register(source, pcm, peaks);
+                    self.publish_source_places();
+                } else {
+                    let repaired = self.registry.adopt_generated(source, pcm, peaks);
+                    self.publish_source_places();
+                    if repaired {
+                        self.source_relinked(hash);
+                    } else {
+                        self.relink_count += 1;
+                    }
+                }
+                hash
+            }
+        };
+        self.keep_from_running_cleanups(hash);
+        let source = self.registry.get(&hash)?.clone();
+        Some(AcceptedSource {
+            source,
+            _hold: hold,
+        })
+    }
+
+    /// 完了した再リンクの回数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn relink_count_for_test(&self) -> u64 {
+        self.relink_count
+    }
+
+    /// ワーカーが読む登録簿の写しの、`hash` の音源 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn registered_place_for_test(
+        &self,
+        hash: &SourceHash,
+    ) -> Option<crate::source_holds::RegisteredPlace> {
+        self.places.get(hash)
+    }
+
+    /// 掃除から守る印の一覧 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn source_holds_for_test(&self) -> SourceHolds {
+        self.holds.clone()
+    }
+
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
 
     /// 読み込みの完了を反映する: ソースを登録し、`role` のトラックを加える。 ドラッグの最中は、ソースの登録だけを
     /// 済ませ、追加は commit の後に適用する。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn complete_load(
         &mut self,
         role: TrackRole,
@@ -3304,13 +3753,19 @@ impl Session {
         source: vox_model::Source,
         pcm: vox_io::PcmMap,
         peaks: WaveformPeaks,
+        registered: Option<CheckedPlace>,
         events: &mut Vec<SessionEvent>,
     ) {
         let hash = source.hash;
         // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
         let path = source.path.clone();
         let relinked = self.registry.register_or_relink(source, pcm, peaks);
+        if !relinked {
+            self.read_from_loaded_file(hash, &path, registered.as_ref());
+        }
         self.keep_loaded_path(path);
+        // 読んだファイルが今の読む場所なら、場所は替わらない。 動いている掃除に消されないようにする
+        self.keep_from_running_cleanups(hash);
         if relinked {
             self.source_relinked(hash);
         }
@@ -3329,6 +3784,48 @@ impl Session {
         debug_assert!(added, "読み込みの完了によるトラックの追加は必ず成功する");
         // 追加の出来事 (`apply_now` が積む) を、ほかのジョブの結果との順番を保って返す
         events.append(&mut self.deferred_events);
+    }
+
+    /// 登録している中に置く音源と同じ内容を読み込んだ。 読む場所にファイルがないか (`checked` はワーカーが調べた場所と
+    /// 有無)、どの版も保留したコマンドもその音源を参照していなければ、読む場所を読み込んだ `loaded` に替える。
+    /// 参照していないときも替えるのは、掃除で消えたか、消える途中のことがあるため。 呼び出し元が一覧に写す。
+    fn read_from_loaded_file(
+        &mut self,
+        hash: SourceHash,
+        loaded: &Path,
+        checked: Option<&CheckedPlace>,
+    ) {
+        let Some(source) = self.registry.get(&hash) else {
+            return;
+        };
+        if source.generated.is_none() {
+            return;
+        }
+        let current = source.path.clone();
+        if same_folder(&current, loaded) {
+            return;
+        }
+        let gone = checked.is_some_and(|checked| !checked.exists && checked.path == current);
+        if (gone || !self.is_referenced(&hash))
+            && self
+                .registry
+                .set_place(&hash, &current, loaded.to_path_buf())
+        {
+            self.relink_count += 1;
+        }
+    }
+
+    /// 編集履歴のどれかの版か、保留したトラックの追加が、音源 `hash` を使うか。
+    fn is_referenced(&self, hash: &SourceHash) -> bool {
+        let in_history = self
+            .history
+            .versions()
+            .iter()
+            .any(|version| version.tracks().iter().any(|track| track.source == *hash));
+        in_history
+            || self.pending_commands.iter().any(
+                |command| matches!(command, Command::AddTrack { source, .. } if source == hash),
+            )
     }
 
     /// 再リンクの完了を反映する: 「音声を読み込む」でこのソースの参照切れが解消済みなら、パスを変えない。

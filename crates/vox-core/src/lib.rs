@@ -50,6 +50,9 @@ mod export_request_tests;
 #[cfg(test)]
 mod extended_source_tests;
 mod files_in_use;
+mod generated_intake;
+#[cfg(test)]
+mod generated_intake_tests;
 mod history;
 #[cfg(test)]
 mod history_growth;
@@ -100,6 +103,10 @@ mod playback;
 mod playback_tests;
 mod project_session;
 #[cfg(test)]
+mod project_sources_recovery_tests;
+#[cfg(test)]
+mod project_sources_tests;
+#[cfg(test)]
 mod project_test_support;
 #[cfg(test)]
 mod project_tests;
@@ -129,6 +136,10 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+mod source_cleanup;
+#[cfg(test)]
+mod source_cleanup_tests;
+mod source_holds;
 mod source_load;
 #[cfg(test)]
 mod source_load_tests;

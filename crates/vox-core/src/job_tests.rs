@@ -786,10 +786,12 @@ fn the_three_definitions_name_their_threads_with_the_existing_prefixes() {
         "a.wav".into(),
         "cache".into(),
         env(),
+        Default::default(),
         &files,
     );
     let open = OpenJob::new(
         "p.voxproj".into(),
+        vec!["p.voxproj".into()],
         "p.voxproj".to_string(),
         "cache".into(),
         env(),

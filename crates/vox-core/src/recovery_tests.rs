@@ -68,6 +68,11 @@ impl Writer {
         Writer { rig }
     }
 
+    /// 自動保存を済ませた `rig` を書き手にする。
+    pub(crate) fn from_rig(rig: AutosaveRig) -> Writer {
+        Writer { rig }
+    }
+
     /// `files` (ファイル名と WAV のバイト列) のトラックを順に持つドキュメントを自動保存した書き手。
     fn with_files(files: &[(&str, Vec<u8>)]) -> Writer {
         let mut rig = AutosaveRig::new();
@@ -95,9 +100,9 @@ impl Writer {
     }
 
     /// 自動保存のフォルダ `root` の下に、残ったセッションのフォルダ `name` を作る。 `session.json` は
-    /// `saved_at` と `project_path` で書き直し、`session.lock` は空のファイルで、開かない。 `analysis\` があれば、
-    /// 中のファイルもコピーする。
-    fn leftover(
+    /// `saved_at` と `project_path` で書き直し、`session.lock` は空のファイルで、開かない。 `analysis\` と `sources\` が
+    /// あれば、中のファイルもコピーする。
+    pub(crate) fn leftover(
         &mut self,
         root: &Path,
         name: &str,
@@ -110,15 +115,17 @@ impl Writer {
         for file in ["project.json", "history.bin"] {
             std::fs::copy(from.join(file), to.join(file)).unwrap();
         }
-        if from.join("analysis").is_dir() {
-            std::fs::create_dir_all(to.join("analysis")).unwrap();
-            for entry in std::fs::read_dir(from.join("analysis")).unwrap() {
-                let name = entry.unwrap().file_name();
-                std::fs::copy(
-                    from.join("analysis").join(&name),
-                    to.join("analysis").join(&name),
-                )
-                .unwrap();
+        for files_dir in ["analysis", "sources"] {
+            if from.join(files_dir).is_dir() {
+                std::fs::create_dir_all(to.join(files_dir)).unwrap();
+                for entry in std::fs::read_dir(from.join(files_dir)).unwrap() {
+                    let name = entry.unwrap().file_name();
+                    std::fs::copy(
+                        from.join(files_dir).join(&name),
+                        to.join(files_dir).join(&name),
+                    )
+                    .unwrap();
+                }
             }
         }
         std::fs::write(to.join("session.lock"), b"").unwrap();
@@ -185,7 +192,7 @@ pub(crate) struct App {
 }
 
 impl App {
-    fn start(base: TempDir, writers: Vec<Writer>) -> App {
+    pub(crate) fn start(base: TempDir, writers: Vec<Writer>) -> App {
         App::start_with(
             base,
             writers,
@@ -194,7 +201,7 @@ impl App {
         )
     }
 
-    fn start_with(
+    pub(crate) fn start_with(
         base: TempDir,
         writers: Vec<Writer>,
         fs: Arc<ScriptAutosaveFs>,
@@ -219,7 +226,7 @@ impl App {
         }
     }
 
-    fn session(&mut self) -> &mut Session {
+    pub(crate) fn session(&mut self) -> &mut Session {
         &mut self.rig.rig.session
     }
 
@@ -257,7 +264,7 @@ impl App {
     }
 
     /// 条件が成り立つまで `poll` を繰り返し、その間の出来事を返す。
-    fn poll_until(
+    pub(crate) fn poll_until(
         &mut self,
         what: &str,
         mut done: impl FnMut(&mut Session) -> bool,
@@ -280,7 +287,8 @@ impl App {
             !(session.is_opening()
                 || session.recovery_in_progress()
                 || session.leftover_cleanup_running()
-                || session.autosave_in_flight())
+                || session.autosave_in_flight()
+                || !session.source_cleanups_idle_for_test())
         })
     }
 
@@ -348,7 +356,7 @@ fn karaoke_analysis_j11_recovery_does_not_start_it_but_it_can_be_started_by_hand
 }
 
 /// 復旧に関する出来事だけ。
-fn recovery_events(events: &[SessionEvent]) -> Vec<SessionEvent> {
+pub(crate) fn recovery_events(events: &[SessionEvent]) -> Vec<SessionEvent> {
     events
         .iter()
         .filter(|event| {
@@ -363,7 +371,7 @@ fn recovery_events(events: &[SessionEvent]) -> Vec<SessionEvent> {
         .collect()
 }
 
-fn recovered(project_path: Option<&Path>) -> SessionEvent {
+pub(crate) fn recovered(project_path: Option<&Path>) -> SessionEvent {
     SessionEvent::ProjectRecovered {
         project_path: project_path.map(Path::to_path_buf),
         view: ViewSettings::default(),
@@ -3473,12 +3481,23 @@ fn a_generated_mark_survives_the_recovery_of_an_autosave() {
     let hash = writer.rig.session().document().tracks()[1].source;
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
     write_generated_mark(&folder, &hash);
+    // 印のある音源は `sources\` から読む。 中身は `writer_with_unmuted_originals` の `vocal.wav`
+    let sources = folder.join("sources");
+    std::fs::create_dir_all(&sources).unwrap();
+    let vocal = wav_f32(1, 48000, &[0.25; 4]);
+    std::fs::write(sources.join(format!("{hash}.wav")), vocal).unwrap();
     let mut app = App::start(base, vec![writer]);
     let leftover = app.only();
 
     app.recover(&leftover);
     app.settle();
 
+    assert_eq!(app.session().registry().missing(&hash), None);
+    // 強制の自動保存は、中に置く音源のパスを相対で書く
+    assert_eq!(
+        read_json(&app.rig.folder(), "project.json")["sources"][1]["path"],
+        json!(format!("sources\\{hash}.wav"))
+    );
     assert_eq!(
         registered_generated_mark(&app.rig.rig, &hash),
         Some(generated_mark())

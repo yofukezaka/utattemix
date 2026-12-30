@@ -673,6 +673,17 @@ fn fraction_of(done: u64, total: u64) -> f64 {
     }
 }
 
+/// `path` のファイル全体のハッシュを、`load_source` のハッシュの段階と同じ通知を出しながら求める。
+/// 通知の戻り値 `Cancel` で止めたら `None`。
+pub fn hash_file(
+    fs: &dyn FileOps,
+    path: &Path,
+    obs: &dyn LoadObserver,
+) -> io::Result<Option<SourceHash>> {
+    let len = fs.metadata(path)?.len;
+    hash_reader(&mut fs.open_read(path)?, len, obs)
+}
+
 /// `src` の内容全体の blake3 ハッシュを求める。 `len` は進捗の分母 (0 なら 0 で割らない)。
 /// 区切りごとに進捗を通知し、`Cancel` が返ったら `None`。
 pub(crate) fn hash_reader(

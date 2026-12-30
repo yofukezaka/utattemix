@@ -24,6 +24,9 @@ use crate::pitch_marks_file::{
 use crate::project_format::{
     HISTORY_HEADER_LEN, HISTORY_MAGIC, encode_history, encode_project, parse_history, parse_project,
 };
+use crate::source_files::{
+    CopyOutcome, SOURCES_DIR, SourceFile, copy_source_file, is_same_place, source_file_path,
+};
 
 /// プロジェクトのフォルダの名前の末尾。
 pub const VOXPROJ_SUFFIX: &str = ".voxproj";
@@ -588,15 +591,7 @@ pub fn write_project(
 }
 
 /// `write_project` に解析結果のファイル (`analysis\`) の書き込みと掃除を加えたもの。
-///
-/// 手順: 保存先の確認 → 保存先のフォルダの作成 → `analysis` の各要素を `analysis\<ハッシュ>.bin` に書く
-/// (同じ名前のものがあれば全バイトを読んで `analysis_hash` を名前と比べ、一致すれば書かず、読めなければ書かず、
-/// 一致しなければ置き換える。 `.tmp` に書いて書き出し、リネームする) → `pitch_marks` の各要素を同じ規則で
-/// `analysis\<ハッシュ>.bin` に書く → `write_project` の手順 → 編集履歴のどの版も (と `project.json` のドキュメントも)
-/// 参照しない解析結果のファイルと、`data.pitch_marks` に並べていないピッチマークのファイルを消す (消せなくても成功)。
-/// 解析結果かピッチマークの書き込みか `write_project` の手順が失敗したら、この保存で新しく書いたファイル (置き換えたものは残す) と、
-/// この保存で作った `analysis\` を消す (消せなくても `WriteFailed`)。 書くものがなければ `analysis\` は作らない。
-/// `data.pitch_marks` は、`pitch_marks` のハッシュを並べたものである (呼び出し側がそろえる)。
+/// `sources\` に置く音源がない `write_project_with_files` である。
 pub fn write_project_with_analysis(
     dir: &Path,
     data: &ProjectData,
@@ -606,22 +601,81 @@ pub fn write_project_with_analysis(
     fs: &dyn FileOps,
     schema_version: u32,
 ) -> Result<(), SaveError> {
+    let files = ProjectFiles {
+        analysis,
+        pitch_marks,
+        sources: &[],
+    };
+    write_project_with_files(dir, data, history, &files, fs, schema_version).map(|_| ())
+}
+
+/// `write_project_with_files` が `project.json` と `history.bin` と一緒に書くファイル。
+pub struct ProjectFiles<'a> {
+    pub analysis: &'a [Arc<AnalysisFrames>],
+    pub pitch_marks: &'a [(Arc<PitchMarks>, PitchMarksHash)],
+    /// `sources\` にそろえる音源。 ハッシュは重ならない (呼び出し側がそろえる)。
+    pub sources: &'a [SourceFile],
+}
+
+/// 保存で `sources\` にそろえた結果。 どちらも渡した順。 読む場所が保存先のそのファイルで、ファイルがある音源は
+/// どちらにも入れない。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedSources {
+    /// 写した音源。
+    pub copied: Vec<SourceHash>,
+    /// 読む場所のファイルがないか、読めないか、内容が変わっていて、置けなかった音源。
+    pub unusable: Vec<SourceHash>,
+}
+
+/// `write_project` に、音源 (`sources\`) と解析結果のファイル (`analysis\`) の書き込みと、解析結果の掃除を加えたもの。
+///
+/// 手順: 保存先の確認 → 保存先のフォルダの作成 → `files.sources` の各音源を `sources\<ハッシュ>.wav` にそろえる →
+/// `files.analysis` の各要素を `analysis\<ハッシュ>.bin` に書く
+/// (同じ名前のものがあれば全バイトを読んで `analysis_hash` を名前と比べ、一致すれば書かず、読めなければ書かず、
+/// 一致しなければ置き換える。 `.tmp` に書いて書き出し、リネームする) → `files.pitch_marks` の各要素を同じ規則で
+/// `analysis\<ハッシュ>.bin` に書く → `write_project` の手順 → 編集履歴のどの版も (と `project.json` のドキュメントも)
+/// 参照しない解析結果のファイルと、`data.pitch_marks` に並べていないピッチマークのファイルを消す (消せなくても成功)。
+///
+/// 音源は、読む場所が保存先のそのファイルなら、ファイルがあるかだけを見て、中身は読まない。 ほかの場所なら、
+/// 保存先の同じ名前のファイルを調べずに写し直す (`copy_source_file`)。 置けない音源があっても保存は続ける。
+///
+/// 音源か解析結果かピッチマークの書き込みか `write_project` の手順が失敗したら、この保存で新しく置いたファイル
+/// (置き換えたものは残す) と、この保存で作った `sources\` と `analysis\` を消す (消せなくても `WriteFailed`)。
+/// 書くものがなければ `sources\` も `analysis\` も作らない。
+/// `data.pitch_marks` は、`files.pitch_marks` のハッシュを並べたものである (呼び出し側がそろえる)。
+pub fn write_project_with_files(
+    dir: &Path,
+    data: &ProjectData,
+    history: &HistoryData,
+    files: &ProjectFiles<'_>,
+    fs: &dyn FileOps,
+    schema_version: u32,
+) -> Result<SavedSources, SaveError> {
     let project_bytes = serialize_project(data, schema_version).ok_or(SaveError::WriteFailed)?;
     let history_bytes = serialize_history(history, schema_version).ok_or(SaveError::WriteFailed)?;
     check_destination(dir, fs)?;
     fs.create_dir_all(dir).map_err(|_| SaveError::WriteFailed)?;
-    let mut placement = AnalysisPlacement::new(dir, fs);
-    if placement.write(analysis).is_err() || placement.write_pitch_marks(pitch_marks).is_err() {
-        placement.roll_back();
+    let mut sources = SourcePlacement::new(dir, fs);
+    let Ok(saved) = sources.write(files.sources) else {
+        sources.roll_back();
+        return Err(SaveError::WriteFailed);
+    };
+    let mut analysis = AnalysisPlacement::new(dir, fs);
+    if analysis.write(files.analysis).is_err()
+        || analysis.write_pitch_marks(files.pitch_marks).is_err()
+    {
+        analysis.roll_back();
+        sources.roll_back();
         return Err(SaveError::WriteFailed);
     }
     let mut save = Save::new(dir, fs);
     if let Err(error) = save.run(&history_bytes, &project_bytes) {
-        placement.roll_back();
+        analysis.roll_back();
+        sources.roll_back();
         return Err(error);
     }
     remove_unreferenced_analysis(dir, data, history, fs);
-    Ok(())
+    Ok(saved)
 }
 
 /// 保存先が、`project.json` を持たない空でないフォルダなら保存しない。
@@ -636,6 +690,77 @@ fn check_destination(dir: &Path, fs: &dyn FileOps) -> Result<(), SaveError> {
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(SaveError::WriteFailed),
+    }
+}
+
+/// 保存 1 回ぶんの `sources\` への音源の書き込み。 失敗したときに、この保存で置いたものだけを消せるようにする。
+struct SourcePlacement<'a> {
+    fs: &'a dyn FileOps,
+    dir: &'a Path,
+    folder: PathBuf,
+    /// この保存で `sources\` を作った (作る前になかった)。
+    created_folder: bool,
+    /// この保存で新しく置いたファイル (置き換えたものは含めない)。
+    placed: Vec<PathBuf>,
+}
+
+impl<'a> SourcePlacement<'a> {
+    fn new(dir: &'a Path, fs: &'a dyn FileOps) -> SourcePlacement<'a> {
+        SourcePlacement {
+            fs,
+            dir,
+            folder: dir.join(SOURCES_DIR),
+            created_folder: false,
+            placed: Vec::new(),
+        }
+    }
+
+    /// 音源ごとに `sources\` にそろえる。 `Err` は書く側の失敗だけ (書きかけの `.tmp` は `copy_source_file` が消す)。
+    /// 何も置かなかったのに、この保存で作った `sources\` が空で残るときは消す。
+    fn write(&mut self, sources: &[SourceFile]) -> io::Result<SavedSources> {
+        let mut saved = SavedSources::default();
+        for source in sources {
+            let target = source_file_path(self.dir, &source.hash);
+            if is_same_place(&source.path, &target) {
+                if !self.fs.exists(&target) {
+                    saved.unusable.push(source.hash);
+                }
+                continue;
+            }
+            let existed = self.fs.exists(&target);
+            if !self.created_folder && !self.fs.exists(&self.folder) {
+                self.created_folder = true;
+            }
+            match copy_source_file(self.fs, &source.path, &self.folder, &source.hash)? {
+                CopyOutcome::Copied => {
+                    // 置き換えたファイルは、失敗しても消さない (名前どおりの内容なので、前の保存も開ける)
+                    if !existed {
+                        self.placed.push(target);
+                    }
+                    saved.copied.push(source.hash);
+                }
+                CopyOutcome::Unusable => saved.unusable.push(source.hash),
+            }
+        }
+        if self.placed.is_empty() {
+            self.remove_created_folder();
+        }
+        Ok(saved)
+    }
+
+    /// この保存で新しく置いたファイル (置き換えたものは除く) を消し、この保存で作った `sources\` を消す。 失敗は扱わない。
+    fn roll_back(&self) {
+        for path in &self.placed {
+            let _ = self.fs.remove_file(path);
+        }
+        self.remove_created_folder();
+    }
+
+    /// この保存で作った `sources\` を、空なら消す。
+    fn remove_created_folder(&self) {
+        if self.created_folder && self.fs.exists(&self.folder) {
+            let _ = self.fs.remove_dir(&self.folder);
+        }
     }
 }
 

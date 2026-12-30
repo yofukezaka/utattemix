@@ -304,6 +304,14 @@ pub fn open_failure_message(path: &Path, failure: &ProjectOpenFailure) -> String
     }
 }
 
+/// 保存は成功したが、中に置く音源のファイルをプロジェクトに入れられなかったときの、「エラー」ウィンドウの文。 音源ごとに
+/// 1 つ出す。 `track_name` はその音源を使うトラックの名前。
+pub fn source_not_saved_message(track_name: &str) -> String {
+    format!(
+        "「{track_name}」の音声をプロジェクトに入れられませんでした。 音声のファイルが見つからないか、読み込めないか、内容が変わっています。 ほかの内容は保存しました。"
+    )
+}
+
 /// 再リンクで、選んだファイルの内容が元の音源と違うときの、「エラー」ウィンドウの文。
 pub fn relink_hash_mismatch_message() -> String {
     "選んだファイルは元の音源と内容が異なるため、再リンクできません。元の音源と同じファイルを選んでください。"

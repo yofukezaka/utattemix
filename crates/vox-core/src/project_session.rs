@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 use vox_io::project::{
-    HistoryData, Migrations, OpenError, ProjectData, SaveError, read_project,
-    read_project_analysis, read_project_pitch_marks, write_project_with_analysis,
+    HistoryData, Migrations, OpenError, ProjectData, ProjectFiles, SaveError, read_project,
+    read_project_analysis, read_project_pitch_marks, write_project_with_files,
 };
+use vox_io::source_files::{SOURCES_DIR, SourceFile, source_file_name, source_file_path};
 use vox_io::{FileOps, LoadEnv, LoadError, PcmPin};
 use vox_model::{
     AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
@@ -54,22 +55,16 @@ pub(crate) struct OpenedBundle {
     pub(crate) vocal_alignments: VocalAlignmentStore,
     /// 開くプロジェクトの音源を使用中にする印。 `install` が登録の一覧を替えるまで持つ。
     pub(crate) reading: Vec<ReadingGuard>,
+    /// 中に置く音源のうち、先頭の候補が「ない」とハッシュの違い以外で失敗して、どの候補からも用意できなかったものがあるか。
+    /// 復旧では、先頭の候補は元のセッションのファイル。
+    pub(crate) unread_in_first_dir: bool,
 }
 
 // ---- 同じフォルダの排他 ----
 
-/// 排他の鍵。 絶対パスを、英字の大文字・小文字を区別せずに比べるための文字列にする。
-pub(crate) fn folder_key(dir: &Path) -> String {
-    let absolute = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    // 末尾の区切りなどの違いをなくす
-    let normalized: PathBuf = absolute.components().collect();
-    normalized.to_string_lossy().to_lowercase()
-}
-
-/// 2 つのパスが同じフォルダか (絶対パスを、大文字・小文字を区別せずに比べる)。
-pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
-    folder_key(a) == folder_key(b)
-}
+/// フォルダの鍵 (排他と最近使ったプロジェクトが使う) と、2 つのパスが同じフォルダか。 中に置く音源の場所の比較と
+/// 同じ規則 (絶対パスを、大文字・小文字を区別せずに比べる)。
+pub(crate) use vox_io::source_files::{is_same_place as same_folder, place_key as folder_key};
 
 struct FolderLocks {
     held: Mutex<Vec<String>>,
@@ -111,6 +106,16 @@ impl Drop for FolderGuard {
     }
 }
 
+/// `dir` の排他を、どれかのワーカーが持っているか (テスト用)。
+#[cfg(test)]
+pub(crate) fn is_folder_locked(dir: &Path) -> bool {
+    FOLDER_LOCKS
+        .held
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&folder_key(dir))
+}
+
 // ---- 保存 ----
 
 /// 保存のワーカーに渡す、保存を始めた時点の写し。
@@ -132,6 +137,8 @@ pub(crate) struct SaveJob {
     pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
     /// 編集履歴のどれかの版にある組の、歌い出しを試した結果 (トラックの識別子、音源のハッシュの順)。
     pub(crate) vocal_alignments: Vec<VocalAlignment>,
+    /// 保存先の `sources\` にそろえる音源 (`generated_sources`)。
+    pub(crate) sources: Vec<SourceFile>,
     pub(crate) view: ViewSettings,
     /// 相対パスを絶対パスにする基準のフォルダ (保存を始めた時点のカレントディレクトリ)。
     pub(crate) base_dir: PathBuf,
@@ -141,9 +148,13 @@ pub(crate) struct SaveJob {
 }
 
 /// 保存のワーカーの結果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SaveOutcome {
-    Saved,
+    /// `copied` は保存先の `sources\` に写した音源と、写した元の場所。 `unusable` は置けなかった音源。
+    Saved {
+        copied: Vec<SourceFile>,
+        unusable: Vec<SourceHash>,
+    },
     Failed(SaveError),
     /// 保存先に別のプロジェクトがある。 何も書いていない。
     NeedsConfirmation,
@@ -172,16 +183,27 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
     if replaces_another_project {
         return SaveOutcome::NeedsConfirmation;
     }
-    match write_project_with_analysis(
+    let files = ProjectFiles {
+        analysis: &job.analysis,
+        pitch_marks: &job.pitch_marks,
+        sources: &job.sources,
+    };
+    match write_project_with_files(
         &job.dir,
         &data,
         &history,
-        &job.analysis,
-        &job.pitch_marks,
+        &files,
         job.fs.as_ref(),
         job.schema_version,
     ) {
-        Ok(()) => SaveOutcome::Saved,
+        Ok(saved) => SaveOutcome::Saved {
+            copied: job
+                .sources
+                .into_iter()
+                .filter(|source| saved.copied.contains(&source.hash))
+                .collect(),
+            unusable: saved.unusable,
+        },
         Err(error) => SaveOutcome::Failed(error),
     }
 }
@@ -214,19 +236,14 @@ pub(crate) fn build_project_data(
         pitch_marks: pitch_marks.iter().map(|(_, hash)| *hash).collect(),
         vocal_alignments: vocal_alignments.to_vec(),
     };
-    // `write_project_with_analysis` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
+    // `write_project_with_files` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
     debug_assert!(history.current < history.versions.len());
     debug_assert!(history.versions[history.current] == data.document);
     (data, history)
 }
 
-/// 編集履歴のどれかの版のトラックが参照するソース (登録簿の写しから。 古い版から順に、初めて参照した順)。
-/// 相対パスは `base_dir` を基準にした絶対パスにする。
-fn referenced_sources(
-    versions: &[Arc<Document>],
-    registry_sources: &[Source],
-    base_dir: &Path,
-) -> Vec<Source> {
+/// 編集履歴のどれかの版のトラックが参照するソースのハッシュ (古い版から順に、初めて参照した順)。
+pub(crate) fn referenced_source_hashes(versions: &[Arc<Document>]) -> Vec<SourceHash> {
     let mut hashes: Vec<SourceHash> = Vec::new();
     for version in versions {
         for track in version.tracks() {
@@ -236,6 +253,34 @@ fn referenced_sources(
         }
     }
     hashes
+}
+
+/// 版のどれかが参照する、参照切れでない中に置く音源 (`path` は読む場所)。 初めて参照した順。
+pub(crate) fn generated_sources(
+    versions: &[Arc<Document>],
+    registry: &SourceRegistry,
+) -> Vec<SourceFile> {
+    referenced_source_hashes(versions)
+        .iter()
+        .filter(|hash| registry.missing(hash).is_none())
+        .filter_map(|hash| registry.get(hash))
+        .filter(|source| source.generated.is_some())
+        .map(|source| SourceFile {
+            hash: source.hash,
+            path: source.path.clone(),
+        })
+        .collect()
+}
+
+/// 編集履歴のどれかの版のトラックが参照するソース (登録簿の写しから。 古い版から順に、初めて参照した順)。
+/// 中に置く音源のパスは、プロジェクトのフォルダからの相対パス `sources\<ハッシュ>.wav` にする (開くときは使わない)。
+/// ほかの音源の相対パスは `base_dir` を基準にした絶対パスにする。
+fn referenced_sources(
+    versions: &[Arc<Document>],
+    registry_sources: &[Source],
+    base_dir: &Path,
+) -> Vec<Source> {
+    referenced_source_hashes(versions)
         .iter()
         .filter_map(|hash| {
             let found = registry_sources.iter().find(|source| source.hash == *hash);
@@ -248,7 +293,9 @@ fn referenced_sources(
         })
         .map(|source| {
             let mut source = source.clone();
-            if source.path.is_relative() {
+            if source.generated.is_some() {
+                source.path = Path::new(SOURCES_DIR).join(source_file_name(&source.hash));
+            } else if source.path.is_relative() {
                 let joined = base_dir.join(&source.path);
                 source.path = std::path::absolute(&joined).unwrap_or(joined);
             }
@@ -295,6 +342,8 @@ pub(crate) enum OpenOutput {
 /// プロジェクトを開くジョブ。 `dir` は開くフォルダ、`name` はステータス表示の行の名前。
 pub(crate) struct OpenJob {
     dir: PathBuf,
+    /// 中に置く音源を探すフォルダ (`sources\` の親)。 先のものから探す。
+    source_dirs: Vec<PathBuf>,
     name: String,
     cache_dir: PathBuf,
     env: LoadEnv,
@@ -305,6 +354,7 @@ pub(crate) struct OpenJob {
 impl OpenJob {
     pub(crate) fn new(
         dir: PathBuf,
+        source_dirs: Vec<PathBuf>,
         name: String,
         cache_dir: PathBuf,
         env: LoadEnv,
@@ -313,6 +363,7 @@ impl OpenJob {
     ) -> OpenJob {
         OpenJob {
             dir,
+            source_dirs,
             name,
             cache_dir,
             env,
@@ -324,6 +375,18 @@ impl OpenJob {
     /// 音源 `hash` の `.pcm` の保護を取る。
     fn pin(&self, hash: SourceHash) -> PcmPin {
         self.env.pins.pin(&self.cache_dir, hash)
+    }
+
+    /// 音源 `source` を読む場所の候補。 先のものから試す。 中に置く音源は `project.json` の `path` を使わず、
+    /// `source_dirs` の各フォルダの `sources\` を候補にする。
+    fn candidates(source: &Source, source_dirs: &[PathBuf]) -> Vec<PathBuf> {
+        match source.generated {
+            Some(_) => source_dirs
+                .iter()
+                .map(|dir| source_file_path(dir, &source.hash))
+                .collect(),
+            None => vec![source.path.clone()],
+        }
     }
 
     /// ステータス表示の行の名前を、フォルダの名前にする。
@@ -364,6 +427,12 @@ impl JobDefinition for OpenJob {
         if ctx.is_cancelled() {
             return OpenOutput::Cancelled;
         }
+        // 中に置く音源を探すフォルダは、ファイル操作をせずに絶対パスにする
+        let source_dirs: Vec<PathBuf> = self
+            .source_dirs
+            .iter()
+            .map(|dir| std::path::absolute(dir).unwrap_or_else(|_| dir.clone()))
+            .collect();
         // `.bak` の復元と読み取り (`analysis\` のファイルを含む) は、同じフォルダの保存の手順 1〜4 と同時に行わない。
         // 解析結果のファイルの読み取りに進捗の刻みは足さない (進捗の式と段階を保つ)
         let read = {
@@ -374,7 +443,8 @@ impl JobDefinition for OpenJob {
                     .project
                     .sources
                     .iter()
-                    .map(|source| self.files_in_use.reading(&source.path))
+                    .flat_map(|source| Self::candidates(source, &source_dirs))
+                    .map(|path| self.files_in_use.reading(&path))
                     .collect();
                 let load = read_project_analysis(&self.dir, &mut opened, self.env.fs.as_ref());
                 // 解析結果のファイルの後に、ピッチマークのファイルを読む (捨てても `opened` は変えない)
@@ -407,61 +477,64 @@ impl JobDefinition for OpenJob {
         ctx.report(0, 1.0);
 
         let mut registry = SourceRegistry::new();
+        let mut unread_in_first_dir = false;
         for (index, source) in sources.iter().enumerate() {
             if ctx.is_cancelled() {
                 return OpenOutput::Cancelled;
             }
             let base = first_stage + index * 3;
-            let path = source.path.clone();
-            // 絶対パスでないパスは、ファイルを探さずに、ファイルがない場合と同じ参照切れにする
-            if !path.is_absolute() {
-                registry.register_missing(
-                    source.clone(),
-                    MissingKind::NotFound { path },
-                    self.pin(source.hash),
-                );
-                report_missing(ctx, base);
-                continue;
-            }
-            let to_prepare = SourceToPrepare {
-                path: &source.path,
-                cache_dir: &self.cache_dir,
-                expected: Some(source.hash),
-                first_stage: base,
-            };
-            match prepare_source(ctx, &self.env, &to_prepare) {
-                Ok(PreparedSource::Cancelled) => return OpenOutput::Cancelled,
-                Ok(PreparedSource::HashMismatch) => {
-                    registry.register_missing(
-                        source.clone(),
-                        MissingKind::HashMismatch { path },
-                        self.pin(source.hash),
-                    );
-                    report_missing(ctx, base);
+            let candidates = Self::candidates(source, &source_dirs);
+            // どれも使えないときの理由。 ファイルがない以外の理由は、最初の候補のものを使う
+            let mut failure = None;
+            let mut first_unread = false;
+            let mut ready = None;
+            for (order, path) in candidates.iter().enumerate() {
+                // 絶対パスでないパスは、ファイルを探さずに、ファイルがない場合と同じ参照切れにする
+                if !path.is_absolute() {
+                    continue;
                 }
+                let to_prepare = SourceToPrepare {
+                    path,
+                    cache_dir: &self.cache_dir,
+                    expected: Some(source.hash),
+                    first_stage: base,
+                };
+                match prepare_source(ctx, &self.env, &to_prepare) {
+                    Ok(PreparedSource::Cancelled) => return OpenOutput::Cancelled,
+                    Ok(PreparedSource::HashMismatch) => {
+                        failure.get_or_insert_with(|| MissingKind::HashMismatch {
+                            path: path.clone(),
+                        });
+                    }
+                    Ok(PreparedSource::Ready { info, pcm, peaks }) => {
+                        ready = Some((info, pcm, peaks));
+                        break;
+                    }
+                    Err(LoadError::NotFound { .. }) => {}
+                    Err(_) => {
+                        first_unread |= order == 0 && source.generated.is_some();
+                        failure
+                            .get_or_insert_with(|| MissingKind::Unreadable { path: path.clone() });
+                    }
+                }
+            }
+            match ready {
                 // サンプルレート・チャンネル数・フレーム数は、用意で得た値を使う。 分離の印は `project.json` の値を写す
-                Ok(PreparedSource::Ready {
-                    mut info,
-                    pcm,
-                    peaks,
-                }) => {
+                Some((mut info, pcm, peaks)) => {
                     info.generated = source.generated.clone();
                     registry.register(info, pcm, peaks);
                 }
-                Err(LoadError::NotFound { .. }) => {
-                    registry.register_missing(
-                        source.clone(),
-                        MissingKind::NotFound { path },
-                        self.pin(source.hash),
-                    );
-                    report_missing(ctx, base);
-                }
-                Err(_) => {
-                    registry.register_missing(
-                        source.clone(),
-                        MissingKind::Unreadable { path },
-                        self.pin(source.hash),
-                    );
+                None => {
+                    unread_in_first_dir |= first_unread;
+                    // 参照切れの読む場所は、先頭の候補
+                    let mut missing = source.clone();
+                    if let Some(first) = candidates.into_iter().next() {
+                        missing.path = first;
+                    }
+                    let kind = failure.unwrap_or_else(|| MissingKind::NotFound {
+                        path: missing.path.clone(),
+                    });
+                    registry.register_missing(missing, kind, self.pin(source.hash));
                     report_missing(ctx, base);
                 }
             }
@@ -478,6 +551,7 @@ impl JobDefinition for OpenJob {
             pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
             vocal_alignments: VocalAlignmentStore::from_load(opened.project.vocal_alignments),
             reading,
+            unread_in_first_dir,
         };
         ctx.finish();
         OpenOutput::Opened(Box::new(bundle))
