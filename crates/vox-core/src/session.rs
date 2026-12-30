@@ -58,8 +58,8 @@ use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
 use crate::project_session::{
-    OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, generated_sources,
-    referenced_source_hashes, run_save, same_folder,
+    OpenJob, OpenRequest, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome,
+    generated_sources, referenced_source_hashes, run_save, same_folder,
 };
 use crate::recent_projects::{
     RecentOp, RecentProjects, RecentProjectsWriter, RecentWriteResult, read_recent_projects,
@@ -422,6 +422,8 @@ pub struct Session {
     save_receiver: Receiver<SaveOutcome>,
     /// 開くジョブが完了したが、保存の最中か差し替えの保留中のため、まだ差し替えていない中身。
     pending_replacement: Option<PendingReplacement>,
+    /// 読み直しに替えて、止まる途中の開くジョブ。 ステータス表示の行に出さない。 結果を受け取ったら外す。
+    superseded_opens: Vec<JobId>,
     /// 真の間 (`hold_replacement(true)`) は、差し替えを保留する。
     hold: bool,
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。
@@ -479,10 +481,10 @@ struct Recovery {
     keep_original: bool,
 }
 
-/// 完了した開くジョブの中身と、開いたフォルダ。
+/// 完了した開くジョブの中身と、そのジョブを始めた内容。
 struct PendingReplacement {
     bundle: Box<OpenedBundle>,
-    dir: PathBuf,
+    request: OpenRequest,
     /// 復旧の開くジョブの完了か。 そうなら、元のプロジェクトのパス (一度も保存していなければ `None`)。
     recovered: Option<Option<PathBuf>>,
 }
@@ -584,6 +586,7 @@ impl Session {
             save_sender,
             save_receiver,
             pending_replacement: None,
+            superseded_opens: Vec::new(),
             hold: false,
             history_lost: false,
             relink_count: 0,
@@ -2166,13 +2169,16 @@ impl Session {
         events
     }
 
-    /// 実行中のジョブの状態 (始めた順)。 ピッチマークだけを求めるジョブは含めない (ステータス表示に出さない)。
+    /// 実行中のジョブの状態 (始めた順)。 ピッチマークだけを求めるジョブと、読み直しに替えた開くジョブは含めない
+    /// (ステータス表示に出さない)。
     pub fn jobs(&self) -> Vec<JobStatus> {
         // ピッチマークだけを求めるジョブは、ステータス表示に出さない
         self.host
             .statuses()
             .into_iter()
-            .filter(|status| status.kind != JobKind::PitchMarks)
+            .filter(|status| {
+                status.kind != JobKind::PitchMarks && !self.superseded_opens.contains(&status.id)
+            })
             .collect()
     }
 
@@ -2180,6 +2186,12 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn started_job_count_for_test(&self, kind: JobKind) -> usize {
         self.host.started_count(kind)
+    }
+
+    /// 届いて、まだ `poll` が受け取っていない保存の結果の数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn delivered_save_count_for_test(&self) -> usize {
+        self.save_receiver.len()
     }
 
     /// 実行中のジョブの種類 (始めた順。 テスト用。 `jobs` が除くジョブも含む)。
@@ -2733,11 +2745,14 @@ impl Session {
                         dir: saving.dir.clone(),
                         referenced: referenced_source_hashes(&saving.versions),
                     });
-                    events.push(SessionEvent::ProjectSaved { path: saving.dir });
+                    events.push(SessionEvent::ProjectSaved {
+                        path: saving.dir.clone(),
+                    });
                     events.extend(unusable.into_iter().filter_map(|source| {
                         let document = self.document_using(&source, &saving.versions)?;
                         Some(SessionEvent::ProjectSourceNotSaved { source, document })
                     }));
+                    self.reload_opening(&saving.dir);
                 }
                 SaveOutcome::Failed(error) => {
                     tracing::warn!(
@@ -2753,6 +2768,31 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// 開いている途中のプロジェクトと同じ場所 `saved` に保存したので、読んだ内容を捨てて、初めから読み直す。
+    /// 読んでいる途中のジョブはキャンセルを要求し、終わりを待たずに新しいジョブを始める (同じフォルダの読み書きは
+    /// `lock_folder` が順に行う)。 開いていなければ何もしない。 復旧は自動保存から読むので、読み直さない。
+    fn reload_opening(&mut self, saved: &Path) {
+        let reading = self.host.pick_active_of::<OpenJob, _>(|job| {
+            let request = job.request();
+            same_folder(&request.dir, saved).then_some(request)
+        });
+        let request = if let Some((id, request)) = reading {
+            if self.is_recovery_job(id) {
+                return;
+            }
+            self.host.cancel(id);
+            self.superseded_opens.push(id);
+            request
+        } else if let Some(pending) = self.pending_replacement.take_if(|pending| {
+            pending.recovered.is_none() && same_folder(&pending.request.dir, saved)
+        }) {
+            pending.request
+        } else {
+            return;
+        };
+        self.start_open_named(request.dir, request.source_dirs, request.name);
     }
 
     /// 写した音源の読む場所を `dir\sources\` に替え、使用中の一覧に写す。 写した元が今の読む場所でないものは
@@ -2847,6 +2887,18 @@ impl Session {
         self.pending_replacement.is_some() || self.host.any_of::<OpenJob>(|_| true)
     }
 
+    /// 開いている途中のプロジェクトの名前 (ステータス表示の行と同じ)。 差し替えを待っている間も返す。 開いていなければ
+    /// (開くのをやめたジョブが止まる途中でも) `None`。
+    pub fn opening_name(&self) -> Option<String> {
+        match &self.pending_replacement {
+            Some(pending) => Some(pending.request.name.clone()),
+            None => self
+                .host
+                .pick_active_of::<OpenJob, _>(|job| Some(job.request().name))
+                .map(|(_, name)| name),
+        }
+    }
+
     /// 開くジョブが完了し、差し替えを保留している (保存の最中、確認のダイアログの表示中、保存に続く操作が
     /// 残っている間) か。
     pub fn has_pending_replacement(&self) -> bool {
@@ -2911,12 +2963,13 @@ impl Session {
         }
         let Some(PendingReplacement {
             bundle,
-            dir,
+            request,
             recovered,
         }) = self.pending_replacement.take()
         else {
             return;
         };
+        let dir = request.dir;
         let OpenedBundle {
             document,
             history,
@@ -3853,7 +3906,7 @@ impl Session {
         &mut self,
         id: JobId,
         bundle: Box<OpenedBundle>,
-        dir: PathBuf,
+        request: OpenRequest,
     ) {
         let recovered = self
             .recovery
@@ -3862,7 +3915,7 @@ impl Session {
             .map(|recovery| recovery.leftover.project_path.clone());
         self.pending_replacement = Some(PendingReplacement {
             bundle,
-            dir,
+            request,
             recovered,
         });
     }
@@ -3886,6 +3939,7 @@ impl Session {
 
     /// キャンセルを要求した開くジョブの結果を捨てた。 復旧のジョブなら、復旧のキャンセルの扱いにする。
     pub(crate) fn open_job_discarded(&mut self, id: JobId) {
+        self.superseded_opens.retain(|&superseded| superseded != id);
         if self.is_recovery_job(id) {
             self.recovery_cancelled();
         }

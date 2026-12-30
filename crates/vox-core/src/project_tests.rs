@@ -1959,7 +1959,7 @@ fn abandon_opening_does_nothing_when_nothing_is_opening() {
 }
 
 #[test]
-fn s46_a_save_waits_for_an_open_job_reading_the_same_folder() {
+fn s46_a_save_waits_for_an_open_job_reading_the_same_folder_and_is_read_again() {
     let fs = ScriptFs::new();
     let mut rig = Rig::with(RigOptions {
         fs: Some(fs.clone()),
@@ -1988,12 +1988,13 @@ fn s46_a_save_waits_for_an_open_job_reading_the_same_folder() {
         file_names(&p0)
     );
     stop.release();
-    let events = rig.wait_save();
-    rig.wait_open();
+    let mut events = rig.wait_save();
+    events.extend(rig.wait_open());
 
+    // 開くジョブが読んだ保存前の内容 (音量 0.0) は捨て、保存が終わった後に読み直して差し替える
     assert_eq!(project_events(&events), vec![saved(&p0), opened(&p0)]);
-    // 開くジョブは保存前の内容 (音量 0.0) をそろって読み、保存が終わった後に差し替える
-    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(rig.volume(), 5.0);
+    assert!(!rig.session.is_dirty());
     assert_eq!(file_names(&p0), ["history.bin", "project.json"]);
     // 最後に開くと、保存した音量 5.0 で、編集履歴も読める
     let events = rig.open(&p0);

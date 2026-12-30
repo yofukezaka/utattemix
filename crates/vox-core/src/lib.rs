@@ -124,6 +124,8 @@ mod relink;
 mod relink_tests;
 #[cfg(test)]
 mod reload_during_analysis_tests;
+#[cfg(test)]
+mod reload_while_opening_tests;
 mod render_jobs;
 #[cfg(test)]
 mod render_playback_tests;
