@@ -46,6 +46,8 @@ pub struct LoadEnv {
 }
 
 /// 読み込みの結果。
+// `PcmMap` が保護を持つので大きい。 結果は音源 1 つにつき 1 回だけ受け渡すので、箱にはしない
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum LoadOutcome {
     /// 読み込めた。 `decoded` はデコードを実行したか。 デコードの前に既存の `.pcm` を使った場合だけ `false`。
@@ -230,6 +232,7 @@ impl<'a> Job<'a> {
             sample_rate: pcm.sample_rate(),
             channels: pcm.channels(),
             frames: pcm.frames(),
+            generated: None,
         };
         Ok(LoadOutcome::Loaded {
             info,

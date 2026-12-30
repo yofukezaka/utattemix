@@ -38,7 +38,7 @@ pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use pitch_target::pitch_target_centers;
 pub use sample_rate::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, SAMPLE_RATE_RANGE};
 pub use song_key::{KeyChoice, SongKey, TrackKey};
-pub use source::{Source, SourceHash};
+pub use source::{GeneratedFrom, Source, SourceHash};
 pub use tempo::{
     SAME_TIME_SECONDS, SongTempo, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeSignature,
 };

@@ -165,6 +165,7 @@ fn project_of(versions: usize, tracks: usize) -> (ProjectData, HistoryData) {
             sample_rate: 48_000,
             channels: 2,
             frames: FrameCount(TEN_MINUTES_FRAMES as u64),
+            generated: None,
         })
         .collect();
     let first_tracks = sources

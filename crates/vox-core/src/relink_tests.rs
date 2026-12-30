@@ -17,8 +17,9 @@ use vox_model::SourceHash;
 
 use crate::cache_job_tests::NoTouchFs;
 use crate::project_tests::{
-    FailingDecoder, Rig, RigOptions, device, missing_project, project_events, read_json,
-    rewrite_json,
+    FailingDecoder, Rig, RigOptions, device, generated_mark, generated_mark_json, missing_project,
+    project_events, read_json, registered_generated_mark, rewrite_json, saved_generated_mark,
+    write_generated_mark,
 };
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_support::{
@@ -975,4 +976,70 @@ fn a_failed_time_update_is_logged_and_the_relink_still_completes() {
     );
     assert_eq!(decoder.count(), decoded_before, "使い回した");
     assert_eq!(capture.lines("cache file time not updated").len(), 2);
+}
+
+// ---- f222: 分離した音源の印とミュートは、再リンクで変わらない ----
+
+/// `a.wav` を役割「オリジナルボーカル」(ミュート OFF) で読み込み、もう 1 本を足して保存し、`a.wav` の音源に分離の印を
+/// 書いてから `a.wav` を削除した状態。
+fn marked_fixture() -> Fixture {
+    let mut writer = Rig::new();
+    let a_path = writer.tmp.write("a.wav", &l1_wav());
+    load_and_wait(&mut writer.session, TrackRole::OriginalVocal, &a_path);
+    // 読み込んだときの既定がミュート ON でも OFF のトラックにする (すでに OFF なら何も変わらない)
+    writer.session.apply(Command::SetMute {
+        track: TrackId(1),
+        on: false,
+    });
+    assert!(!writer.session.document().tracks()[0].mute);
+    let hash = writer.session.document().tracks()[0].source;
+    writer.add_track(&[0.25]);
+    writer.save(&writer.dir("m"));
+    write_generated_mark(&writer.dir("m.voxproj"), &hash);
+    std::fs::remove_file(&a_path).unwrap();
+    Fixture {
+        writer,
+        a_path,
+        hash,
+    }
+}
+
+/// 参照切れが解消した後に、登録簿の印とオリジナルのミュート OFF が残り、保存にも同じ値が書かれる。
+fn assert_mark_and_mute_are_kept(rig: &mut Rig, hash: &SourceHash) {
+    assert_eq!(rig.session.missing_source(hash), None);
+    assert_eq!(registered_generated_mark(rig, hash), Some(generated_mark()));
+    assert!(!rig.session.document().tracks()[0].mute);
+    let out = rig.dir("out");
+    rig.save(&out);
+    let saved = rig.dir("out.voxproj");
+    assert_eq!(saved_generated_mark(&saved, hash), generated_mark_json());
+    assert_eq!(
+        read_json(&saved, "project.json")["document"]["tracks"][0]["mute"],
+        Value::Bool(false)
+    );
+}
+
+#[test]
+fn a_generated_mark_and_an_unmuted_original_survive_a_relink() {
+    let fx = marked_fixture();
+    let mut rig = fx.open_default();
+    assert!(!rig.session.document().tracks()[0].mute);
+    let copy = write_copy(&rig, "a-copy.wav", &l1_wav());
+
+    start_relink(&mut rig, fx.hash, copy);
+    wait_relink(&mut rig);
+
+    assert_mark_and_mute_are_kept(&mut rig, &fx.hash);
+}
+
+#[test]
+fn a_generated_mark_survives_loading_the_same_file_while_the_source_is_missing() {
+    let fx = marked_fixture();
+    let mut rig = fx.open_default();
+    let copy = write_copy(&rig, "a-copy.wav", &l1_wav());
+
+    load_and_wait(&mut rig.session, TrackRole::Karaoke, &copy);
+
+    assert_eq!(rig.track_count(), 3);
+    assert_mark_and_mute_are_kept(&mut rig, &fx.hash);
 }

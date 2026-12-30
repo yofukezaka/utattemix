@@ -225,6 +225,7 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
                 sample_rate,
                 channels: 1,
                 frames: FrameCount(frames),
+                generated: None,
             },
             pcm,
             peaks,

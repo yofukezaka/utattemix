@@ -16,12 +16,13 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
     AlignmentOutcome, AnalysisHash, AutoPitchRecord, BeatResolution, Cents, CurveOverride,
-    CurveSpan, Document, Estimated, ExpressionTag, FrameCount, FrameOffset, KeyChoice, KeyMode,
-    Layered, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, MusicalKey, Note, NoteId, OutputSpan, PAN_MAX,
-    PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey, SongTempo, Source,
-    SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection, TempoSections, TimeSignature,
-    TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
+    CurveSpan, Document, Estimated, ExpressionTag, FrameCount, FrameOffset, GeneratedFrom,
+    KeyChoice, KeyMode, Layered, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, MusicalKey, Note, NoteId,
+    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey,
+    SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
+    TempoSections, TimeSignature, TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame,
+    TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment,
+    VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -39,6 +40,13 @@ const ALIGNMENT_OTHERS_MAX: usize = 2;
 // フィールドの宣言順がファイルのキーの順になる。 `#[serde(deserialize_with = ...)]` は、構造体のフィールドが
 // 配列 (値を位置で並べたもの) からも読めてしまうのを防ぎ、JSON のオブジェクトだけを受け付けるためのもの。
 
+/// 分離で作った音源の印 (版 10)。 `from` の形と `model` が空でないことの検査は `sources_from_json`。
+#[derive(Serialize, Deserialize)]
+struct GeneratedJson {
+    from: String,
+    model: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SourceJson {
     hash: String,
@@ -46,6 +54,9 @@ struct SourceJson {
     sample_rate: u64,
     channels: u64,
     frames: u64,
+    /// 分離で作った音源の印 (版 10)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option_object")]
+    generated: Option<GeneratedJson>,
 }
 
 /// 常に `null` で書き、`null` だけを読む値 (`original`)。
@@ -879,6 +890,10 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
                 sample_rate: u64::from(source.sample_rate),
                 channels: u64::from(source.channels),
                 frames: source.frames.0,
+                generated: source.generated.as_ref().map(|generated| GeneratedJson {
+                    from: generated.from.to_string(),
+                    model: generated.model.clone(),
+                }),
             })
             .collect(),
         document: document_json(&data.document)?,
@@ -1057,12 +1072,22 @@ fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
         {
             return None;
         }
+        // 知らないモデルの識別子は不正にしない (モデルの一覧が後で変わっても開けるようにする)
+        let generated = match &item.generated {
+            Some(generated) if generated.model.is_empty() => return None,
+            Some(generated) => Some(GeneratedFrom {
+                from: SourceHash::from_hex(&generated.from)?,
+                model: generated.model.clone(),
+            }),
+            None => None,
+        };
         sources.push(Source {
             hash,
             path: PathBuf::from(&item.path),
             sample_rate: u32::try_from(item.sample_rate).ok()?,
             channels: u16::try_from(item.channels).ok()?,
             frames: FrameCount(item.frames),
+            generated,
         });
     }
     Some(sources)
