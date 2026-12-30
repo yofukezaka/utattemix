@@ -75,6 +75,18 @@ impl SourceHolds {
             .any(|(_, item)| matches!(item, Item::Source(held) if held == hash))
     }
 
+    /// 今、印の付いている音源。
+    pub(crate) fn held_sources(&self) -> Vec<SourceHash> {
+        self.held()
+            .items
+            .iter()
+            .filter_map(|(_, item)| match item {
+                Item::Source(hash) => Some(*hash),
+                Item::File(_) => None,
+            })
+            .collect()
+    }
+
     /// `is_same_place` と同じ規則で比べる。
     pub(crate) fn holds_file(&self, path: &Path) -> bool {
         self.held()

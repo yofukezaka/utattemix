@@ -3533,6 +3533,8 @@ impl Session {
             }
             kept.extend(autosave.in_flight_sources());
         }
+        // 始める前に受け取った結果は、掃除の最中にトラックを加えて印を捨てることがある
+        kept.extend(self.holds.held_sources());
         let dir = std::path::absolute(&saved.dir).unwrap_or(saved.dir);
         let job = self.cleanup_of(dir.join(SOURCES_DIR), dir, kept, false);
         self.project_cleanup.start(job);
@@ -3569,6 +3571,10 @@ impl Session {
                 }
             }
         }
+        // 書いている途中の自動保存が参照するものと、始める前に取った印は、上で外したものでも残す。 この掃除の間に
+        // 版から外れても、その自動保存の後の復旧で要る。 印は、掃除の最中にトラックを加えて捨てることがある
+        kept.extend(autosave.in_flight_sources());
+        kept.extend(self.holds.held_sources());
         let session = std::path::absolute(session).unwrap_or_else(|_| session.to_path_buf());
         let folder = session.join(SOURCES_DIR);
         let job = self.cleanup_of(folder.clone(), folder, kept, true);

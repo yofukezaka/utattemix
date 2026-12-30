@@ -842,6 +842,142 @@ fn f223_a_result_accepted_and_added_while_the_session_is_cleaned_is_kept() {
     assert!(source_in(&rig.folder(), &l1_wav()).exists());
 }
 
+/// 版を持つが、トラックはない状態にする (自動保存の契機になり、後で加える音源だけが鳴る)。
+fn make_empty_and_changed(rig: &mut Rig) {
+    rig.add_track(&[0.25]);
+    let track = rig.session.document().tracks()[0].id;
+    assert!(rig.session.apply(Command::RemoveTrack { track }));
+}
+
+#[test]
+fn f223_a_result_held_when_the_session_cleanup_starts_is_kept_after_it_is_added() {
+    for accept_first in [true, false] {
+        let fs = ScriptFs::new();
+        let mut rig = autosaving(&fs, &ScriptAutosaveFs::new());
+        let project = rig.rig.dir("m.voxproj");
+        make_empty_and_changed(&mut rig.rig);
+        let intake = intake_of(&rig.rig.session);
+        let wav = rig.rig.tmp.write("sep.wav", &l1_wav());
+        let result = place(&mut rig.rig.session, &intake, &wav);
+        let (accepted, waiting) = if accept_first {
+            (Some(accept(&mut rig.rig.session, result)), None)
+        } else {
+            (None, Some(result))
+        };
+        put(&own_sources(&mut rig), &junk_first());
+        let stop = fs.stop(Op::RemoveFile, &junk_first());
+        rig.tick_without_waiting(s(60));
+        finish_autosave(&mut rig);
+        stop.wait_arrived();
+
+        let accepted = accepted
+            .or_else(|| waiting.map(|result| accept(&mut rig.rig.session, result)))
+            .unwrap();
+        let hash = accepted.source.hash;
+        add_track(&mut rig.rig.session, hash);
+        drop(accepted);
+        stop.release();
+        wait_cleanups(&mut rig.rig.session);
+
+        assert!(
+            source_in(&rig.folder(), &l1_wav()).exists(),
+            "{accept_first}"
+        );
+        rig.rig.save(&project);
+        assert_reopens_with_the_sound(&project, &hash);
+    }
+}
+
+#[test]
+fn f223_a_result_held_when_the_project_cleanup_starts_is_kept_after_it_is_added() {
+    for accept_first in [true, false] {
+        let fs = ScriptFs::new();
+        let mut rig = autosaving(&fs, &ScriptAutosaveFs::new());
+        let project = rig.rig.dir("m.voxproj");
+        add_generated(&mut rig.rig, &l1_wav());
+        rig.rig.save(&project);
+        let file = source_in(&project, &l1_wav());
+        // どの版も使わない状態にしてから、同じ内容の結果を受け取る (今あるファイルを使う)
+        assert!(rig.rig.session.undo());
+        make_empty_and_changed(&mut rig.rig);
+        let intake = intake_of(&rig.rig.session);
+        let wav = rig.rig.tmp.write("sep.wav", &l1_wav());
+        let result = place(&mut rig.rig.session, &intake, &wav);
+        let (accepted, waiting) = if accept_first {
+            (Some(accept(&mut rig.rig.session, result)), None)
+        } else {
+            (None, Some(result))
+        };
+        put(&project.join("sources"), &junk_first());
+        let stop = fs.stop(Op::RemoveFile, &junk_first());
+        rig.rig.start_save(&project, false);
+        finish_save(&mut rig.rig);
+        stop.wait_arrived();
+
+        let accepted = accepted
+            .or_else(|| waiting.map(|result| accept(&mut rig.rig.session, result)))
+            .unwrap();
+        assert_eq!(accepted.source.path, file);
+        let hash = accepted.source.hash;
+        add_track(&mut rig.rig.session, hash);
+        drop(accepted);
+        stop.release();
+        wait_cleanups(&mut rig.rig.session);
+
+        assert!(file.exists(), "{accept_first}");
+        rig.rig.save(&project);
+        assert_reopens_with_the_sound(&project, &hash);
+    }
+}
+
+#[test]
+fn f223_a_waiting_session_cleanup_keeps_what_the_autosave_being_written_references() {
+    let fs = ScriptFs::new();
+    let auto_fs = ScriptAutosaveFs::new();
+    let mut rig = autosaving(&fs, &auto_fs);
+    make_empty_and_changed(&mut rig.rig);
+    let accepted = place_bytes(&mut rig.rig, &l1_wav());
+    let hash = accepted.source.hash;
+    let own = source_in(&rig.folder(), &l1_wav());
+    // 1 つ目の掃除は、この音源を調べた後に止める
+    put(&own_sources(&mut rig), &junk_last());
+    let cleanup = fs.stop(Op::RemoveFile, &junk_last());
+    rig.tick_without_waiting(s(60));
+    finish_autosave(&mut rig);
+    cleanup.wait_arrived();
+    // 掃除の最中の自動保存の成功で、次の掃除が待つ。 その自動保存は、この音源を参照しない
+    make_empty_and_changed(&mut rig.rig);
+    rig.tick_without_waiting(s(120));
+    finish_autosave(&mut rig);
+    add_track(&mut rig.rig.session, hash);
+    drop(accepted);
+    // 次の自動保存は、この音源を参照する。 書いている途中で、版から外す
+    let autosave = auto_fs.stop(AutosaveOp::WriteFile, "history.bin.tmp");
+    rig.tick_without_waiting(s(180));
+    autosave.wait_arrived();
+    assert!(rig.rig.session.undo());
+    rig.rig.add_track(&[0.5]);
+    let junk = put(&own_sources(&mut rig), &junk_first());
+
+    cleanup.release();
+    // 1 回目で 1 つ目の掃除が終わり、2 回目の始めの `poll` で待っていた掃除が始まる
+    for _ in 0..2 {
+        poll_while(&mut rig.rig.session, "掃除が終わらない", |session| {
+            session.source_cleanup_running()
+        });
+    }
+
+    assert!(!junk.exists(), "待っていた掃除は動いた");
+    assert!(own.exists());
+    autosave.release();
+    rig.settle();
+    assert_eq!(rig.count(), 3);
+    let mut app = crashed_copy(&rig.folder());
+    recover_only(&mut app);
+    assert_eq!(app.session().registry().missing(&hash), None);
+    assert_eq!(sound(&mut app.rig.rig), L1_SAMPLES);
+}
+
 #[test]
 fn f223_a_session_file_loaded_while_the_session_is_cleaned_is_kept() {
     let fs = ScriptFs::new();
