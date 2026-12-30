@@ -34,7 +34,7 @@ fn chorus_wav() -> Vec<u8> {
 
 /// 画面を通さず、別のセッションで `tracks` の (役割, ファイル名, 中身) を順に読み込んで `<root>\p.voxproj` に保存し、
 /// すべての音源を中に置く音源にする。 保存先と、`sources\` に置いたファイル (初めて使う順) を返す。
-fn generated_project(
+pub(super) fn generated_project(
     root: &Path,
     tracks: &[(TrackRole, &str, Vec<u8>)],
 ) -> (PathBuf, Vec<(SourceHash, PathBuf)>) {
@@ -42,6 +42,8 @@ fn generated_project(
         cache_dir: root.join("helper-cache"),
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: root.join("helper-settings"),
+        models_dir: root.join("helper-models"),
+        model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
         auto_analyze: false,
         ..SessionConfig::default()
     };

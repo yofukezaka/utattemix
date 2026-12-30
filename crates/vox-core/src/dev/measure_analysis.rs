@@ -45,8 +45,8 @@ const RETURN_TOLERANCE_SECONDS: f64 = 0.030;
 /// 浮動小数点の誤差とみなす秒 (1 ns)。
 const TIME_EPSILON_SECONDS: f64 = 1e-9;
 
-/// 進捗を受け取らず、キャンセルもしない `AnalysisProgress`。
-struct NoProgress;
+/// 進捗を受け取らず、キャンセルもしない `AnalysisProgress`。 `measure_song_alignment` も使う。
+pub(super) struct NoProgress;
 
 impl AnalysisProgress for NoProgress {
     fn report(&self, _fraction: f64) {}
@@ -71,7 +71,7 @@ pub fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<Stri
         .collect()
 }
 
-/// 解析できることを確かめた、モノラルの音声。 `measure_timing_correction` も使う。
+/// 解析できることを確かめた、モノラルの音声。 `measure_timing_correction` と `measure_song_alignment` も使う。
 pub(super) struct Audio {
     pub(super) mono: Vec<f32>,
     pub(super) sample_rate: u32,
@@ -110,20 +110,20 @@ pub(super) fn load_interleaved(
     Ok((samples, format))
 }
 
-/// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。
+/// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。 `measure_reference_vocal` と `measure_song_alignment` も使う。
 pub(super) fn unfinished() -> String {
     "解析を完了できませんでした".to_string()
 }
 
-/// 処理を実行して、結果とかかった時間を返す。
-fn timed<T>(work: impl FnOnce() -> T) -> (T, Duration) {
+/// 処理を実行して、結果とかかった時間を返す。 `measure_song_alignment` も使う。
+pub(super) fn timed<T>(work: impl FnOnce() -> T) -> (T, Duration) {
     let started = Instant::now();
     let result = work();
     (result, started.elapsed())
 }
 
-/// 秒の小数第 3 位の文。
-fn seconds_text(seconds: f64) -> String {
+/// 秒の小数第 3 位の文。 `measure_song_alignment` も使う。
+pub(super) fn seconds_text(seconds: f64) -> String {
     format!("{seconds:.3} 秒")
 }
 
@@ -430,7 +430,7 @@ fn excerpt_lines(summary: &ExcerptSummary) -> Vec<String> {
     lines
 }
 
-/// 行を出力に書く。
+/// 行を出力に書く。 `measure_reference_vocal` と `measure_song_alignment` も使う。
 pub(super) fn write_lines(out: &mut dyn Write, lines: &[String]) -> Result<(), String> {
     lines
         .iter()

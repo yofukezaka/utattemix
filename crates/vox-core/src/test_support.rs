@@ -18,7 +18,8 @@ use vox_io::{
 use vox_engine::{EngineConfig, FakeOutput, fake_device};
 use vox_model::{
     AnalysisHash, Cents, ExpressionTag, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase,
-    Source, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, VocalAnalysis,
+    SEPARATION_MODELS, Source, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
+    VocalAnalysis,
 };
 use vox_testkit::wav_pcm16;
 
@@ -28,6 +29,7 @@ use crate::logging::{Logging, RealLogFs, start};
 use crate::peaks::WaveformPeaks;
 use crate::registry::SourceRegistry;
 use crate::test_doubles::clock::FakeClock;
+use crate::test_doubles::model_transport::FakeTransport;
 use crate::test_doubles::stop::{StopHandle, StopPoint, StopSignal};
 use crate::{
     JobId, KeyMode, MusicalKey, ObserverHook, ProcessSeparator, RealSettingsFs, Session,
@@ -150,6 +152,11 @@ pub(crate) fn settings_dir_beside(cache_dir: &Path) -> PathBuf {
 /// 既定のファイル操作とデコーダーで、`cache_dir` をキャッシュフォルダにした設定。
 pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
     let settings_dir = settings_dir_beside(&cache_dir);
+    // 本物の `%LOCALAPPDATA%` を見ないように、キャッシュフォルダの隣にする
+    let models_dir = cache_dir
+        .parent()
+        .unwrap_or(&cache_dir)
+        .join("models-for-test");
     SessionConfig {
         cache_dir,
         fs: Arc::new(RealFileOps),
@@ -168,6 +175,10 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         vocal_aligner: None,
         // 分離を扱わないテストが、実行ファイルを起動しないようにする
         vocal_separator: Arc::new(ProcessSeparator::new(PathBuf::new())),
+        separation_models: SEPARATION_MODELS,
+        models_dir,
+        models_fs: Arc::new(RealFileOps),
+        model_transport: FakeTransport::new(),
     }
 }
 

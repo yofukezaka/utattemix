@@ -156,9 +156,9 @@ fn e17_the_amount_disappears_when_the_window_loses_the_focus() {
     );
 }
 
-/// ドキュメントの差し替えでドラッグを取りやめると消える。
+/// ドキュメントを差し替えると消える。
 #[test]
-fn e17_the_amount_disappears_when_the_drag_is_dropped() {
+fn e17_the_amount_disappears_when_the_document_is_replaced() {
     let mut fixture = Fixture::lane_fixture("ld-e17-drop", 48000);
     fixture.press_lane(0, 100.0);
     assert_eq!(fixture.move_on_lane(0, 150.0), ["+0.500 秒"], "前提");

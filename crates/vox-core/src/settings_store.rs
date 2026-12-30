@@ -103,15 +103,26 @@ pub enum SettingsLoad {
 /// (`output_device`、`sample_rate`、`buffer_size`) のどれかがないとき、値が決まった形・選択肢にないときは
 /// `Invalid`。 3 つのほかのキーは無視する。
 pub fn read_settings(dir: &Path, fs: &dyn SettingsFs) -> SettingsLoad {
-    read_stored_settings(dir, fs).0
+    read_stored_settings(dir, fs).audio
 }
 
-/// `settings.json` に保存する値 (オーディオ設定とキャッシュの上限)。
+/// `settings.json` に保存する値 (オーディオ設定、キャッシュの上限、分離のモデル)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSettings {
     pub audio: AudioSettings,
     /// キャッシュの上限 (GB)。
     pub cache_limit_gb: u32,
+    /// 選んだ分離のモデルの `setting_name`。
+    pub separation_model: String,
+}
+
+/// `settings.json` を読んで得た値。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsRead {
+    pub audio: SettingsLoad,
+    pub cache_limit_gb: u32,
+    /// 文字列のときだけ。
+    pub separation_model: Option<String>,
 }
 
 /// 書き込みの依頼の種類。 結果に付けて返し、どの知らせを出す・消すかの振り分けに使う。
@@ -121,34 +132,48 @@ pub enum SettingsWriteKind {
     Audio,
     /// キャッシュの上限を変えたことによる書き込み。
     CacheLimit,
+    /// 分離のモデルを選んだことによる書き込み。
+    SeparationModel,
 }
 
-/// `settings.json` を読み、オーディオ設定の結果とキャッシュの上限 (GB) を返す。
+/// `settings.json` を読む。
 ///
-/// オーディオ設定の結果は `read_settings` と同じ。 上限は、同じバイト列から、オーディオ設定の結果とは独立に
-/// 求める。 JSON のオブジェクトの `cache_limit_gb` が整数 (`as_u64` が値を返す数。 `1.0` と `1e3` は
-/// 整数でない) で 1 から 1000 のときだけその値、ほかはすべて既定値 (10)。 ファイルがない、読み出せない、
-/// JSON として読めないときも既定値。
-pub fn read_stored_settings(dir: &Path, fs: &dyn SettingsFs) -> (SettingsLoad, u32) {
+/// オーディオ設定の結果は `read_settings` と同じ。 キャッシュの上限と分離のモデルは、同じバイト列から、オーディオ設定の
+/// 結果とは独立に求める。 上限は、JSON のオブジェクトの `cache_limit_gb` が整数 (`as_u64` が値を返す数。 `1.0` と `1e3` は
+/// 整数でない) で 1 から 1000 のときだけその値、ほかはすべて既定値 (10)。 分離のモデルは、`separation_model` が文字列の
+/// ときだけその値。 ファイルがない、読み出せない、JSON として読めないときは、上限は既定値、分離のモデルは `None`。
+pub fn read_stored_settings(dir: &Path, fs: &dyn SettingsFs) -> SettingsRead {
+    let unread = |audio| SettingsRead {
+        audio,
+        cache_limit_gb: CACHE_LIMIT_DEFAULT_GB,
+        separation_model: None,
+    };
     let bytes = match fs.read(&dir.join(SETTINGS_FILE_NAME)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return (SettingsLoad::Missing, CACHE_LIMIT_DEFAULT_GB);
+            return unread(SettingsLoad::Missing);
         }
-        Err(_) => return (SettingsLoad::Invalid, CACHE_LIMIT_DEFAULT_GB),
+        Err(_) => return unread(SettingsLoad::Invalid),
     };
-    let load = match parse_settings(&bytes) {
+    let audio = match parse_settings(&bytes) {
         Some(settings) => SettingsLoad::Loaded(settings),
         None => SettingsLoad::Invalid,
     };
-    (load, parse_cache_limit_gb(&bytes))
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return unread(audio);
+    };
+    SettingsRead {
+        audio,
+        cache_limit_gb: parse_cache_limit_gb(&value),
+        separation_model: value
+            .get("separation_model")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    }
 }
 
 /// `cache_limit_gb` を読む。 範囲内の整数でなければ既定値。
-fn parse_cache_limit_gb(bytes: &[u8]) -> u32 {
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
-        return CACHE_LIMIT_DEFAULT_GB;
-    };
+fn parse_cache_limit_gb(value: &Value) -> u32 {
     value
         .get("cache_limit_gb")
         .and_then(Value::as_u64)
@@ -198,6 +223,7 @@ struct StoredSettingsJson<'a> {
     sample_rate: StoredChoice,
     buffer_size: StoredChoice,
     cache_limit_gb: u32,
+    separation_model: &'a str,
 }
 
 /// 決まった語か整数。
@@ -224,6 +250,7 @@ fn encode_settings(values: &StoredSettings) -> Result<Vec<u8>, serde_json::Error
             BufferChoice::Fixed(frames) => StoredChoice::Number(frames),
         },
         cache_limit_gb: values.cache_limit_gb,
+        separation_model: &values.separation_model,
     };
     let mut bytes = serde_json::to_vec_pretty(&stored)?;
     bytes.push(b'\n');

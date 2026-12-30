@@ -914,7 +914,7 @@ fn losing_focus_during_a_line_drag_commits_it() {
 }
 
 #[test]
-fn replacing_the_document_during_a_line_drag_does_not_commit_it() {
+fn replacing_the_document_during_a_line_drag_asks_and_leaves_the_new_document_alone() {
     let mut fixture = joined("o-replace");
     fixture.turn_onsets_on();
     fixture.press_and_move((130.0, BODY_Y), (140.0, BODY_Y));

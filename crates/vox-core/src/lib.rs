@@ -73,6 +73,10 @@ mod logging_events_tests;
 mod logging_tests;
 #[cfg(test)]
 mod loop_range_tests;
+mod model_download_job;
+#[cfg(test)]
+mod model_download_job_tests;
+mod model_transport;
 mod note_edit;
 #[cfg(test)]
 mod note_targets_tests;
@@ -128,11 +132,19 @@ mod relink;
 mod relink_tests;
 #[cfg(test)]
 mod reload_during_analysis_tests;
+#[cfg(test)]
+mod reload_while_opening_tests;
 mod render_jobs;
 #[cfg(test)]
 mod render_playback_tests;
 mod render_work;
 mod segment_planner;
+mod separation_choice;
+#[cfg(test)]
+mod separation_choice_tests;
+mod separation_models;
+#[cfg(test)]
+mod separation_models_tests;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -186,6 +198,7 @@ mod vocal_alignment_store;
 #[cfg(test)]
 mod vocal_alignment_tests;
 mod vocal_separator;
+mod winhttp_transport;
 mod worker_pool;
 mod write_worker;
 
@@ -223,6 +236,8 @@ pub use files_in_use::SourceFileHold;
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
+pub use model_download_job::{ModelDownload, ModelDownloadFailure, ModelDownloadResult};
+pub use model_transport::{ModelTransport, TransportError, TransportResponse};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
@@ -240,9 +255,15 @@ pub use recent_projects::{
 };
 pub use recovery::LeftoverSession;
 pub use registry::{MissingKind, SourceRegistry};
-pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
+pub use separation_choice::{
+    ActiveModel, GpuState, ModelUsability, active_model, model_usability, shown_model,
+};
+pub use separation_models::{ModelUse, RemoveModelError};
+pub use session::{
+    EditState, ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir,
+};
 pub use settings_store::{
-    RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
+    RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsRead, SettingsWriteError,
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,
     write_settings,
 };
@@ -264,6 +285,7 @@ pub use vox_engine::{
     fake_device,
 };
 pub use vox_io::LoadError;
+pub use winhttp_transport::WinHttpTransport;
 // アプリのデータを置くフォルダの基準。 vox-app は vox-io に依存しない。
 pub use vox_io::{app_data_base, app_data_base_from};
 pub use vox_render::{
@@ -273,7 +295,7 @@ pub use vox_render::{
 // `SessionConfig` に差し込む部品の型。 vox-app は vox-io に依存せず、テストの偽の部品を vox-core 経由で作る。
 pub use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, FileStamp, Flow,
-    LoadObserver, PcmMap, ReadSeek, RealFileOps, Stage,
+    LoadObserver, ModelCheck, ModelFiles, PcmMap, ReadSeek, RealFileOps, Stage,
 };
 // プロジェクトの保存・開くが使う型。 vox-app は vox-io に依存しない。
 pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};

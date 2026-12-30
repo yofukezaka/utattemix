@@ -1286,7 +1286,7 @@ fn s2_a_missing_saved_device_is_reported_and_kept_in_the_settings_when_another_v
     assert_eq!(rig.session.status_notices(), vec![]);
     assert_eq!(
         rig.read_json(),
-        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 256, "cache_limit_gb": 10})
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 256, "cache_limit_gb": 10, "separation_model": "distilled"})
     );
 }
 
@@ -1554,7 +1554,7 @@ fn c16_a_limit_change_after_an_unreadable_file_writes_the_defaults_and_keeps_the
     assert_eq!(
         written,
         Some(
-            json!({"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": "device_default", "cache_limit_gb": 20})
+            json!({"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": "device_default", "cache_limit_gb": 20, "separation_model": "distilled"})
         )
     );
     assert!(
@@ -1580,7 +1580,7 @@ fn c16_a_limit_change_with_a_missing_device_keeps_its_name_and_the_notice() {
 
     assert_eq!(
         rig.read_json(),
-        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 20})
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 20, "separation_model": "distilled"})
     );
     assert!(
         rig.session
@@ -1642,7 +1642,7 @@ fn c16_a_limit_change_without_notices_writes_the_current_settings_and_adds_none(
 
     assert_eq!(
         rig.read_json(),
-        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 20})
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 20, "separation_model": "distilled"})
     );
     assert_eq!(rig.session.status_notices(), vec![]);
 }

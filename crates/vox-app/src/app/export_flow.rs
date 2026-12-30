@@ -152,9 +152,11 @@ impl VoxApp {
     }
 
     /// 順番を待っている上書きの確認を、ほかの確認も復旧の提案もなく、終了の途中でもなければ出す。 描画の前に呼ぶので、
-    /// メニューと設定画面のボタンより先に確認が出る。
+    /// メニューと設定画面のボタンより先に確認が出る。 開き終えて切り替えを待っている間は出さない (切り替えの確認を
+    /// 先にする)。
     pub(super) fn show_waiting_export_question(&mut self) {
         if !self.modal_open()
+            && !self.session.has_pending_replacement()
             && let Some(waiting) = self.export.waiting.take()
         {
             self.export.pending = Some(waiting);
