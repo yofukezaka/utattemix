@@ -298,7 +298,7 @@
 | 一部だけ | `AlignedSongs::partial` | 合った範囲が、原曲かカラオケの鳴っている時間の 90% に満たないこと。 間奏を省いたカラオケや短い版で起きる |
 | テンポの関係 | `SongTempo` | `Same` (1 つのずれで全体が 30 ms 以内に収まる) か `Different(Vec<TimePoint>)` (収まらない。 時間の対応の点の列を持つ) |
 | 時間の対応の点 | `TimePoint` | 原曲の元音源の秒 (`source`) と、対応した後の秒 (`mapped`。 カラオケの秒 − 相対の位置) の対 |
-| 曲の位置合わせの内訳 | `SongAlignmentDetails`、`CompetitorDetails`、`SongMismatch` | 測定用の値 (理由、音名の回転、速さの比の範囲、合う範囲、競合の位置と度合いの差、直せた点の数)。 `SongMismatch` は「合わない」の理由 (`TooShort`、`Silent`、`NoCandidate`、`ShortMatch`、`Ambiguous`、`NoOnset`) |
+| 曲の位置合わせの内訳 | `SongAlignmentDetails`、`CompetitorDetails`、`SongMismatch` | 測定用の値 (理由、音名の回転、速さの比の範囲、合う範囲、範囲の中の度合いの平均 `similarity`、競合の位置と度合いの差、直せた点の数)。 `SongMismatch` は「合わない」の理由 (`TooShort`、`Silent`、`NoCandidate`、`ShortMatch`、`LowSimilarity`、`Ambiguous`、`NoOnset`)。 `LowSimilarity` は、度合いの平均が 0.65 に満たないこと |
 | 1 拍 (曲の位置合わせ) | `beat_seconds` | 候補を同じ位置とみなすか、別の位置とみなすかを分ける秒。 カラオケの発音の強さから求めて 0.4〜1.0 秒に収め、求められなければ 0.5 秒。 拍の線 (`GridBeat`) とは別である |
 | 続き | `Chain` | 原曲の窓ごとの、カラオケで合う位置の候補を、窓の順に飛びなくつないだ列。 原曲の時間で長いものから最大 4 本を取り出す |
 | 競合 | `Competitor` | 選んだ続きと同じ原曲の区間を、カラオケの 1 拍以上離れた位置に当てる別の続き。 重なる区間の度合いの和が、選んだ続きのほうが 10% 以上高くなければ、その続きは選ばない (残る続きがなければ「合わない」) |
