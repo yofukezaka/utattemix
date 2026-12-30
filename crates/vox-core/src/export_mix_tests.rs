@@ -12,9 +12,12 @@ use vox_model::{FrameOffset, Seconds, TrackId, TrackRole};
 use vox_render::{PhraseRenderInput, RenderedSegment, VoiceRenderer};
 use vox_testkit::{noise, wav_f32};
 
+use crate::audible::export_tracks;
 use crate::export_audio::{ExportContent, ExportMix, frames_in, song_end};
 use crate::export_audio_tests::{content_of, push, render};
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
+use crate::project_tests::Rig as ProjectRig;
+use crate::recovery_tests::downgrade_to_v9;
 use crate::render_playback_tests::{
     RATE, Rig, TOTAL, analysis_frames_with, equal_manuals, phrases_with, raise,
 };
@@ -41,7 +44,8 @@ fn collect(mix: &mut ExportMix) -> Output {
 
 /// 版の曲の終わり。
 fn end_of(session: &Session, rate: u32) -> u64 {
-    song_end(session.committed_document(), session.registry(), rate)
+    let tracks = export_tracks(session.committed_document());
+    song_end(&tracks, session.registry(), rate)
 }
 
 /// 版の、秒の範囲 (`None` は曲全体) のフレームの範囲。
@@ -725,4 +729,127 @@ fn non_finite_samples_are_logged_once() {
     let lines = capture.lines("export replaced non-finite samples");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("WARN"), "{lines:?}");
+}
+
+// ---- f222: オリジナルのトラックは書き出さない (T5・T6) ----
+
+/// 値がすべて `value` で `frames` フレームの、役割 `role` のモノラルのトラックを足し、ミュートを外す。
+#[track_caller]
+fn add_unmuted(
+    tmp: &TempDir,
+    session: &mut Session,
+    name: &str,
+    role: TrackRole,
+    value: f32,
+    frames: usize,
+) -> TrackId {
+    let path = tmp.write(name, &wav_f32(1, RATE, &vec![value; frames]));
+    load_and_wait(session, role, &path);
+    let track = session
+        .document()
+        .tracks()
+        .last()
+        .expect("トラックが加わる");
+    let (id, muted) = (track.id, track.mute);
+    // オリジナルのトラックはミュートして加わる
+    if muted {
+        apply(
+            session,
+            Command::SetMute {
+                track: id,
+                on: false,
+            },
+        );
+    }
+    id
+}
+
+/// ミュートを外したオリジナルの 3 役割を、歌ってみたの 2 倍の長さで足しても、書き出す音は長さもビットも変わらない。
+#[test]
+fn t5_unmuted_original_tracks_do_not_change_the_export() {
+    let tmp = TempDir::new("export-original");
+    let mut loaded = constant(&tmp, 0.125);
+    let session = &mut loaded.session;
+    add_unmuted(&tmp, session, "k.wav", TrackRole::Karaoke, 0.25, 100);
+    let without = export(session);
+    assert_constant(&without, 100, 0.375, 0.375, "オリジナルを足す前");
+
+    for (name, role) in [
+        ("mix.wav", TrackRole::OriginalMix),
+        ("vocal.wav", TrackRole::OriginalVocal),
+        ("inst.wav", TrackRole::OriginalKaraoke),
+    ] {
+        add_unmuted(&tmp, session, name, role, 0.5, 200);
+    }
+    let muted: Vec<bool> = session.document().tracks().iter().map(|t| t.mute).collect();
+    assert_eq!(muted, [false; 5], "前提: どれもミュートでない");
+
+    let with = export(session);
+
+    assert_constant(&with, 100, 0.375, 0.375, "オリジナルを足した後");
+    assert_same_output(&with, &without, "オリジナルの有無");
+}
+
+/// 版 9 の形で保存した、オリジナルがミュートでないプロジェクトを開いて書き出しても同じ。
+#[test]
+fn t5_a_v9_project_with_unmuted_originals_exports_without_them() {
+    let mut writer = ProjectRig::new();
+    for (name, role, value, frames) in [
+        ("v.wav", TrackRole::CoverVocal, 0.125, 100),
+        ("k.wav", TrackRole::Karaoke, 0.25, 100),
+        ("mix.wav", TrackRole::OriginalMix, 0.5, 200),
+        ("vocal.wav", TrackRole::OriginalVocal, 0.5, 200),
+    ] {
+        add_unmuted(&writer.tmp, &mut writer.session, name, role, value, frames);
+    }
+    writer.save(&writer.dir("v9"));
+    downgrade_to_v9(&writer.dir("v9.voxproj"));
+    let mut rig = ProjectRig::new();
+    rig.open(&writer.dir("v9.voxproj"));
+    let muted: Vec<bool> = rig
+        .session
+        .document()
+        .tracks()
+        .iter()
+        .map(|t| t.mute)
+        .collect();
+    assert_eq!(muted, [false; 4], "前提: 開いても、ミュートでないまま");
+
+    let out = export(&rig.session);
+
+    assert_constant(&out, 100, 0.375, 0.375, "版 9 のプロジェクト");
+}
+
+/// ソロとミュートは、オリジナルを除いた後のトラックに当てる。
+#[test]
+fn t6_solo_on_an_original_track_does_not_silence_the_export() {
+    let tmp = TempDir::new("export-original");
+    let mut loaded = constant(&tmp, 0.125);
+    let voice = loaded.track;
+    let session = &mut loaded.session;
+    add_unmuted(&tmp, session, "k.wav", TrackRole::Karaoke, 0.25, 100);
+    let original = add_unmuted(&tmp, session, "o.wav", TrackRole::OriginalMix, 0.5, 100);
+    let solo = |track, on| Command::SetSolo { track, on };
+
+    apply(session, solo(original, true));
+    assert_constant(&export(session), 100, 0.375, 0.375, "オリジナルをソロ");
+
+    apply(session, solo(voice, true));
+    assert_constant(&export(session), 100, 0.125, 0.125, "歌ってみたもソロ");
+
+    apply(session, solo(voice, false));
+    apply(
+        session,
+        Command::SetMute {
+            track: voice,
+            on: true,
+        },
+    );
+    assert_constant(
+        &export(session),
+        100,
+        0.25,
+        0.25,
+        "歌ってみたをミュートし、オリジナルをソロ",
+    );
 }

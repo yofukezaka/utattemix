@@ -89,6 +89,7 @@ impl Fixture {
                 sample_rate: RATE,
                 channels,
                 frames: FrameCount(frames as u64),
+                generated: None,
             },
             samples,
             peaks,
@@ -450,6 +451,7 @@ fn v1_the_last_block_shorter_than_32_covers_the_last_sample() {
         sample_rate: RATE,
         channels: 1,
         frames: FrameCount(frames as u64),
+        generated: None,
     };
     let lane = LaneSource {
         source: &source,

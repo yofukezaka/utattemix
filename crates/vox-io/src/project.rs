@@ -92,7 +92,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (9) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (10) までの移行関数を持つ。
 ///
 /// 版 6 → 版 7 の移行関数は恒等である。 版 7 は音符の時刻から開始位置補正を外した版で、その読み替えは JSON の移行ではなく、
 /// モデルへの変換 (`project_format` の `track_from_json`) が、ファイルの版が 7 未満のときに行う。 `history.bin` の JSON は
@@ -102,6 +102,9 @@ pub type MigrationFn = fn(Value) -> Value;
 ///
 /// 版 8 → 版 9 は、補正の記録のトラックごとの項目に、タイミングの記録 (`timing: null`) を足す。 音符の `timing.quantize` は、
 /// 版 8 でも `null` のキーがあるので変えない。
+///
+/// 版 9 → 版 10 は、`project.json` の `sources[]` の各項目に、分離の印なし (`generated: null`) を足す。 トラックと
+/// `history.bin` の中身は変えない。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -122,6 +125,7 @@ impl Default for Migrations {
                 migrate_project_v6_to_v7,
                 migrate_project_v7_to_v8,
                 migrate_project_v8_to_v9,
+                migrate_project_v9_to_v10,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
@@ -132,6 +136,7 @@ impl Default for Migrations {
                 migrate_history_v6_to_v7,
                 migrate_history_v7_to_v8,
                 migrate_history_v8_to_v9,
+                migrate_history_v9_to_v10,
             ],
         }
     }
@@ -452,6 +457,22 @@ pub fn migrate_history_v8_to_v9(mut value: Value) -> Value {
             migrate_version_v8_to_v9(version);
         }
     }
+    value
+}
+
+/// `project.json` の版 9 → 版 10。 `sources[]` の各項目に、分離の印なし (`"generated": null`) を置く (版 9 では
+/// 未知のキーだった `generated` があれば `null` に置き換える)。 オブジェクト以外は変えない (読む側が不正として扱う)。
+pub fn migrate_project_v9_to_v10(mut value: Value) -> Value {
+    if let Some(sources) = value.get_mut("sources").and_then(Value::as_array_mut) {
+        for source in sources.iter_mut().filter_map(Value::as_object_mut) {
+            source.insert("generated".to_string(), Value::Null);
+        }
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 9 → 版 10。 中身を変えない (分離の印は音源の登録に付き、編集履歴にはない)。
+pub fn migrate_history_v9_to_v10(value: Value) -> Value {
     value
 }
 

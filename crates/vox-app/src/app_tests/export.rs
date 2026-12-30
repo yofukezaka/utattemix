@@ -21,6 +21,7 @@ use vox_core::{
 use vox_testkit::wav_f32;
 
 use super::autosave::stopped_write_scene;
+use super::disabled_reasons_notes::{blocked, open};
 use super::guide::two_note_wav;
 use super::loop_range::one_second_fixture;
 use super::project::{CONFIRM, file_names, make_project};
@@ -44,6 +45,8 @@ const NO_AUDIBLE: &str = "音が出るトラックがないため、書き出せ
 const TOO_MANY: &str = "音が出るトラックが多すぎるため、書き出せません。 使わないトラックをミュートして、256 本以下にしてください。";
 const EMPTY_RANGE: &str = "書き出す範囲の長さが 0 秒のため、書き出せません。 トラックの開始位置が曲の頭より前に行き過ぎていないか、読み込んだ音源が空でないか確かめてください。";
 const TOO_LARGE: &str = "ファイルが WAV の上限の 4 GB を超えるため、書き出せません。 範囲を短くするか、サンプルレートかビット深度を下げてください。";
+const ONLY_ORIGINAL: &str = "書き出せるトラックがありません。 オリジナルのトラックは、書き出す音源に入りません。 カラオケ音源か歌ってみたボーカルを読み込んでください。";
+const ORIGINAL_NOTICE: &str = "オリジナルは書き出されません";
 
 fn missing(name: &str) -> String {
     format!(
@@ -53,6 +56,21 @@ fn missing(name: &str) -> String {
 
 fn analyzing(name: &str) -> String {
     format!("「{name}」の解析がまだ終わっていません。 終わってから書き出すのをおすすめします。")
+}
+
+/// 書き出しの設定画面の中のラベル (上から)。 画面がなければ失敗する。
+#[track_caller]
+fn window_labels<S>(harness: &Harness<'_, S>) -> Vec<String> {
+    let window = harness.query_by_role_and_label(Role::Window, TITLE);
+    assert!(window.is_some(), "書き出しの設定画面が開いている");
+    let mut labels: Vec<(f32, String)> = window
+        .into_iter()
+        .flat_map(|window| window.children_recursive().collect::<Vec<_>>())
+        .filter(|node| node.accesskit_node().role() == Role::Label)
+        .filter_map(|node| Some((node.rect().top(), node_text(&node)?)))
+        .collect();
+    labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    labels.into_iter().map(|(_, text)| text).collect()
 }
 
 impl Fixture {
@@ -87,16 +105,7 @@ impl Fixture {
     /// 書き出しの設定画面の中のラベル (上から)。 画面がなければ失敗する。
     #[track_caller]
     fn export_labels(&self) -> Vec<String> {
-        let window = self.harness.query_by_role_and_label(Role::Window, TITLE);
-        assert!(window.is_some(), "書き出しの設定画面が開いている");
-        let mut labels: Vec<(f32, String)> = window
-            .into_iter()
-            .flat_map(|window| window.children_recursive().collect::<Vec<_>>())
-            .filter(|node| node.accesskit_node().role() == Role::Label)
-            .filter_map(|node| Some((node.rect().top(), node_text(&node)?)))
-            .collect();
-        labels.sort_by(|a, b| a.0.total_cmp(&b.0));
-        labels.into_iter().map(|(_, text)| text).collect()
+        window_labels(&self.harness)
     }
 
     #[track_caller]
@@ -556,27 +565,178 @@ fn v5_the_matched_rate_shows_its_value() {
     }
 }
 
-// f193 の T9: 合わせるレートは、一覧の一番上の行でなく、読み込んだ順 (ドキュメントの順) で決まる
+// ---- f222: オリジナルのトラック ----
+
+// f222: オリジナルのトラックは書き出さないので、先に読み込んでミュートを外していても、合わせるレートを決めない
 #[test]
-fn t9_the_first_loaded_track_decides_the_rate_not_the_top_row() {
+fn t7_the_original_track_does_not_decide_the_rate() {
     let mut fixture = Fixture::new("ex-t9");
     fixture.load_short("オリジナル音源", "original.wav");
+    // オリジナルはミュートして加わるので外す
+    let original = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(vox_core::Command::SetMute {
+        track: original,
+        on: false,
+    }));
     let karaoke = fixture
         .tmp
         .write("karaoke.wav", &wav_pcm16(1, 16_000, &[1000; 200]));
     fixture.start_load("カラオケ音源", &karaoke);
     fixture.wait_jobs_and_reopen();
-    assert_eq!(
-        fixture.app().layout().track_rows[0].0,
-        fixture.track_id(1),
-        "前提: 一番上の行はカラオケ音源"
-    );
 
     fixture.open_export();
     assert_eq!(
         fixture.selected(RATE),
-        "最初のトラックの音源に合わせる（8 kHz）"
+        "最初のトラックの音源に合わせる（16 kHz）"
     );
+}
+
+impl Fixture {
+    /// 長さ `frames` フレーム、8000 Hz の音源を、役割「オリジナル音源」で読み込む (ミュートして加わる)。
+    fn load_original(&mut self, frames: usize) {
+        let path = self
+            .tmp
+            .write("o.wav", &wav_pcm16(1, 8000, &vec![500; frames]));
+        self.start_load("オリジナル音源", &path);
+        self.wait_jobs_and_reopen();
+    }
+}
+
+#[test]
+fn an_audible_original_track_shows_the_notice_and_keeps_the_button() {
+    let mut fixture = Fixture::new("ex-original-notice");
+    fixture.load_short("歌ってみたボーカル", "v.wav");
+    fixture.load_original(100);
+    let original = fixture.track_id(1);
+    fixture.open_export();
+    let shown = |fixture: &Fixture| {
+        fixture
+            .export_labels()
+            .contains(&ORIGINAL_NOTICE.to_string())
+    };
+    assert!(!shown(&fixture), "ミュートのオリジナル");
+
+    fixture.edit_and_draw(Command::SetMute {
+        track: original,
+        on: false,
+    });
+    assert!(shown(&fixture), "{:?}", fixture.export_labels());
+    fixture.assert_can_export("オリジナルが聴こえる");
+
+    fixture.edit_and_draw(Command::SetMute {
+        track: original,
+        on: true,
+    });
+    assert!(!shown(&fixture), "ミュートに戻す");
+}
+
+#[test]
+fn the_original_notice_sits_between_the_recommendation_and_the_reason() {
+    // 3 つを直接渡す
+    let mut harness = alone(&["理由"], true);
+    harness.state_mut().view.analyzing = vec!["勧め".to_string()];
+    harness.state_mut().view.original_audible = true;
+    harness.run();
+    assert_eq!(
+        window_labels(&harness),
+        [
+            RANGE,
+            RATE,
+            DEPTH,
+            CHANNELS,
+            "勧め",
+            ORIGINAL_NOTICE,
+            "理由"
+        ]
+    );
+
+    // 画面の操作で 3 つがそろう: 解析の途中の歌ってみた、ミュートを外したオリジナル、長さのない範囲
+    let (mut fixture, gate) = Fixture::with_gate("ex-original-order", false);
+    fixture.load_voice("v.wav");
+    fixture.load_original(100);
+    let (voice, original) = (fixture.track_id(0), fixture.track_id(1));
+    fixture.edit_and_draw(Command::SetMute {
+        track: original,
+        on: false,
+    });
+    fixture.edit_and_draw(Command::SetOffset {
+        track: voice,
+        samples: FrameOffset(-1_000_000),
+    });
+    assert!(fixture.session_mut().start_analysis(voice).is_some());
+    fixture.wait_started(&gate);
+    fixture.open_export();
+    assert_eq!(
+        fixture.export_labels(),
+        [
+            RANGE.to_string(),
+            RATE.to_string(),
+            DEPTH.to_string(),
+            CHANNELS.to_string(),
+            analyzing("v"),
+            ORIGINAL_NOTICE.to_string(),
+            EMPTY_RANGE.to_string(),
+        ]
+    );
+    gate.release();
+    fixture.wait_jobs();
+}
+
+#[test]
+fn a_range_that_only_the_original_track_reaches_cannot_be_chosen() {
+    const NO_SELECTION_IN_SONG: &str = "タイムラインで、曲の中の範囲を選ぶと使えます";
+    const NO_LOOP_IN_SONG: &str = "曲の中にループ範囲を決めると使えます";
+    // 歌ってみたは 1 秒、オリジナルは 2 秒 (どちらも 8000 Hz)
+    let mut fixture = one_second_fixture("ex-original-range");
+    fixture.load_original(16_000);
+    fixture.open_export();
+
+    // 1 フレーム (1/8000 秒) 前から
+    fixture.select_range(0.999875, 1.5);
+    fixture.put_loop_range(0.999875, 1.5);
+    assert_eq!(fixture.export_range_shown("選択範囲"), open());
+    assert_eq!(fixture.export_range_shown("ループ範囲"), open());
+    fixture.select_range(1.0, 1.5);
+    fixture.put_loop_range(1.0, 1.5);
+    assert_eq!(
+        fixture.export_range_shown("選択範囲"),
+        blocked(NO_SELECTION_IN_SONG)
+    );
+    assert_eq!(
+        fixture.export_range_shown("ループ範囲"),
+        blocked(NO_LOOP_IN_SONG)
+    );
+
+    fixture.select_range(0.2, 0.5);
+    fixture.choose_export(RANGE, "選択範囲（0:00.200〜0:00.500）");
+    fixture.select_range(1.2, 1.5);
+    assert_eq!(fixture.selected(RANGE), "曲全体", "選択範囲");
+
+    fixture.put_loop_range(0.2, 0.5);
+    fixture.choose_export(RANGE, "ループ範囲（0:00.200〜0:00.500）");
+    fixture.put_loop_range(1.2, 1.5);
+    assert_eq!(fixture.selected(RANGE), "曲全体", "ループ範囲");
+}
+
+#[test]
+fn only_original_tracks_show_their_own_reason() {
+    let mut fixture = Fixture::new("ex-original-only");
+    fixture.load_original(100);
+    fixture.open_export();
+    let assert_only_original = |fixture: &Fixture, notices: &[&str]| {
+        assert!(fixture.export_button_disabled(EXPORT));
+        let labels = fixture.export_labels();
+        // 名前の 4 つの後が、勧めと理由の欄
+        assert_eq!(labels[4..], *notices);
+    };
+    assert_only_original(&fixture, &[ONLY_ORIGINAL]);
+
+    let original = fixture.track_id(0);
+    fixture.edit_and_draw(Command::SetMute {
+        track: original,
+        on: false,
+    });
+    assert_only_original(&fixture, &[ORIGINAL_NOTICE, ONLY_ORIGINAL]);
 }
 
 // ---- V7: 書き出せない理由 ----
@@ -872,6 +1032,7 @@ pub(super) fn alone(refusal: &[&str], enabled: bool) -> Harness<'static, Alone> 
             loop_range: None,
             match_rate: None,
             analyzing: Vec::new(),
+            original_audible: false,
             refusal: refusal.iter().map(|text| text.to_string()).collect(),
             enabled,
         },

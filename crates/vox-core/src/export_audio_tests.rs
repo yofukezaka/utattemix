@@ -912,7 +912,7 @@ fn missing_sources_are_returned() {
     assert_eq!(content.audible_tracks(), 1);
     // 残る 4 本目は 1 フレーム。 参照切れ (4 フレームと 2 フレーム) を数えれば、これより後ろになる
     let end = song_end(
-        rig.session.committed_document(),
+        rig.session.committed_document().tracks(),
         rig.session.registry(),
         48_000,
     );
@@ -946,7 +946,11 @@ fn silent_tracks_are_not_rendered_but_count_toward_the_song_end() {
     }));
     let session = &rig.loaded.session;
     assert_eq!(
-        song_end(session.committed_document(), session.registry(), RATE),
+        song_end(
+            session.committed_document().tracks(),
+            session.registry(),
+            RATE
+        ),
         300
     );
 }

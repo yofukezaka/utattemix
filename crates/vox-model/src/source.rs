@@ -23,6 +23,15 @@ impl SourceHash {
     }
 }
 
+/// 分離で作った音源の印。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedFrom {
+    /// 分離元の音源のハッシュ。
+    pub from: SourceHash,
+    /// 分離に使ったモデルの識別子。
+    pub model: String,
+}
+
 /// 読み込んだ音源 (ソース) の情報。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -31,6 +40,8 @@ pub struct Source {
     pub sample_rate: u32,
     pub channels: u16,
     pub frames: FrameCount,
+    /// 分離で作った音源の印。 読み込んだ音源は `None`。
+    pub generated: Option<GeneratedFrom>,
 }
 
 #[cfg(test)]

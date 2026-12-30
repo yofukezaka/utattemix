@@ -439,8 +439,13 @@ impl JobDefinition for OpenJob {
                     );
                     report_missing(ctx, base);
                 }
-                // サンプルレート・チャンネル数・フレーム数は、用意で得た値を使う
-                Ok(PreparedSource::Ready { info, pcm, peaks }) => {
+                // サンプルレート・チャンネル数・フレーム数は、用意で得た値を使う。 分離の印は `project.json` の値を写す
+                Ok(PreparedSource::Ready {
+                    mut info,
+                    pcm,
+                    peaks,
+                }) => {
+                    info.generated = source.generated.clone();
                     registry.register(info, pcm, peaks);
                 }
                 Err(LoadError::NotFound { .. }) => {

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crossbeam_channel::{Receiver, unbounded};
 use vox_dsp::IntDepth;
 use vox_io::{WavFormat, WavSpec};
-use vox_model::{FrameOffset, Seconds, TrackId, TrackRole};
+use vox_model::{FrameOffset, Seconds, TrackId, TrackRole, VOLUME_DB_MIN};
 use vox_testkit::wav_f32;
 
 use crate::analysis_job_tests::Fixture;
@@ -17,8 +17,9 @@ use crate::project_tests::Rig;
 use crate::test_support::{TempDir, load_and_wait, wait_idle};
 use crate::vocal_alignment_flow_tests::Flow;
 use crate::{
-    Command, ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal,
-    ExportSettings, JobId, PreparedExport, RateChoice, Session, SessionEvent,
+    Command, ExistingDest, ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource,
+    ExportRefusal, ExportSettings, JobId, PreparedExport, RateChoice, Session, SessionEvent,
+    StartExportError,
 };
 
 // ---- 治具 ----
@@ -125,13 +126,32 @@ fn open_with_missing(
     rates_and_frames: &[(u32, usize)],
     missing: &[usize],
 ) -> (Rig, Vec<PathBuf>) {
+    let tracks: Vec<(TrackRole, u32, usize)> = rates_and_frames
+        .iter()
+        .map(|&(rate, frames)| (TrackRole::CoverVocal, rate, frames))
+        .collect();
+    open_tracks_with_missing(writer, &tracks, missing)
+}
+
+/// `open_with_missing` と同じで、トラックの役割も選ぶ。 ミュートして加わるトラックは、ミュートを外してから保存する。
+fn open_tracks_with_missing(
+    writer: &mut Rig,
+    tracks: &[(TrackRole, u32, usize)],
+    missing: &[usize],
+) -> (Rig, Vec<PathBuf>) {
     let mut paths = Vec::new();
-    for (index, &(rate, frames)) in rates_and_frames.iter().enumerate() {
+    for (index, &(role, rate, frames)) in tracks.iter().enumerate() {
         let value = 0.1 * (index + 1) as f32;
-        let (path, _) = writer.add_file(
+        let path = writer.tmp.write(
             &format!("s{index}.wav"),
             &wav_f32(1, rate, &vec![value; frames]),
         );
+        load_and_wait(&mut writer.session, role, &path);
+        let added = &writer.session.document().tracks()[index];
+        if added.mute {
+            let track = added.id;
+            mute(&mut writer.session, track, false);
+        }
         paths.push(path);
     }
     writer.save(&writer.dir("m"));
@@ -966,4 +986,314 @@ fn the_prepared_export_holds_a_loaded_file_with_the_same_content() {
 
     sources.sort();
     assert_eq!(sources, vec![first, second]);
+}
+
+// ---- f222: 書き出しの対象はオリジナルを除いたトラック (T7・T8・T11) ----
+
+/// `add` で足して、ミュートを外す。 `role` にはオリジナルの役割だけを渡す (ミュートして加わるのはオリジナルのトラック
+/// だけで、ほかの役割ではミュートを外す操作が失敗する)。
+#[track_caller]
+fn add_unmuted_original(
+    rig: &mut Rig,
+    role: TrackRole,
+    rate: u32,
+    value: f32,
+    frames: usize,
+) -> TrackId {
+    let track = add(rig, role, rate, value, frames);
+    mute(&mut rig.session, track, false);
+    track
+}
+
+#[test]
+fn t7_an_original_track_does_not_extend_the_export_length() {
+    let mut rig = Rig::new();
+    add(&mut rig, TrackRole::CoverVocal, 48000, 0.1, 100);
+    add_unmuted_original(&mut rig, TrackRole::OriginalMix, 48000, 0.2, 200);
+    let settings = settings(RateChoice::Fixed(48000));
+
+    assert_eq!(
+        prepared(&rig.session, &settings, None).span(),
+        (48000, 0..100)
+    );
+    let at = |frame: f64| frame / 48000.0;
+    let clip = |from: f64, to: f64| {
+        rig.session.clip_export_range(
+            RateChoice::Fixed(48000),
+            (Seconds(at(from)), Seconds(at(to))),
+        )
+    };
+    assert_eq!(clip(100.0, 150.0), None, "書き出すトラックの終わりから後ろ");
+    assert_eq!(
+        clip(99.0, 150.0),
+        seconds(at(99.0), at(100.0)),
+        "1 フレーム残る"
+    );
+    assert_refusal(
+        &rig.session,
+        &settings,
+        seconds(at(100.0), at(150.0)),
+        Some(ExportRefusal::EmptyRange),
+        "オリジナルしかない所",
+    );
+    assert_eq!(
+        rig.session.project_seconds(),
+        Seconds(at(200.0)),
+        "再生の曲の長さは、オリジナルも数える"
+    );
+}
+
+#[test]
+fn t7_an_original_track_does_not_decide_the_export_rate() {
+    let mut rig = Rig::new();
+    let original = add_unmuted_original(&mut rig, TrackRole::OriginalMix, 32000, 0.1, 100);
+    assert_eq!(rig.session.export_match_rate(), None, "オリジナルだけ");
+    add(&mut rig, TrackRole::Karaoke, 44100, 0.2, 100);
+    let expected = Some(ExportMatchRate {
+        rate: 44100,
+        source: ExportRateSource::FirstAudible,
+    });
+    let settings = settings(RateChoice::MatchCoverVocal);
+
+    assert_eq!(rig.session.export_match_rate(), expected);
+    assert_eq!(
+        prepared(&rig.session, &settings, None).spec.sample_rate,
+        44100
+    );
+    solo(&mut rig.session, original, true);
+    assert_eq!(
+        rig.session.export_match_rate(),
+        expected,
+        "オリジナルをソロにしても同じ"
+    );
+}
+
+#[test]
+fn t7_original_tracks_do_not_count_toward_the_track_limit() {
+    let mut rig = Rig::new();
+    add(&mut rig, TrackRole::Karaoke, 48000, 0.001, 100);
+    let source = rig.session.document().tracks()[0].source;
+    let add_copy = |session: &mut Session| {
+        apply(
+            session,
+            Command::AddTrack {
+                role: TrackRole::Karaoke,
+                source,
+                name: "copy".to_string(),
+            },
+        );
+    };
+    for _ in 1..256 {
+        add_copy(&mut rig.session);
+    }
+    add_unmuted_original(&mut rig, TrackRole::OriginalMix, 48000, 0.002, 100);
+    assert_eq!(rig.track_count(), 257, "前提");
+    let settings = settings(RateChoice::Fixed(48000));
+    assert_refusal(
+        &rig.session,
+        &settings,
+        None,
+        None,
+        "カラオケ 256 本とオリジナル 1 本",
+    );
+
+    add_copy(&mut rig.session);
+    assert_refusal(
+        &rig.session,
+        &settings,
+        None,
+        Some(ExportRefusal::TooManyTracks),
+        "カラオケ 257 本",
+    );
+}
+
+#[test]
+fn t7_a_missing_original_source_does_not_refuse_the_export() {
+    let tracks = [
+        (TrackRole::Karaoke, 48000, 100),
+        (TrackRole::OriginalMix, 48000, 100),
+    ];
+    let settings = settings(RateChoice::Fixed(48000));
+
+    let mut writer = Rig::new();
+    let (rig, _) = open_tracks_with_missing(&mut writer, &tracks, &[1]);
+    assert!(!rig.session.document().tracks()[1].mute, "前提");
+    assert_refusal(
+        &rig.session,
+        &settings,
+        None,
+        None,
+        "オリジナルだけが参照切れ",
+    );
+
+    let mut writer = Rig::new();
+    let (rig, _) = open_tracks_with_missing(&mut writer, &tracks, &[0, 1]);
+    assert_refusal(
+        &rig.session,
+        &settings,
+        None,
+        Some(ExportRefusal::MissingSources(vec![TrackId(1)])),
+        "カラオケも参照切れ",
+    );
+}
+
+#[test]
+fn t7_a_soloed_original_track_is_not_listed_as_analyzing() {
+    let tmp = TempDir::new("export-original");
+    let mut fx = Fixture::new();
+    let path = tmp.write("o.wav", &wav_f32(1, 48000, &[0.25; 100]));
+    load_and_wait(&mut fx.session, TrackRole::OriginalMix, &path);
+    let original = TrackId(2);
+    mute(&mut fx.session, original, false);
+    solo(&mut fx.session, original, true);
+
+    assert!(fx.session.start_analysis(fx.track).is_some());
+
+    assert_eq!(fx.session.analyzing_export_tracks(), vec![fx.track]);
+    fx.release_and_wait();
+}
+
+#[test]
+fn t7_the_file_of_an_original_track_is_not_overwritten() {
+    let mut rig = Rig::new();
+    add(&mut rig, TrackRole::CoverVocal, 48000, 0.1, 100);
+    let path = rig
+        .tmp
+        .write("original.wav", &wav_f32(1, 48000, &[0.5; 100]));
+    load_and_wait(&mut rig.session, TrackRole::OriginalMix, &path);
+    let content = prepared(&rig.session, &settings(RateChoice::Fixed(48000)), None);
+
+    let started = rig
+        .session
+        .start_export(content, path, ExistingDest::Overwrite);
+
+    assert_eq!(started.err(), Some(StartExportError::SourceInUse));
+}
+
+#[test]
+fn t8_only_original_tracks_are_refused_with_their_own_reason() {
+    let mut rig = Rig::new();
+    let matching = settings(RateChoice::MatchCoverVocal);
+    let fixed = settings(RateChoice::Fixed(48000));
+    let none_audible = Some(ExportRefusal::NoAudibleTrack);
+    let only_original = Some(ExportRefusal::OnlyOriginalTracks);
+    assert_refusal(&rig.session, &matching, None, none_audible.clone(), "0 本");
+
+    let original = add_unmuted_original(&mut rig, TrackRole::OriginalMix, 48000, 0.1, 100);
+    for (settings, what) in [(&matching, "合わせる"), (&fixed, "固定")] {
+        assert_refusal(&rig.session, settings, None, only_original.clone(), what);
+    }
+    mute(&mut rig.session, original, true);
+    assert_refusal(
+        &rig.session,
+        &matching,
+        None,
+        only_original.clone(),
+        "ミュートのオリジナルだけ",
+    );
+    assert_refusal(
+        &rig.session,
+        &fixed,
+        seconds(1.0, 1.0),
+        only_original,
+        "空の範囲より先",
+    );
+
+    let (release, held) = unbounded::<()>();
+    rig.session.start_job(HeldExport { release: held });
+    assert_refusal(
+        &rig.session,
+        &matching,
+        None,
+        Some(ExportRefusal::AlreadyRunning),
+        "書き出しの途中が先",
+    );
+    drop(release);
+    wait_idle(&mut rig.session);
+
+    let voice = add(&mut rig, TrackRole::CoverVocal, 48000, 0.2, 100);
+    mute(&mut rig.session, voice, true);
+    assert_refusal(
+        &rig.session,
+        &matching,
+        None,
+        none_audible,
+        "歌ってみたがミュート",
+    );
+}
+
+#[test]
+fn t11_an_audible_original_track_is_reported() {
+    let mut rig = Rig::new();
+    let karaoke = add(&mut rig, TrackRole::Karaoke, 48000, 0.1, 100);
+    add(&mut rig, TrackRole::CoverVocal, 48000, 0.2, 100);
+    assert!(
+        !rig.session.has_audible_original(),
+        "カラオケと歌ってみただけ"
+    );
+    let original = add(&mut rig, TrackRole::OriginalMix, 48000, 0.3, 100);
+    let session = &mut rig.session;
+
+    assert!(!session.has_audible_original(), "ミュートのオリジナル");
+    mute(session, original, false);
+    assert!(session.has_audible_original(), "ミュートを外す");
+    solo(session, karaoke, true);
+    assert!(!session.has_audible_original(), "カラオケだけソロ");
+    solo(session, original, true);
+    assert!(session.has_audible_original(), "オリジナルもソロ");
+    solo(session, karaoke, false);
+    assert!(session.has_audible_original(), "カラオケのソロだけ解く");
+    mute(session, original, true);
+    assert!(!session.has_audible_original(), "ミュート");
+
+    mute(session, original, false);
+    apply(
+        session,
+        Command::SetVolume {
+            track: original,
+            db: VOLUME_DB_MIN,
+        },
+    );
+    assert!(session.has_audible_original(), "音量が最小でも数える");
+}
+
+#[test]
+fn t11_the_audible_original_follows_the_committed_version() {
+    let mut rig = Rig::new();
+    let original = add_unmuted_original(&mut rig, TrackRole::OriginalVocal, 48000, 0.1, 100);
+    let session = &mut rig.session;
+    for (on, before, after) in [(true, true, false), (false, false, true)] {
+        assert!(session.begin_transaction());
+        session.update_transaction(Command::SetMute {
+            track: original,
+            on,
+        });
+        assert_eq!(session.document().tracks()[0].mute, on, "前提: 仮の版");
+        assert_eq!(session.has_audible_original(), before, "確定の前: {on}");
+        assert!(session.commit_transaction());
+        assert_eq!(session.has_audible_original(), after, "確定の後: {on}");
+    }
+}
+
+#[test]
+fn t11_a_missing_original_source_is_not_audible() {
+    let mut writer = Rig::new();
+    let (rig, _) =
+        open_tracks_with_missing(&mut writer, &[(TrackRole::OriginalMix, 48000, 100)], &[0]);
+    assert!(!rig.session.document().tracks()[0].mute, "前提");
+    assert!(!rig.session.has_audible_original(), "参照切れだけ");
+
+    let mut writer = Rig::new();
+    let (rig, _) = open_tracks_with_missing(
+        &mut writer,
+        &[
+            (TrackRole::OriginalMix, 48000, 100),
+            (TrackRole::OriginalKaraoke, 48000, 100),
+        ],
+        &[0],
+    );
+    assert!(
+        rig.session.has_audible_original(),
+        "参照切れと、鳴るオリジナル 1 本"
+    );
 }

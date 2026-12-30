@@ -108,14 +108,16 @@ impl SourceRegistry {
     }
 
     /// 参照切れのソースを、サンプルを用意できた `source` (新しいパス、用意で得たサンプルレート・チャンネル数・
-    /// フレーム数) で置き換える。 参照切れでなければ (登録していない・すでに解消した) 何も変えず `false`。
-    pub(crate) fn relink(&mut self, source: Source, pcm: PcmMap, peaks: WaveformPeaks) -> bool {
+    /// フレーム数) で置き換える。 分離の印は、置き換える前のものを残す。 参照切れでなければ (登録していない・
+    /// すでに解消した) 何も変えず `false`。
+    pub(crate) fn relink(&mut self, mut source: Source, pcm: PcmMap, peaks: WaveformPeaks) -> bool {
         let Some(entry) = self.entries.get_mut(&source.hash) else {
             return false;
         };
         if !matches!(entry.content, Content::Missing { .. }) {
             return false;
         }
+        source.generated = entry.source.generated.take();
         *entry = Entry {
             source,
             content: Content::Ready {

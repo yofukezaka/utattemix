@@ -34,6 +34,7 @@ use crate::{
     ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent, TrackId, TrackRole,
     ViewSettings,
 };
+use vox_model::{GeneratedFrom, SourceHash};
 use vox_testkit::{wav_f32, wav_pcm16};
 
 // ---- 治具 ----
@@ -1179,7 +1180,7 @@ fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
     rewrite_json(&s4, "project.json", |json| {
-        json["schema_version"] = 10.into()
+        json["schema_version"] = 11.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();
@@ -2385,11 +2386,11 @@ fn identity_migration(value: Value) -> Value {
     value
 }
 
-/// 既定の移行より 1 つ新しい版 (版 10) を持つ移行関数 (`project.json` と `history.bin` に 9 つずつ。 既定の現在の版は 9)。
+/// 既定の移行より 1 つ新しい版 (版 11) を持つ移行関数 (`project.json` と `history.bin` に 10 つずつ。 既定の現在の版は 10)。
 pub(crate) fn newer_than_default_migrations() -> Migrations {
     Migrations {
-        project: vec![identity_migration; 9],
-        history: vec![identity_migration; 9],
+        project: vec![identity_migration; 10],
+        history: vec![identity_migration; 10],
     }
 }
 
@@ -2410,7 +2411,7 @@ fn rewrite_version(dir: &Path, version: u32) {
 }
 
 #[test]
-fn p1_the_default_session_saves_schema_version_9_in_both_files() {
+fn p1_the_default_session_saves_schema_version_10_in_both_files() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
 
@@ -2418,15 +2419,15 @@ fn p1_the_default_session_saves_schema_version_9_in_both_files() {
 
     assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
     let dir = rig.dir("song.voxproj");
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], 9);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 10);
     assert_eq!(
         history_header(&dir),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 9, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 10, 0, 0, 0]
     );
 }
 
 #[test]
-fn p2_a_session_with_migrations_newer_than_the_default_saves_version_10_and_opens_it_again() {
+fn p2_a_session_with_migrations_newer_than_the_default_saves_version_11_and_opens_it_again() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2434,10 +2435,10 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_10_and_open
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    assert_eq!(read_json(&s4, "project.json")["schema_version"], 10);
+    assert_eq!(read_json(&s4, "project.json")["schema_version"], 11);
     assert_eq!(
         history_header(&s4),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 10, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 11, 0, 0, 0]
     );
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
@@ -2449,7 +2450,7 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_10_and_open
 }
 
 #[test]
-fn p2_version_9_is_migrated_and_version_11_is_newer() {
+fn p2_version_10_is_migrated_and_version_12_is_newer() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2457,7 +2458,7 @@ fn p2_version_9_is_migrated_and_version_11_is_newer() {
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    rewrite_version(&s4, 9);
+    rewrite_version(&s4, 10);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(project_events(&events), vec![opened(&s4)]);
@@ -2465,7 +2466,7 @@ fn p2_version_9_is_migrated_and_version_11_is_newer() {
     assert!(rig.session.undo());
     assert_eq!(rig.volume(), 2.0);
 
-    rewrite_version(&s4, 11);
+    rewrite_version(&s4, 12);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(
@@ -2982,8 +2983,8 @@ pub(crate) mod f030 {
         let dir = rig.dir("timing.voxproj");
         assert_eq!(rig.save(&dir), vec![saved(&dir)]);
 
-        assert_eq!(read_json(&dir, "project.json")["schema_version"], 9);
-        assert_eq!(history_header(&dir)[8..], [9, 0, 0, 0]);
+        assert_eq!(read_json(&dir, "project.json")["schema_version"], 10);
+        assert_eq!(history_header(&dir)[8..], [10, 0, 0, 0]);
         let reader = opened_in_new_session(&dir);
         assert_eq!(spans(&reader), written);
     }
@@ -4006,4 +4007,82 @@ fn n11_a_v8_project_with_mixed_records_can_undo_and_redo_through_every_version()
         assert!(reader.session.undo());
         assert_eq!(state(&reader), *version);
     }
+}
+
+// ---- f222: 分離した音源の印 ----
+// 印のある音源は画面の操作では作れないので、保存した `project.json` に書き込む。
+
+/// `project.json` の `generated` の値。 分離元は `bb`×32、識別子はモデルの一覧にないもの。
+pub(crate) fn generated_mark_json() -> Value {
+    serde_json::json!({
+        "from": "bb".repeat(32),
+        "model": "unknown-model-v99"
+    })
+}
+
+/// `generated_mark_json` を開いた後の値。
+pub(crate) fn generated_mark() -> GeneratedFrom {
+    GeneratedFrom {
+        from: SourceHash([0xbb; 32]),
+        model: "unknown-model-v99".to_string(),
+    }
+}
+
+/// `dir` の `project.json` の、`hash` の音源に印を書く。
+pub(crate) fn write_generated_mark(dir: &Path, hash: &SourceHash) {
+    rewrite_json(dir, "project.json", |json| {
+        let entry = json["sources"]
+            .as_array_mut()
+            .expect("sources は配列")
+            .iter_mut()
+            .find(|source| source["hash"] == hash.to_string())
+            .expect("ソースがある");
+        entry["generated"] = generated_mark_json();
+    });
+}
+
+/// `dir` の `project.json` の、`hash` の音源の `generated` の値。
+pub(crate) fn saved_generated_mark(dir: &Path, hash: &SourceHash) -> Value {
+    let json = read_json(dir, "project.json");
+    json["sources"]
+        .as_array()
+        .expect("sources は配列")
+        .iter()
+        .find(|source| source["hash"] == hash.to_string())
+        .expect("ソースがある")["generated"]
+        .clone()
+}
+
+/// 登録簿の `hash` の音源の印。
+pub(crate) fn registered_generated_mark(rig: &Rig, hash: &SourceHash) -> Option<GeneratedFrom> {
+    rig.session
+        .registry()
+        .get(hash)
+        .expect("登録簿にある")
+        .generated
+        .clone()
+}
+
+#[test]
+fn a_generated_mark_of_a_found_source_is_kept_by_save_as() {
+    let mut writer = Rig::new();
+    let path = writer.tmp.write("a.wav", &l1_wav());
+    load_and_wait(&mut writer.session, TrackRole::OriginalVocal, &path);
+    let hash = writer.session.document().tracks()[0].source;
+    writer.save(&writer.dir("m"));
+    write_generated_mark(&writer.dir("m.voxproj"), &hash);
+    let mut rig = Rig::new();
+
+    rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(rig.session.registry().missing(&hash), None);
+    assert_eq!(
+        registered_generated_mark(&rig, &hash),
+        Some(generated_mark())
+    );
+    rig.save(&rig.dir("out"));
+    assert_eq!(
+        saved_generated_mark(&rig.dir("out.voxproj"), &hash),
+        generated_mark_json()
+    );
 }

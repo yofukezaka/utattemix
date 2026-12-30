@@ -118,6 +118,24 @@ fn poll_until_jobs(session: &mut Session, remaining: usize) -> Vec<SessionEvent>
     events
 }
 
+#[test]
+fn loading_an_original_track_is_one_step_that_adds_it_muted() {
+    let tmp = TempDir::new("original-mute-history");
+    let path = tmp.write("mix.wav", &l1_wav());
+    let mut session = Session::new(config(tmp.cache_dir()));
+
+    load_and_wait(&mut session, TrackRole::OriginalMix, &path);
+    assert_eq!(session.document().tracks().len(), 1);
+    assert!(track(&session, T1).mute);
+
+    assert!(session.undo());
+    assert!(session.document().tracks().is_empty());
+
+    assert!(session.redo());
+    assert_eq!(session.document().tracks().len(), 1);
+    assert!(track(&session, T1).mute);
+}
+
 // ---- H1 ----
 
 #[test]

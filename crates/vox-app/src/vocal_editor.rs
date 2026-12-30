@@ -410,9 +410,11 @@ mod tests {
             TrackRole::Karaoke,
             TrackRole::OriginalMix,
             TrackRole::OriginalVocal,
+            TrackRole::OriginalKaraoke,
         ]);
         assert_eq!(vocal_editor_target(Some(TrackId(2)), &doc), None);
         assert_eq!(vocal_editor_target(Some(TrackId(3)), &doc), None);
+        assert_eq!(vocal_editor_target(Some(TrackId(4)), &doc), None);
         assert_eq!(vocal_editor_target(None, &doc), None);
         assert_eq!(vocal_editor_target(None, &Document::new()), None);
     }

@@ -1373,14 +1373,15 @@ mod tests {
     // ---- SetOffset と手の印 (f124 M9) ----
 
     /// 識別子の順に、歌ってみたボーカル、カラオケ (使うカラオケ)、歌ってみたボーカル、2 つ目のカラオケ、
-    /// オリジナル楽曲、オリジナルボーカル。
-    const MARK_ROLES: [TrackRole; 6] = [
+    /// オリジナル楽曲、オリジナルボーカル、オリジナルカラオケ。
+    const MARK_ROLES: [TrackRole; 7] = [
         TrackRole::CoverVocal,
         TrackRole::Karaoke,
         TrackRole::CoverVocal,
         TrackRole::Karaoke,
         TrackRole::OriginalMix,
         TrackRole::OriginalVocal,
+        TrackRole::OriginalKaraoke,
     ];
     const VOCAL: TrackId = TrackId(1);
     const USED_KARAOKE: TrackId = TrackId(2);
@@ -1430,20 +1431,20 @@ mod tests {
         let (_tmp, mut session) = mark_session("m9-vocal");
         // 同じ値 (0) は何も変えない
         assert!(!session.apply(offset_of(VOCAL, 0)));
-        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(marks(session.document()), [false; 7]);
         assert_eq!(session.history_len(), 0);
 
         assert!(session.apply(offset_of(VOCAL, 1)));
-        assert_eq!(offsets(session.document()), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(offsets(session.document()), [1, 0, 0, 0, 0, 0, 0]);
         assert_eq!(
             marks(session.document()),
-            [true, false, false, false, false, false]
+            [true, false, false, false, false, false, false]
         );
         assert_eq!(session.history_len(), 1);
 
         assert!(session.undo());
-        assert_eq!(offsets(session.document()), [0; 6]);
-        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(offsets(session.document()), [0; 7]);
+        assert_eq!(marks(session.document()), [false; 7]);
         assert_eq!(session.history_len(), 0);
     }
 
@@ -1451,16 +1452,16 @@ mod tests {
     fn m9_the_used_karaoke_offset_change_marks_every_cover_vocal_in_one_history() {
         let (_tmp, mut session) = mark_session("m9-karaoke");
         assert!(session.apply(offset_of(USED_KARAOKE, 1)));
-        assert_eq!(offsets(session.document()), [0, 1, 0, 0, 0, 0]);
+        assert_eq!(offsets(session.document()), [0, 1, 0, 0, 0, 0, 0]);
         assert_eq!(
             marks(session.document()),
-            [true, false, true, false, false, false]
+            [true, false, true, false, false, false, false]
         );
         assert_eq!(session.history_len(), 1);
 
         assert!(session.undo());
-        assert_eq!(offsets(session.document()), [0; 6]);
-        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(offsets(session.document()), [0; 7]);
+        assert_eq!(marks(session.document()), [false; 7]);
         assert_eq!(session.history_len(), 0);
     }
 
@@ -1469,17 +1470,17 @@ mod tests {
         let (_tmp, mut session) = mark_session("m9-marked");
         assert!(session.apply(offset_of(VOCAL, 1)));
         assert!(session.apply(offset_of(USED_KARAOKE, 1)));
-        assert_eq!(offsets(session.document()), [1, 1, 0, 0, 0, 0]);
+        assert_eq!(offsets(session.document()), [1, 1, 0, 0, 0, 0, 0]);
         assert_eq!(
             marks(session.document()),
-            [true, false, true, false, false, false]
+            [true, false, true, false, false, false, false]
         );
 
         assert!(session.apply(offset_of(USED_KARAOKE, 2)));
-        assert_eq!(offsets(session.document()), [1, 2, 0, 0, 0, 0]);
+        assert_eq!(offsets(session.document()), [1, 2, 0, 0, 0, 0, 0]);
         assert_eq!(
             marks(session.document()),
-            [true, false, true, false, false, false]
+            [true, false, true, false, false, false, false]
         );
         assert_eq!(session.history_len(), 3);
     }
@@ -1488,9 +1489,9 @@ mod tests {
     fn m9_the_other_karaoke_and_the_original_tracks_mark_nothing() {
         let reg = registry_with("m9-others", &[(1, 48000, 10)]);
         let doc = mark_document(hash(1));
-        for track in [TrackId(4), TrackId(5), TrackId(6)] {
+        for track in [TrackId(4), TrackId(5), TrackId(6), TrackId(7)] {
             let new = applied(&offset_of(track, 1), &doc, &reg);
-            assert_eq!(marks(&new), [false; 6], "{track:?}");
+            assert_eq!(marks(&new), [false; 7], "{track:?}");
         }
     }
 
@@ -1500,8 +1501,11 @@ mod tests {
         let doc = mark_document(hash(1));
         let moved = applied(&offset_of(OTHER_VOCAL, 1), &doc, &reg);
         let back = applied(&offset_of(OTHER_VOCAL, 0), &moved, &reg);
-        assert_eq!(offsets(&back), [0; 6]);
-        assert_eq!(marks(&back), [false, false, true, false, false, false]);
+        assert_eq!(offsets(&back), [0; 7]);
+        assert_eq!(
+            marks(&back),
+            [false, false, true, false, false, false, false]
+        );
     }
 
     #[test]

@@ -500,6 +500,7 @@ fn missing_source_registry(label: &str, frames: u64) -> TestRegistry {
         sample_rate: 48000,
         channels: 1,
         frames: FrameCount(frames),
+        generated: None,
     };
     let kind = MissingKind::NotFound {
         path: source.path.clone(),

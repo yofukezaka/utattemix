@@ -1770,6 +1770,11 @@ fn rt11_two_tracks_added_while_the_queue_is_full_become_audible_together() {
     let b = rig.load(TrackRole::Karaoke, 44100, &spike_44100());
     let c = rig.load(TrackRole::OriginalMix, 44100, &spike_44100());
     assert_ne!(b, c);
+    // オリジナルはミュートで加わるので外す。 キューは満杯のままで、2 本とも受け渡し待ち。
+    assert!(rig.session.apply(Command::SetMute {
+        track: c,
+        on: false
+    }));
     assert_eq!(rig.session.engine_handle().resampler_count(), 0);
 
     let before_resend = rig.read(256);
@@ -2485,12 +2490,53 @@ fn p10_removing_and_restoring_the_cover_vocal_follows_the_rate_rules() {
     assert_eq!(rig.session.output_rate(), 44100);
 }
 
+#[test]
+fn an_original_track_is_silent_until_its_mute_is_removed() {
+    for role in [TrackRole::OriginalMix, TrackRole::OriginalVocal] {
+        let mut rig = Rig::new();
+        let track = rig.load(role, 48000, &constant(0.5));
+        rig.session.play();
+
+        let (left, right) = rig.read_stereo(256);
+        assert_eq!(left, vec![0.0; 256], "{role:?}");
+        assert_eq!(right, vec![0.0; 256], "{role:?}");
+
+        // 係数の変更は、再生中の切り替えの 10 ms (480 フレーム) をかけて鳴る。
+        assert!(rig.session.apply(Command::SetMute { track, on: false }));
+        rig.read_stereo(480);
+        let (left, right) = rig.read_stereo(256);
+        assert_eq!(left, vec![0.5; 256], "{role:?}");
+        assert_eq!(right, vec![0.5; 256], "{role:?}");
+    }
+}
+
+#[test]
+fn soloing_a_muted_original_track_silences_everything() {
+    let mut rig = Rig::new();
+    rig.load(TrackRole::Karaoke, 48000, &constant(0.25));
+    let original = rig.load(TrackRole::OriginalMix, 48000, &constant(0.5));
+    assert!(rig.session.apply(Command::SetSolo {
+        track: original,
+        on: true
+    }));
+    rig.session.play();
+
+    let (left, right) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.0; 256]);
+    assert_eq!(right, vec![0.0; 256]);
+}
+
 /// G7: 0.125、0.25、0.5 のトラック A、B、C を鳴らし、`edit` を適用した後の最初のフレームの (左, 右)。
+/// C はオリジナルでミュートして加わるので、`edit` の前にミュートを外す。
 fn g7_first_frame(edit: impl FnOnce(&mut Session, [TrackId; 3])) -> (f32, f32) {
     let mut rig = Rig::new();
     let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.125));
     let b = rig.load(TrackRole::Karaoke, 48000, &constant(0.25));
     let c = rig.load(TrackRole::OriginalMix, 48000, &constant(0.5));
+    assert!(rig.session.apply(Command::SetMute {
+        track: c,
+        on: false
+    }));
     edit(&mut rig.session, [a, b, c]);
     rig.session.play();
     let (left, right) = rig.read_stereo(256);
