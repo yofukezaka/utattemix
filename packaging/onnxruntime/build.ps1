@@ -107,6 +107,24 @@ function New-BuildEnvironment([string]$Directory) {
     Write-Output "ninja $ninjaVersion"
 }
 
+# Git for Windows の patch.exe の場所を返す。 PATH の順に任せると、ほかの道具の patch.exe (Strawberry Perl など) が
+# 選ばれて、ONNX Runtime の依存のパッチが当たらないことがある
+function Find-GitPatch {
+    $git = Get-Command git -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+    if ($git) {
+        # git.exe は、<Git>\cmd、<Git>\bin、<Git>\mingw64\bin などにある
+        $directory = [System.IO.Path]::GetDirectoryName($git.Source)
+        foreach ($level in 1, 2) {
+            $directory = [System.IO.Path]::GetDirectoryName($directory)
+            if (-not $directory) { break }
+            $patch = Join-Path $directory 'usr/bin/patch.exe'
+            # CMake に渡すので、区切りは / にする
+            if ([System.IO.File]::Exists($patch)) { return [System.IO.Path]::GetFullPath($patch).Replace('\', '/') }
+        }
+    }
+    throw 'Git for Windows の patch.exe (<Git>\usr\bin\patch.exe) がない。 Git for Windows を入れて、その git が PATH で最初に見つかるようにする'
+}
+
 # ---- ソース ----
 
 function Get-OrtSource([string]$Directory) {
@@ -145,13 +163,13 @@ function Edit-DawnCMakeLists([string]$Content) {
 
 # ---- ビルド ----
 
-function Invoke-OrtBuild([string]$SourceDirectory, [string]$BuildDirectory, [string]$Step) {
+function Invoke-OrtBuild([string]$SourceDirectory, [string]$BuildDirectory, [string]$Step, [string]$PatchPath) {
     $arguments = @(
         'tools/ci_build/build.py', '--build_dir', $BuildDirectory, '--config', 'Release', $Step
         '--build_shared_lib', '--use_webgpu', '--enable_msvc_static_runtime', '--no_telemetry'
         '--skip_tests', '--skip_submodule_sync', '--compile_no_warning_as_error'
         '--target', 'onnxruntime', '--cmake_generator', 'Ninja', '--parallel', "$Jobs"
-        '--cmake_extra_defines', 'onnxruntime_BUILD_UNIT_TESTS=OFF'
+        '--cmake_extra_defines', 'onnxruntime_BUILD_UNIT_TESTS=OFF', "Patch_EXECUTABLE=$PatchPath"
     )
     Push-Location -LiteralPath $SourceDirectory
     try {
@@ -160,6 +178,13 @@ function Invoke-OrtBuild([string]$SourceDirectory, [string]$BuildDirectory, [str
     } finally {
         Pop-Location
     }
+}
+
+# CMakeCache.txt に書かれた値を返す
+function Get-CMakeCacheValue([string]$Content, [string]$Name) {
+    $match = [regex]::Match($Content, "(?m)^$([regex]::Escape($Name)):[A-Z]+=([^\r\n]*)")
+    if (-not $match.Success) { throw "CMakeCache.txt に $Name がない" }
+    return $match.Groups[1].Value
 }
 
 # ---- 検査 ----
@@ -246,6 +271,8 @@ if ([System.IO.Directory]::Exists($work) -and [System.IO.Directory]::GetFileSyst
     throw '作業フォルダが空でない。 空のフォルダを指定する'
 }
 [void][System.IO.Directory]::CreateDirectory($work)
+# vcvars64.bat は PATH の前に足すので、取り込む前の git を使う
+$patch = Find-GitPatch
 $sourceDirectory = Join-Path $work 'src'
 $buildDirectory = Join-Path $work 'b'
 $releaseDirectory = Join-Path $buildDirectory 'Release'
@@ -255,16 +282,26 @@ Import-VcVars $visualStudio.InstallationPath $work
 Write-Output "Visual Studio: $($visualStudio.Product) $($visualStudio.Version)"
 Write-Output "MSVC: $env:VCToolsVersion"
 Write-Output "Windows SDK: $("$env:WindowsSDKVersion".TrimEnd('\'))"
+$patchVersion = @(& $patch --version)[0]
+Assert-ExitCode 'patch.exe'
+Write-Output "patch: $patchVersion ($patch)"
 
 New-BuildEnvironment (Join-Path $work 'venv')
 Get-OrtSource $sourceDirectory
 Add-NoDxcPatch $sourceDirectory
 
-Invoke-OrtBuild $sourceDirectory $buildDirectory '--update'
+Invoke-OrtBuild $sourceDirectory $buildDirectory '--update' $patch
+# 道具が PATH の順で思わぬものにならないかを、後で調べられるように記録する
+$cache = [System.IO.File]::ReadAllText((Join-Path $releaseDirectory 'CMakeCache.txt'))
+foreach ($name in 'CMAKE_CXX_COMPILER', 'CMAKE_MAKE_PROGRAM', 'Patch_EXECUTABLE') {
+    Write-Output "${name}: $(Get-CMakeCacheValue $cache $name)"
+}
+$usedPatch = (Get-CMakeCacheValue $cache 'Patch_EXECUTABLE').Replace('\', '/')
+if ($usedPatch -ne $patch) { throw "CMake が使った patch.exe が違う: $usedPatch (指定は $patch)" }
 # Dawn のソースは CMake の構成で取得されるので、構成とビルドの間で直す
 $dawnCMakeLists = Join-Path $releaseDirectory '_deps/dawn-src/src/dawn/native/CMakeLists.txt'
 [System.IO.File]::WriteAllText($dawnCMakeLists, (Edit-DawnCMakeLists ([System.IO.File]::ReadAllText($dawnCMakeLists))))
-Invoke-OrtBuild $sourceDirectory $buildDirectory '--build'
+Invoke-OrtBuild $sourceDirectory $buildDirectory '--build' $patch
 
 $dll = Join-Path $releaseDirectory 'onnxruntime.dll'
 if (-not [System.IO.File]::Exists($dll)) { throw 'ビルドの後に onnxruntime.dll がない' }
