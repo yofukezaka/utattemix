@@ -97,7 +97,8 @@ pub(crate) struct AutosaveSnapshot {
     pub(crate) vocal_alignments: Vec<VocalAlignment>,
     /// ソースの登録簿の全ソースの写し。
     pub(crate) registry_sources: Vec<Source>,
-    /// 中に置く音源 (`generated_sources`)。 読む場所がプロジェクトにも自分のセッションにもないものを、セッションに写す。
+    /// 中に置く音源 (`generated_sources`。 復旧の強制の自動保存は、版が参照しなくても、元のセッションから読んでいる
+    /// ものも含む)。 読む場所がプロジェクトにも自分のセッションにもないものを、セッションに写す。
     pub(crate) sources: Vec<SourceFile>,
     /// `sources\` のファイル操作。
     pub(crate) source_fs: Arc<dyn FileOps>,
@@ -615,7 +616,7 @@ fn copy_sources(session: &Path, snapshot: &AutosaveSnapshot, copied: &mut Vec<So
 }
 
 /// `path` が `dir` の下にあるか (`same_folder` と同じ規則で比べる)。
-fn is_under(path: &Path, dir: &Path) -> bool {
+pub(crate) fn is_under(path: &Path, dir: &Path) -> bool {
     Path::new(&folder_key(path)).starts_with(folder_key(dir))
 }
 

@@ -110,12 +110,12 @@ fn job(intake: &GeneratedIntake, wav: &Path) -> PlaceJob {
 }
 
 /// `wav` を、印 `generated_mark` で置く。
-fn place(session: &mut Session, intake: &GeneratedIntake, wav: &Path) -> PlaceResult {
+pub(crate) fn place(session: &mut Session, intake: &GeneratedIntake, wav: &Path) -> PlaceResult {
     let slot = start_place(session, job(intake, wav));
     finish_place(session, &slot)
 }
 
-fn accept(session: &mut Session, result: PlaceResult) -> AcceptedSource {
+pub(crate) fn accept(session: &mut Session, result: PlaceResult) -> AcceptedSource {
     assert_eq!(result.as_ref().err(), None, "置ける");
     let Ok(placed) = result else { unreachable!() };
     let accepted = session.accept_placed(placed);
@@ -123,7 +123,7 @@ fn accept(session: &mut Session, result: PlaceResult) -> AcceptedSource {
     accepted.unwrap()
 }
 
-fn intake_of(session: &Session) -> GeneratedIntake {
+pub(crate) fn intake_of(session: &Session) -> GeneratedIntake {
     let intake = session.generated_intake();
     assert!(intake.is_some(), "受け口を作れる");
     intake.unwrap()
@@ -146,7 +146,7 @@ fn addition(hash: SourceHash) -> Command {
 }
 
 /// 追加して、追加の出来事を受け取っておく。
-fn add_track(session: &mut Session, hash: SourceHash) {
+pub(crate) fn add_track(session: &mut Session, hash: SourceHash) {
     assert!(session.apply(addition(hash)));
     session.poll();
 }
@@ -170,7 +170,7 @@ fn opened_generated() -> (Generated, AutosaveRig) {
     (g, rig)
 }
 
-fn assert_reopens_with_the_sound(project: &Path, hash: &SourceHash) {
+pub(crate) fn assert_reopens_with_the_sound(project: &Path, hash: &SourceHash) {
     let mut rig = Rig::new();
     let events = rig.open(project);
     assert_eq!(project_events(&events), vec![opened(project)]);
@@ -803,4 +803,27 @@ fn f223_loading_the_same_content_keeps_the_place_of_a_source_without_a_mark() {
     load_and_wait(&mut rig.session, TrackRole::CoverVocal, &user);
 
     assert_eq!(place_of(&rig, &hash), first);
+}
+
+#[test]
+fn f223_loading_the_file_already_read_changes_nothing() {
+    let (g, mut rig, user) = reader();
+    // どの版も使わない状態にして、読む場所を `user` にする
+    assert!(rig.session.undo());
+    rig.add_track(&[0.25]);
+    load_and_wait(&mut rig.session, TrackRole::CoverVocal, &user);
+    assert_eq!(place_of(&rig, &g.hash), user);
+
+    // 使わない状態に戻して、同じファイルを読み込む (大文字・小文字の違いは同じファイル)
+    for again in [user.clone(), user.with_file_name("U.WAV")] {
+        let label = again.display().to_string();
+        assert!(rig.session.undo(), "{label}");
+        rig.add_track(&[0.5]);
+        let relinks = rig.session.relink_count_for_test();
+
+        load_and_wait(&mut rig.session, TrackRole::CoverVocal, &again);
+
+        assert_eq!(rig.session.relink_count_for_test(), relinks, "{label}");
+        assert_eq!(place_of(&rig, &g.hash), user, "{label}");
+    }
 }

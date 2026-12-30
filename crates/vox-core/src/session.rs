@@ -32,7 +32,7 @@ use vox_model::{
 use crate::analysis_store::AnalysisStore;
 use crate::analyze_job::{AnalysisFailure, AnalyzeJob};
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
-use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
+use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus, is_under};
 use crate::cache_cleaner::{CacheCleaner, CacheUsage};
 use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::{Command, cover_vocal_analysis};
@@ -57,6 +57,7 @@ use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
 use crate::project_session::{
     OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, generated_sources, run_save,
+    same_folder,
 };
 use crate::recent_projects::{
     RecentOp, RecentProjects, RecentProjectsWriter, RecentWriteResult, read_recent_projects,
@@ -243,6 +244,33 @@ fn log_origin_kept(dir: &SessionDir) {
 /// プロジェクトのパスを持たない (一度も保存していない) ときの、ジョブの行の名前。
 const UNTITLED_NAME: &str = "無題";
 
+/// 自動保存が移す対象の中に置く音源。 版が参照するもの。 復旧の強制の自動保存 (`origin` がある) は、版が参照して
+/// いなくても、元のセッションのフォルダ `origin` の下から読んでいる、参照切れでないものを足す。 分離の結果がその
+/// ファイルを「今あるもの」として使うことがあり、元のセッションと一緒に消えてはならないため。
+fn autosave_sources(
+    history: &History,
+    registry: &SourceRegistry,
+    origin: Option<&Path>,
+) -> Vec<SourceFile> {
+    let mut sources = generated_sources(history.versions(), registry);
+    let Some(origin) = origin else {
+        return sources;
+    };
+    for source in registry.all_sources() {
+        if source.generated.is_some()
+            && registry.missing(&source.hash).is_none()
+            && is_under(&source.path, origin)
+            && !sources.iter().any(|listed| listed.hash == source.hash)
+        {
+            sources.push(SourceFile {
+                hash: source.hash,
+                path: source.path,
+            });
+        }
+    }
+    sources
+}
+
 /// 自動保存を始めた時点の写し (最後に commit した版、編集履歴、編集履歴が参照する解析結果、登録簿のパス、表示設定)。
 #[allow(clippy::too_many_arguments)]
 fn autosave_snapshot(
@@ -268,7 +296,7 @@ fn autosave_snapshot(
         pitch_marks: pitch_marks.referenced_by(history.versions()),
         vocal_alignments: vocal_alignments.referenced_by(history.versions()),
         registry_sources: registry.all_sources(),
-        sources: generated_sources(history.versions(), registry),
+        sources: autosave_sources(history, registry, origin),
         source_fs: Arc::clone(source_fs),
         origin: origin.map(Path::to_path_buf),
         view,
@@ -3131,9 +3159,10 @@ impl Session {
     ///
     /// アプリは、ジョブをキャンセルして終わるのを待ち、`begin_shutdown_autosave` を呼んでから、`autosave_in_flight` が
     /// `false` になるまで `poll` を続け、そのあとで本メソッドを呼ぶ。 1 段目を呼ばずに呼んでも、1 段目を先に行う。
-    /// 強制の自動保存の書き込みの最中なら、終わるのを待ち、成功していれば元のセッションのフォルダを消し、失敗して
-    /// いれば残す。 プロジェクトの保存の最中に呼ぶと、保存が元のセッションの音源を読むことがあるので、元のセッションの
-    /// フォルダは残す。
+    /// 強制の自動保存の書き込みの最中なら、終わるのを待ち、成功し、元のセッションから読んでいた音源をすべて移せて、
+    /// 元のセッションの音源をすべて用意できていたときだけ、元のセッションのフォルダを消し、そうでなければ残す。
+    /// プロジェクトの保存の最中に呼ぶと、保存が元のセッションの音源を読むことがあるので、元のセッションのフォルダは
+    /// 残す。
     pub fn shutdown_autosave(&mut self) {
         self.begin_shutdown_autosave();
         let Some(autosave) = &mut self.autosave else {
@@ -3172,7 +3201,8 @@ impl Session {
     /// (f006) のと同じ開くジョブで開く。 ジョブの行の名前は、`project_path` のフォルダ名 (`None` なら `無題`)。
     /// 開けたら、`project_path` のプロジェクトに結び付け (`None` ならプロジェクトのパスを持たず)、「最後に保存した版」を
     /// 持たない状態 (未保存の変更あり) にして `ProjectRecovered` を返し、直後に強制の自動保存をする。 強制の自動保存が
-    /// 成功したら元のセッションのフォルダを消し、失敗したら残して `session.lock` を閉じる。
+    /// 成功し、元のセッションから読んでいた音源をすべて移せて、元のセッションの音源をすべて用意できていたときだけ、
+    /// 元のセッションのフォルダを消し、そうでなければ残して `session.lock` を閉じる。
     ///
     /// 保存の最中、開くジョブの最中、復旧の最中、`leftover` が提案するセッションにない場合は始めず `None`。
     pub fn recover(&mut self, leftover: &LeftoverSession) -> Option<JobId> {
@@ -3335,9 +3365,9 @@ impl Session {
         }
     }
 
-    /// 強制の自動保存が終わった。 成功したら元のセッションのフォルダをワーカーで消す (保存の最中なら、保存が
-    /// 終わるまで待つ)。 失敗したときと、元のセッションの音源を用意できなかったときは、残して `session.lock` を閉じる
-    /// (次回の起動で再び提案される)。
+    /// 強制の自動保存が終わった。 `succeeded` は、書き込みに成功し、元のセッションから読んでいた音源をすべて移せた
+    /// こと。 そのうえで元のセッションの音源をすべて用意できていれば、元のセッションのフォルダをワーカーで消す (保存の
+    /// 最中なら、保存が終わるまで待つ)。 そうでなければ、残して `session.lock` を閉じる (次回の起動で再び提案される)。
     fn finish_forced_autosave(&mut self, succeeded: bool) {
         let Some(recovery) = self.recovery.take() else {
             return;
@@ -3572,6 +3602,9 @@ impl Session {
             return;
         }
         let current = source.path.clone();
+        if same_folder(&current, loaded) {
+            return;
+        }
         let gone = checked.is_some_and(|checked| !checked.exists && checked.path == current);
         if (gone || !self.is_referenced(&hash))
             && self
