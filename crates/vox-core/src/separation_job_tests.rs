@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use vox_engine::FakeOutput;
+use vox_io::source_files::source_file_name;
 use vox_io::{Flow, LoadObserver, Stage};
 use vox_model::{FrameOffset, GeneratedFrom, SourceHash, TrackId};
 
@@ -1303,4 +1304,165 @@ fn a_missing_source_says_it_cannot_be_read() {
         [failed("song", SeparationFailure::SourceUnreadable)]
     );
     assert_eq!(h.separator.separations(), []);
+}
+
+// ---- 分離し直し ----
+
+/// 分離の結果の 2 つの音源を、今読んでいる場所から取り出した中身。
+fn result_bytes(h: &mut Harness) -> [Vec<u8>; 2] {
+    [1, 2].map(|index| {
+        let hash = h.session().document().tracks()[index].source;
+        let path = h.session().registry().get(&hash).unwrap().path.clone();
+        std::fs::read(path).unwrap()
+    })
+}
+
+#[test]
+fn t8_the_same_result_makes_no_undo_step_and_no_unsaved_change() {
+    let mut h = Harness::new();
+    h.separate();
+    h.auto.rig.save(&h.auto.rig.dir("m"));
+    assert!(!h.session().is_dirty());
+    let history = h.session().history_len();
+
+    assert_eq!(h.separate(), []);
+
+    assert_eq!(h.separator.separations().len(), 2);
+    assert_eq!(h.session().history_len(), history);
+    assert!(!h.session().is_dirty());
+    assert_eq!(tracks(h.session()), separated("song", 0));
+}
+
+#[test]
+fn t8_a_loaded_separated_wav_becomes_the_previous_result() {
+    let mut first = Harness::new();
+    first.separate();
+    let [vocals, instrumental] = result_bytes(&mut first);
+
+    // 分離で作った WAV を、普通の音源として先に読み込む
+    let mut h = Harness::new();
+    for (role, name, bytes) in [
+        (TrackRole::OriginalVocal, "vocals.wav", &vocals),
+        (
+            TrackRole::OriginalKaraoke,
+            "instrumental.wav",
+            &instrumental,
+        ),
+    ] {
+        load(&mut h.auto.rig.session, &h.auto.rig.tmp, role, name, bytes);
+    }
+    assert_eq!(mark_of(h.session(), 1), None);
+    h.auto.rig.save(&h.auto.rig.dir("m"));
+    let before = tracks(h.session());
+    let history = h.session().history_len();
+
+    h.separate();
+
+    assert_eq!(mark_of(h.session(), 1), mark(h.source, "small-distilled"));
+    assert_eq!(mark_of(h.session(), 2), mark(h.source, "small-distilled"));
+    assert!(h.session().is_dirty());
+    assert_eq!(h.session().history_len(), history);
+    assert_eq!(tracks(h.session()), before);
+}
+
+#[test]
+fn t8_two_silent_songs_do_not_mix() {
+    let mut h = Harness::new();
+    let songs = [("first.wav", 3), ("second.wav", 4)].map(|(name, length)| {
+        load(
+            &mut h.auto.rig.session,
+            &h.auto.rig.tmp,
+            TrackRole::OriginalMix,
+            name,
+            &vox_testkit::wav_pcm16(1, 44100, &vec![0; length]),
+        )
+    });
+    for track in songs {
+        h.original = track;
+        h.separate();
+    }
+    let separated: Vec<SourceHash> = h
+        .session()
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| track.source)
+        .collect();
+    // song、first、second と、後の 2 曲の結果の 4 本
+    assert_eq!(separated.len(), 7);
+    assert_ne!(separated[3], separated[5]);
+    let history = h.session().history_len();
+
+    for track in songs {
+        h.original = track;
+        h.separate();
+    }
+
+    let again: Vec<SourceHash> = h
+        .session()
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| track.source)
+        .collect();
+    assert_eq!(again, separated);
+    assert_eq!(h.session().history_len(), history);
+}
+
+/// `dir` の下にある、名前が `name` のファイルをすべて消す。
+fn remove_files_named(dir: &std::path::Path, name: &str) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            remove_files_named(&path, name);
+        } else if path.file_name().is_some_and(|found| found == name) {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn t11_separating_again_repairs_a_missing_result() {
+    for another_model in [false, true] {
+        let mut h = Harness::new();
+        h.separate();
+        h.auto.rig.save(&h.auto.rig.dir("m"));
+        let project = h.auto.rig.dir("m.voxproj");
+        let results: Vec<SourceHash> = h.session().document().tracks()[1..]
+            .iter()
+            .map(|track| track.source)
+            .collect();
+        assert!(h.session().new_project());
+        for hash in &results {
+            remove_files_named(h.auto.rig.tmp.path(), &source_file_name(hash));
+        }
+        h.auto.rig.open(&project);
+        for hash in &results {
+            assert!(h.session().registry().missing(hash).is_some());
+        }
+        if another_model {
+            h.session().select_separation_model(&SMALL_MODELS[1]);
+        }
+        let history = h.session().history_len();
+
+        h.separate();
+
+        let now: Vec<SourceHash> = h.session().document().tracks()[1..]
+            .iter()
+            .map(|track| track.source)
+            .collect();
+        assert_eq!(now == results, !another_model);
+        assert_eq!(
+            h.session().history_len(),
+            history + usize::from(another_model)
+        );
+        h.auto.rig.save(&project);
+        h.auto.rig.open(&project);
+        for hash in &now {
+            assert!(
+                h.session().source_samples(hash).is_some(),
+                "{another_model}"
+            );
+        }
+    }
 }
