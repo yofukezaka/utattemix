@@ -270,7 +270,7 @@
 ### Task 8: 文書
 
 **Files:**
-- Create: `docs/adr/0058-song-alignment-method.md` (番号は、マージの前に main の最新と重ならないことを確かめる)
+- Create: `docs/adr/0059-song-alignment-method.md` (0058 は並走中の #511 が使う。 マージの前に main の最新と重ならないことを確かめる)
 - Modify: `docs/tech-spec.md`、`docs/glossary.md`
 
 - [ ] **Step 1: ADR を書く。** `- 対象クレート: なし`。 書き方は ADR 0044 に合わせ、背景、選択肢 (採らなかった案と理由)、決定 (最後の形と数値)、限界を書く。 測定の結果の欄は、測定の後に足す (Task 9)
