@@ -1955,7 +1955,7 @@ fn closing_the_window_before_a_slider_becomes_a_drag_applies_nothing() {
 // ---- ドキュメントの差し替え ----
 
 #[test]
-fn replacing_the_document_during_a_slider_drag_discards_it_and_leaves_the_new_document_alone() {
+fn replacing_the_document_during_a_slider_drag_asks_and_leaves_the_new_document_alone() {
     let mut fixture = Fixture::new("i-replace-slider-drag");
     fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);

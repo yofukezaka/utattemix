@@ -24,9 +24,9 @@ use vox_io::{
 };
 use vox_model::{
     AlignmentOutcome, AnalysisFrames, AnalysisHash, Document, FrameOffset, Grid, NoteId,
-    PitchMarks, PitchMarksHash, Seconds, SourceFrame, SourceHash, TimeMap, TimeMapInput,
-    TimeMapParams, Track, TrackId, TrackRole, TrackTimebase, ViewSettings, VocalAlignment,
-    VocalAnalysis, settle_quantizes, track_name_from_file_name,
+    PitchMarks, PitchMarksHash, SEPARATION_MODELS, Seconds, SeparationModel, SourceFrame,
+    SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole, TrackTimebase,
+    ViewSettings, VocalAlignment, VocalAnalysis, settle_quantizes, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -50,6 +50,8 @@ use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done}
 use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
 use crate::load_job::{CheckedPlace, LoadJob};
 use crate::logging;
+use crate::model_download_job::ModelDownloadResult;
+use crate::model_transport::ModelTransport;
 use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
 use crate::peaks::WaveformPeaks;
@@ -59,8 +61,8 @@ use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
 use crate::process_separator::ProcessSeparator;
 use crate::project_session::{
-    OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, generated_sources,
-    referenced_source_hashes, run_save, same_folder,
+    OpenJob, OpenRequest, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome,
+    generated_sources, referenced_source_hashes, run_save, same_folder,
 };
 use crate::recent_projects::{
     RecentOp, RecentProjects, RecentProjectsWriter, RecentWriteResult, read_recent_projects,
@@ -69,6 +71,7 @@ use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderStores;
+use crate::separation_models::SeparationState;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::source_cleanup::{CleanupThread, SourceCleanup};
 use crate::source_holds::{RegisteredPlaces, SourceHold, SourceHolds};
@@ -83,6 +86,7 @@ use crate::vocal_alignment::{
 use crate::vocal_alignment_job::{AlignOutput, VocalAligner, VocalAlignmentJob};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::vocal_separator::VocalSeparator;
+use crate::winhttp_transport::WinHttpTransport;
 use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
@@ -167,6 +171,18 @@ pub enum SessionEvent {
     /// `take_returned_export` で内容を受け取り、上書きを確認して、「上書きする」なら `start_export` を
     /// `ExistingDest::Overwrite` で呼ぶ。
     ExportOverwriteConfirmNeeded { path: PathBuf },
+    /// GPU の調べが終わった。 結果は `Session::gpu_state`。
+    GpuProbeFinished,
+    /// 分離モデル `model` のダウンロードが終わった。
+    ModelDownloadFinished {
+        model: &'static SeparationModel,
+        result: ModelDownloadResult,
+    },
+    /// 分離モデル `model` が、使う直前の検証に落ちた。 `removed` はファイルを消せたか。
+    SeparationModelBroken {
+        model: &'static SeparationModel,
+        removed: bool,
+    },
 }
 
 /// ジョブごとに、テストが止まる偽の処理を差し込む口。 ジョブの開始時に `start_load` を呼んだスレッドで呼ばれ、
@@ -203,6 +219,14 @@ pub struct SessionConfig {
     pub vocal_aligner: Option<Arc<dyn VocalAligner + Send + Sync>>,
     /// GPU の調べと分離の口 (既定は、アプリの隣の `vox-separator.exe`)。 テストは偽物を与える。
     pub vocal_separator: Arc<dyn VocalSeparator>,
+    /// 分離のモデルの一覧 (既定は `SEPARATION_MODELS`。 空にしない)。 テストは小さなモデルを与える。
+    pub separation_models: &'static [SeparationModel],
+    /// 分離のモデルを置くフォルダ (既定は `%LOCALAPPDATA%\Utattemix\models`)。
+    pub models_dir: PathBuf,
+    /// 分離のモデルのファイル操作 (テストは偽の操作を与える)。
+    pub models_fs: Arc<dyn FileOps>,
+    /// 分離のモデルを受け取る通信 (既定は WinHTTP)。 テストは通信しない偽物を与える。
+    pub model_transport: Arc<dyn ModelTransport>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -228,6 +252,10 @@ impl Default for SessionConfig {
             karaoke_analyzer: None,
             vocal_aligner: None,
             vocal_separator: Arc::new(ProcessSeparator::beside_current_exe()),
+            separation_models: SEPARATION_MODELS,
+            models_dir: default_settings_dir().join("models"),
+            models_fs: Arc::new(RealFileOps),
+            model_transport: Arc::new(WinHttpTransport),
         }
     }
 }
@@ -337,8 +365,8 @@ struct Transaction {
 /// ドキュメントは不変の値で、`apply` が新しい版を作って履歴に積む。 ソースの登録簿はドキュメントの版に入れない。
 /// 読み込みのジョブはワーカースレッドで動き、終わると結果をチャンネルで送る。 `poll` が終わった順に受け取って反映する。
 pub struct Session {
-    config: SessionConfig,
-    playback: Playback,
+    pub(crate) config: SessionConfig,
+    pub(crate) playback: Playback,
     /// 編集履歴。 現在の版が、最後に commit した版 (`committed_document`)。
     history: History,
     /// 履歴に版を積むとき、同じ中身のフレーズをまとめるか。 既定は真。 履歴を作り直すたびに `history` へ伝える。
@@ -350,7 +378,8 @@ pub struct Session {
     /// commit の後に適用する。 破棄では捨てる。
     pending_commands: Vec<Command>,
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
-    deferred_events: Vec<SessionEvent>,
+    pub(crate) deferred_events: Vec<SessionEvent>,
+    pub(crate) separation: SeparationState,
     registry: SourceRegistry,
     /// 登録簿の写し。 ワーカーが読む。 `publish_source_places` だけが入れ替える。
     places: RegisteredPlaces,
@@ -425,8 +454,12 @@ pub struct Session {
     saving: Option<Saving>,
     save_sender: Sender<SaveOutcome>,
     save_receiver: Receiver<SaveOutcome>,
-    /// 開くジョブが完了したが、保存の最中か差し替えの保留中のため、まだ差し替えていない中身。
+    /// 開くジョブが完了したが、保存の最中、保存先の掃除の最中、差し替えの保留中のどれかのため、
+    /// まだ差し替えていない中身。
     pending_replacement: Option<PendingReplacement>,
+    /// 読み直しに替えて、止まる途中の開くジョブ。 ステータス表示の行に出さず、開いている途中にも数えない。
+    /// 結果を受け取ったら外す。
+    superseded_opens: Vec<JobId>,
     /// 真の間 (`hold_replacement(true)`) は、差し替えを保留する。
     hold: bool,
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。
@@ -484,12 +517,20 @@ struct Recovery {
     keep_original: bool,
 }
 
-/// 完了した開くジョブの中身と、開いたフォルダ。
+/// 完了した開くジョブの中身と、そのジョブを始めた内容。
 struct PendingReplacement {
     bundle: Box<OpenedBundle>,
-    dir: PathBuf,
+    request: OpenRequest,
     /// 復旧の開くジョブの完了か。 そうなら、元のプロジェクトのパス (一度も保存していなければ `None`)。
     recovered: Option<Option<PathBuf>>,
+}
+
+/// ある時点の編集の状態の目印 (`Session::edit_state`)。 最後に commit した版の識別子と、完了した再リンクの回数。
+/// 中身は読めず、2 つの時点が同じ状態かを比べるためだけに使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditState {
+    version: VersionId,
+    relink_count: u64,
 }
 
 /// 実行中の保存。 `version` は保存を始めた時点の版 (最後に commit した版) の識別子、`relink_count` はそのときの
@@ -552,6 +593,7 @@ impl Session {
             transaction: None,
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
+            separation: SeparationState::default(),
             registry: SourceRegistry::new(),
             places: RegisteredPlaces::default(),
             holds: SourceHolds::default(),
@@ -589,6 +631,7 @@ impl Session {
             save_sender,
             save_receiver,
             pending_replacement: None,
+            superseded_opens: Vec::new(),
             hold: false,
             history_lost: false,
             relink_count: 0,
@@ -607,6 +650,7 @@ impl Session {
         };
         // 起動時の掃除 (使用量の測定を兼ねる)
         session.request_cache_cleanup();
+        session.refresh_separation_models();
         session
     }
 
@@ -2126,6 +2170,11 @@ impl Session {
         }
     }
 
+    /// 定義の型が `D` の最初のジョブの、識別子、定義、進捗。
+    pub(crate) fn first_job_of<D: JobDefinition>(&self) -> Option<(JobId, &D, u8)> {
+        self.host.first_of::<D>()
+    }
+
     /// 共通の部品でジョブを始める。 採番 → 「job started」 → `ObserverHook` → スレッドの作成の順。
     pub(crate) fn start_job<D: JobDefinition>(&mut self, definition: D) -> JobId {
         let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
@@ -2171,13 +2220,16 @@ impl Session {
         events
     }
 
-    /// 実行中のジョブの状態 (始めた順)。 ピッチマークだけを求めるジョブは含めない (ステータス表示に出さない)。
+    /// 実行中のジョブの状態 (始めた順)。 ピッチマークだけを求めるジョブ、GPU の調べ、読み直しに替えた開くジョブは
+    /// 含めない (ステータス表示に出さない)。
     pub fn jobs(&self) -> Vec<JobStatus> {
-        // ピッチマークだけを求めるジョブは、ステータス表示に出さない
         self.host
             .statuses()
             .into_iter()
-            .filter(|status| status.kind != JobKind::PitchMarks)
+            .filter(|status| {
+                !matches!(status.kind, JobKind::PitchMarks | JobKind::ProbeGpu)
+                    && !self.superseded_opens.contains(&status.id)
+            })
             .collect()
     }
 
@@ -2185,6 +2237,12 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn started_job_count_for_test(&self, kind: JobKind) -> usize {
         self.host.started_count(kind)
+    }
+
+    /// 届いて、まだ `poll` が受け取っていない保存の結果の数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn delivered_save_count_for_test(&self) -> usize {
+        self.save_receiver.len()
     }
 
     /// 実行中のジョブの種類 (始めた順。 テスト用。 `jobs` が除くジョブも含む)。
@@ -2195,6 +2253,13 @@ impl Session {
             .into_iter()
             .map(|status| status.kind)
             .collect()
+    }
+
+    /// 届いて、まだ `poll` が受け取っていないジョブの結果の数 (テスト用。 複数の結果が同じ `poll` に届く場面を、
+    /// テストが時間に頼らずに作る)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn delivered_job_count_for_test(&self) -> usize {
+        self.host.delivered_count()
     }
 
     /// ジョブが 1 つ以上実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。 開いた結果を
@@ -2738,11 +2803,14 @@ impl Session {
                         dir: saving.dir.clone(),
                         referenced: referenced_source_hashes(&saving.versions),
                     });
-                    events.push(SessionEvent::ProjectSaved { path: saving.dir });
+                    events.push(SessionEvent::ProjectSaved {
+                        path: saving.dir.clone(),
+                    });
                     events.extend(unusable.into_iter().filter_map(|source| {
                         let document = self.document_using(&source, &saving.versions)?;
                         Some(SessionEvent::ProjectSourceNotSaved { source, document })
                     }));
+                    self.reload_opening(&saving.dir);
                 }
                 SaveOutcome::Failed(error) => {
                     tracing::warn!(
@@ -2758,6 +2826,31 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// 開いている途中のプロジェクトと同じ場所 `saved` に保存したので、読んだ内容を捨てて、初めから読み直す。
+    /// 読んでいる途中のジョブはキャンセルを要求し、終わりを待たずに新しいジョブを始める (同じフォルダの読み書きは
+    /// `lock_folder` が順に行う)。 開いていなければ何もしない。 復旧は自動保存から読むので、読み直さない。
+    fn reload_opening(&mut self, saved: &Path) {
+        let reading = self.host.pick_active_of::<OpenJob, _>(|job| {
+            let request = job.request();
+            same_folder(&request.dir, saved).then_some(request)
+        });
+        let request = if let Some((id, request)) = reading {
+            if self.is_recovery_job(id) {
+                return;
+            }
+            self.host.cancel(id);
+            self.superseded_opens.push(id);
+            request
+        } else if let Some(pending) = self.pending_replacement.take_if(|pending| {
+            pending.recovered.is_none() && same_folder(&pending.request.dir, saved)
+        }) {
+            pending.request
+        } else {
+            return;
+        };
+        self.start_open_named(request.dir, request.source_dirs, request.name);
     }
 
     /// 写した音源の読む場所を `dir\sources\` に替え、使用中の一覧に写す。 写した元が今の読む場所でないものは
@@ -2795,6 +2888,36 @@ impl Session {
     /// 現在の版 (最後に commit した版) の識別子。
     pub fn current_version_id(&self) -> VersionId {
         self.history.current_id()
+    }
+
+    /// 今の編集の状態の目印。 編集と再リンクで変わり、「元に戻す」「やり直す」でその版に戻れば同じ値になる。
+    pub fn edit_state(&self) -> EditState {
+        EditState {
+            version: self.history.current_id(),
+            relink_count: self.relink_count,
+        }
+    }
+
+    /// 開き終えた中身があり、保存の最中でも、保存先の掃除の最中でもないか。 保留の印 (`hold_replacement`) は見ない。
+    pub fn can_replace_now(&self) -> bool {
+        // 掃除の最中は、残すものを決めたときの内容のままにする
+        self.pending_replacement.is_some()
+            && self.saving.is_none()
+            && !self.project_cleanup.is_running()
+    }
+
+    /// `can_replace_now` なら、保留していてもその場で差し替えて、出来事を返す。 そうでなければ何もせず空。
+    /// 呼び出し側は、変更の有無を確かめた直後に、`poll` も編集も挟まずに切り替えるために使う。
+    #[must_use]
+    pub fn replace_now(&mut self) -> Vec<SessionEvent> {
+        let mut events = Vec::new();
+        if self.can_replace_now() {
+            self.install_pending_replacement(&mut events);
+            // `poll` の差し替えの後と同じ後始末
+            self.settle_waiting();
+            self.advance_recovery();
+        }
+        events
     }
 
     /// プロジェクトを開くジョブを始める。 保存の最中、開くジョブの最中、フォルダの名前が `.voxproj` で終わらない
@@ -2847,13 +2970,30 @@ impl Session {
         self.start_open_named(dir, source_dirs, name)
     }
 
-    /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。
+    /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。 読み直しに替えて止まる途中のジョブは数えない
+    /// (`has_running_jobs` は数える)。
     pub fn is_opening(&self) -> bool {
-        self.pending_replacement.is_some() || self.host.any_of::<OpenJob>(|_| true)
+        // `jobs` は、読み直しに替えたジョブを含まない
+        self.pending_replacement.is_some()
+            || self
+                .jobs()
+                .iter()
+                .any(|job| job.kind == JobKind::OpenProject)
     }
 
-    /// 開くジョブが完了し、差し替えを保留している (保存の最中、確認のダイアログの表示中、保存に続く操作が
-    /// 残っている間) か。
+    /// 開いている途中のプロジェクトの名前 (ステータス表示の行と同じ)。 差し替えを待っている間も返す。 開いていなければ
+    /// (開くのをやめたジョブが止まる途中でも) `None`。
+    pub fn opening_name(&self) -> Option<String> {
+        match &self.pending_replacement {
+            Some(pending) => Some(pending.request.name.clone()),
+            None => self
+                .host
+                .pick_active_of::<OpenJob, _>(|job| Some(job.request().name))
+                .map(|(_, name)| name),
+        }
+    }
+
+    /// 開くジョブが完了し、差し替えを待っている (保存の最中、保存先の掃除の最中、差し替えの保留中) か。
     pub fn has_pending_replacement(&self) -> bool {
         self.pending_replacement.is_some()
     }
@@ -2877,9 +3017,9 @@ impl Session {
         true
     }
 
-    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 確認のダイアログの表示中、
-    /// 保存に続く操作が残っている間、終了を続きの操作にする保存の最中に使う。
-    /// 保留をやめると、次の `poll` が (保存の最中でなければ) 差し替える。
+    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 保留していなければ `poll` が
+    /// 差し替える。 切り替える前に変更の有無を確かめる呼び出し側は、保留したままにして `replace_now` で切り替える。
+    /// 保留をやめると、次の `poll` が (保存の最中でも掃除の最中でもなければ) 差し替える。
     pub fn hold_replacement(&mut self, hold: bool) {
         self.hold = hold;
     }
@@ -2889,9 +3029,10 @@ impl Session {
         self.pending_replacement = None;
     }
 
-    /// 開くのをやめる (終了の確認を出し直すときに使う)。 動いている開くジョブはキャンセルを要求し、待っている差し替えは
-    /// 捨てる。 どちらの場合も出来事は出さず、開くジョブが動いても待ってもいなければ何もしない。 復旧で開いている場合は、
-    /// 復旧のジョブの「キャンセル」と同じ扱いにする (元のセッションのフォルダは残る)。 差し替えた後の復旧には触らない。
+    /// 開くのをやめる (切り替えの確認の「キャンセル」と、終了の確認を出し直すときなどに使う)。 動いている開くジョブは
+    /// キャンセルを要求し、待っている差し替えは捨てる。 どちらの場合も出来事は出さず、開くジョブが動いても待っても
+    /// いなければ何もしない。 復旧で開いている場合は、復旧のジョブの「キャンセル」と同じ扱いにする (元のセッションの
+    /// フォルダは残る)。 差し替えた後の復旧には触らない。
     pub fn abandon_opening(&mut self) {
         // 動いているジョブの復旧の扱いは、結果を捨てたとき (`open_job_discarded`) に行う
         self.host.cancel_of::<OpenJob>(|_| true);
@@ -2908,20 +3049,24 @@ impl Session {
         self.history_lost
     }
 
-    /// 保留している差し替えを、保留をやめていて、保存の最中でもなければ適用する。
+    /// 保留している差し替えを、保留をやめていて、切り替えられる (`can_replace_now`) なら適用する。
     fn apply_pending_replacement(&mut self, events: &mut Vec<SessionEvent>) {
-        // 掃除の最中は、残すものを決めたときの内容のままにする
-        if self.hold || self.saving.is_some() || self.project_cleanup.is_running() {
-            return;
+        if !self.hold && self.can_replace_now() {
+            self.install_pending_replacement(events);
         }
+    }
+
+    /// 待っている中身があれば、差し替える。 差し替えてよいかは、呼び出し側が確かめる。
+    fn install_pending_replacement(&mut self, events: &mut Vec<SessionEvent>) {
         let Some(PendingReplacement {
             bundle,
-            dir,
+            request,
             recovered,
         }) = self.pending_replacement.take()
         else {
             return;
         };
+        let dir = request.dir;
         let OpenedBundle {
             document,
             history,
@@ -3008,7 +3153,7 @@ impl Session {
     ) {
         // 読み込み・再リンク・解析・判定・歌い出しの探索のジョブはキャンセルする (差し替えた後のドキュメントに
         // トラックを加えたり、パスを変えたり、解析結果や判定値や試した結果を入れたりしない)。 書き出しは、始めた
-        // 時点の内容を持つので続ける
+        // 時点の内容を持つので続ける。 GPU の調べとモデルのダウンロードは、ドキュメントによらないので続ける
         self.host.cancel_matching(|kind| match kind {
             JobKind::Load
             | JobKind::Relink
@@ -3016,7 +3161,9 @@ impl Session {
             | JobKind::AnalyzeKaraoke
             | JobKind::AlignVocal
             | JobKind::PitchMarks => true,
-            JobKind::OpenProject | JobKind::Export => false,
+            JobKind::OpenProject | JobKind::Export | JobKind::ProbeGpu | JobKind::DownloadModel => {
+                false
+            }
         });
         self.transaction = None;
         self.pending_commands.clear();
@@ -3024,9 +3171,17 @@ impl Session {
         self.held_kept_manual = None;
         self.waiting_alignments.clear();
         self.alignment_reports.clear();
-        // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせは残す)
-        self.deferred_events
-            .retain(|event| matches!(event, SessionEvent::ProjectOpenFailed { .. }));
+        // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせと、ドキュメントによらない
+        // 分離のモデルの知らせは残す)
+        self.deferred_events.retain(|event| {
+            matches!(
+                event,
+                SessionEvent::ProjectOpenFailed { .. }
+                    | SessionEvent::GpuProbeFinished
+                    | SessionEvent::SeparationModelBroken { .. }
+                    | SessionEvent::ModelDownloadFinished { .. }
+            )
+        });
         self.history_lost = history_lost;
         // 差し替えた後の版を基準にする。 復旧の差し替えは、呼び出し側が直後に立てる
         self.recovered_dirty = false;
@@ -3863,7 +4018,7 @@ impl Session {
         &mut self,
         id: JobId,
         bundle: Box<OpenedBundle>,
-        dir: PathBuf,
+        request: OpenRequest,
     ) {
         let recovered = self
             .recovery
@@ -3872,7 +4027,7 @@ impl Session {
             .map(|recovery| recovery.leftover.project_path.clone());
         self.pending_replacement = Some(PendingReplacement {
             bundle,
-            dir,
+            request,
             recovered,
         });
     }
@@ -3894,8 +4049,10 @@ impl Session {
         }
     }
 
-    /// キャンセルを要求した開くジョブの結果を捨てた。 復旧のジョブなら、復旧のキャンセルの扱いにする。
+    /// キャンセルを要求した開くジョブの結果を捨てた。 読み直しに替えたジョブなら、その印を外す。
+    /// 復旧のジョブなら、復旧のキャンセルの扱いにする。
     pub(crate) fn open_job_discarded(&mut self, id: JobId) {
+        self.superseded_opens.retain(|&superseded| superseded != id);
         if self.is_recovery_job(id) {
             self.recovery_cancelled();
         }

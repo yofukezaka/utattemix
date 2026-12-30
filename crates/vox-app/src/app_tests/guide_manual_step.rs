@@ -1053,7 +1053,7 @@ fn dg7_losing_focus_or_replacing_the_document_mid_drag_leaves_no_transaction() {
     assert_eq!(fixture.modulation_of(1), Some(1.5));
     assert_eq!(fixture.history(), history + 1);
 
-    // ドキュメントの差し替え: 捨てる
+    // ドキュメントの差し替え: 確認の後の新しいドキュメントは変えない
     let mut fixture = Fixture::guide_scale_fixture("dg7-replace");
     fixture.select_notes_for_scale(&[1], Some(1));
     let start = fixture.guide_slider_at(100.0);

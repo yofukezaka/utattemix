@@ -40,7 +40,7 @@ pub(super) fn newer_version_message(path: &Path) -> String {
     )
 }
 
-fn save_failed_message(path: &Path) -> String {
+pub(super) fn save_failed_message(path: &Path) -> String {
     format!(
         "プロジェクトを「{}」に保存できませんでした。保存先に書き込めるか、ディスクの空き容量を確かめてください。前回保存した内容は変わっていません。",
         path.display()
@@ -67,6 +67,8 @@ fn make_project_undone(
         cache_dir: root.join("helper-cache"),
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: root.join("helper-settings"),
+        models_dir: root.join("helper-models"),
+        model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
         auto_analyze: false,
         ..SessionConfig::default()
     };
@@ -1085,15 +1087,45 @@ impl Fixture {
         self.wait_jobs_and_reopen();
     }
 
-    /// 一時フォルダの `source_name` (読み込み済みの音源) を 1 つ参照する別のプロジェクトを作り、ファイルの選択を
-    /// 通さずにセッションで開いて、差し替えのジョブの完了と出力ストリームの開き直しの完了まで描画する。
-    /// ポインターのボタンを押したままでも差し替えられる (メニューの操作は押す・離すを届けるため、
-    /// 押している操作の最中の差し替えには使えない)。
-    pub(super) fn replace_by_opening_a_project(&mut self, source_name: &str) {
+    /// 一時フォルダの `source_name` (読み込み済みの音源) を 1 つ参照する別のプロジェクト「replacement」を作り、
+    /// ファイルの選択を通さずにセッションで開いて、ジョブの完了まで描画する。 ポインターのボタンを押したままでも
+    /// 開ける (メニューの操作は押す・離すを届けるため、押している操作の最中には使えない)。
+    fn open_replacement(&mut self, source_name: &str) {
         let source = self.tmp.path().join(source_name);
         let dir = make_project(self.tmp.path(), "replacement", &[&source], &[]);
         assert!(self.session_mut().open_project(dir).is_some());
         self.wait_jobs_and_reopen();
+    }
+
+    /// 未保存の変更がある状態で、別のプロジェクトに差し替える。 開き終わると切り替えの確認が出るので、「保存しない」で
+    /// 答える。 ポインターを動かさずに押すので、ボタンを押したままでも差し替えられる。
+    pub(super) fn replace_by_opening_a_project(&mut self, source_name: &str) {
+        self.open_replacement(source_name);
+        assert!(
+            self.has_label(
+                "「replacement.voxproj」に切り替える前に、今のプロジェクトの変更を保存しますか?"
+            ),
+            "切り替えの確認"
+        );
+        let discard = self.query_part(egui::accesskit::Role::Button, "保存しない");
+        assert!(discard.is_some(), "「保存しない」のボタンが表示されている");
+        if let Some(discard) = discard {
+            discard.click_accesskit();
+        }
+        self.harness.run();
+        self.wait_jobs_and_reopen();
+    }
+
+    /// 未保存の変更がない状態で、別のプロジェクトに差し替える。 確認は出ない。
+    pub(super) fn replace_without_asking(&mut self, source_name: &str) {
+        self.open_replacement(source_name);
+        assert!(
+            !self.has_label(
+                "「replacement.voxproj」に切り替える前に、今のプロジェクトの変更を保存しますか?"
+            ),
+            "確認は出ない"
+        );
+        assert!(!self.session().is_opening(), "差し替わっている");
     }
 
     /// `dir` を開いて、結果を読む。
@@ -1932,6 +1964,13 @@ fn s19_the_open_job_row_and_cancel_button_show_while_the_old_document_stays_edit
 
     stop.release();
     fixture.wait_jobs_and_reopen();
+    // 途中で音量を変えたので、切り替える前に確認が出る
+    assert!(
+        fixture.has_label("「s4a.voxproj」に切り替える前に、今のプロジェクトの変更を保存しますか?")
+    );
+    assert_eq!(fixture.volume(), 5.0);
+    fixture.click_button("保存しない");
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.volume(), 3.0);
     for _ in 0..3 {
         assert!(fixture.session_mut().undo());
@@ -2042,7 +2081,7 @@ fn s47_the_progress_text_follows_the_processed_share() {
 }
 
 #[test]
-fn s30_a_replacement_clears_the_selection_the_range_and_the_uncommitted_input() {
+fn s30_a_replacement_clears_the_selection_and_the_range_after_asking_about_the_input() {
     let fs = ScriptFs::new();
     let mut fixture = Fixture::with_fs("p-s30a", Arc::clone(&fs));
     fixture.show_detail();
@@ -2064,6 +2103,13 @@ fn s30_a_replacement_clears_the_selection_the_range_and_the_uncommitted_input() 
     );
     fixture.replace_text("名前", "zz");
     stop.release();
+    fixture.wait_jobs_and_reopen();
+    // 入力中の名前は確定し、切り替える前に確認が出る
+    assert!(
+        fixture.has_label("「s4a.voxproj」に切り替える前に、今のプロジェクトの変更を保存しますか?")
+    );
+    assert_eq!(fixture.track_at(0).name, "zz");
+    fixture.click_button("保存しない");
     fixture.wait_jobs_and_reopen();
 
     assert!(fixture.inspector_has("トラックを選んでください"));

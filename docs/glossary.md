@@ -298,6 +298,10 @@
 | オニオンスキン | `OnionSkin` | オリジナルのピッチを歌ってみたのピッチに重ねて表示すること |
 | ボーカル分離 | `separation` | オリジナル音源からボーカルを取り出す処理 |
 | 分離した音源の印 | `GeneratedFrom`、`Source::generated` | 分離で作った音源に付く印。分離元の音源のハッシュ (`from`) とモデルの識別子 (`model`) を持つ。音源の登録 (`SourceRegistry`) に付くので、「元に戻す」の対象ではない |
+| 分離モデル | `SeparationModel`、`SEPARATION_MODELS` | ボーカル分離に使う学習済みモデル。 一覧の 1 行が 1 つで、識別子 (`id`)、ファイル、版、GPU の専用メモリの下限などを持つ。 UI の題と項目は「ボーカル分離のモデル」 |
+| 蒸留版 | `melband-roformer-distilled-1` (設定の値は `distilled`) | 既定の分離モデル。 使える GPU がない PC でも使える |
+| 本家版 | `melband-roformer-full-1` (設定の値は `full`) | 使える GPU が要る分離モデル |
+| 使える GPU | `SeparationModel::gpu_is_sufficient`、`model_usability` | ソフトウェアで動くものを除いて専用メモリが最も大きい GPU の専用メモリが、そのモデルの下限以上であること。 モデルごとに決まる。 1 GB は 1,000,000,000 バイト |
 
 ## 画面
 
@@ -326,7 +330,7 @@
 | ガイドの ①-4 | `guide::show` | ① の手順 4 「気になるところを手で直す」の、題の下に並べる内容 (f056)。 説明の文 (小さい文字。 折り返して全文を出し、ホバーで操作の詳しい説明を出す)、チェックボックス「半音に合わせる」(`snap_to_semitone` を読み書きする)、「拍に合わせる」(`snap_to_beat` を読み書きする)、合わせる単位の行 (`snap_unit` を読み書きする。 f179)、「揺れ」のスライダー (`show_scale_slider`) を上から並べる。 `guide::show` が返す `GuideOutput` の `modulation_slider` (「揺れ」のスライダーの当たり判定。 ガイドのスクロールの見えている範囲に切る。 ① を開いていないときは `None`。 開いていれば、全部が隠れていても `Some`) は、`SliderLayout::visible` を通して (全部が隠れていれば `None`) `Layout::modulation_slider` に入れ、「詳細」の「揺れ」と同じ押下の経路 (`press_scale_slider`) を共有する |
 | ガイドの ①-1・①-3 | `guide::show`、`GuideView`、`CorrectionView`、`GuideOutput` | ① の手順 1 は、題の下にボタン `読み込む…` を置き、その下に ①-1 の状態 (`KaraokeStep`) の文を出し、未判定ならボタン `テンポとキーを判定する` だけを置く (f062、f130、f134)。 手順 3 は、題の下に、補正の強さ (`補正の強さ`)・タイミングの強さ (`タイミングの強さ`。 f141)・ボタン `補正する` と `補正を取り消す`・結果の文・直し方の文・知らせを置く。 `guide::show` の引数は `GuideView` (`cover`・`karaoke`・`karaoke_analysis`・`notes_analysis`・`alignment_availability`・`export`・`alignment` (①-2 の歌い出しの `AlignmentStep`)・`correction_done`・`load_enabled`・`snap_to_semitone`・`snap_to_beat`・`snap_unit`・`scale`・`correction`) にまとめ、手順 3 に出す値は `CorrectionView` (`strength`・`timing_strength`・`apply`・`clear` (`Availability`)・`result` (`Option<&CorrectionResult>`)・`notices`)。 `GuideOutput` は、`load_requested` (①-2 の読み込みのボタンが押された)、`notes_analysis_requested` (①-2 の `音符に分ける` が押された。 f198)、`karaoke_load_requested` (①-1 の読み込みのボタンが押された。 役割はカラオケ音源)、`karaoke_analysis_requested` (①-1 の `テンポとキーを判定する` が押された)、`alignment_requested` (①-2 の `歌い出しを合わせる` か `もう一度試す` が押された)、`position_choice` (①-2 の今の位置でない候補が押されたときの開始位置補正)、`modulation_slider`、`correction` (押された補正の操作 `CorrectionRequest::{Apply, Clear}`。 `VoxApp::run_correction` で実行する)、`export_requested`・`open_export_folder` (④-1 の 2 つのボタンが押された) を持つ |
 | ガイドの ①-1・①-3 の済み | `karaoke_step_done`、`correction_step_done`、`GuideView::karaoke`・`correction_done`、`paint_step_marker` | 手順 1・3 に、番号の代わりに済みの印を出すかを決める 2 つの関数と、`guide::show` に渡すフィールド (f073)。 `karaoke_step_done` は、役割がカラオケ音源のトラックが 1 つ以上あるとき真。 ①-1 の済みの印は、これが真で、①-1 の状態が判定中 (`KaraokeStep::Analyzing`) でないときに出す (f134)。 `correction_step_done` は、補正の記録があり、解析結果を持つ歌ってみたボーカルのどれかに `center.auto` か `timing.quantize` を持つ音符が 1 つ以上あるとき真 (f211)。 どちらも最後に commit した版のドキュメントから求める。 `paint_step_marker` は手順 1〜3 が共有する描画で、済みなら済みの印、でなければ有効の色の番号を描く |
-| 主なボタン | `theme::primary_button` (`widgets.rs`) | 橙 (`#FF9F45`) で塗り、文字を `#14161B` にするボタン (f189)。 確認のダイアログの左端のボタン (`保存する`、`一覧から消す`、`消して補正する`、`復旧する`。 元に戻せない `上書きする` は含めない)、ガイドの `補正する` と `MIX 音源を書き出す…`、書き出しの画面の `書き出す…` に使う。 無効のときは、橙のまま薄くする |
+| 主なボタン | `theme::primary_button` (`widgets.rs`) | 橙 (`#FF9F45`) で塗り、文字を `#14161B` にするボタン (f189)。 確認のダイアログの左端のボタン (`保存する`、`一覧から消す`、`消して補正する`、`復旧する`。 元に戻せない `上書きする` は含めない)、ガイドの `補正する` と `MIX 音源を書き出す…`、書き出しの画面の `書き出す…`、「ボーカル分離のモデル」の `ダウンロード` に使う。 無効のときは、橙のまま薄くする |
 | 起動の失敗のメッセージ | `messages::startup_failure_message`、`startup::show_startup_message`、`startup::FinishedRun` (vox-app) | 画面が出る前に起動が失敗したときに出す、OS のメッセージの画面 (f200)。 題は `Utattemix`、ボタンは `OK` だけで、文は今回のログのファイルがあればそのパスを含む。 `startup::finish` が、ログを書き終えた後に出す |
 | 押せない理由 | `Availability` (vox-app の `availability.rs`)、`theme::hints` (`widgets.rs`) | 部品が押せるかどうかと、押せないときにホバーで出す文 (理由) をまとめた値 (f199)。 理由は 1 つだけで、押せるときは持たない。 `and_quiet` は、理由を出さない条件 (閉じる処理など) を重ねる。 `hints` は、押せるときに説明、押せないときに理由をホバーで出す |
 | 揺れとふらつきの説明 | `scale_slider::MODULATION_HINT`、`scale_slider::DRIFT_HINT` | 「詳細」の「揺れ」「ふらつき」の名前のラベルのホバーで出す説明の文 (f076)。 `show_scale_slider` の引数 `hint` が真のときだけ出す (「詳細」は真、ガイドの ①-4 は偽)。 スライダーが無効のときも出す。 文は spec.md の `## ボーカル編集` と同じ |
@@ -335,6 +339,7 @@
 | 表示対象 (ボーカル編集) | `vocal_editor_target` | ボーカル編集、ガイドの ①-2、「解析」>「音符を解析し直す」と「解析」>「歌い出しの位置を解析し直す」の対象になる 1 つの歌ってみたボーカルのトラックを決める規則。 選んでいるトラックが歌ってみたボーカルならそのトラック、そうでなければトラック一覧の表示順で最も上の歌ってみたボーカル。 なければ表示対象はない |
 | テンポと拍子 (の画面) | `TempoWindow` (vox-app の `tempo_window.rs`)、`TempoWindow::open`、`ToolbarCommand::ToggleTempoWindow`、`VoxApp` の `tempo_window` | ツールバーの BPM か拍子を押すか、「解析」の `テンポと拍子…` を選ぶと開くウィンドウ (メニューから選ぶと、開いているときは閉じずに前に出す。 f191)。 再生位置の区切りの BPM・半分と 2 倍・拍子・小節の頭・区切りの追加と削除・判定値への戻しを手で行う (f132)。 開いているかは保存しない |
 | キャッシュ設定 | `CacheSettingsWindow` | メニューの「設定」>「キャッシュ設定…」で開くウィンドウ。 キャッシュの使用量 (`計算中…`、`<小数 1 桁> GB`、`測れませんでした`) を表示し、上限 (1〜1000 GB) を入力して変える。 「オーディオ設定」のウィンドウとは別のもの |
+| ボーカル分離のモデル | `SeparationModelsWindow` (vox-app の `separation_models_window.rs`) | メニューの「設定」>「ボーカル分離のモデル…」で開くウィンドウ。 分離モデルを選び、ダウンロードし、削除する |
 | 使い方 | `UsageWindow` (vox-app の `usage_window.rs`)、`USAGE`、`UsageBlock` (`usage_text.rs`) | メニューの「ヘルプ」>「使い方」で開くウィンドウと、その全文。 全文は見出し (`Heading`)・段落 (`Paragraph`)・箇条書きの項目 (`Item`) の列 |
 | ショートカット一覧 | `ShortcutWindow` (vox-app の `shortcut_window.rs`)、`MOUSE_ROWS` | メニューの「ヘルプ」>「ショートカット一覧」で開くウィンドウ。 キーの一覧はショートカットの表から作り、マウスの操作は固定の行 (`MOUSE_ROWS`) から出す |
 | ライセンス表記 | `LicenseWindow` | メニューの「ヘルプ」>「ライセンス表記」で開くウィンドウ。 一覧の文書 (`THIRD-PARTY-NOTICES.txt`) を、そのまま出す |
@@ -515,7 +520,7 @@
 | 判定の計算の差し込み口 | `KaraokeAnalyzer`、`SessionConfig::karaoke_analyzer` | 判定の計算のトレイトと、差し替えの設定 (既定の `None` は `analyze_tempo` の後に `analyze_key`)。 テストが、止める・決めた結果を返す実装を差し込む |
 | 判定の失敗の通知 | `SessionEvent::KaraokeAnalysisFailed`、`karaoke_analysis_failed_message` | 判定のジョブが失敗したことを、カラオケのトラックの名前と原因 (`AnalysisFailure`) つきで知らせるセッションのイベントと、原因で「エラー」ウィンドウの文を選ぶ vox-app の関数。 「判定できない」とキャンセルでは出ない |
 | ジョブ | `Job` | バックグラウンドで実行し、進捗の表示とキャンセルができる処理 |
-| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`)、round 2 でピッチマークだけを求めるジョブ (`JobKind::PitchMarks`) を実装し、Phase 3 で書き出し (`JobKind::Export`) とテンポとキーの判定 (`JobKind::AnalyzeKaraoke`)、歌い出しの探索 (`JobKind::AlignVocal`) を加えた。 キャンセルの後も結果を捨てない口 (`keeps_result_when_cancelled`) は、置き換えた後の書き出しだけが使う |
+| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`)、round 2 でピッチマークだけを求めるジョブ (`JobKind::PitchMarks`) を実装し、Phase 3 で書き出し (`JobKind::Export`) とテンポとキーの判定 (`JobKind::AnalyzeKaraoke`)、歌い出しの探索 (`JobKind::AlignVocal`) を加え、Phase 4 で GPU の調べ (`JobKind::ProbeGpu`) と分離モデルのダウンロード (`JobKind::DownloadModel`) を加えた。 キャンセルの後も結果を捨てない口 (`keeps_result_when_cancelled`) は、置き換えた後の書き出しと、正式な名前にした後の分離モデルのダウンロードだけが使う |
 | ジョブの口 | `JobContext` | ジョブの本体に渡す口。 段階の処理済みの割合の報告、キャンセルが要求されたかの確認、段階の追加を行う |
 | トラック | `Track` | ドキュメントに置く、1 つのソースを参照する再生・編集の単位。 役割・名前などの設定を持つ |
 | 読み込みのエラーの種類 | `NotFound`、`DecodeFailed`、`UnsupportedChannels`、`UnsupportedSampleRate`、`ReadFailed`、`CacheWriteFailed` | vox-io が返す読み込みのエラーの種類。 ユーザー向けの文は vox-app が組み立てる |
@@ -547,6 +552,8 @@
 | 最近使ったプロジェクトの項目の名前 | `recent_labels` (vox-app) | 一覧の項目の名前。 `<フォルダの名前>`。 同じ名前 (大文字と小文字を区別しない) が 2 つ以上あるときは、それらのすべてを `<フォルダの名前>（<場所>）` にする。 場所はフォルダの親のパスで、60 文字 (`MAX_LOCATION_CHARS`) を超えるときは `elide_location` が一部を `…` で省く |
 | フォルダが見つからない | `OpenError::FolderNotFound` (vox-io)、`ProjectOpenFailure::FolderNotFound` (vox-core) | プロジェクトのフォルダそのものがない、開くジョブの失敗の種類。 `project.json` を読めず、フォルダの metadata が `NotFound` のときだけ。 フォルダはあるが `project.json` がない・壊れているときは `CannotOpen`。 復旧のジョブでは使わず、`RecoveryBroken` で知らせる |
 | 見つからないときの確認 | `confirm_dialog::missing_recent_project`、`MissingRecentChoice` (`Remove`・`Keep`)、`Flow::missing_recent` (vox-app) | 一覧から開こうとしたフォルダが見つからないときに出す、`一覧から消す`・`残す` の確認。 Esc は `残す`。 モーダルで、「開く…」で選んだフォルダでは出さない |
+| 切り替えの確認 | `Operation::Switch`、`messages::switch_question`、`VoxApp::advance_switch`、`Flow::discarded` (vox-app)、`Session::opening_name`・`can_replace_now`・`replace_now`・`edit_state`、`EditState` (vox-core) | プロジェクトを開き終えたとき、変更が残っていれば、切り替える前に出す `保存する`・`保存しない`・`キャンセル` の確認。 `キャンセル` と Esc は開くのをやめる。 変更が残っているとは、未保存の変更があり、開く前の確認で「保存しない」を選んだ時点の状態 (版と再リンクの回数) と違うこと |
+| 読み直し | `Session::reload_opening` (vox-core の内部)、`OpenRequest`、`superseded_opens` | 開いている途中のプロジェクトと同じ場所への保存が成功したら、読んだ内容を捨てて、同じフォルダを開くジョブを初めから始め直すこと。 復旧では行わない |
 | ログ | `logging` | アプリの動作の記録。 アプリ全体のログのフォルダ (`%LOCALAPPDATA%\Utattemix\logs\`) にファイルで残す。 ログの専用のスレッドが書き、上限は今回を含めて 10 個・1 ファイル 10 MiB |
 
 ## テスト

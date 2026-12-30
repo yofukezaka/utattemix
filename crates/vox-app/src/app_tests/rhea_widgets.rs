@@ -172,7 +172,7 @@ fn r4_only_the_seven_buttons_and_play_are_orange() {
 
     // 確認のダイアログの 4 つ。 元に戻せない「上書きする」は橙にしない (f200)
     let harness = scene(|ui| {
-        confirm_dialog::unsaved_changes(ui.ctx());
+        confirm_dialog::unsaved_changes(ui.ctx(), "変更を保存しますか?");
     });
     assert_button_fill(&harness, "保存する", ORANGE);
     assert_not_orange(&harness, "保存しない");

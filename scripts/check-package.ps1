@@ -42,6 +42,7 @@ $allowedDlls = @(
     'uxtheme.dll'           # windows/win32/api/uxtheme/nf-uxtheme-setwindowtheme (Windows Vista)
     'dxgi.dll'              # windows/win32/api/dxgi/nf-dxgi-createdxgifactory1 (Windows 7)
     'mmdevapi.dll'          # windows/win32/api/mmdeviceapi/nf-mmdeviceapi-activateaudiointerfaceasync (Windows 8)
+    'winhttp.dll'           # windows/win32/api/winhttp/nf-winhttp-winhttpopen (Windows XP)
     'bcryptprimitives.dll'  # windows/win32/seccng/processprng (Windows 8)
     # 次の 2 つは API セット。 C ランタイムの api-ms-win-crt-* とは別で、Windows そのものの一部
     'api-ms-win-core-synch-l1-2-0.dll'        # windows/win32/api/synchapi/nf-synchapi-waitonaddress (Windows 8)

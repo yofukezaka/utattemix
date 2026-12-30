@@ -400,7 +400,7 @@ fn a_press_outside_the_timeline_during_a_lane_drag_commits_it_at_the_current_val
 }
 
 #[test]
-fn replacing_the_document_during_a_lane_drag_discards_it_and_leaves_the_new_document_alone() {
+fn replacing_the_document_during_a_lane_drag_asks_and_leaves_the_new_document_alone() {
     let mut fixture = Fixture::lane_fixture("o5-replace-drag", 44100);
     let press = fixture.lane_pos(100.0, 0);
     fixture.harness.hover_at(press);
@@ -1128,6 +1128,8 @@ fn t13_a_recovered_project_starts_expanded() {
     fixture.toggle_collapsed(0);
     assert_eq!(fixture.strip_heights(), [44.0]);
     fixture.recover();
+    // 復旧の前に読み込んだ、保存していない変更があるので、切り替える前に確認が出る
+    fixture.answer_the_switch_of_song_by_discarding();
     fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 1);
     assert_eq!(fixture.track_id(0), id, "同じ識別子のトラックを復旧した");
