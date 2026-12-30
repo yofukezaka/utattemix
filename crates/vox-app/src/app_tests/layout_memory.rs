@@ -158,6 +158,7 @@ fn fake_app(tmp: &TempDir) -> VoxApp {
         ..SessionConfig::default()
     };
     VoxApp::with_parts(Session::new(config), Box::new(FakeDialog::default()))
+        .with_os_features(Box::new(FakeOs::default()))
 }
 
 /// 高さ `height` のウィンドウで起動し、描画が落ち着くまで進める。 最初の描画の左の列の高さは `height - 95` px で、

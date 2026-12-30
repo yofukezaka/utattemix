@@ -2654,6 +2654,7 @@ mod tests {
     use vox_core::Session;
 
     use super::*;
+    use crate::app_tests::FakeOs;
     use crate::file_dialog::FileDialog;
 
     struct NoDialog;
@@ -2692,7 +2693,8 @@ mod tests {
             auto_analyze: false,
             ..Default::default()
         };
-        let mut app = VoxApp::with_parts(Session::new(config), Box::new(NoDialog));
+        let mut app = VoxApp::with_parts(Session::new(config), Box::new(NoDialog))
+            .with_os_features(Box::new(FakeOs::default()));
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(800.0, 600.0))
             .allow_missing_glyphs()

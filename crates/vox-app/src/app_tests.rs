@@ -304,7 +304,7 @@ impl FileDialog for FakeDialog {
 /// 呼び出しを覚える偽の OS の機能。 `fail_folder`・`fail_link`・`fail_copy` が真なら、それぞれ、フォルダを開けない、
 /// リンクを開けない、コピーできないと答える。 Windows の版は `version` を返す (初めは 10.0.26100)。
 #[derive(Clone)]
-struct FakeOs {
+pub(crate) struct FakeOs {
     opened: Arc<Mutex<Vec<PathBuf>>>,
     links: Arc<Mutex<Vec<String>>>,
     copied: Arc<Mutex<Vec<String>>>,
@@ -632,7 +632,11 @@ impl Fixture {
         let dialog = FakeDialog::default();
         let mut session = Session::new(config);
         prepare_session(&mut session, &tmp);
-        let app = customize_app(VoxApp::with_parts(session, Box::new(dialog.clone())));
+        // OS の機能は偽物にする (テストを動かす PC の Windows の版で結果が変わらないように)。 差し替えるテストは
+        // `customize_app` で上書きする
+        let app = VoxApp::with_parts(session, Box::new(dialog.clone()))
+            .with_os_features(Box::new(FakeOs::default()));
+        let app = customize_app(app);
         let mut builder = builder.with_size(size).with_max_steps(30);
         if let Some(theme) = system_theme {
             builder = builder.with_theme(theme);
