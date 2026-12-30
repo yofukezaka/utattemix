@@ -281,6 +281,7 @@ gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/<成果物の ID>"
 | 音源の読み込みから書き出しまで | カラオケと歌の読み込み、自動補正、再生、WAV の書き出し。 書き出した WAV を、別のアプリで再生する |
 | ウイルス対策ソフトの反応 | ZIP と実行ファイルを、Windows の標準の対策ソフトで調べる。 開いたときと、書き出したときに止められない |
 | 新しい版への替え方 | 前の版の設定、ウィンドウの配置、自動保存、最近使ったプロジェクトの一覧がある状態で、新しいフォルダから開くと残っている |
+| ボーカル分離のモデルのウィンドウ | アプリを起動して、「設定」メニューの「ボーカル分離のモデル…」を開く。 黒い窓が出ず、注意の文と、蒸留版と本家版の作者・ライセンス・ダウンロード元、「ダウンロード」が表示される。 起動してから最初に開くと `vox-separator.exe probe` で GPU を調べるので、GPU の専用メモリが 6 GB 以上の PC では、少し待つと本家版を選べることも見る |
 | ボーカルの分離 | `vox-separator.exe` が入る版では、下の「ボーカルの分離の確認」をする |
 
 - 警告の文や操作が説明と違ったときは、[packaging/readme.txt](../packaging/readme.txt) の文を直します (準備の PR)。
@@ -318,6 +319,7 @@ gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/<成果物の ID>"
 | 音源の読み込みから書き出しまで | | |
 | ウイルス対策ソフトの反応 | | |
 | 新しい版への替え方 | | |
+| ボーカル分離のモデルのウィンドウ | | |
 | ボーカルの分離 (組ごとの結果は、「ボーカルの分離の確認」の形で別に貼る) | | |
 ```
 
@@ -325,7 +327,7 @@ gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/<成果物の ID>"
 
 **行う人**: 人
 
-画面からはまだ分離できないので、展開した ZIP の `vox-separator.exe` を PowerShell から直接動かします。 モデルは手で置きます。 この項目のコマンドは、Windows に最初から入っている Windows PowerShell (5.1) でも動きます。 開発用のツールを入れていない Windows では、こちらを使います。
+画面からはまだ分離できないので、展開した ZIP の `vox-separator.exe` を PowerShell から直接動かします。 モデルは、アプリの画面でダウンロードしたものを渡します。 この項目のコマンドは、Windows に最初から入っている Windows PowerShell (5.1) でも動きます。 開発用のツールを入れていない Windows では、こちらを使います。
 
 #### 確かめる組と環境
 
@@ -350,8 +352,8 @@ ZIP をブラウザーでダウンロードしてエクスプローラーで展�
 $app = '<展開した中の utattemix.exe があるフォルダ>'
 $song = '<分ける曲の WAV>'
 $work = Join-Path $env:TEMP 'utattemix-separate'
-$models = Join-Path $work 'models'
-New-Item -ItemType Directory -Force "$models\distilled", "$models\full", "$work\out" | Out-Null
+$models = Join-Path $env:LOCALAPPDATA 'Utattemix\models'
+New-Item -ItemType Directory -Force "$work\out" | Out-Null
 $exe = Join-Path $app 'vox-separator.exe'
 ```
 
@@ -368,19 +370,25 @@ Test-Path 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
 
 #### 2. モデルを置く
 
-次でダウンロードします (合わせて約 680 MB)。 `curl` ではなく `curl.exe` と書きます。
+展開した ZIP の `utattemix.exe` を起動し、「設定」メニューの「ボーカル分離のモデル…」で、確かめる組のモデルを選んで「ダウンロード」を押し、「ダウンロード済み」が出るまで待ちます (蒸留版は 219 MB、本家版は 464 MB)。 本家版は、GPU の専用メモリが 6 GB 以上の PC でだけ選べます。 アプリは、大きさと SHA-256 が合ったファイルだけを使える名前で置くので、下の SHA-256 の確認は要りません。
+
+ファイルは `%LOCALAPPDATA%\Utattemix\models\<モデルの識別子>` に置かれます。 手順 1 の `$models` はその 1 つ上を指し、フォルダの名前は `--model` の値と同じなので、下のコマンドはこのフォルダをそのまま `--model-dir` に渡します。
+
+画面を使わずに置くときは、次でダウンロードします (合わせて約 680 MB)。 画面のダウンロードが失敗してこちらを使うときは、失敗したことを記録します。 `curl` ではなく `curl.exe` と書きます。
 
 ```powershell
+$models = Join-Path $work 'models'
+New-Item -ItemType Directory -Force "$models\melband-roformer-distilled-1", "$models\melband-roformer-full-1" | Out-Null
 $base = 'https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62'
 foreach ($name in 'duality_student_core_t1100.onnx', 'duality_student_core_t1100.onnx.data') {
-    curl.exe --fail --location --output "$models\distilled\$name" "$base/$name"
+    curl.exe --fail --location --output "$models\melband-roformer-distilled-1\$name" "$base/$name"
 }
 $base = 'https://huggingface.co/audiojs/mel-roformer/resolve/c1aba02c00a0bee852d6754fe6ede8164f90a4b3'
-curl.exe --fail --location --output "$models\full\mel-roformer.fp16.onnx" "$base/mel-roformer.fp16.onnx"
+curl.exe --fail --location --output "$models\melband-roformer-full-1\mel-roformer.fp16.onnx" "$base/mel-roformer.fp16.onnx"
 Get-ChildItem "$models\*\*" | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
 ```
 
-最後の行の値が、次と合うことを確かめます (正本は [design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧`)。
+`curl.exe` で取ったときは、最後の行の値が、次と合うことを確かめます (正本は [design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧`)。
 
 | ファイル | SHA-256 |
 | --- | --- |
@@ -402,15 +410,15 @@ $LASTEXITCODE
 続けて、3 つの組を順に動かします。 GPU を使わない環境では、1 つ目だけを実行します。
 
 ```powershell
-function Invoke-Separation($name, $model, $folder, $device) {
+function Invoke-Separation($name, $model, $device) {
     $time = Measure-Command {
-        & $exe separate --model $model --model-dir "$models\$folder" --device $device --origin ('0' * 64) --input $song --vocals "$work\out\$name-vocals.wav" --instrumental "$work\out\$name-instrumental.wav" | Out-Host
+        & $exe separate --model $model --model-dir "$models\$model" --device $device --origin ('0' * 64) --input $song --vocals "$work\out\$name-vocals.wav" --instrumental "$work\out\$name-instrumental.wav" | Out-Host
     }
     "${name}: 終了コード $LASTEXITCODE、$([int]$time.TotalSeconds) 秒"
 }
-Invoke-Separation distilled-cpu melband-roformer-distilled-1 distilled cpu
-Invoke-Separation distilled-gpu melband-roformer-distilled-1 distilled gpu
-Invoke-Separation full-gpu melband-roformer-full-1 full gpu
+Invoke-Separation distilled-cpu melband-roformer-distilled-1 cpu
+Invoke-Separation distilled-gpu melband-roformer-distilled-1 gpu
+Invoke-Separation full-gpu melband-roformer-full-1 gpu
 ```
 
 - 成功すると、進み具合の行 (`"type":"progress"`) の後に `{"type":"done"}` が出て、終了コードは `0` です。 `$work\out` にボーカルとカラオケの WAV ができるので、聴いて確かめます。
@@ -422,7 +430,7 @@ Invoke-Separation full-gpu melband-roformer-full-1 full gpu
 上の呼び方では、PowerShell のウィンドウを使うので、窓が出る形でも新しい窓は開きません。 次の呼び方で蒸留版の CPU をもう一度動かし、終わるまで黒い窓が出ないことを見ます。 最後に `0` が出れば、分離も成功しています。
 
 ```powershell
-$arguments = "separate --model melband-roformer-distilled-1 --model-dir `"$models\distilled`" --device cpu --origin $('0' * 64) --input `"$song`" --vocals `"$work\out\window-vocals.wav`" --instrumental `"$work\out\window-instrumental.wav`""
+$arguments = "separate --model melband-roformer-distilled-1 --model-dir `"$models\melband-roformer-distilled-1`" --device cpu --origin $('0' * 64) --input `"$song`" --vocals `"$work\out\window-vocals.wav`" --instrumental `"$work\out\window-instrumental.wav`""
 (Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait).ExitCode
 ```
 
@@ -438,6 +446,7 @@ $arguments = "separate --model melband-roformer-distilled-1 --model-dir `"$model
 - ZIP の照合用の値:
 - 環境: 実際のパソコン / 仮想マシン / Windows サンドボックス
 - Visual C++ のランタイム: ない / ある
+- モデルの置き方: 画面でダウンロード / `curl.exe` (画面のダウンロードが失敗したときは、そのことも書く)
 - `probe` の行:
 
 | 組 | 終了コード | かかった時間 | 出力を聴いた結果 (よい / 違った / 確かめていない) | 気づいたこと |
@@ -449,7 +458,7 @@ $arguments = "separate --model melband-roformer-distilled-1 --model-dir `"$model
 - 黒い窓: 出ない / 出た / 確かめていない
 ```
 
-終わったら、`Remove-Item -Recurse -Force $work` でモデルと出力を消します。
+終わったら、`Remove-Item -Recurse -Force $work` で、出力と `curl.exe` で取ったモデルを消します。 画面でダウンロードしたモデルは、要らなければ、ウィンドウの「削除」で消します。
 
 ### 確認が終わった後
 
