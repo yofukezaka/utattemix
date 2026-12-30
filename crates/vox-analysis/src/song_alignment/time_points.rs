@@ -5,12 +5,8 @@ use vox_model::Seconds;
 use crate::stats::median;
 
 use super::refine::MatchedPoint;
-use super::tuning::{
-    RATIO_LIMIT, SAME_TEMPO_TOLERANCE_SECONDS, THINNING_TOLERANCE_SECONDS, TIME_POINT_MIN,
-};
-
-/// 境界の値を比べるときの、浮動小数の丸めの誤差の許し。
-const ROUNDING: f64 = 1e-9;
+use super::tuning::{SAME_TEMPO_TOLERANCE_SECONDS, THINNING_TOLERANCE_SECONDS, TIME_POINT_MIN};
+use super::{ROUNDING, ratio_in_range};
 
 /// 原曲とカラオケの時間の対応の 1 点。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,10 +77,6 @@ fn thinned(points: &[MatchedPoint]) -> Vec<usize> {
     let slope = |from: usize, to: usize| {
         (points[to].karaoke - points[from].karaoke) / (points[to].song - points[from].song)
     };
-    let in_range = |from: usize, to: usize| {
-        let range = 1.0 / RATIO_LIMIT - ROUNDING..=RATIO_LIMIT + ROUNDING;
-        range.contains(&slope(from, to))
-    };
     let mut kept = vec![0, points.len() - 1];
     loop {
         let mut farthest: Option<(usize, f64)> = None;
@@ -96,8 +88,8 @@ fn thinned(points: &[MatchedPoint]) -> Vec<usize> {
                 let distance = (points[index].karaoke - straight).abs();
                 if distance > THINNING_TOLERANCE_SECONDS + ROUNDING
                     && farthest.is_none_or(|(_, most)| distance > most)
-                    && in_range(from, index)
-                    && in_range(index, to)
+                    && ratio_in_range(slope(from, index))
+                    && ratio_in_range(slope(index, to))
                 {
                     farthest = Some((index, distance));
                 }

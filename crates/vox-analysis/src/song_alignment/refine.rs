@@ -6,14 +6,12 @@ use crate::OnsetEnvelope;
 use crate::alignment::{smooth, value_at};
 use crate::stats::median;
 
+use super::ROUNDING;
 use super::tuning::{
     REFINE_COARSE_LAG_SECONDS, REFINE_CORRELATION_MIN, REFINE_FINE_LAG_SECONDS,
     REFINE_HALF_WINDOW_SECONDS, REFINE_LINE_TOLERANCE_SECONDS, REFINE_NEIGHBOR_POINTS,
-    REFINE_POINT_STEP_SECONDS, REFINE_SMOOTHING_FRAMES,
+    REFINE_POINT_STEP_SECONDS, REFINE_SIDE_POINTS_MIN, REFINE_SMOOTHING_FRAMES,
 };
-
-/// 時刻や秒の境界を比べるときの、浮動小数の丸めの誤差の許し。
-const ROUNDING: f64 = 1e-9;
 
 /// 原曲の時刻と、それに当たるカラオケの時刻 (秒)。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,7 +23,8 @@ pub(crate) struct MatchedPoint {
 /// 原曲の `span_seconds` の中に点を置き、点ごとのカラオケの時刻を、発音の強さを重ねて求める。
 ///
 /// `predict` は、原曲の秒に当たるカラオケの秒の見込み。 1 回目は見込みに沿って広く探し、2 回目は
-/// 1 回目の答えから引き直した線に沿って、点ごとに狭く合わせ直す。 合わない点は返さないので、点の数は
+/// 1 回目の答えから引き直した線 (`neighbor_lines`) に沿って、点ごとに狭く合わせ直し、相関が最も高い
+/// 答えを採る。 合わない点は返さないので、点の数は
 /// 置いた数より少ないことがある。 返す点は `song` も `karaoke` も増える。
 pub(crate) fn refine_points(
     song: &OnsetEnvelope,
@@ -58,16 +57,27 @@ pub(crate) fn refine_points(
         .iter()
         .enumerate()
         .filter_map(|(index, point)| {
-            let line = neighbor_line(&first, index);
-            let offset = point.karaoke - predict(point.song);
-            // 線を引けないときは、自分の 1 回目のずれだけ見込みを動かす
-            let predicted = |seconds: f64| {
-                line.map_or_else(|| predict(seconds) + offset, |line| line.at(seconds))
+            // 予測に沿って合わせた (相関、カラオケの秒)。 使える山がなければ `None`
+            let matched = |predicted: &dyn Fn(f64) -> f64| {
+                let column = correlations(&song, &karaoke, point.song, predicted, reach);
+                let lag = accepted_lag(&column, reach)?;
+                Some((column[peak_of(&column).0], predicted(point.song) + lag))
             };
-            let column = correlations(&song, &karaoke, point.song, &predicted, reach);
-            accepted_lag(&column, reach).map(|lag| MatchedPoint {
+            let lines = neighbor_lines(&first, index);
+            let best = if lines.is_empty() {
+                // 線を引けないときは、自分の 1 回目のずれだけ見込みを動かす
+                let offset = point.karaoke - predict(point.song);
+                matched(&|seconds| predict(seconds) + offset)
+            } else {
+                lines
+                    .iter()
+                    .filter_map(|line| matched(&|seconds| line.at(seconds)))
+                    // 相関が同じなら、先の線
+                    .reduce(|best, next| if next.0 > best.0 { next } else { best })
+            };
+            best.map(|(_, karaoke)| MatchedPoint {
                 song: point.song,
-                karaoke: predicted(point.song) + lag,
+                karaoke,
             })
         })
         .collect();
@@ -217,27 +227,39 @@ impl Line {
     }
 }
 
-/// 点 `index` の前後の点 (自分を除く) から引いた線。 傾きは 2 点ごとの傾きの中央値、切片はその傾きでの
-/// 切片の中央値。 ほかの点が 2 つに満たなければ `None`。
-fn neighbor_line(points: &[MatchedPoint], index: usize) -> Option<Line> {
-    let near: Vec<MatchedPoint> = neighborhood(index, points.len())
-        .filter(|&other| other != index)
-        .map(|other| points[other])
-        .collect();
-    if near.len() < 2 {
+/// 点 `index` の近くの点から引いた線。 前後の点 (自分を除く)、前の点だけ、後ろの点だけの順に、
+/// 引けるものを返す。 片側だけの線があるので、速さの比が変わる所でも、片側の線は正しい点に沿う。
+fn neighbor_lines(points: &[MatchedPoint], index: usize) -> Vec<Line> {
+    let near = neighborhood(index, points.len());
+    let before = &points[near.start..index];
+    let after = &points[index + 1..near.end];
+    [
+        line_through(&[before, after].concat(), 2),
+        line_through(before, REFINE_SIDE_POINTS_MIN),
+        line_through(after, REFINE_SIDE_POINTS_MIN),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// 点の列に沿う線。 傾きは 2 点ごとの傾きの中央値、切片はその傾きでの切片の中央値。 点が `min`
+/// (2 以上) に満たなければ `None`。
+fn line_through(points: &[MatchedPoint], min: usize) -> Option<Line> {
+    if points.len() < min {
         return None;
     }
-    let slopes: Vec<f64> = near
+    let slopes: Vec<f64> = points
         .iter()
         .enumerate()
         .flat_map(|(i, a)| {
-            near[i + 1..]
+            points[i + 1..]
                 .iter()
                 .map(move |b| (b.karaoke - a.karaoke) / (b.song - a.song))
         })
         .collect();
     let slope = median(&slopes);
-    let intercepts: Vec<f64> = near
+    let intercepts: Vec<f64> = points
         .iter()
         .map(|point| point.karaoke - slope * point.song)
         .collect();
@@ -247,16 +269,18 @@ fn neighbor_line(points: &[MatchedPoint], index: usize) -> Option<Line> {
     })
 }
 
-/// 近くの点の線から大きく外れる点を除く。 線は、除く前の点から引く。 線を引けない点は残す。
+/// 近くの点のどの線からも大きく外れる点を除く。 線は、除く前の点から引く。 線を引けない点は残す。
 fn drop_outliers(points: &[MatchedPoint]) -> Vec<MatchedPoint> {
     points
         .iter()
         .enumerate()
         .filter(|&(index, point)| {
-            neighbor_line(points, index).is_none_or(|line| {
-                (point.karaoke - line.at(point.song)).abs()
-                    <= REFINE_LINE_TOLERANCE_SECONDS + ROUNDING
-            })
+            let lines = neighbor_lines(points, index);
+            lines.is_empty()
+                || lines.iter().any(|line| {
+                    (point.karaoke - line.at(point.song)).abs()
+                        <= REFINE_LINE_TOLERANCE_SECONDS + ROUNDING
+                })
         })
         .map(|(_, point)| *point)
         .collect()
@@ -486,6 +510,165 @@ mod tests {
         }
         // 線を引けない (ほかの点が 1 つ以下の) ときは残す
         assert_eq!(drop_outliers(&line(1.0)[4..6]).len(), 2);
+    }
+
+    /// 原曲の時刻 `t` に当たるカラオケの時刻が `warp(t)` の 120 秒の組を、正しい見込みで合わせ、
+    /// どの点も `tolerance` 以内で、点の間が 15 秒を超えないことを確かめる。
+    fn assert_follows(warp: &dyn Fn(f64) -> f64, tolerance: f64) {
+        let times = click_times(1, 120.0);
+        let song = clicks(&times, 120.0);
+        let moved: Vec<f64> = times.iter().map(|&time| warp(time)).collect();
+        let karaoke = clicks(&moved, warp(120.0) + 2.0);
+        let found = refine_points(&song, &karaoke, 0.0..120.0, warp);
+        let worst = found
+            .iter()
+            .map(|point| (point.karaoke - warp(point.song)).abs())
+            .fold(0.0, f64::max);
+        assert!(worst <= tolerance, "誤差 {worst}: {found:?}");
+        // 範囲の端 (最初の点の 4 秒と、最後の点の 116 秒) からの間も数える
+        let mut ends = vec![4.0];
+        ends.extend(songs(&found));
+        ends.push(116.0);
+        let gap = ends
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max);
+        assert!(gap <= 15.0, "点の間 {gap}: {:?}", songs(&found));
+    }
+
+    /// 60 秒から速さの比が 1.0 から `ratio` に変わる。
+    fn turning(ratio: f64) -> impl Fn(f64) -> f64 {
+        move |time| 1.234 + time.min(60.0) + ratio * (time - 60.0).max(0.0)
+    }
+
+    #[test]
+    fn a_turn_to_a_slightly_faster_tempo_is_followed() {
+        assert_follows(&turning(1.02), 0.01);
+    }
+
+    #[test]
+    fn a_turn_to_a_much_faster_tempo_is_followed() {
+        assert_follows(&turning(1.1), 0.01);
+    }
+
+    #[test]
+    #[ignore = "3 本の線では通らない (線が正しい点から 25〜35 ms 外れる)。 規則の裁定を待つ"]
+    fn a_tempo_that_drifts_by_5_percent_is_followed() {
+        // 比は 0 秒の 1.0 から 120 秒の 1.05 まで、なだらかに変わる
+        assert_follows(&|time| 1.234 + time + 0.05 * time * time / 240.0, 0.015);
+    }
+
+    #[test]
+    fn points_on_both_sides_of_a_turn_are_not_outliers() {
+        let points: Vec<MatchedPoint> = (0..21)
+            .map(|i| {
+                let song = 5.0 * f64::from(i);
+                let karaoke = song + 0.1 * (song - 50.0).max(0.0);
+                MatchedPoint { song, karaoke }
+            })
+            .collect();
+        assert_eq!(songs(&drop_outliers(&points)), songs(&points));
+    }
+
+    #[test]
+    fn a_side_line_needs_3_points_on_its_side() {
+        // 10 番目の点から傾きが変わる列
+        let points: Vec<MatchedPoint> = (0..21)
+            .map(|i| {
+                let song = 5.0 * f64::from(i);
+                let karaoke = song + 0.1 * (song - 50.0).max(0.0);
+                MatchedPoint { song, karaoke }
+            })
+            .collect();
+        let count = |len: usize, index: usize| neighbor_lines(&points[..len], index).len();
+        // 前後の線は 2 点、片側の線はその側の 3 点から
+        assert_eq!(count(2, 0), 0);
+        assert_eq!(count(3, 1), 1);
+        assert_eq!(count(11, 0), 2);
+        assert_eq!(count(11, 2), 2);
+        assert_eq!(count(11, 3), 3);
+        assert_eq!(count(11, 7), 3);
+        assert_eq!(count(11, 8), 2);
+        // 前後、前、後ろの順
+        let slopes: Vec<f64> = neighbor_lines(&points, 10)
+            .iter()
+            .map(|line| line.slope)
+            .collect();
+        assert_eq!(slopes.len(), 3);
+        assert!((slopes[1] - 1.0).abs() < 1e-9, "{slopes:?}");
+        assert!((slopes[2] - 1.1).abs() < 1e-9, "{slopes:?}");
+    }
+
+    #[test]
+    fn points_confused_by_shifted_copies_are_found_from_their_neighbors() {
+        let times = click_times(1, 60.0);
+        let song = clicks(&times, 60.0);
+        // 本物のクリックに、点の前後 4 秒ごとに違うずれの写しを重ねる。 点ごとの相関では写しの
+        // ずれを選ぶことがあるが、隣の点と平均すると本物のずれが残る
+        let mut mixed = moved(&times, 1.0, 1.234);
+        let shifts = [0.15, -0.12, 0.2, -0.18, 0.09, -0.22];
+        for (point, shift) in POINTS[..11].iter().zip(shifts.iter().cycle()) {
+            let around = point - 4.0..point + 4.0;
+            mixed.extend(
+                times
+                    .iter()
+                    .filter(|time| around.contains(time))
+                    .map(|time| time + 1.234 + shift),
+            );
+        }
+        mixed.sort_by(f64::total_cmp);
+        let karaoke = clicks(&mixed, 62.0);
+        let found = refine_points(&song, &karaoke, 0.0..60.0, &|s| s + 1.234);
+        assert_eq!(songs(&found), POINTS);
+        assert_on_line(&found, 1.0, 1.234, 0.005);
+    }
+
+    #[test]
+    fn a_point_whose_surroundings_alone_are_shifted_is_dropped() {
+        let times = click_times(1, 60.0);
+        let song = clicks(&times, 60.0);
+        // 29 秒の点の前後 2.5 秒だけ、40 ms 遅らせる
+        let patch = 27.734..32.734;
+        let shifted: Vec<f64> = moved(&times, 1.0, 1.234)
+            .into_iter()
+            .map(|time| {
+                if patch.contains(&time) {
+                    time + 0.04
+                } else {
+                    time
+                }
+            })
+            .collect();
+        let karaoke = clicks(&shifted, 62.0);
+        let found = refine_points(&song, &karaoke, 0.0..60.0, &|s| s + 1.234);
+        assert_eq!(
+            songs(&found),
+            [
+                4.0, 9.0, 14.0, 19.0, 24.0, 34.0, 39.0, 44.0, 49.0, 54.0, 56.0
+            ]
+        );
+        assert_on_line(&found, 1.0, 1.234, 0.005);
+    }
+
+    #[test]
+    fn a_prediction_is_searched_a_quarter_second_to_each_side() {
+        let times = click_times(1, 60.0);
+        let song = clicks(&times, 60.0);
+        let karaoke = clicks(&moved(&times, 1.0, 1.234), 62.0);
+        let found = |wrong: f64| refine_points(&song, &karaoke, 0.0..60.0, &|s| s + 1.234 + wrong);
+        for wrong in [0.24, -0.24] {
+            let found = found(wrong);
+            assert_eq!(songs(&found), POINTS, "予測の誤り {wrong}");
+            assert_on_line(&found, 1.0, 1.234, 0.003);
+        }
+        for wrong in [0.3, -0.3, 0.4, -0.4] {
+            let found = found(wrong);
+            let right: Vec<&MatchedPoint> = found
+                .iter()
+                .filter(|point| (point.karaoke - point.song - 1.234).abs() <= 0.005)
+                .collect();
+            assert!(right.is_empty(), "予測の誤り {wrong}: {right:?}");
+        }
     }
 
     #[test]

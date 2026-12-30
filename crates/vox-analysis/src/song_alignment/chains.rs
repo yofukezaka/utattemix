@@ -4,12 +4,10 @@ use std::ops::Range;
 
 use super::tuning::{
     CHAIN_MAX, COMPETITOR_OVERLAP_RATIO, COMPETITOR_SCORE_FACTOR, LINK_MAX_WINDOWS,
-    LINK_TOLERANCE_PER_SKIPPED_SECONDS, LINK_TOLERANCE_SECONDS, RATIO_LIMIT, WINDOW_FRAMES,
+    LINK_TOLERANCE_PER_SKIPPED_SECONDS, LINK_TOLERANCE_SECONDS, WINDOW_FRAMES,
 };
 use super::windows::{Candidate, Window};
-
-/// 境界の値を比べるときの、浮動小数の丸めの誤差の許し。
-const ROUNDING: f64 = 1e-9;
+use super::{ROUNDING, ratio_in_range};
 
 /// 1 本の線に乗る候補の続き。 `nodes` は窓の順。
 #[derive(Debug, Clone, PartialEq)]
@@ -110,8 +108,7 @@ fn links(from: &Candidate, to: &Candidate, windows: &[Window]) -> bool {
     let karaoke = to.position - from.position;
     let expected = song * (from.ratio + to.ratio) / 2.0;
     let tolerance = LINK_TOLERANCE_SECONDS + LINK_TOLERANCE_PER_SKIPPED_SECONDS * skipped as f64;
-    (karaoke - expected).abs() <= tolerance + ROUNDING
-        && (RATIO_LIMIT.recip() - ROUNDING..=RATIO_LIMIT + ROUNDING).contains(&(karaoke / song))
+    (karaoke - expected).abs() <= tolerance + ROUNDING && ratio_in_range(karaoke / song)
 }
 
 /// 窓 `to.window` の候補 `to` へつながる、前の窓の候補と、その (窓、添字)。
