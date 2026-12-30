@@ -10,7 +10,7 @@ use super::ROUNDING;
 use super::tuning::{
     REFINE_COARSE_LAG_SECONDS, REFINE_CORRELATION_MIN, REFINE_FINE_LAG_SECONDS,
     REFINE_HALF_WINDOW_SECONDS, REFINE_LINE_TOLERANCE_SECONDS, REFINE_NEIGHBOR_POINTS,
-    REFINE_POINT_STEP_SECONDS, REFINE_SIDE_POINTS_MIN, REFINE_SMOOTHING_FRAMES,
+    REFINE_POINT_STEP_SECONDS, REFINE_SIDE_POINTS, REFINE_SMOOTHING_FRAMES,
 };
 
 /// 原曲の時刻と、それに当たるカラオケの時刻 (秒)。
@@ -227,16 +227,18 @@ impl Line {
     }
 }
 
-/// 点 `index` の近くの点から引いた線。 前後の点 (自分を除く)、前の点だけ、後ろの点だけの順に、
+/// 点 `index` の近くの点から引いた線。 前後の点 (自分を除く)、前の近い点だけ、後ろの近い点だけの順に、
 /// 引けるものを返す。 片側だけの線があるので、速さの比が変わる所でも、片側の線は正しい点に沿う。
 fn neighbor_lines(points: &[MatchedPoint], index: usize) -> Vec<Line> {
     let near = neighborhood(index, points.len());
     let before = &points[near.start..index];
     let after = &points[index + 1..near.end];
+    let nearest_before = &before[before.len().saturating_sub(REFINE_SIDE_POINTS)..];
+    let nearest_after = &after[..after.len().min(REFINE_SIDE_POINTS)];
     [
         line_through(&[before, after].concat(), 2),
-        line_through(before, REFINE_SIDE_POINTS_MIN),
-        line_through(after, REFINE_SIDE_POINTS_MIN),
+        line_through(nearest_before, REFINE_SIDE_POINTS),
+        line_through(nearest_after, REFINE_SIDE_POINTS),
     ]
     .into_iter()
     .flatten()
@@ -552,7 +554,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "3 本の線では通らない (線が正しい点から 25〜35 ms 外れる)。 規則の裁定を待つ"]
     fn a_tempo_that_drifts_by_5_percent_is_followed() {
         // 比は 0 秒の 1.0 から 120 秒の 1.05 まで、なだらかに変わる
         assert_follows(&|time| 1.234 + time + 0.05 * time * time / 240.0, 0.015);
@@ -597,6 +598,26 @@ mod tests {
         assert_eq!(slopes.len(), 3);
         assert!((slopes[1] - 1.0).abs() < 1e-9, "{slopes:?}");
         assert!((slopes[2] - 1.1).abs() < 1e-9, "{slopes:?}");
+    }
+
+    #[test]
+    fn a_side_line_uses_the_3_nearest_points_of_its_side() {
+        // 曲がった列では、2 点の傾きは原曲の時刻の和になり、どの点で引いたかが傾きに出る
+        let points: Vec<MatchedPoint> = (0..21)
+            .map(|i| {
+                let song = 5.0 * f64::from(i);
+                MatchedPoint {
+                    song,
+                    karaoke: song * song,
+                }
+            })
+            .collect();
+        let slopes: Vec<f64> = neighbor_lines(&points, 10)
+            .iter()
+            .map(|line| line.slope)
+            .collect();
+        // 前後は 30〜45 秒と 55〜70 秒の 8 点、前は 35・40・45 秒、後ろは 55・60・65 秒
+        assert_eq!(slopes, [100.0, 80.0, 120.0]);
     }
 
     #[test]

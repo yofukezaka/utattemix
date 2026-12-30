@@ -73,8 +73,12 @@ pub(super) const REFINE_COARSE_LAG_SECONDS: f64 = 0.25;
 pub(super) const REFINE_FINE_LAG_SECONDS: f64 = 0.06;
 /// 相関の列の平均と、近くの点の線に使う、前後それぞれの点の数。 f232 の初期値。
 pub(super) const REFINE_NEIGHBOR_POINTS: usize = 4;
-/// 前だけ、後ろだけの点の線を使うのに要る、その側の点の数。 f232 の初期値。
-pub(super) const REFINE_SIDE_POINTS_MIN: usize = 3;
+/// 前だけ、後ろだけの点の線を引く、その側の近い点の数。 その側の点がこれに満たなければ、線を
+/// 引かない。 f232 の初期値。
+///
+/// 限界: 速さの比がなだらかに変わる曲では、線は正しい点から外れる。 変化が 120 秒で約 6% を超えると、
+/// どの線からも `REFINE_LINE_TOLERANCE_SECONDS` を超えて外れ、正しい点も落ちる。
+pub(super) const REFINE_SIDE_POINTS: usize = 3;
 /// 山の相関がこれに満たない点は使わない。 f232 の初期値。
 pub(super) const REFINE_CORRELATION_MIN: f64 = 0.2;
 /// 近くの点の線から、この秒を超えて外れる点は使わない。 f232 の初期値。
