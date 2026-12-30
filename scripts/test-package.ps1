@@ -794,19 +794,46 @@ foreach ($name in $contents.Keys) {
         }
     }
 
-    # 本物には遅延読み込みの表がないので、1 つの DLL を読む表を足した写しを返す
-    function Add-DelayImport([byte[]]$Original, [string]$DllName, [uint32]$Attributes = 1) {
+    # 遅延読み込みの表を、$DllNames を読む表にした写しを返す (本物の表は使われなくなる)
+    function Add-DelayImport([byte[]]$Original, [string[]]$DllNames, [uint32]$Attributes = 1) {
         $bytes = [byte[]]$Original.Clone()
         $space = Add-SlackSpace $bytes
-        [System.Array]::Clear($bytes, $space.Offset, 128)
-        Set-UInt32 $bytes $space.Offset $Attributes
-        Set-UInt32 $bytes ($space.Offset + 4) ($space.Rva + 64)
-        $name = $latin1.GetBytes($DllName)
-        [System.Array]::Copy($name, 0, $bytes, $space.Offset + 64, $name.Length)
+        # DLL ごとの 32 バイトの項目と、終わりの印の後に、名前を並べる
+        $tableSize = 32 * ($DllNames.Count + 1)
+        $names = @($DllNames | ForEach-Object { , $latin1.GetBytes("$_`0") })
+        $size = $tableSize
+        foreach ($name in $names) { $size += $name.Length }
+        Assert-True ($space.End - $space.Offset -ge $size) "実行ファイルに、$($DllNames.Count) 個の DLL を足す空きがない"
+        [System.Array]::Clear($bytes, $space.Offset, $size)
+        $at = $tableSize
+        for ($i = 0; $i -lt $names.Count; $i++) {
+            Set-UInt32 $bytes ($space.Offset + 32 * $i) $Attributes
+            Set-UInt32 $bytes ($space.Offset + 32 * $i + 4) ($space.Rva + $at)
+            [System.Array]::Copy($names[$i], 0, $bytes, $space.Offset + $at, $names[$i].Length)
+            $at += $names[$i].Length
+        }
         $directory = (Get-PeLayout $bytes).DelayDirectory
         Set-UInt32 $bytes $directory $space.Rva
-        Set-UInt32 $bytes ($directory + 4) 64
+        Set-UInt32 $bytes ($directory + 4) $tableSize
         return , $bytes
+    }
+
+    # $Imports (ZIP の中の名前 → DLL の名前の列) のとおりに読み込みを足した ZIP を 1 つ作り、検査する
+    function Test-Imports([System.Collections.IDictionary]$Imports) {
+        $entries = Copy-Entries
+        foreach ($key in $Imports.Keys) { $entries[$key] = Add-DelayImport $entries[$key] $Imports[$key] }
+        return Invoke-Check (New-Package $entries)
+    }
+
+    # 足した DLL が、どれも 1 行ずつ失敗として出る
+    function Assert-Denied([System.Collections.IDictionary]$Imports) {
+        $result = Test-Imports $Imports
+        Assert-Check $result @('追加の部品')
+        foreach ($key in $Imports.Keys) {
+            foreach ($dll in $Imports[$key]) {
+                Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $dll" "許している: $($result.Output)"
+            }
+        }
     }
 
     function Assert-NoPlace([string]$Output, [string]$Place) {
@@ -1084,7 +1111,7 @@ foreach ($name in $contents.Keys) {
             Assert-Contains $result.Output "NG 追加の部品: $($name): 許した一覧にない DLL を読み込む: evil.dll" "遅延の表のどのファイルかが出ない: $($result.Output)"
         }
 
-        # UCRT は dxcompiler.dll だけに許す。 Visual C++ のランタイムはどれにも許さない
+        # UCRT は dxcompiler.dll だけに許す
         $ucrt = 'api-ms-win-crt-heap-l1-1-0.dll'
         $dxc = (Copy-Entries)[$dxcKey]
         Assert-Check (Test-Replaced $dxcKey (Add-DelayImport $dxc $ucrt))
@@ -1094,22 +1121,26 @@ foreach ($name in $contents.Keys) {
             Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $ucrt" "UCRT を許している: $($result.Output)"
         }
         # dxcompiler.dll に許すのは、今読み込んでいる 11 個だけ
-        foreach ($denied in 'api-ms-win-crt-conio-l1-1-0.dll', 'vcruntime140.dll') {
-            $result = Test-Replaced $dxcKey (Add-DelayImport $dxc $denied)
-            Assert-Check $result @('追加の部品')
-            Assert-Contains $result.Output "NG 追加の部品: dxcompiler.dll: 許した一覧にない DLL を読み込む: $denied" "許している: $($result.Output)"
-        }
-        # DLL だけが読み込むものは、実行ファイルには許さない
-        $heap = 'api-ms-win-core-heap-l2-1-0.dll'
-        Assert-Check (Test-Replaced $onnxKey (Add-DelayImport (Copy-Entries)[$onnxKey] $heap))
-        foreach ($key in $exeKey, $separatorKey) {
-            # advapi32.dll は dxcompiler.dll だけが読み込む
-            foreach ($denied in $heap, 'advapi32.dll') {
-                $result = Test-Replaced $key (Add-DelayImport (Copy-Entries)[$key] $denied)
-                Assert-Check $result @('追加の部品')
-                Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $denied" "実行ファイルに許している: $($result.Output)"
-            }
-        }
+        Assert-Denied ([ordered]@{ $dxcKey = 'api-ms-win-crt-conio-l1-1-0.dll' })
+        # 1507 にあると言えない 4 つの API セットは、onnxruntime.dll だけに許す。 advapi32.dll は dxcompiler.dll だけに許す
+        $fourApiSets = @(
+            'api-ms-win-core-file-l1-2-2.dll'
+            'api-ms-win-core-libraryloader-l1-2-1.dll'
+            'api-ms-win-core-heap-l2-1-0.dll'
+            'api-ms-win-core-kernel32-legacy-l1-1-6.dll'
+        )
+        Assert-Check (Test-Imports ([ordered]@{ $onnxKey = $fourApiSets }))
+        Assert-Denied ([ordered]@{
+                $exeKey       = $fourApiSets + 'advapi32.dll'
+                $separatorKey = $fourApiSets + 'advapi32.dll'
+                # 2 つの DLL の入れ違い
+                $onnxKey      = 'advapi32.dll'
+                $dxcKey       = 'api-ms-win-core-heap-l2-1-0.dll'
+            })
+        # Visual C++ のランタイムと、同じ ZIP の DLL は、どのファイルの読み込みの表でも許さない
+        # (onnxruntime.dll と dxcompiler.dll は、実行の途中にフォルダを付けて読むので、表には現れない)
+        $nowhere = 'vcruntime140.dll', 'onnxruntime.dll', 'dxcompiler.dll'
+        Assert-Denied ([ordered]@{ $exeKey = $nowhere; $separatorKey = $nowhere; $onnxKey = $nowhere; $dxcKey = $nowhere })
         # 通信の winhttp.dll は、モデルをダウンロードする utattemix.exe だけに許す (ADR 0058 は DLL の通信を認めない)
         $winhttp = 'winhttp.dll'
         Assert-Check (Test-Replaced $exeKey (Add-DelayImport $exe $winhttp))
@@ -1118,10 +1149,6 @@ foreach ($name in $contents.Keys) {
             Assert-Check $result @('追加の部品')
             Assert-Contains $result.Output "NG 追加の部品: $($key.Split('/')[1]): 許した一覧にない DLL を読み込む: $winhttp" "通信の DLL を許している: $($result.Output)"
         }
-        # 同じ ZIP の DLL も、読み込みの表では読み込まないので、許さない (onnxruntime.dll は実行時にフォルダを付けて読む)
-        $result = Test-Replaced $separatorKey (Add-DelayImport (Copy-Entries)[$separatorKey] 'onnxruntime.dll')
-        Assert-Check $result @('追加の部品')
-        Assert-Contains $result.Output 'NG 追加の部品: vox-separator.exe: 許した一覧にない DLL を読み込む: onnxruntime.dll' "同じ ZIP の DLL を許している: $($result.Output)"
     }
 
     Invoke-Case 'C14' {
