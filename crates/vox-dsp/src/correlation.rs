@@ -8,15 +8,16 @@ use std::ops::Range;
 use realfft::{RealFftPlanner, RealToComplex};
 use rustfft::num_complex::Complex;
 
-/// 1 ブロックのサンプル数。
+/// 1 ブロックのサンプル数。 f232 の初期値。
 const BLOCK_LEN: usize = 1 << 19;
 /// FFT の長さ。 ブロックの 2 倍にして、ブロックどうしの相関が折り返さないようにする。
 const FFT_LEN: usize = 2 * BLOCK_LEN;
-/// 帯域の両端で、余弦でならす幅 (Hz)。 帯域の内側に取る。
+/// 帯域の両端で、余弦でならす幅 (Hz)。 帯域の内側に取る。 f232 の初期値。
 const TAPER_HERTZ: f64 = 50.0;
-/// ファイルの周波数ごとの強さをならす、前後の幅 (Hz)。
+/// ファイルの周波数ごとの強さをならす、前後の幅 (Hz)。 f232 の初期値。
 const SMOOTHING_HERTZ: f64 = 25.0;
 /// 周波数ごとの強さをそろえるときに、分母に足すファイルの強さの割合。 小さい音の雑音を持ち上げすぎない。
+/// f232 の初期値。
 const MAGNITUDE_FLOOR: f64 = 0.3;
 
 /// 相互相関に残す帯域。
@@ -51,7 +52,7 @@ impl CrossCorrelation {
 ///
 /// ずれ `L` は `reference[n + L]` と `other[n]` を重ねる向き (`other` が `reference` の `L` サンプル目から
 /// 始まる)。 ずれの範囲は `-(other.len() - 1)` から `reference.len() - 1` のすべて。 残すのは `band` の
-/// 帯域だけで、両端の 50 Hz は余弦でならす。 どちらかが空か、帯域に音がなければ、値はすべて 0。
+/// 帯域だけで、両端の 50 Hz は余弦でならす。 どちらかが空か、すべて 0 なら、値はすべて 0。
 ///
 /// サンプルはすべて有限でなければならない。
 ///
@@ -305,6 +306,13 @@ mod tests {
     }
 
     #[test]
+    fn a_negative_lag_beyond_one_block_is_found() {
+        let other = noise(1, 0.5, 1_300_000);
+        let reference = other[1_200_000..].to_vec();
+        assert_eq!(peak(&correlate(&reference, &other)).0, -1_200_000);
+    }
+
+    #[test]
     fn a_long_other_spanning_blocks_adds_up_at_one_lag() {
         let other = noise(1, 0.5, 700_000);
         let reference = placed(&other, 30_000, 800_000);
@@ -358,6 +366,31 @@ mod tests {
             *sample += hum;
         }
         assert_eq!(peak(&correlate(&reference, &other)).0, 3000);
+    }
+
+    #[test]
+    fn the_band_weight_rises_and_falls_inside_the_band() {
+        let band = CorrelationBand {
+            low_hertz: 200.0,
+            high_hertz: 4000.0,
+        };
+        for (hertz, expected) in [
+            (199.9, 0.0),
+            (200.0, 0.0),
+            // (1 - cos(π / 4)) / 2
+            (212.5, 0.146_446_6),
+            (225.0, 0.5),
+            (250.0, 1.0),
+            (3950.0, 1.0),
+            (4000.0, 0.0),
+            (4000.1, 0.0),
+        ] {
+            let weight = band_weight(hertz, band);
+            assert!(
+                (weight - expected).abs() < 1e-6,
+                "{hertz} Hz: {weight} != {expected}"
+            );
+        }
     }
 
     #[test]
