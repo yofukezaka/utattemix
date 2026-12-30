@@ -20,7 +20,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | WAV書き出し | 自作（vox-io） | 見出しとサンプルを標準ライブラリだけで書き、一時ファイルから置き換える。 hound は使わない（[ADR 0048](adr/0048-export-mix-dither-wav.md)） |
 | サンプルレート変換 | rubato | |
 | FFT | rustfft + realfft | |
-| ニューラルモデル推論 | ort（ONNX Runtime） | ボーカル分離、任意でニューラルピッチ推定。GPUは DirectML を第一候補とする |
+| ニューラルモデル推論 | ort（ONNX Runtime） | ボーカル分離、任意でニューラルピッチ推定。GPUは WebGPU (Dawn の D3D12) を使う。`onnxruntime.dll` は自前でビルドする。 [ADR 0058](adr/0058-onnxruntime-webgpu.md) |
 | 大きなファイルの読み出し | memmap2 | デコード済みPCMキャッシュのメモリマップ |
 | スレッド間通信 | rtrb（リアルタイム用のロックフリーSPSCキュー）、crossbeam-channel（一般用） | |
 | 共有状態の差し替え | arc-swap | 再生用スナップショットの受け渡し |
@@ -56,12 +56,13 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | 区分 | 例 | 扱い |
 | --- | --- | --- |
 | 使ってよい | MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、Zlib、Unicode-3.0 | そのまま使える。配布物にライセンス表記を含める |
-| 個別に判断 | MPL-2.0、LGPL、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause | 採用前に ADR で、配布形態と義務を整理してから決める。MPL-2.0、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause は ADR で許可した（MPL-2.0 は [ADR 0003](adr/0003-decoder-symphonia.md)、OFL-1.1 と Ubuntu-font-1.0 は [ADR 0001](adr/0001-gui-eframe-egui.md)、BSD-1-Clause は [ADR 0010](adr/0010-engine-realtime.md)）。 W3C-20150513 と SunPro は、ソースの中の表示に限り [ADR 0051](adr/0051-license-notices.md) で認めた |
+| 個別に判断 | MPL-2.0、LGPL、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause、NCSA、BSL-1.0 | 採用前に ADR で、配布形態と義務を整理してから決める。MPL-2.0、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause は ADR で許可した（MPL-2.0 は [ADR 0003](adr/0003-decoder-symphonia.md)、OFL-1.1 と Ubuntu-font-1.0 は [ADR 0001](adr/0001-gui-eframe-egui.md)、BSD-1-Clause は [ADR 0010](adr/0010-engine-realtime.md)）。 W3C-20150513 と SunPro は、ソースの中の表示に限り [ADR 0051](adr/0051-license-notices.md) で認めた。 配る DLL に入る部品の MPL-2.0 (Eigen)、NCSA、BSL-1.0 は [ADR 0058](adr/0058-onnxruntime-webgpu.md) で許可した |
 | 使わない | GPL、AGPL（例：Rubber Band）、非商用限定、ライセンス不明 | 採用しない |
 
 - cargo-deny で許可するライセンスの一覧を設定し、CI で検査する。
 - Cargo.toml の各クレートに `license = "MIT"` を書く。
-- Microsoft の C ランタイム (静的ライブラリ) は MIT の対象外の例外とし、[ADR 0052](adr/0052-release-distribution.md) を根拠に、守る条件を満たして実行ファイルに入れて配る。
+- Microsoft の C ランタイム (静的ライブラリ) は MIT の対象外の例外とし、[ADR 0052](adr/0052-release-distribution.md) を根拠に、守る条件を満たして実行ファイルに入れて配る。 `onnxruntime.dll` に静的に入る Microsoft のランタイムも同じ扱いとする ([ADR 0058](adr/0058-onnxruntime-webgpu.md))。
+- `dxcompiler.dll` (Microsoft の DirectX Shader Compiler) は、Microsoft の条件が当たる可能性が残るため、MIT の対象外の例外とし、[ADR 0058](adr/0058-onnxruntime-webgpu.md) を根拠に、守る条件を満たして配布ZIPに入れて配る。
 - ASIO 対応は Steinberg ASIO SDK のライセンスがオープンソースでの再配布と合わないため、既定のビルドには含めない。
 - 配布ZIPには、依存ライブラリのライセンス表記一覧 (`THIRD-PARTY-NOTICES.txt`) を入れる。 MSI インストーラーを作るときも同じとする。
 
