@@ -1,0 +1,51 @@
+name: Build onnxruntime
+
+# 配布する ZIP に入れる onnxruntime.dll を作る。 手で起動する。 手順と検査は packaging/onnxruntime/build.ps1 (ADR 0058)。
+# 公開リポジトリの成果物は外から取れるので、keep_artifact を指定したときだけ残す。
+on:
+  workflow_dispatch:
+    inputs:
+      keep_artifact:
+        description: 作った DLL を成果物として残す
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # 配れるのは、ADR 0052 で条項を確かめた Visual Studio Enterprise 2022 で作ったものだけ
+    runs-on: windows-2022
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - name: 道具の版を出す
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $arguments = '-products', 'Microsoft.VisualStudio.Product.Enterprise', '-version', '[17.0,18.0)', '-latest', '-property'
+          $path = & $vswhere @arguments installationPath
+          "Visual Studio Enterprise: $(& $vswhere @arguments installationVersion)"
+          "MSVC: $((Get-ChildItem "$path\VC\Tools\MSVC").Name -join ', ')"
+          "Windows SDK: $((Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include").Name -join ', ')"
+      - name: onnxruntime.dll を作る
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # DLL には、ビルドしたフォルダの場所が入る。 リポジトリとユーザーのフォルダの外で作る
+          $work = (Test-Path 'D:\') ? 'D:\ort' : 'C:\ort'
+          "ORT_WORK=$work" >> $env:GITHUB_ENV
+          pwsh packaging/onnxruntime/build.ps1 -WorkDirectory $work
+      - name: DLL を成果物として残す
+        if: inputs.keep_artifact == true
+        uses: actions/upload-artifact@v7
+        with:
+          name: onnxruntime
+          path: |
+            ${{ env.ORT_WORK }}\out\onnxruntime.dll
+            ${{ env.ORT_WORK }}\out\onnxruntime.dll.sha256
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
