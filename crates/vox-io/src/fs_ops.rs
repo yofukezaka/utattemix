@@ -71,6 +71,11 @@ pub trait FileOps: Send + Sync {
         RealFileOps.create_new(path)
     }
 
+    /// 新しいファイルを、閉じるまでほかから開けず消せない形で作る (Windows の `share_mode(0)`)。 すでにあれば失敗する。
+    fn create_exclusive(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
+        RealFileOps.create_exclusive(path)
+    }
+
     /// すでにあるファイルの `offset` から `data` を上書きする (長さは変えない)。
     fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> io::Result<()> {
         RealFileOps.write_at(path, offset, data)
@@ -167,6 +172,17 @@ impl FileOps for RealFileOps {
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
         let file = OpenOptions::new().write(true).create_new(true).open(path)?;
         Ok(Box::new(file))
+    }
+
+    fn create_exclusive(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        Ok(Box::new(options.open(path)?))
     }
 
     fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> io::Result<()> {
@@ -362,6 +378,41 @@ mod tests {
             again.err().map(|e| e.kind()),
             Some(io::ErrorKind::AlreadyExists)
         );
+    }
+
+    #[test]
+    fn create_exclusive_writes_a_new_file_and_refuses_an_existing_one() {
+        let tmp = TempDir::new("fsops-create-exclusive");
+        let path = tmp.path().join("a.part");
+        let mut writer = NothingOverridden.create_exclusive(&path).unwrap();
+        writer.write_all(&[9, 8, 7]).unwrap();
+        drop(writer);
+        assert_eq!(std::fs::read(&path).ok(), Some(vec![9, 8, 7]));
+
+        let again = RealFileOps.create_exclusive(&path);
+        assert_eq!(
+            again.err().map(|e| e.kind()),
+            Some(io::ErrorKind::AlreadyExists)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_made_exclusive_cannot_be_opened_or_removed_until_it_is_closed() {
+        let tmp = TempDir::new("fsops-exclusive-held");
+        let path = tmp.path().join("a.part");
+        let writer = RealFileOps.create_exclusive(&path).unwrap();
+        // 32 は ERROR_SHARING_VIOLATION
+        let opened = File::open(&path).err().and_then(|e| e.raw_os_error());
+        assert_eq!(opened, Some(32));
+        let removed = std::fs::remove_file(&path)
+            .err()
+            .and_then(|e| e.raw_os_error());
+        assert_eq!(removed, Some(32));
+
+        drop(writer);
+        assert!(File::open(&path).is_ok());
+        assert!(std::fs::remove_file(&path).is_ok());
     }
 
     #[test]

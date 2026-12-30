@@ -19,6 +19,9 @@ mod instance_lock;
 mod load;
 #[cfg(test)]
 mod load_tests;
+mod model_files;
+#[cfg(test)]
+mod model_files_tests;
 #[cfg(test)]
 mod mp3_corrupt_tests;
 mod mp3_header;
@@ -74,6 +77,7 @@ pub use load::{
     LoadEnv, LoadOutcome, LoadRequest, default_cache_dir, hash_file, load_source,
     load_source_expecting,
 };
+pub use model_files::{FileState, IncomingFile, ModelCheck, ModelFiles, ReceiveError};
 pub use pins::{PcmPin, PcmPins, Removal};
 pub use pitch_marks_file::{
     decode_pitch_marks, encode_pitch_marks, pitch_marks_file_name, pitch_marks_hash,
