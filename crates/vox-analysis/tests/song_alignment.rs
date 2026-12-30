@@ -630,3 +630,63 @@ fn a_sample_rate_outside_the_range_panics() {
         assert!(result.is_err(), "{song_rate}、{karaoke_rate}");
     }
 }
+
+/// 長さ 240 秒の、ハ長調の 6 つの三和音 (C、Dm、Em、F、G、Am) だけを `seed` で並べた伴奏。
+/// 違う箇所の和音が似るので、長い曲では、誤った位置の候補が正しい位置と競う。
+fn diatonic(seed: u64) -> Vec<f32> {
+    let triads = [
+        [48.0, 52.0, 55.0],
+        [50.0, 53.0, 57.0],
+        [52.0, 55.0, 59.0],
+        [53.0, 57.0, 60.0],
+        [55.0, 59.0, 62.0],
+        [57.0, 60.0, 64.0],
+    ];
+    let mut spec = AccompanimentSpec::new(RATE, 240.0, BPM);
+    spec.chords = noise(seed, 1.0, 200)
+        .iter()
+        .map(|&x| {
+            let degree = ((f64::from(x) + 1.0) * 3.0).floor().min(5.0) as usize;
+            triads[degree].to_vec()
+        })
+        .collect();
+    spec.chord_gain = 3.0;
+    accompaniment(&spec).pcm
+}
+
+#[test]
+fn a_shorter_chain_with_another_tempo_is_not_adopted() {
+    // 短い版。 一番長い続きは競合に負け、次の続きは、テンポが違う誤った位置 (約 -126 秒) になる
+    let whole = diatonic(2);
+    let karaoke = joined(&[&whole[..at(56.0)], &whole[at(180.0)..at(212.0)]]);
+    let result = align(&with_melody(RATE, &whole), &karaoke);
+    assert_not_aligned(&result, &[SongMismatch::Ambiguous]);
+}
+
+#[test]
+fn a_right_position_is_not_reported_as_another_tempo() {
+    // (種、共通の部分の秒)。 原曲の 80 秒からの共通の部分が、カラオケの 40 秒からにある。
+    // 点の 1 回目の答えを常に採ると、どれも「テンポが違う」になる
+    let results: Vec<Result> = [(2, 48.0), (5, 56.0), (9, 56.0)]
+        .into_iter()
+        .map(|(seed, common): (u64, f64)| {
+            let whole = diatonic(seed);
+            let other = diatonic(seed + 100);
+            let karaoke = joined(&[
+                &other[..at(40.0)],
+                &whole[at(80.0)..at(80.0 + common)],
+                &other[at(40.0 + common)..],
+            ]);
+            align(&with_melody(RATE, &whole), &karaoke)
+        })
+        .collect();
+    assert!(
+        results.iter().any(|result| matches!(
+            result,
+            Some((SongAlignment::Aligned(songs), _))
+                if (songs.position.0 + 40.0).abs() <= 0.01
+                    && songs.tempo == SongTempo::Same
+        )),
+        "{results:?}"
+    );
+}

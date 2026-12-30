@@ -99,7 +99,7 @@ pub enum SongMismatch {
     NoCandidate,
     /// 一番長く合う範囲が短い。
     ShortMatch,
-    /// 競合する続きと見分けられない。
+    /// 競合する続きと見分けられないか、一番長く合う続きでないものを選んでテンポが違った。
     Ambiguous,
     /// 発音の強さで直せた点が足りない。
     NoOnset,
@@ -289,11 +289,26 @@ fn compare(
         None => return Some(Err(SongMismatch::NoOnset)),
     };
     details.competitor = competitor_at(position);
+    if tempo != SongTempo::Same && is_passed_over(&spans, chosen) {
+        return Some(Err(SongMismatch::Ambiguous));
+    }
     Some(Ok(AlignedSongs {
         position: Seconds(position),
         partial: is_partial(chain, span, &windows, &song_chroma, &karaoke_chroma),
         tempo,
     }))
+}
+
+/// `chosen` が、合わない理由を考えずに選ぶ続き (一番長く合うもの) でないか。
+///
+/// そういう続きは、テンポが同じときだけ採る。 一番長い続きが競合に負けたあとの次の続きは、誤った
+/// 位置のまま「テンポが違う」になることがある。 間違った位置へ動かさないことを、合う組を増やす
+/// ことより優先する。
+///
+/// 限界: テンポも構成も違う曲 (短い版など) で、正しい続きより長い続きが競合に負けると、正しい続き
+/// があっても「合わない」になる。
+fn is_passed_over(spans: &[Range<usize>], chosen: usize) -> bool {
+    choose_chain(spans, &vec![false; spans.len()]) != Some(chosen)
 }
 
 /// 続きの範囲の長さと競合から決まる「合わない」の理由。 合うなら `None`。

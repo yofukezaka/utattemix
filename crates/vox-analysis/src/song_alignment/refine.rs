@@ -10,7 +10,7 @@ use super::ROUNDING;
 use super::tuning::{
     REFINE_COARSE_LAG_SECONDS, REFINE_CORRELATION_MIN, REFINE_FINE_LAG_SECONDS,
     REFINE_HALF_WINDOW_SECONDS, REFINE_LINE_TOLERANCE_SECONDS, REFINE_NEIGHBOR_POINTS,
-    REFINE_POINT_STEP_SECONDS, REFINE_SIDE_POINTS, REFINE_SMOOTHING_FRAMES,
+    REFINE_POINT_STEP_SECONDS, REFINE_SIDE_POINTS, REFINE_SMOOTHING_FRAMES, TIME_POINT_MIN,
 };
 
 /// 原曲の時刻と、それに当たるカラオケの時刻 (秒)。
@@ -23,9 +23,11 @@ pub(crate) struct MatchedPoint {
 /// 原曲の `span_seconds` の中に点を置き、点ごとのカラオケの時刻を、発音の強さを重ねて求める。
 ///
 /// `predict` は、原曲の秒に当たるカラオケの秒の見込み。 1 回目は見込みに沿って広く探し、2 回目は
-/// 1 回目の答えから引き直した線 (`neighbor_lines`) と、その点の 1 回目の答えに沿って、点ごとに狭く
-/// 合わせ直し、相関が最も高い答えを採る。 合わない点は返さないので、点の数は
-/// 置いた数より少ないことがある。 返す点は `song` も `karaoke` も増える。
+/// 1 回目の答えから引き直した線 (`neighbor_lines`) に沿って、点ごとに狭く合わせ直し、相関が最も
+/// 高い答えを採る。 その点の 1 回目の答えは、残る点が `TIME_POINT_MIN` に満たずにやり直すときだけ、
+/// 線に加える。 いつも加えると、誤った 1 回目の答えが残り、テンポが同じ曲が「テンポが違う」になる
+/// ことがある。 線を 1 本も引けないのは点が 2 以下のときで、そのときもやり直しになる。 合わない点は
+/// 返さないので、点の数は置いた数より少ないことがある。 返す点は `song` も `karaoke` も増える。
 pub(crate) fn refine_points(
     song: &OnsetEnvelope,
     karaoke: &OnsetEnvelope,
@@ -53,33 +55,44 @@ pub(crate) fn refine_points(
         .collect();
 
     let reach = lag_steps(REFINE_FINE_LAG_SECONDS);
-    let second: Vec<MatchedPoint> = first
-        .iter()
-        .enumerate()
-        .filter_map(|(index, point)| {
-            // 予測に沿って合わせた (相関、カラオケの秒)。 使える山がなければ `None`
-            let matched = |predicted: &dyn Fn(f64) -> f64| {
-                let column = correlations(&song, &karaoke, point.song, predicted, reach);
-                let lag = accepted_lag(&column, reach)?;
-                Some((column[peak_of(&column).0], predicted(point.song) + lag))
-            };
-            // 自分の 1 回目のずれだけ動かした見込みも、常に試す。 端の誤った点に線が引かれても、
-            // 正しい 1 回目の答えを失わないため
-            let offset = point.karaoke - predict(point.song);
-            let own = matched(&|seconds| predict(seconds) + offset);
-            let best = neighbor_lines(&first, index)
-                .iter()
-                .filter_map(|line| matched(&|seconds| line.at(seconds)))
-                .chain(own)
-                // 相関が同じなら、先の見込み (線が先)
-                .reduce(|best, next| if next.0 > best.0 { next } else { best });
-            best.map(|(_, karaoke)| MatchedPoint {
-                song: point.song,
-                karaoke,
+    // `with_own` は、線に加えて、点の 1 回目の答えに沿っても合わせ直す
+    let second_pass = |with_own: bool| {
+        let second: Vec<MatchedPoint> = first
+            .iter()
+            .enumerate()
+            .filter_map(|(index, point)| {
+                // 予測に沿って合わせた (相関、カラオケの秒)。 使える山がなければ `None`
+                let matched = |predicted: &dyn Fn(f64) -> f64| {
+                    let column = correlations(&song, &karaoke, point.song, predicted, reach);
+                    let lag = accepted_lag(&column, reach)?;
+                    Some((column[peak_of(&column).0], predicted(point.song) + lag))
+                };
+                // 自分の 1 回目のずれだけ動かした見込み
+                let offset = point.karaoke - predict(point.song);
+                let own = with_own
+                    .then(|| matched(&|seconds| predict(seconds) + offset))
+                    .flatten();
+                let best = neighbor_lines(&first, index)
+                    .iter()
+                    .filter_map(|line| matched(&|seconds| line.at(seconds)))
+                    .chain(own)
+                    // 相関が同じなら、先の見込み (線が先)
+                    .reduce(|best, next| if next.0 > best.0 { next } else { best });
+                best.map(|(_, karaoke)| MatchedPoint {
+                    song: point.song,
+                    karaoke,
+                })
             })
-        })
-        .collect();
-    keep_increasing(drop_outliers(&second))
+            .collect();
+        keep_increasing(drop_outliers(&second))
+    };
+    let points = second_pass(false);
+    // 端の誤った点に線が引かれて、正しい 1 回目の答えを失うと、点が足りなくなる
+    if points.len() < TIME_POINT_MIN {
+        second_pass(true)
+    } else {
+        points
+    }
 }
 
 /// 点を置く原曲の時刻。 範囲の始まり + 4 秒から 5 秒おきに置き、最後に終わり − 4 秒を置く。
