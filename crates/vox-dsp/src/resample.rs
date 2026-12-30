@@ -213,6 +213,22 @@ impl StreamResampler {
         self.delay
     }
 
+    /// 出力を入力と同じ位置にそろえるための調整の量 `(lead, skip)`。 入力の前に `lead` フレームの無音を足し、
+    /// `render` の出力の先頭の `skip` フレームを捨てる。
+    ///
+    /// `latency_frames` は整数なので、`Fft` のブロックの大きさが奇数の組では、`render` が捨てる量だけだと
+    /// 半フレーム前後ずれる。 `Fft` の遅延は入力の `block_in / 2` (切り捨て) フレーム分なので、残りの
+    /// `block_in / 2` (切り上げ) フレームを足すと、遅延の合計がちょうど出力の 1 ブロックになる。
+    /// `Async` は `(0, 0)` (ずれは ±0.1 フレーム前後)。 ファイル全体を変換するときに使う。
+    pub fn alignment_frames(&self) -> (usize, usize) {
+        if !self.uses_fft {
+            return (0, 0);
+        }
+        // `FixedSync::Both` の入力のブロックは、いつも同じ大きさ
+        let block_in = self.kernel.input_frames_next();
+        (block_in.div_ceil(2), self.block_out - self.delay)
+    }
+
     /// 入力のバッファの大きさ (1 チャンネルあたりのフレーム数)。
     pub fn input_capacity_frames(&self) -> usize {
         self.input_capacity
@@ -412,6 +428,46 @@ mod tests {
             ],
             "{hashes:#018x?}"
         );
+    }
+
+    #[test]
+    fn padding_by_the_alignment_frames_puts_the_output_on_the_position_of_the_input() {
+        let tone = |frame: f64, rate: u32| {
+            0.5 * (std::f64::consts::TAU * 1000.0 * frame / f64::from(rate)).sin()
+        };
+        // 入力と出力のブロックが偶数の組と、どちらかが奇数の組
+        for (source_rate, target_rate) in [
+            (48000, 44100),
+            (44100, 48000),
+            (44100, 8000),
+            (384_000, 44100),
+            (32000, 44100),
+            (44101, 44100),
+        ] {
+            let mut resampler =
+                StreamResampler::new(source_rate, target_rate, 1, INPUT_BUFFER_FRAMES);
+            let (lead, skip) = resampler.alignment_frames();
+            let output = render_chunks(&mut resampler, 8, |n, frame| {
+                frame[0] = n
+                    .checked_sub(lead)
+                    .map_or(0.0, |n| tone(n as f64, source_rate) as f32);
+            });
+            // 音の始まりの立ち上がりを除く
+            let worst = output[skip..]
+                .iter()
+                .enumerate()
+                .skip(2000)
+                .map(|(n, sample)| (f64::from(*sample) - tone(n as f64, target_rate)).abs())
+                .fold(0.0, f64::max);
+            assert!(worst < 1e-3, "{source_rate} -> {target_rate}: {worst}");
+        }
+    }
+
+    #[test]
+    fn the_sinc_resampler_needs_no_alignment_frames() {
+        let resampler = StreamResampler::new(383_999, 8000, 1, INPUT_BUFFER_FRAMES);
+        assert!(!resampler.uses_fft());
+        assert_eq!(resampler.alignment_frames(), (0, 0));
     }
 
     #[test]

@@ -18,6 +18,13 @@ pub fn hann(len: usize) -> Vec<f64> {
     }
 }
 
+/// 周期のハン窓 `0.5 − 0.5 cos(2πn / len)`。
+pub fn hann_periodic(len: usize) -> Vec<f64> {
+    (0..len)
+        .map(|n| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / len as f64).cos())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,6 +41,15 @@ mod tests {
         assert!((window[3] - 0.5).abs() < 1e-12, "{}", window[3]);
         assert_eq!(hann(1), vec![1.0]);
         assert!(hann(0).is_empty());
+    }
+
+    #[test]
+    fn periodic_hann_has_known_values() {
+        let window = hann_periodic(4);
+        assert_eq!(window.len(), 4);
+        for (actual, expected) in window.iter().zip([0.0, 0.5, 1.0, 0.5]) {
+            assert!((actual - expected).abs() < 1e-12, "{window:?}");
+        }
     }
 
     #[test]

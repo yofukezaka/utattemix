@@ -25,6 +25,8 @@ vox-engine = { path = "../vox-engine" }
 vox-io = { path = "../vox-io" }
 vox-model = { path = "../vox-model" }
 vox-render = { path = "../vox-render" }
+# 分離の子のプロセスを、アプリと一緒に終わらせる (`child_job.rs`)。 docs/adr/0016-app-windows-sys.md
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 blake3 = "1"

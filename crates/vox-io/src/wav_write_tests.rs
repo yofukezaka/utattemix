@@ -1,4 +1,4 @@
-//! WAV の形式と大きさのテスト (f145 の W7、W8)。 期待値は literal で書く。
+//! WAV の形式と大きさ (f145 の W7、W8)、独自のチャンクを持つ直接の書き込みのテスト。 期待値は literal で書く。
 
 // 24 bit の最大値の値 (0.99999988079071044921875) などをそのまま literal で書く。 f32 で正確に表せる値である
 #![allow(clippy::excessive_precision)]
@@ -8,9 +8,9 @@ use std::fs;
 use crate::decode::AudioFormat;
 use crate::fs_ops::RealFileOps;
 use crate::test_support::TempDir;
-use crate::wav_export::{WavExportError, export_wav};
+use crate::wav_export::{WavBodyError, WavExportError, export_wav, write_wav};
 use crate::wav_export_tests::{bits, decode, export, no_leftover, spec};
-use crate::wav_write::{WAV_MAX_FILE_SIZE, WavFormat, WavSamples, WavSpec};
+use crate::wav_write::{WAV_MAX_FILE_SIZE, WavChunk, WavFormat, WavSamples, WavSpec};
 
 // ---- 見出し ----
 
@@ -257,4 +257,225 @@ fn w8_file_size_is_none_above_the_limit() {
     assert_eq!(spec(WavFormat::Int24, 1, 1_431_655_751).file_size(), None);
     assert_eq!(spec(WavFormat::Int16, 2, u64::MAX).file_size(), None);
     assert_eq!(spec(WavFormat::Float32, 1, u64::MAX / 4).file_size(), None);
+}
+
+// ---- 独自のチャンクを持つ直接の書き込み ----
+
+const CHUNK: WavChunk<'static> = WavChunk {
+    id: *b"utsp",
+    body: b"abc",
+};
+
+/// `samples` を 1 回で、`path` に直接書く。
+fn write(
+    path: &std::path::Path,
+    spec: &WavSpec,
+    chunk: Option<&WavChunk<'_>>,
+    samples: WavSamples<'_>,
+) -> Result<(), WavExportError<&'static str>> {
+    write_wav(path, spec, chunk, |writer| {
+        writer.write(samples)?;
+        Ok(())
+    })
+}
+
+#[test]
+fn write_wav_puts_the_chunk_before_data() {
+    let dir = TempDir::new("wav-chunk");
+    let dest = dir.path().join("out.wav");
+    // 長いファイルが先にあっても、後ろが残らずに上書きされる
+    fs::write(&dest, [0x55u8; 100]).expect("書ける");
+
+    let result = write(
+        &dest,
+        &spec(WavFormat::Int16, 1, 2),
+        Some(&CHUNK),
+        WavSamples::Int(&[1, -2]),
+    );
+
+    assert!(result.is_ok(), "{result:?}");
+    let expected: [u8; 60] = [
+        b'R', b'I', b'F', b'F', 52, 0, 0, 0, b'W', b'A', b'V', b'E', //
+        b'f', b'm', b't', b' ', 16, 0, 0, 0, //
+        1, 0, 1, 0, // 整数の PCM、1 チャンネル
+        0x80, 0xBB, 0x00, 0x00, // 48000
+        0x00, 0x77, 0x01, 0x00, // 96000 バイト毎秒
+        2, 0, 16, 0, // 1 フレーム 2 バイト、16 bit
+        b'u', b't', b's', b'p', 3, 0, 0, 0, b'a', b'b', b'c', 0, // 奇数なので詰め物
+        b'd', b'a', b't', b'a', 4, 0, 0, 0, //
+        0x01, 0x00, 0xFE, 0xFF,
+    ];
+    assert_eq!(fs::read(&dest).ok(), Some(expected.to_vec()));
+}
+
+#[test]
+fn write_wav_puts_the_chunk_of_a_float_file_between_fact_and_data() {
+    let dir = TempDir::new("wav-chunk-float");
+    let dest = dir.path().join("out.wav");
+
+    let result = write(
+        &dest,
+        &spec(WavFormat::Float32, 1, 1),
+        Some(&CHUNK),
+        WavSamples::Float(&[1.5]),
+    );
+
+    assert!(result.is_ok(), "{result:?}");
+    let expected: [u8; 74] = [
+        b'R', b'I', b'F', b'F', 66, 0, 0, 0, b'W', b'A', b'V', b'E', //
+        b'f', b'm', b't', b' ', 18, 0, 0, 0, //
+        3, 0, 1, 0, // 浮動小数点、1 チャンネル
+        0x80, 0xBB, 0x00, 0x00, // 48000
+        0x00, 0xEE, 0x02, 0x00, // 192000 バイト毎秒
+        4, 0, 32, 0, // 1 フレーム 4 バイト、32 bit
+        0, 0, // 拡張の大きさ
+        b'f', b'a', b'c', b't', 4, 0, 0, 0, 1, 0, 0, 0, // 1 フレーム
+        b'u', b't', b's', b'p', 3, 0, 0, 0, b'a', b'b', b'c', 0, // 奇数なので詰め物
+        b'd', b'a', b't', b'a', 4, 0, 0, 0, //
+        0x00, 0x00, 0xC0, 0x3F,
+    ];
+    assert_eq!(fs::read(&dest).ok(), Some(expected.to_vec()));
+}
+
+#[test]
+fn write_wav_without_a_chunk_equals_export_wav() {
+    let dir = TempDir::new("wav-no-chunk");
+    for (format, samples) in [
+        (WavFormat::Int16, WavSamples::Int(&INT16[..6])),
+        (WavFormat::Float32, WavSamples::Float(&FLOAT[..6])),
+    ] {
+        let spec = spec(format, 2, 3);
+        let exported = dir.path().join(format!("{format:?}-export.wav"));
+        let written = dir.path().join(format!("{format:?}-write.wav"));
+
+        let first = export(&RealFileOps, &exported, &spec, samples);
+        let second = write(&written, &spec, None, samples);
+
+        assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+        assert_eq!(
+            fs::read(&written).ok(),
+            fs::read(&exported).ok(),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_with_a_chunk_is_read_by_the_decoder() {
+    let dir = TempDir::new("wav-chunk-decode");
+    for (format, samples, expected) in [
+        (
+            WavFormat::Int16,
+            WavSamples::Int(&INT16[..6]),
+            &INT16_READ[..6],
+        ),
+        (
+            WavFormat::Float32,
+            WavSamples::Float(&FLOAT[..6]),
+            &FLOAT[..6],
+        ),
+    ] {
+        let dest = dir.path().join(format!("{format:?}.wav"));
+
+        let result = write(&dest, &spec(format, 2, 3), Some(&CHUNK), samples);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            decode(&dest).map(|(_, samples)| bits(&samples)),
+            Some(bits(expected)),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn write_wav_reports_a_missing_folder() {
+    let dir = TempDir::new("wav-chunk-folder");
+    let dest = dir.path().join("missing").join("out.wav");
+
+    let result = write(
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        Some(&CHUNK),
+        WavSamples::Int(&[1]),
+    );
+
+    assert!(
+        matches!(result, Err(WavExportError::Write(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn write_wav_counts_the_chunk_in_the_size_limit() {
+    let dir = TempDir::new("wav-chunk-limit");
+    let dest = dir.path().join("out.wav");
+    let chunk = WavChunk {
+        id: *b"utsp",
+        body: b"ab",
+    };
+    let stop = |frames: u64| {
+        write_wav(
+            &dest,
+            &spec(WavFormat::Int16, 2, frames),
+            Some(&chunk),
+            |_| Err(WavBodyError::Stopped("stop")),
+        )
+    };
+
+    // どれもチャンクがなければ上限に収まる。 チャンクの 10 バイトを足すと超える
+    for frames in [1_073_741_812, 1_073_741_811] {
+        let result = stop(frames);
+        assert!(
+            matches!(result, Err(WavExportError::TooLarge)),
+            "{frames}: {result:?}"
+        );
+        assert!(!dest.exists(), "{frames}");
+    }
+    // 1 フレーム少なければ収まるので、書き始める
+    let result = stop(1_073_741_810);
+    assert!(
+        matches!(result, Err(WavExportError::Stopped("stop"))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn write_wav_reports_a_frame_count_mismatch() {
+    let dir = TempDir::new("wav-chunk-frames");
+
+    let result = write(
+        &dir.path().join("out.wav"),
+        &spec(WavFormat::Int16, 1, 2),
+        Some(&CHUNK),
+        WavSamples::Int(&[1]),
+    );
+
+    assert!(
+        matches!(
+            result,
+            Err(WavExportError::FrameCount {
+                expected: 2,
+                actual: 1
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn write_wav_returns_the_stop_reason() {
+    let dir = TempDir::new("wav-chunk-stop");
+
+    let result = write_wav(
+        &dir.path().join("out.wav"),
+        &spec(WavFormat::Int16, 1, 2),
+        Some(&CHUNK),
+        |_| Err(WavBodyError::Stopped("stop")),
+    );
+
+    assert!(
+        matches!(result, Err(WavExportError::Stopped("stop"))),
+        "{result:?}"
+    );
 }

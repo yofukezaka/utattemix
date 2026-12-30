@@ -57,6 +57,7 @@ use crate::pitch_correction::PitchStrength;
 use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
+use crate::process_separator::ProcessSeparator;
 use crate::project_session::{
     OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, generated_sources,
     referenced_source_hashes, run_save, same_folder,
@@ -81,6 +82,7 @@ use crate::vocal_alignment::{
 };
 use crate::vocal_alignment_job::{AlignOutput, VocalAligner, VocalAlignmentJob};
 use crate::vocal_alignment_store::VocalAlignmentStore;
+use crate::vocal_separator::VocalSeparator;
 use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
@@ -199,6 +201,8 @@ pub struct SessionConfig {
     pub karaoke_analyzer: Option<Arc<dyn KaraokeAnalyzer + Send + Sync>>,
     /// 歌い出しの探索の計算 (既定の `None` は本物の計算)。 テストが、止める・決めた結果を返す実装を差し込む。
     pub vocal_aligner: Option<Arc<dyn VocalAligner + Send + Sync>>,
+    /// GPU の調べと分離の口 (既定は、アプリの隣の `vox-separator.exe`)。 テストは偽物を与える。
+    pub vocal_separator: Arc<dyn VocalSeparator>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -223,6 +227,7 @@ impl Default for SessionConfig {
             analysis_estimator: None,
             karaoke_analyzer: None,
             vocal_aligner: None,
+            vocal_separator: Arc::new(ProcessSeparator::beside_current_exe()),
         }
     }
 }
@@ -3138,6 +3143,11 @@ impl Session {
             self.finish_forced_autosave(succeeded);
         }
         self.advance_recovery();
+    }
+
+    /// GPU の調べと分離の口。 裏のジョブに持たせて呼ぶ。
+    pub fn vocal_separator(&self) -> Arc<dyn VocalSeparator> {
+        Arc::clone(&self.config.vocal_separator)
     }
 
     /// 自動保存の状態。 自動保存を組み込んでいなければ `Ok`。

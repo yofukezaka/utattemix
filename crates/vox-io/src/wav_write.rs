@@ -1,5 +1,5 @@
 //! WAV の書き込みの形式と大きさ。 見出しと、サンプルをバイト列にして出力に渡すところまでを持つ。
-//! 一時ファイルと置き換えは `wav_export` が持つ。
+//! ファイルの作り方 (一時ファイルと置き換え、直接の書き込み) は `wav_export` が持つ。
 
 use std::io::{self, Write};
 
@@ -54,11 +54,17 @@ pub struct WavSpec {
 impl WavSpec {
     /// ファイル全体の大きさ。 上限を超えるときは None。
     pub fn file_size(&self) -> Option<u64> {
+        self.file_size_with(None)
+    }
+
+    /// 独自のチャンクを足したファイル全体の大きさ。 上限を超えるときは None。
+    pub(crate) fn file_size_with(&self, chunk: Option<&WavChunk<'_>>) -> Option<u64> {
         let data = self.data_size()?;
         // データの大きさが奇数なら、詰め物の 1 バイトが要る
         let size = data
             .checked_add(data % 2)?
-            .checked_add(self.format.header_len())?;
+            .checked_add(self.format.header_len())?
+            .checked_add(chunk.map_or(0, WavChunk::file_len))?;
         (size <= WAV_MAX_FILE_SIZE).then_some(size)
     }
 
@@ -72,8 +78,8 @@ impl WavSpec {
         self.frames.checked_mul(self.block_align())
     }
 
-    /// `data` の本体より前のバイト列。 `file_size` は `WavSpec::file_size` の値。
-    fn header(&self, file_size: u64) -> Vec<u8> {
+    /// `data` の本体より前のバイト列。 `file_size` は `WavSpec::file_size_with` の値。
+    fn header(&self, file_size: u64, chunk: Option<&WavChunk<'_>>) -> Vec<u8> {
         // 大きさの欄は、`file_size` が上限以下なので 32 bit に収まる
         let size_field = |size: u64| (size as u32).to_le_bytes();
         let block_align =
@@ -109,9 +115,32 @@ impl WavSpec {
             header.extend_from_slice(&4u32.to_le_bytes());
             header.extend_from_slice(&size_field(self.frames));
         }
+        if let Some(chunk) = chunk {
+            header.extend_from_slice(&chunk.id);
+            header.extend_from_slice(&size_field(chunk.body.len() as u64));
+            header.extend_from_slice(chunk.body);
+            if !chunk.body.len().is_multiple_of(2) {
+                header.push(0);
+            }
+        }
         header.extend_from_slice(b"data");
         header.extend_from_slice(&size_field(self.frames * self.block_align()));
         header
+    }
+}
+
+/// `data` の前に置く、独自のチャンク。
+#[derive(Debug, Clone, Copy)]
+pub struct WavChunk<'a> {
+    pub id: [u8; 4],
+    pub body: &'a [u8],
+}
+
+impl WavChunk<'_> {
+    /// ファイルの中で占めるバイト数 (識別子、大きさの欄、本体、詰め物)。
+    fn file_len(&self) -> u64 {
+        let body = self.body.len() as u64;
+        8 + body + body % 2
     }
 }
 
@@ -122,13 +151,13 @@ pub enum WavSamples<'a> {
     Float(&'a [f32]),
 }
 
-/// 書き込みが失敗したので、続けられない。 失敗の中身は書き込み口が覚えていて、`export_wav` が返す。
+/// 書き込みが失敗したので、続けられない。 失敗の中身は書き込み口が覚えていて、呼んだ書き込みの関数が返す。
 #[derive(Debug)]
 pub struct WavWriteStopped {
     _private: (),
 }
 
-/// WAV のサンプルの書き込み口。 `export_wav` の `body` に渡す。
+/// WAV のサンプルの書き込み口。 `export_wav` と `write_wav` の `body` に渡す。
 ///
 /// 見出しとサンプルは、まとめてから出力に渡す。 出力の失敗は最初のものを覚え、その後は何も書かない。
 pub struct WavWriter<'a> {
@@ -144,17 +173,18 @@ pub struct WavWriter<'a> {
 }
 
 impl<'a> WavWriter<'a> {
-    /// `file_size` は `spec.file_size()` の値。 `spec.channels` は 1 以上。
+    /// `file_size` は `spec.file_size_with(chunk)` の値。 `spec.channels` は 1 以上。
     pub(crate) fn new(
         out: &'a mut (dyn Write + Send),
         spec: &WavSpec,
         file_size: u64,
+        chunk: Option<&WavChunk<'_>>,
     ) -> WavWriter<'a> {
         WavWriter {
             out,
             format: spec.format,
             channels: spec.channels,
-            buffer: spec.header(file_size),
+            buffer: spec.header(file_size, chunk),
             frames: 0,
             failure: None,
         }
