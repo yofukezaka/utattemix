@@ -26,6 +26,7 @@ mod cache_job_tests;
 mod cache_limit;
 #[cfg(test)]
 mod cache_limit_tests;
+mod child_job;
 mod clock;
 mod command;
 mod compare;
@@ -101,6 +102,9 @@ mod plan_elements;
 mod playback;
 #[cfg(test)]
 mod playback_tests;
+mod process_separator;
+#[cfg(test)]
+mod process_separator_tests;
 mod project_session;
 #[cfg(test)]
 mod project_sources_recovery_tests;
@@ -183,6 +187,7 @@ mod vocal_alignment_job_tests;
 mod vocal_alignment_store;
 #[cfg(test)]
 mod vocal_alignment_tests;
+mod vocal_separator;
 mod worker_pool;
 mod write_worker;
 
@@ -229,6 +234,7 @@ pub use pitch_correction::{
     overwritable_note_count_of, pitch_correction_counts,
 };
 pub use playback::{MIN_LOOP_RANGE_SECONDS, Notice};
+pub use process_separator::ProcessSeparator;
 pub use project_session::ProjectOpenFailure;
 pub use recent_projects::{
     MAX_RECENT_PROJECTS, RECENT_PROJECTS_FILE, RecentOp, RecentProjects, RecentProjectsWriter,
@@ -250,6 +256,9 @@ pub use timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop};
 pub use timing_record::has_timing_off_the_lines;
 pub use vocal_alignment::{AlignmentReport, ReportOutcome, VocalPosition, VocalPositionKind};
 pub use vocal_alignment_job::VocalAligner;
+pub use vocal_separator::{
+    GpuAdapter, SeparationDevice, SeparationError, SeparationRequest, VocalSeparator,
+};
 pub use vox_analysis::{
     AlignmentPeak, AlignmentSearch, AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track,
     KeyAnalysis, KeyCandidate, NoAlignment, Pyin, ShiftRange, TempoAnalysis,
@@ -278,12 +287,13 @@ pub use vox_model::{
     CurveOverride, CurveSpan, Document, Estimated, ExpressionTag, FrameClass, FrameCount,
     FrameOffset, Grid, GridBeat, GridPosition, KeyChoice, KeyMode, Layered, MusicalKey, Note,
     NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
-    PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines, ResolvedNote, Seconds, SnapUnit,
-    SongKey, SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin,
-    TempoSection, TempoSections, TimeMap, TimeSignature, TimingLayers, TimingRecord, Track,
-    TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
-    VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis, corrected_center,
-    correction_target, pitch_target_centers, track_name_from_file_name,
+    PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines, ResolvedNote, SEPARATION_MODELS,
+    Seconds, SeparationModel, SnapUnit, SongKey, SongTempo, Source, SourceFrame, SourceHash,
+    SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeMap, TimeSignature,
+    TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
+    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
+    corrected_center, correction_target, pitch_target_centers, separation_model,
+    track_name_from_file_name,
 };
 // vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
 #[cfg(any(test, feature = "test-hooks"))]

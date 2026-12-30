@@ -1,0 +1,33 @@
+[package]
+name = "vox-separator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Separates a song into vocals and accompaniment in its own process."
+
+[dependencies]
+vox-dsp = { path = "../vox-dsp" }
+vox-io = { path = "../vox-io" }
+vox-model = { path = "../vox-model" }
+serde_json = "1.0.157"
+# 推論。 ONNX Runtime の DLL は実行時に読むので、ビルドでは何も取りに行かない。 docs/adr/0058-onnxruntime-webgpu.md
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31", "webgpu"] }
+# GPU の一覧 (DXGI、D3D12)、DLL の読み込み、プロセスの終了。 docs/adr/0061-separator-windows.md
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+
+[dev-dependencies]
+blake3 = "1"
+vox-testkit = { path = "../vox-testkit" }
+# アプリの側の口の確かめ (`tests/process.rs`)。 `test-hooks` は `probe` を打ち切る時間を短くするのに使う
+vox-core = { path = "../vox-core", features = ["test-hooks"] }
+tracing = "0.1"
+# 子のプロセスが、自分の優先度とコンソールを調べる (`tests/process.rs`)。 失敗したテストが、残った
+# ダイアログを閉じる (`tests/executable.rs`)
+windows = { version = "0.62", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+# 実行ファイルを写すと偽物の `vox-separator.exe` にもなるので、自分で `main` を持つ
+[[test]]
+name = "process"
+harness = false

@@ -30,8 +30,8 @@ use crate::registry::SourceRegistry;
 use crate::test_doubles::clock::FakeClock;
 use crate::test_doubles::stop::{StopHandle, StopPoint, StopSignal};
 use crate::{
-    JobId, KeyMode, MusicalKey, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent,
-    SettingsFs, TrackId, TrackRole,
+    JobId, KeyMode, MusicalKey, ObserverHook, ProcessSeparator, RealSettingsFs, Session,
+    SessionConfig, SessionEvent, SettingsFs, TrackId, TrackRole,
 };
 
 /// 待ちの上限。 同期はチャンネルと条件変数で取り、この時間は止まったテストを失敗させるためだけに使う。
@@ -166,6 +166,8 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         analysis_estimator: None,
         karaoke_analyzer: None,
         vocal_aligner: None,
+        // 分離を扱わないテストが、実行ファイルを起動しないようにする
+        vocal_separator: Arc::new(ProcessSeparator::new(PathBuf::new())),
     }
 }
 

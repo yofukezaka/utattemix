@@ -10,33 +10,35 @@
 
 ```text
 vox-app（GUI）
-  └─ vox-core（編集セッション・Undo/Redo・ジョブ管理・GUI向けAPI） ── vox-separator（未作成。別プロセス）
+  └─ vox-core（編集セッション・Undo/Redo・ジョブ管理・GUI向けAPI） ┄┄ 別プロセスの vox-separator.exe を起動する
        ├─ vox-analysis → vox-dsp、vox-model
        ├─ vox-render   → vox-dsp、vox-model
        ├─ vox-engine   → vox-dsp、vox-model
        ├─ vox-io       → vox-model
        ├─ vox-dsp
        └─ vox-model
+
+vox-separator（ボーカル分離の別プロセス） → vox-dsp、vox-io、vox-model
 ```
 
-「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートである。枝の下も、上のクレートが `[dependencies]` に持つクレートである（未作成の vox-separator を除く）。
+「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートである。枝の下も、上のクレートが `[dependencies]` に持つクレートである。vox-core は vox-separator にクレートとして依存せず、実行ファイルを起動するだけである（`## ボーカル分離`）。
 
-- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。vox-dsp と vox-analysis は Phase 2 の round 1 で作る。まだ作っていない vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
+- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。vox-dsp と vox-analysis は Phase 2 の round 1 で作る。vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 
 ## クレート構成
 
 | クレート | 責務 | 依存してよいもの | 状態 |
 | --- | --- | --- | --- |
-| vox-model | ドキュメントのデータ型（トラック、音符、テンポマップ、同期マップ）、時間と音高の型（`### 時間と音高の型`）と不変条件。I/O・GUI・DSPを持たない純粋なデータ | serde のみ | Phase 1 で作成 |
-| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、YIN の差分関数（FFT）、PSOLA（音高だけを変える `psola_shift`、音高と長さを 1 回で変える `psola_stretch`）、間の伸縮（`gap_shrink`・`gap_extend`）、クロスフェード、リサンプル、書き出しの左右の平均・絶対値の最大・下げる量・整数化とディザ（`mix_to_mono`・`PeakMeter`・`Attenuation`・`Quantizer`）、長い実数列の振幅スペクトル（`real_magnitudes`）） | rustfft、realfft、rubato | Phase 2 で作成 |
+| vox-model | ドキュメントのデータ型（トラック、音符、テンポマップ、同期マップ）、時間と音高の型（`### 時間と音高の型`）と不変条件、分離モデルの一覧（`SEPARATION_MODELS`）と使える GPU の判定。I/O・GUI・DSPを持たない純粋なデータ | serde のみ | Phase 1 で作成 |
+| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、YIN の差分関数（FFT）、PSOLA（音高だけを変える `psola_shift`、音高と長さを 1 回で変える `psola_stretch`）、間の伸縮（`gap_shrink`・`gap_extend`）、クロスフェード、リサンプル、書き出しの左右の平均・絶対値の最大・下げる量・整数化とディザ（`mix_to_mono`・`PeakMeter`・`Attenuation`・`Quantizer`）、長い実数列の振幅スペクトル（`real_magnitudes`）、複素数の STFT と逆変換（`ComplexStft`）、端の反射の足し方（`reflect_pad`・`reflected_sample`）） | rustfft、realfft、rubato | Phase 2 で作成 |
 | vox-analysis | F0推定、音符分割、発音検出、カラオケの発音の強さ、拍・テンポ推定、キー推定、歌い出しの合う位置の計算、DTW同期 | vox-dsp、vox-model、rayon | Phase 2 で作成 |
 | vox-render | ドキュメントから音声を作る。セグメント分割、レンダリング、キャッシュ | vox-dsp、vox-model | Phase 1 で作成 |
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー、書き出し用のミックス（`ExportMixer`。再生と同じミキサーとリサンプラーを、オーディオコールバックの外で動かす）。レンダリング済みバッファを読むだけ | vox-model、vox-dsp、cpal、arc-swap、rtrb、assert_no_alloc | Phase 1 で作成 |
-| vox-io | 音声のデコード、WAV の書き込み（一時ファイルに書いて置き換える `export_wav` と、一時ファイルを消すことを呼ぶ側に任せる `export_wav_with_remover`。書き出しのジョブが使うのは後者）、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
-| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI、書き出し（内容の決定、書き出し専用の列 `ExportContent`・`ExportAudio`、書き出しのジョブ、使用中の音源の一覧。vox-dsp の整数化と vox-io の WAV の書き込みをつなぐ）。ワーカープール（rayon のスレッドプール）を作る | vox-model、vox-dsp、vox-analysis、vox-render、vox-engine、vox-io、rayon | Phase 1 で作成 |
+| vox-io | 音声のデコード、WAV の書き込み（一時ファイルに書いて置き換える `export_wav` と、一時ファイルを消すことを呼ぶ側に任せる `export_wav_with_remover`。書き出しのジョブが使うのは後者）、独自のチャンクを持つ WAV の直接の書き込み（`write_wav`）、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
+| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI、書き出し（内容の決定、書き出し専用の列 `ExportContent`・`ExportAudio`、書き出しのジョブ、使用中の音源の一覧。vox-dsp の整数化と vox-io の WAV の書き込みをつなぐ）、分離の口（`VocalSeparator` と、別プロセスを使う `ProcessSeparator`）。ワーカープール（rayon のスレッドプール）を作る | vox-model、vox-dsp、vox-analysis、vox-render、vox-engine、vox-io、rayon | Phase 1 で作成 |
 | vox-app | egui/eframe による GUI。実行ファイル名は `utattemix.exe` (`Cargo.toml` の `[[bin]] name = "utattemix"`。パッケージ名は `vox-app` のまま) | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
 | vox-testkit | テストとベンチマークが使う合成信号（正弦波、倍音を持つ音、グライド、ビブラート、パルス列、乱数波形、無音、フォルマントを持つ母音、打楽器と和音の伴奏）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
-| vox-separator | ボーカル分離を行う別プロセスの実行ファイル | ort | 未作成 |
+| vox-separator | ボーカル分離を行う別プロセスの実行ファイル `vox-separator.exe`（`## ボーカル分離`） | vox-model、vox-dsp、vox-io、ort、windows、serde_json | Phase 4 で作成 |
 
 - 機能クレート（vox-analysis、vox-render、vox-engine、vox-io）どうしは互いに依存しない。
 - vox-testkit はテストとベンチマークだけが使う。どのクレートの `[dependencies]` にも入れず、`[dev-dependencies]` にだけ入れる。製品のバイナリには入らない。`publish = false` とする（[ADR 0025](adr/0025-criterion-and-testkit.md)）。
@@ -610,7 +612,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 | 歌い出しの位置 | カラオケの発音の強さの曲線に、ボーカルの音符の始まりと有声の区間の始まりを重ね、ずらした位置ごとの得点の山を探す。テンポと和音は使わない | — | 合う位置（ずらす量）と合い具合、ほかの候補（最大 2 つ）。合う位置がなければ理由を返す |
 | キー差の推定 | 両ボーカルの有声区間のセントをオクターブで畳んだヒストグラムの循環相互相関 | — | 移調量（半音）。オクターブ差は中央値の差から決める |
 | 時間軸同期 | 特徴量（移調補正後のピッチ、有声/無声、スペクトル包絡）に DTW。帯域制約と多段解像度で計算量を抑える | — | 単調な対応マップ、音符どうしの対応表 |
-| ボーカル分離 | 別プロセスで ONNX の分離モデルを実行 | モデルは差し替え可能 | 分離したボーカル音声 |
+| ボーカル分離 | 別プロセスで ONNX の分離モデル（Mel-Band RoFormer の蒸留版と本家版）を実行（`## ボーカル分離`） | モデルは一覧に足せる | 分離したボーカルとカラオケの音声 |
 
 - 発音検出は Phase 2 で作り、音符分割の内部でだけ使う（[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）。発音位置の表示と修正（f123）は、解析の値を別に持たず、音符の始まりを手で直す形で行う（`## 編集と Undo/Redo`、`## GUI の実装`）。
 - カラオケの解析（`analyze_tempo`。vox-analysis）：入力はモノラルの PCM、サンプルレート（8000 Hz 以上 384000 Hz 以下）、`AnalysisProgress` で、結果は `TempoAnalysis`（`Detected` は `TempoSections`、`Undetectable` は「判定できない」）。キャンセルされたら結果を返さない。区切りの時刻は PCM の先頭を 0 とする秒で、どの区切りにも判定のままの印を付ける。並列にするのは STFT のフレームと 20 秒の窓ごとの写像だけで、同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。アプリからは、判定のジョブ（`## スレッド設計`）が呼ぶ。手法と理由は [ADR 0044](adr/0044-karaoke-analysis-method.md)、値は、テンポの判定だけのものが `crates/vox-analysis/src/tempo/tuning.rs`、カラオケの解析で共通のもの（発音の強さ、音量のそろえ方、判定できる最短の長さ）が `crates/vox-analysis/src/karaoke_tuning.rs` にある。半分の速さの確認の 2 つの値（比の下限の 0.8 と、前後の 3 ビン）の根拠は [遅い曲の design doc](superpowers/specs/2026-12-23-slow-tempo-design.md) の `### 数値` にある。そのほかの確定した値と根拠は [design doc](superpowers/specs/2026-12-22-phase3-tempo-key-offset-design.md) の `### 判定と探索の数値` にあり、この値は f128（#256）が手元の曲を製品の処理で測り、初期値を変えずに確定した（[測定の記録](thoughts/2026-12-23-analysis-measurement.md)。以下「f128 の測定」はこの記録を指す）。f128 では、値を変えた比較はしていない。
@@ -671,8 +673,80 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
 - ピッチマークの求め方（`estimate_pitch_marks`。vox-analysis）：入力はモノラルの PCM（ステレオは 2 チャンネルの平均）、サンプルレート、解析のフレームの値（`AnalysisFrames`）、`AnalysisProgress` で、キャンセルされたら結果を返さない。連続した有声のフレーム（`FrameClass::Voiced`）の区間（有声の区間）ごとに、順に（並列にせず）求める。特徴は、最初のマークでは波形の正の極大（最大値のサンプル）、2 つ目以降のマークでは直前の 1 周期の波形との正規化相関とする（低域通過はかけない）。有声の区間がフレームの番号 i 以上 j 以下で、ホップが hop のとき、区間の始まりを a = i × hop、終わりを b = min((j + 1) × hop, 音源のフレーム数)（含まない）とし、T(x) を x / hop 番目のフレームの F0（セント → Hz：440 × 2^((セント − 6900) / 1200)）の周期（サンプルレート ÷ 周波数。四捨五入、最小 1）とする。最初のマークは [a, min(a + T(a), b)) の最大値の位置とする（同じ値は先頭の位置を採り、有限でないサンプルは最小として扱う）。2 つ目以降のマークは、直前のマーク p から、予測 q = p + T(p) を中心とする [q − ⌊T(p)/4⌋, q + ⌊T(p)/4⌋] を (p, b) に切った範囲 [low, high] のうち、さらに予測 q を中心に [q − e, q + e]（e = N − T(p) − q。N は音源のフレーム数）に絞った候補 c から選ぶ。e は、q より後ろで候補の窓 [c, c + T(p)) が PCM に収まる幅で、絞られるのは PCM の終わりの近くだけである（窓は区間の外のサンプルを読んでよい）。選ぶ位置は、窓 [p, p + T(p)) と窓 [c, c + T(p)) の正規化相関 r(c) = Σ x[p + k] · x[c + k] / √(Σ x[p + k]² · Σ x[c + k]²)（k は 0 以上 T(p) 未満。平均は引かない）が最大の候補とする。窓の長さはどの候補でも T(p) とし、波形の山の高さは使わない。有限でないサンプルは 0 として扱い、分母が 0 の候補は r = 0 とし、r が同じ値なら先頭の位置を採る。r の最大が 0 以下（範囲がどこも無音のときを含む）か、e が 0 未満なら、予測 q を次のマークにする。q が b 以上になったら区間を終える。区間の端のマークも同じ規則で置き、特別に扱わない。マークは区間の中（元音源時刻 a 以上 b 未満）にだけ置くので、元音源時刻の順に狭義に増え、音源のフレーム数より小さい。マークは、隣り合う周期の間でそろった位置（直前の 1 周期の波形といちばん形が揃う位置）にある。周期がサンプル数で整数にならない音などでは、長い区間で、周期の中の位置が端数ぶんずつ動く。求め方の版（`PITCH_MARK_METHOD_VERSION`）は 2 で、結果が変わる変更をするたびに 1 増やす。版 1 は、2 つ目以降のマークを波形の最大値の位置に置き、1 周期に同じくらいの高さの山が複数あると別の山へ乗り移った（[ADR 0032](adr/0032-pitch-marks-by-normalized-correlation.md)）。保存したピッチマークは、版 2 以上なら版が変わっても求め直さずに使う（保存済みのプロジェクトの音を変えないため。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。版 1 だけは、開くときに捨てて求め直す（版 1 のマークで音を作ったことはないため。ADR 0032、`## 永続化`）。同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す（ファイルの名前が内容のハッシュで決まるため）。声が終わった後も、解析のフレーム（切り出す区間が i × hop より前から始まる）は数フレーム有声になりうるため、その区間の無音に近い波形にもマークを置く（完全な無音では、相関がすべて 0 なので予測 q に置く）。再生に使うときの扱いは、ピッチマークを再生に使う feature（f048）で決める（`docs/thoughts/2026-12-12-f046-pitch-marks-after-voice-end.md`）。
 - ピッチマークは、解析のジョブ（`JobKind::Analyze`）が `analyze_vocal` の後に、同じ PCM と結果の解析のフレームの値から求める。進捗は 2 つの段（音符、ピッチマーク。重みは 0.99 と 0.01）に分ける。round 1 で保存したプロジェクトのように、解析のフレームの値があってピッチマークのない組は、ピッチマークだけを求めるジョブが求める（`## スレッド設計`）。
 - ユーザーが置いた同期アンカーは問題を区間に分ける。DTW はアンカー間で独立に解くため、アンカーを1つ動かしても他の区間の結果は変わらない。
-- ボーカル分離は vox-separator.exe として別プロセスで動かす。入出力は一時WAVファイル、進捗は標準出力の JSON 行で受け取り、キャンセルはプロセス終了で行う。分離モデルが落ちても本体は落ちず、メモリも本体から切り離せる。
+- ボーカル分離は、別プロセスの vox-separator で動かす（`## ボーカル分離`）。
 - 音の生成が依存する解析結果は、プロジェクトのフォルダの `analysis\` に、内容のハッシュ（blake3）を名前にした変更不可のファイルとして保存し、ドキュメントはハッシュで参照する。アプリを更新して解析の手法が変わっても、保存済みのプロジェクトの音が変わらないようにするためである（[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。ファイルの形式と保存・開く・自動保存での扱いは `## 永続化` に書く。
+
+## ボーカル分離
+
+曲をボーカルとカラオケに分ける処理は、別のプロセス `vox-separator.exe`（クレート vox-separator）で動かす。分離モデルが落ちても本体は落ちず、メモリも本体から切り離せる。入出力は WAV ファイル、進み具合は標準出力の JSON 行で受け取り、キャンセルはプロセスの終了で行う。呼び方、標準出力の行、終了コード、出力の形、使える GPU の定義は、[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の各 `### 契約` を正本とする。推論は ort と ONNX Runtime の WebGPU で行う（[ADR 0058](adr/0058-onnxruntime-webgpu.md)）。
+
+### アプリの側の口
+
+- vox-core の `VocalSeparator`（`probe` と `separate`）を通して使い、`SessionConfig::vocal_separator` で偽物に差し替えられる。どちらも終わるまで戻らないので、裏のスレッドで呼ぶ。
+- 本物の `ProcessSeparator` は、アプリの実行ファイルと同じフォルダの `vox-separator.exe` を起動する。`separate` は、読み込み済みの音を 32 bit float の一時 WAV に書いてから起動する。一時ファイルと出力の場所を決めることと、消すことは、呼ぶ側が行う。
+- 失敗は、終了コードから `SeparationError` にする（対応は design doc の表）。実行ファイルがない、`runtime` で終わった、DLL が足りないか壊れていて Windows がプロセスを始められない（`0xC0000135`、`0xC0000139`、`0xC000007B`）の 3 つは `ProgramMissing`。ほかの表にない終了コードと、終了コード 0 なのに答えの行（`separate` は `done`、`probe` は `gpu`）がないときは `Other`。
+- `error` の行の `message` と標準エラーは、アプリのログに残す。`message` と標準エラーの 1 行は 1,000 文字で切り、標準エラーは 1 回の起動で 200 行まで残す。
+
+### 子のプロセスの終わらせ方
+
+- 起動ごとにジョブ オブジェクト（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）を作って子を入れる。アプリが異常終了しても、OS がハンドルを閉じて子を止める。起動してから入れるまでの短い間にアプリが落ちた場合は、子が残りうる。ジョブを作れないときは、ログに残して続ける。
+- キャンセルでは子を止め、終わるのを待って（最大 5 秒）から戻る。
+- `vox-separator` は、`done` の行を flush した後、自分を `TerminateProcess` で終える（[ADR 0058](adr/0058-onnxruntime-webgpu.md)）。親は、`done` の後 10 秒待っても終わらなければ止め、成功とする。`probe` は 60 秒で打ち切る。
+- 子は、窓を出さず、再生が途切れないように通常より低い優先度で動かす。
+- 出力の WAV は、渡されたパスに直接書く。途中で止められたときに、呼ぶ側が知らない名前のファイルを残さないためである。失敗やキャンセルの後は、書きかけが残りうる。
+
+### GPU の選び方と DLL
+
+- `EnumAdapters1` の一覧から、ソフトウェアの旗があるものと Microsoft Basic Render Driver を除き、専用メモリが最も大きいもの（同じなら一覧で先のもの）を選ぶ。`probe` と `separate` は同じ関数を使う。`probe` は、一覧を調べられなければ GPU なしと答え、理由を標準エラーに書く。`separate --device gpu` でも下限を調べ直し、満たさなければ `gpu` とする。アプリが調べた後に GPU が変わることがあるためである。WebGPU に渡す `adapterIndex` の求め方は ADR 0058 による。
+- GPU で動かせない部分を CPU に黙って回さない（ADR 0058）。セッションを作れない失敗は、CPU では `model`、GPU ではモデルのファイルが壊れていれば `model`、ほかは `gpu`。推論の失敗は、GPU では `gpu`、CPU では `other`。
+- `onnxruntime.dll` と `dxcompiler.dll` は、`vox-separator.exe` と同じフォルダから絶対パスで読む。始めに 2 つを読めることを確かめ、だめなら `runtime` とする（`probe` でも、CPU で動かすときも、2 つとも要る）。名前だけで読む DLL は、現在のフォルダと `PATH` から探さない（[ADR 0061](adr/0061-separator-windows.md)）。
+- モデルのファイルは、読み込む前に、一覧の名前のファイルがそろい大きさが合うことを確かめる（違えば `model`）。`vox-separator` は SHA-256 を確かめない。
+
+### 音の計算と出力
+
+- モデルの一覧は vox-model の `SEPARATION_MODELS`、モデルごとの入出力の名前と形は vox-separator の `layout.rs` が持つ。
+- 原曲を 44.1 kHz のステレオにし、区間に分けて、STFT（vox-dsp の `ComplexStft`）を通してモデルに渡し、ボーカルを原曲のレートとチャンネル数に戻す。カラオケは、16 bit に丸めた後のボーカルを原曲から引いて作る。値と手順は [f224](superpowers/specs/2026-12-28-f224-vox-separator.md) の `### 音の計算` による。レートの変換では、`StreamResampler::alignment_frames` で時間のずれを残さない（[記録](thoughts/2026-12-30-separator-resample-alignment.md)）。
+- 出力の WAV は、`fmt ` の後で `data` の前に、独自のチャンク `utsp` を持つ。中身は UTF-8 の JSON `{"from":"<分離元の音源のハッシュ>","model":"<モデルの識別子>"}` で、vox-io の `write_wav` で書く。
+- GPU の一覧と推論は `Backend` トレイトの裏に置き、テストは偽物を使うので、DLL もモデルも要らない。アプリの側の口との往復は `crates/vox-separator/tests/process.rs` で確かめる（テストの実行ファイルを `vox-separator.exe` の名前で写し、偽物にする）。
+
+### 開発のときに分離を動かす手順
+
+`cargo run -p vox-app` だけでは `vox-separator.exe` は作られず、DLL とモデルもそろわない。次の順で用意する。コマンドは PowerShell で、リポジトリのルートで実行する。開発用のプロファイル（`target\debug`）の例で、リリースで動かすときはビルドに `--release` を付け、`target\release` に置く。
+
+1. アプリと同じプロファイルでビルドする。
+
+   ```powershell
+   cargo build -p vox-separator
+   ```
+
+2. `dxcompiler.dll` を NuGet の `Microsoft.Direct3D.DXC` 1.8.2502.8 から取り出して置く。最後の行の値が、ADR 0058 の SHA-256（`f79943b02f73b621421b58a569fd6ee120d0023fb6bfa23844ecad6b00d6a295`）と同じことを確かめる。
+
+   ```powershell
+   $package = Join-Path $env:TEMP 'dxc-1.8.2502.8'
+   Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/1.8.2502.8 -OutFile "$package.zip"
+   Expand-Archive "$package.zip" $package
+   Copy-Item "$package\build\native\bin\x64\dxcompiler.dll" target\debug
+   (Get-FileHash target\debug\dxcompiler.dll -Algorithm SHA256).Hash.ToLower()
+   ```
+
+3. `onnxruntime.dll` は自前でビルドし、同じ `target\debug` に置く。指定と 2 か所の変更は、[ADR 0058](adr/0058-onnxruntime-webgpu.md) の `#### DLL の入手元とビルド` による。確認に使った DLL は、リポジトリにも公開の場所にもないので、各自で作る。
+4. モデルのファイルを、リポジトリの外の、モデルごとのフォルダに置く。URL は `https://huggingface.co/<配布元>/resolve/<版>/<ファイル名>` で、配布元、版、ファイル名、大きさ、SHA-256 は `SEPARATION_MODELS`（[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧` と同じ値）にある。蒸留版の例は次のとおり。本家版も、同じ形で別のフォルダに置く。
+
+   ```powershell
+   $model = Join-Path $env:LOCALAPPDATA 'utattemix-dev\models\distilled'
+   $base = 'https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62'
+   New-Item -ItemType Directory -Force $model
+   foreach ($name in 'duality_student_core_t1100.onnx', 'duality_student_core_t1100.onnx.data') {
+       Invoke-WebRequest "$base/$name" -OutFile "$model\$name"
+   }
+   ```
+
+5. アプリを通さずに確かめるときは、直接呼ぶ。`probe` は使う GPU を 1 行の JSON で返す。`separate` の `--input` は分ける曲の WAV、`--origin` は出力のチャンクに入る 64 桁の 16 進で、手で呼ぶときは何でもよい。出力のフォルダは先に作っておく。
+
+   ```powershell
+   target\debug\vox-separator.exe probe
+   target\debug\vox-separator.exe separate --model melband-roformer-distilled-1 --model-dir $model --device gpu --origin ('0' * 64) --input song.wav --vocals vocals.wav --instrumental instrumental.wav
+   ```
 
 ## スレッド設計
 
