@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-30
 - design doc: [2026-12-28-vocal-separation-design.md](2026-12-28-vocal-separation-design.md)
-- 対象: `scripts/`、`packaging/`、`licenses/`、`THIRD-PARTY-NOTICES.txt`、`docs/`
+- 対象: `scripts/`、`packaging/`、`licenses/`、`THIRD-PARTY-NOTICES.txt`、`.github/workflows/` (`onnxruntime.dll` を作るワークフロー)、`crates/` (`vox-separator` の実行ファイルの形、ライセンス表記のテスト)、`docs/`
 - 依存: [f224](2026-12-28-f224-vox-separator.md) (`vox-separator`)
 - 公開: f226 (#468) のマージまで、main からは公開しない。 0.1.1 が要るときは、f246 の手順で、0.1.0 のタグから切った枝で出す
 
