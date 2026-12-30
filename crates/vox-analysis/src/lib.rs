@@ -13,6 +13,7 @@ mod pitch_marks;
 mod progress;
 mod pyin;
 mod segment;
+mod song_alignment;
 mod stats;
 mod tempo;
 mod tuning;

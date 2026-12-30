@@ -166,14 +166,18 @@ fn frame_from_spectrum(magnitudes: &[f64]) -> Frame {
     }
 }
 
-/// 数える音域 (`KEY_LOWEST_NOTE` の半音下の境から、`KEY_HIGHEST_NOTE` の半音上の境の手前まで) の
-/// 周波数を持つビン。
+/// 数える音域 (`KEY_LOWEST_NOTE` から `KEY_HIGHEST_NOTE`) の周波数を持つビン。
 fn band_bins() -> Range<usize> {
+    band_bins_in(bin_hertz(), KEY_LOWEST_NOTE, KEY_HIGHEST_NOTE)
+}
+
+/// ビンの間隔が `bin_hertz` のとき、ノート番号 `lowest` の半音下の境から、`highest` の半音上の境の
+/// 手前までの周波数を持つビン。
+pub(crate) fn band_bins_in(bin_hertz: f64, lowest: u8, highest: u8) -> Range<usize> {
     // MIDI ノート番号 `note` (69 = 440 Hz) の周波数以上の、最初のビン
     let first_bin_from =
-        |note: f64| (440.0 * 2f64.powf((note - 69.0) / 12.0) / bin_hertz()).ceil() as usize;
-    first_bin_from(f64::from(KEY_LOWEST_NOTE) - 0.5)
-        ..first_bin_from(f64::from(KEY_HIGHEST_NOTE) + 0.5)
+        |note: f64| (440.0 * 2f64.powf((note - 69.0) / 12.0) / bin_hertz).ceil() as usize;
+    first_bin_from(f64::from(lowest) - 0.5)..first_bin_from(f64::from(highest) + 0.5)
 }
 
 /// ビンの間隔 (Hz)。
@@ -181,11 +185,19 @@ fn bin_hertz() -> f64 {
     f64::from(KARAOKE_SAMPLE_RATE) / KEY_WINDOW_SAMPLES as f64
 }
 
-/// 振幅スペクトルの山を、最も近い半音に入れ、半音ごとの山の振幅の最大を返す。 添字 0 が
-/// `KEY_LOWEST_NOTE`。 山のない半音は 0。
+/// `KEY_LOWEST_NOTE` から `KEY_HIGHEST_NOTE` の半音ごとの山の振幅の最大。 添字 0 が `KEY_LOWEST_NOTE`。
 fn note_peaks(magnitudes: &[f64]) -> [f64; SEMITONES] {
-    let bin_hertz = bin_hertz();
-    let mut peaks = [0.0_f64; SEMITONES];
+    note_peaks_in(magnitudes, bin_hertz(), KEY_LOWEST_NOTE)
+}
+
+/// ビンの間隔が `bin_hertz` の振幅スペクトルの山を、最も近い半音に入れ、ノート番号 `lowest_note` から
+/// `N` 半音の、半音ごとの山の振幅の最大を返す。 添字 0 が `lowest_note`。 山のない半音は 0。
+pub(crate) fn note_peaks_in<const N: usize>(
+    magnitudes: &[f64],
+    bin_hertz: f64,
+    lowest_note: u8,
+) -> [f64; N] {
+    let mut peaks = [0.0_f64; N];
     for (index, near) in magnitudes.windows(3).enumerate() {
         let (before, center, after) = (near[0], near[1], near[2]);
         if !(center > before && center >= after) {
@@ -194,8 +206,8 @@ fn note_peaks(magnitudes: &[f64]) -> [f64; SEMITONES] {
         let frequency = ((index + 1) as f64 + peak_offset(before, center, after)) * bin_hertz;
         // MIDI ノート番号 (69 = 440 Hz)
         let note = (69.0 + 12.0 * (frequency / 440.0).log2()).round();
-        let slot = note - f64::from(KEY_LOWEST_NOTE);
-        if (0.0..SEMITONES as f64).contains(&slot) {
+        let slot = note - f64::from(lowest_note);
+        if (0.0..N as f64).contains(&slot) {
             let peak = &mut peaks[slot as usize];
             *peak = peak.max(center);
         }
