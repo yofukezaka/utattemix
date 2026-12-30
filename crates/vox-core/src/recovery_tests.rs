@@ -3389,8 +3389,8 @@ fn writer_with_unmuted_originals() -> Writer {
     }
     for (id, db, offset) in [(1, -3.0, 1200), (2, -6.0, -2400)] {
         let track = TrackId(id);
-        // 読み込んだときの既定がミュート ON でも OFF にする (すでに OFF なら何も変わらない)
-        rig.session().apply(Command::SetMute { track, on: false });
+        // オリジナルはミュートして加わるので外す
+        assert!(rig.session().apply(Command::SetMute { track, on: false }));
         assert!(rig.session().apply(Command::SetVolume { track, db }));
         assert!(rig.session().apply(Command::SetOffset {
             track,
@@ -3413,7 +3413,7 @@ fn track_settings(session: &Session) -> Vec<(TrackRole, bool, f64, i64)> {
 }
 
 /// 版 10 で自動保存したフォルダを版 9 の本当の形にする (`sources[]` から `generated` の鍵を除き、版の番号を 9 にする)。
-fn downgrade_to_v9(dir: &Path) {
+pub(crate) fn downgrade_to_v9(dir: &Path) {
     rewrite_json(dir, "project.json", |project| {
         project["schema_version"] = json!(9);
         for source in project["sources"].as_array_mut().unwrap() {

@@ -986,11 +986,11 @@ fn marked_fixture() -> Fixture {
     let mut writer = Rig::new();
     let a_path = writer.tmp.write("a.wav", &l1_wav());
     load_and_wait(&mut writer.session, TrackRole::OriginalVocal, &a_path);
-    // 読み込んだときの既定がミュート ON でも OFF のトラックにする (すでに OFF なら何も変わらない)
-    writer.session.apply(Command::SetMute {
+    // オリジナルはミュートして加わるので外す
+    assert!(writer.session.apply(Command::SetMute {
         track: TrackId(1),
         on: false,
-    });
+    }));
     assert!(!writer.session.document().tracks()[0].mute);
     let hash = writer.session.document().tracks()[0].source;
     writer.add_track(&[0.25]);

@@ -63,6 +63,9 @@ pub fn refusal_messages(
         ExportRefusal::NoAudibleTrack => {
             "音が出るトラックがないため、書き出せません。 音源を読み込むか、トラックのミュートを外してください。"
         }
+        ExportRefusal::OnlyOriginalTracks => {
+            "書き出せるトラックがありません。 オリジナルのトラックは、書き出す音源に入りません。 カラオケ音源か歌ってみたボーカルを読み込んでください。"
+        }
         ExportRefusal::MissingSources(tracks) => {
             return tracks
                 .iter()
@@ -318,6 +321,17 @@ mod tests {
                 "{refusal:?}"
             );
         }
+    }
+
+    #[test]
+    fn refusal_messages_give_the_sentence_for_only_original_tracks() {
+        assert_eq!(
+            refusal_messages(&ExportRefusal::OnlyOriginalTracks, name_of),
+            vec![
+                "書き出せるトラックがありません。 オリジナルのトラックは、書き出す音源に入りません。 カラオケ音源か歌ってみたボーカルを読み込んでください。"
+                    .to_string()
+            ]
+        );
     }
 
     #[test]

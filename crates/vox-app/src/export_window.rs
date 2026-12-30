@@ -19,7 +19,7 @@ const TITLE: &str = "MIX 音源を書き出す";
 const CONTENT_WIDTH: f32 = 480.0;
 /// 選択肢の一覧の欄の幅 (px)。
 const COMBO_WIDTH: f32 = 280.0;
-/// 勧めと理由の欄の高さの上限 (px)。 超える分はスクロールする。
+/// 勧め、知らせ、理由の欄の高さの上限 (px)。 超える分はスクロールする。
 const NOTICES_MAX_HEIGHT: f32 = 140.0;
 /// ボタンの行の上に足す間 (px)。 部品の間の 4 px と合わせて、24 px 空く。
 const BUTTON_ROW_GAP: f32 = 20.0;
@@ -28,6 +28,9 @@ const RANGE_NAME: &str = "範囲";
 const RATE_NAME: &str = "サンプルレート";
 const DEPTH_NAME: &str = "ビット深度";
 const CHANNELS_NAME: &str = "チャンネル";
+
+/// 聴こえているオリジナルのトラックがあるときの知らせ。
+const ORIGINAL_NOTICE: &str = "オリジナルは書き出されません";
 
 const RATE_DESCRIPTION: &str =
     "1 秒間の音を、どれだけ細かく記録するかです。 投稿先に指定がなければ、そのままで大丈夫です";
@@ -108,6 +111,8 @@ pub struct ExportView {
     pub match_rate: Option<ExportMatchRate>,
     /// 解析の途中の勧めの文。
     pub analyzing: Vec<String>,
+    /// 聴こえているオリジナルのトラックがあるか。
+    pub original_audible: bool,
     /// 書き出せない理由の文。 あれば `書き出す…` を無効にする。
     pub refusal: Vec<String>,
     /// 偽なら、ウィンドウの全体を操作できない (モーダルの表示中と、閉じる途中)。
@@ -339,15 +344,24 @@ struct Pressed {
     close: bool,
 }
 
-/// 解析の途中の勧めと、書き出せない理由。 多くてもボタンが画面の外に出ないように、高さを限ってスクロールする。
+/// 解析の途中の勧め、聴こえているオリジナルがあるときの知らせ、書き出せない理由 (上から順)。 多くてもボタンが画面の
+/// 外に出ないように、高さを限ってスクロールする。
 fn notices(ui: &mut egui::Ui, view: &ExportView) {
-    if view.analyzing.is_empty() && view.refusal.is_empty() {
+    let original = view.original_audible.then_some(ORIGINAL_NOTICE);
+    let mut lines = view
+        .analyzing
+        .iter()
+        .map(String::as_str)
+        .chain(original)
+        .chain(view.refusal.iter().map(String::as_str))
+        .peekable();
+    if lines.peek().is_none() {
         return;
     }
     egui::ScrollArea::vertical()
         .max_height(NOTICES_MAX_HEIGHT)
         .show(ui, |ui| {
-            for line in view.analyzing.iter().chain(&view.refusal) {
+            for line in lines {
                 ui.label(line);
             }
         });

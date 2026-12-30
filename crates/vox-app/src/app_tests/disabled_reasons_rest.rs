@@ -63,7 +63,7 @@ impl Fixture {
 
     /// 書き出しの画面の範囲の一覧で、名前が `prefix` で始まる項目の (有効か, ホバーの行)。 一覧は閉じる。
     #[track_caller]
-    fn export_range_shown(&mut self, prefix: &str) -> Shown {
+    pub(super) fn export_range_shown(&mut self, prefix: &str) -> Shown {
         self.combo_choices("範囲");
         let found = self
             .popup_choices()

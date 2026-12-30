@@ -137,6 +137,7 @@ fn export_scene(refusal: &[&str]) -> Harness<'static, ()> {
         loop_range: None,
         match_rate: None,
         analyzing: Vec::new(),
+        original_audible: false,
         refusal: refusal.iter().map(|text| text.to_string()).collect(),
         enabled: true,
     };

@@ -12,6 +12,7 @@
 | オリジナルカラオケ | `OriginalKaraoke` | 原曲から歌声を除いた伴奏。ボーカル分離で作る。テンポ、キー、歌い出しの判定には使わない |
 | 歌ってみたボーカル | `CoverVocal` | ユーザーが歌ったボーカル。編集・補正の対象 |
 | トラックの役割 | `TrackRole` | トラックがカラオケ音源・オリジナル音源・オリジナルボーカル・オリジナルカラオケ・歌ってみたボーカルのどれか |
+| オリジナルのトラック | `TrackRole::is_original` | 役割がオリジナル音源・オリジナルボーカル・オリジナルカラオケのトラックの総称。ミュートして加わり、書き出しに入らない |
 
 「ボーカル」とだけ書くと、オリジナルボーカルと歌ってみたボーカルのどちらか分からない。コードでも文書でも必ずどちらかを明記する。
 
@@ -377,13 +378,14 @@
 | 音の流れ | `StreamLayer` (vox-engine) | トラックが出す音の流れ。 補正後 (`Corrected`。 `TrackPlayback::segments`) と、補正前 (`Uncorrected`。 読み込んだ音源のまま。 `TrackPlayback::uncorrected`)。 流れごとに足し方 (`LayerRoute`) が決まり、リサンプルするトラックでは別のリサンプラーを持つ (`ResamplerBank` は、従来の鍵に流れ (`layer`) を加えて引く)。 補正前の流れは `CompareRoute` が `Off` でないときだけ鳴る (`TrackPlayback::has_layer`) |
 | 足し方 | `LayerRoute` (vox-engine。 `mixer.rs`) | ミキサーが、1 つの流れのリサンプルの後の左右の値を、どのチャンネルへ足すかの規則。 トラックの `compare` と流れ (`StreamLayer`) から `LayerRoute::of` が決める。 `Stereo` は左右をそのまま (`Off`・`Overlay` と、`Split` でないすべて)、`Left` は左右の平均を左だけへ (`Split` の補正前)、`Right` は左右の平均を右だけへ (`Split` の補正後)。 `Stereo` は比較の機能の前と同じ足し算 |
 | 書き出し | `export` | 音声ファイルとして出力すること。プロジェクトの保存（`save`）と区別する |
-| 音が出るトラック | `audible_in` (vox-core の `audible.rs`) | ソロが 1 つでもあればソロでミュートでないトラック、なければミュートでないトラック。 再生の `rebuild` と書き出しで共有する。 書き出しはこのトラックだけを混ぜる (再生は、ほかのトラックも係数 0 で持つ) |
+| 音が出るトラック | `audible_in` (vox-core の `audible.rs`) | ソロが 1 つでもあればソロでミュートでないトラック、なければミュートでないトラック。 再生の `rebuild` と書き出しで共有する。 書き出しは、先にオリジナルのトラックを除いた列 (`export_tracks`。 `audible.rs`) にこの規則を当て、このトラックだけを混ぜる (再生は、ほかのトラックも係数 0 で持つ) |
 | トラックの計画 | `plan_track_elements`、`TrackPlanInput` (vox-core の `track_plan.rs`) | 解析結果を持つ歌ってみたボーカルのトラックの、計画の要素 (`PlanElement`) とキーを作る、状態を持たない関数と、その入力。 再生の `SegmentPlanner` と書き出しで共有し、同じ版の同じ入力からは同じキー・同じ要素になる |
 | 書き出しの設定 | `ExportSettings`、`ExportFormat` (`Int16`・`Int24`・`Float32`)、`ExportChannels` (`Mono`・`Stereo`)、`RateChoice` | 書き出すファイルのレート、サンプルの形式、チャンネル。 ディザのオン・オフは整数の形式 (`Int16`・`Int24`) だけが持つ。 範囲は設定に含めず、秒で別に渡す (`None` は曲全体) |
-| 書き出しの合わせるレート | `Session::export_match_rate`、`ExportMatchRate`、`ExportRateSource` | 「ボーカル音源に合わせる」のレートと、何に合わせたか。 ドキュメントの順 (読み込んだ順) で最初の歌ってみたボーカルの音源 (`CoverVocal`。 ミュートも見ない)、なければ、音が出るトラックのドキュメントの順 (読み込んだ順) で最初の音源 (`FirstAudible`) |
-| 書き出さない理由 | `ExportRefusal`、`Session::export_refusal` | 書き出しを断る理由。 `AlreadyRunning` → `NoAudibleTrack` → `MissingSources` → `TooManyTracks` → `EmptyRange` → `TooLarge` の順に調べ、最初に当たったもの |
+| 書き出しの合わせるレート | `Session::export_match_rate`、`ExportMatchRate`、`ExportRateSource` | 「ボーカル音源に合わせる」のレートと、何に合わせたか。 ドキュメントの順 (読み込んだ順) で最初の歌ってみたボーカルの音源 (`CoverVocal`。 ミュートも見ない)、なければ、オリジナルのトラックを除いて音が出るトラックの、ドキュメントの順 (読み込んだ順) で最初の音源 (`FirstAudible`) |
+| 書き出さない理由 | `ExportRefusal`、`Session::export_refusal` | 書き出しを断る理由。 `AlreadyRunning` → `OnlyOriginalTracks`・`NoAudibleTrack` (同じ所で調べる) → `MissingSources` → `TooManyTracks` → `EmptyRange` → `TooLarge` の順に調べ、最初に当たったもの |
 | 書き出しの内容 | `PreparedExport`、`Session::prepare_export`。 中の版の写しは `ExportContent` (vox-core の内部) | 最後に確定した版と音源から写し取った、書き出すものと、書き出すファイルの内容、範囲、内容を決めた時点の音源の場所。 決めた後の編集やプロジェクトの差し替えで変わらない |
-| 解析の途中のトラック | `Session::analyzing_export_tracks` | 音が出るトラックのうち、音符の解析・テンポとキーの判定・歌い出しの探索のどれかが動いているもの。 書き出しは断らない |
+| 聴こえているオリジナル | `Session::has_audible_original` | すべてのトラックにミュートとソロの規則を当てて鳴る側に残り、参照切れでないオリジナルのトラックがあるか。 あるときは、書き出しの設定画面に `オリジナルは書き出されません` を出す |
+| 解析の途中のトラック | `Session::analyzing_export_tracks` | オリジナルのトラックを除いて音が出るトラックのうち、音符の解析・テンポとキーの判定・歌い出しの探索のどれかが動いているもの。 書き出しは断らない |
 | 書き出し専用の列 | `ExportAudio` (vox-core の `export_audio.rs`。 内部)、`ExportContent::render` | 書き出しの内容の足りない音を作ってそろえた、音が出るトラックの列。 再生中のスナップショット、比較の設定、待ちの間の置き場を使わない。 作れないときは元の音で代えず、`ExportAudioError` を返す |
 | 書き出し用のミックス | `ExportMixer` (vox-engine の `export.rs`)、`ExportMix` (vox-core の内部)、`ExportAudio::mix` | 再生と同じ `Mixer::mix` と `ResamplerBank` をオーディオコールバックの外で動かし、範囲の音を区切り (`ExportBlock`) ごとに作る。 出力は 2 チャンネルの 32 bit float |
 | 書き出しのジョブ | `JobKind::Export`、`ExportJob`、`Session::start_export`、`StartExportError` | 書き出し先のファイルがあるかを調べる (`ExistingDest::Ask` だけ) → 書き出し先が使用中の音源かを調べる → 足りない音を作る → 最大を測る (16・24 bit だけ) → 一時ファイルに書く → もう一度使用中かを調べて置き換える、を進めるバックグラウンドのジョブ。 同時に動くのは 1 つだけで、プロジェクトを差し替えても続ける。 始められない理由は、動いている (`AlreadyRunning`) と、書き出し先が使用中の音源と同じ絶対パス (`SourceInUse`)。 ほかの書き方で同じファイルを指す場所と、始めた後の使用中は、ジョブの失敗 (`ExportFailure::SourceInUse`) になる。 ステータス表示の行は `書き出しています: <ファイル名> <進捗>%` |

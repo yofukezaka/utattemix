@@ -311,6 +311,7 @@ fn r13_the_export_window_with_the_tallest_notices_fits_the_screen() {
             loop_range: None,
             match_rate: None,
             analyzing: lines.clone(),
+            original_audible: false,
             refusal: lines.clone(),
             enabled: true,
         };
@@ -366,6 +367,7 @@ fn export_gap_screen(pixels_per_point: f32) -> (Harness<'static, ()>, Rc<RefCell
             loop_range: None,
             match_rate: None,
             analyzing,
+            original_audible: false,
             refusal,
             enabled: true,
         };
