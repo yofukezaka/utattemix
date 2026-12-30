@@ -38,6 +38,9 @@ pub mod project;
 mod project_format;
 #[cfg(test)]
 mod project_tests;
+pub mod source_files;
+#[cfg(test)]
+mod source_files_tests;
 mod symphonia_decoder;
 #[cfg(test)]
 mod test_flac;
@@ -68,7 +71,8 @@ pub use error::{DecodeError, LoadError, SinkError};
 pub use fs_ops::{EntryInfo, EntryKind, FileOps, FileStamp, LockProbe, RealFileOps};
 pub use instance_lock::{INSTANCES_DIR, InstanceLock, OtherInstances, check_other_instances};
 pub use load::{
-    LoadEnv, LoadOutcome, LoadRequest, default_cache_dir, load_source, load_source_expecting,
+    LoadEnv, LoadOutcome, LoadRequest, default_cache_dir, hash_file, load_source,
+    load_source_expecting,
 };
 pub use pins::{PcmPin, PcmPins, Removal};
 pub use pitch_marks_file::{

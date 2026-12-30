@@ -413,7 +413,7 @@ impl AutoFixture {
     /// 書き込みが終わるまで `poll` を繰り返す (描画も判定もしない)。 止めている書き込みがあれば終わらない。
     fn settle(&mut self) {
         poll_until(self.fixture.session_mut(), |session| {
-            !session.autosave_in_flight()
+            !session.autosave_in_flight() && !session.source_cleanup_running()
         });
     }
 
@@ -1003,6 +1003,42 @@ fn a19_c_closing_right_after_a_discard_waits_for_the_cleanup_worker() {
     let commands = fixture.commands_until("ワーカーの後に終了に進まない", |_| {
         !own.exists() && !folder.exists()
     });
+    assert!(
+        AutoFixture::closes(&commands) || AutoFixture::closes(&fixture.commands_over(2)),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn f223_closing_waits_for_the_cleanup_of_the_session_without_blocking() {
+    let fs = ScriptFs::new();
+    let mut fixture = AutoFixture::start("a-f223-close", Opts::new().source_fs(&fs));
+    fixture.load_a();
+    let own = fixture.folder();
+    let sources = own.join("sources");
+    std::fs::create_dir_all(&sources).unwrap();
+    // 掃除が消すファイル。 削除を止めて、掃除を動いたままにする
+    let name = format!("{}.wav.tmp", "0".repeat(64));
+    std::fs::write(sources.join(&name), b"x").unwrap();
+    let stop = fixture.guard(fs.stop(SrcOp::RemoveFile, &name));
+    fixture.at(s(10));
+    fixture.set_volume(-6.0);
+    fixture.at(s(60));
+    poll_until(fixture.session_mut(), |session| {
+        !session.autosave_in_flight()
+    });
+    stop.wait_arrived();
+
+    fixture.request_close();
+    let commands = fixture.click_button_commands("保存しない");
+
+    assert!(!AutoFixture::closes(&commands), "{commands:?}");
+    let waiting = fixture.commands_over(3);
+    assert!(!AutoFixture::closes(&waiting), "{waiting:?}");
+    assert!(own.exists(), "掃除の間は、フォルダが残っている");
+    stop.release();
+    let commands =
+        fixture.commands_until("掃除の後に終了に進まない", |_| !own.exists());
     assert!(
         AutoFixture::closes(&commands) || AutoFixture::closes(&fixture.commands_over(2)),
         "{commands:?}"

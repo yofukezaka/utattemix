@@ -54,7 +54,7 @@ impl Fixture {
     }
 
     /// `press` で押し、`moves` へ順に動かす (離さない)。
-    fn hold_drag(&mut self, press: Pos2, moves: &[Pos2]) {
+    pub(super) fn hold_drag(&mut self, press: Pos2, moves: &[Pos2]) {
         self.press_with(press, NONE);
         for &pos in moves {
             self.move_to(pos);
@@ -62,7 +62,7 @@ impl Fixture {
     }
 
     /// 音量のスライダーの `db` の位置。
-    fn volume_pos(&self, db: f32) -> Pos2 {
+    pub(super) fn volume_pos(&self, db: f32) -> Pos2 {
         self.volume_slider_at(volume_ratio(db))
     }
 
@@ -71,7 +71,7 @@ impl Fixture {
     }
 
     /// 音量を小数点以下 1 桁にした文字列。
-    fn volume_text(&self) -> String {
+    pub(super) fn volume_text(&self) -> String {
         format!("{:.1}", self.volume())
     }
 }

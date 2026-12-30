@@ -17,11 +17,12 @@ use crate::file_dialog::audio_title;
 use crate::messages::{
     analysis_failed_message, autosave_status_message, karaoke_analysis_failed_message,
     open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
-    save_error_message, vocal_alignment_failed_message,
+    save_error_message, source_not_saved_message, vocal_alignment_failed_message,
 };
 use crate::project_menu::FileAction;
 use crate::selection::NoteSelection;
 use crate::status::ProjectStatus;
+use crate::track_list::display_order;
 
 /// プロジェクトの名前を持たない (一度も保存していない) ときの名前。
 const UNTITLED: &str = "無題";
@@ -73,7 +74,8 @@ pub(super) struct Flow {
     /// 上書きの確認を出している、保存先。
     pub(super) overwrite: Option<PathBuf>,
     /// 保存に成功し、進むのを待っている元の操作 (`continue_after_save` が進める)。 新規・開くは、書き出し先の
-    /// 上書きの確認と「手で直した音符も補正する…」の画面が閉じるまで残る。
+    /// 上書きの確認と「手で直した音符も補正する…」の画面が閉じるまで残る。 その保存でプロジェクトに写せない中に置く
+    /// 音源があると、空に戻して操作をやめる。
     after_save: Option<Operation>,
     /// 実行中 (または上書きの確認の待ち) の保存の要求。
     pub(super) save: Option<SaveRequest>,
@@ -85,7 +87,7 @@ pub(super) struct Flow {
     /// 手で直した値の上書きの確認を出している間の、選んでいる対象。
     pub(super) manual_overwrite: Option<ManualOverwriteTarget>,
     /// 保存の最中か、保存に続く操作が残っている間に、閉じる操作があった。 `continue_after_save` が続きの操作を
-    /// 終了に替える。 保存の失敗と取りやめでも残る。
+    /// 終了に替える。 保存の失敗と取りやめでも残る。 保存でプロジェクトに写せない中に置く音源があると、空に戻す。
     close_waiting: bool,
     /// 閉じる操作を進めると決め、`Close` を送った (届き直す閉じる要求をそのまま受け入れる)。
     close_confirmed: bool,
@@ -305,12 +307,15 @@ impl VoxApp {
         true
     }
 
-    /// 終了の 2 段目が UI スレッドで待つ処理 (自動保存の書き込み、残ったセッションを消すワーカー) が動いているか。
+    /// 終了の 2 段目が UI スレッドで待つ処理 (自動保存の書き込み、残ったセッションを消すワーカー、セッションの
+    /// `sources\` の掃除) が動いているか。
     fn shutdown_blocked(&self) -> bool {
-        self.session.autosave_in_flight() || self.session.leftover_cleanup_running()
+        self.session.autosave_in_flight()
+            || self.session.leftover_cleanup_running()
+            || self.session.source_cleanup_running()
     }
 
-    /// 自動保存の書き込みと残ったセッションを消すワーカーの終わりを待っている終了を進める。 `poll` の後に毎回呼ぶ。
+    /// `shutdown_blocked` の処理の終わりを待っている終了を進める。 `poll` の後に毎回呼ぶ。
     /// 終わっていれば 2 段目を行い、閉じる操作を送る (届き直す閉じる要求はそのまま受け入れる)。
     pub(super) fn advance_shutdown(&mut self, ctx: &egui::Context) {
         if self.flow.shutdown == Shutdown::Waiting && !self.shutdown_blocked() {
@@ -352,6 +357,28 @@ impl VoxApp {
                 self.errors.push(save_error_message(&path, &error));
                 // 元の操作はやめる (アプリを終了せず、ドキュメントを変えない)
                 self.flow.save = None;
+            }
+            SessionEvent::ProjectSourceNotSaved { source, document } => {
+                // 名前は、画面でいちばん上に並ぶトラックのもの
+                if let Some(track) = display_order(document.tracks())
+                    .iter()
+                    .find(|track| track.source == source)
+                {
+                    self.errors.push(source_not_saved_message(&track.name));
+                }
+                // 文を見ないまま進むと音声を失うおそれがあるので、保存に続く操作をやめる。 この出来事は同じ `poll` の
+                // `ProjectSaved` の後に届くため、そこで入れた続きの操作は `continue_after_save` より先に消える
+                let closing =
+                    self.flow.close_waiting || self.flow.after_save == Some(Operation::Close);
+                if closing {
+                    // `continue_after_save` を通らないので、同じく、開くジョブの差し替えで残った変更が消えないようにする
+                    self.commit_work_in_progress();
+                    if self.session.is_dirty() {
+                        self.abandon_opening();
+                    }
+                }
+                self.flow.after_save = None;
+                self.flow.close_waiting = false;
             }
             SessionEvent::ProjectOverwriteConfirmNeeded { path } => {
                 self.flow.overwrite = Some(path);
@@ -451,11 +478,16 @@ impl VoxApp {
             self.commit_work_in_progress();
             // 出し直す終了の確認で「キャンセル」を選んだ後に差し替わると、残すはずの変更が消える
             if operation == Operation::Close && self.session.is_dirty() {
-                self.session.abandon_opening();
-                self.flow.recent_open = None;
+                self.abandon_opening();
             }
             self.request_operation(operation, env);
         }
+    }
+
+    /// 開くのをやめる。 一覧から開いていた場合は、そのフォルダも忘れる。
+    fn abandon_opening(&mut self) {
+        self.session.abandon_opening();
+        self.flow.recent_open = None;
     }
 
     /// 開くジョブの差し替えを保留するか。 確認のダイアログの表示中、保存に続く操作が残っている間、終了を続きの

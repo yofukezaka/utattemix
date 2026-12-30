@@ -23,6 +23,7 @@ use crate::cache_job_tests::NoTouchFs;
 use crate::job::StageProgress;
 use crate::project_session::open_percent;
 use crate::project_test_support::stop_job_hook;
+use crate::source_cleanup_tests::wait_cleanups;
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_doubles::stop::{StopHandle, StopSignal};
 use crate::test_support::{
@@ -203,7 +204,7 @@ impl Rig {
             assert!(Instant::now() < deadline, "保存が終わらない");
             std::thread::yield_now();
         }
-        events.extend(self.session.poll());
+        events.extend(wait_cleanups(&mut self.session));
         events
     }
 
@@ -4071,6 +4072,10 @@ fn a_generated_mark_of_a_found_source_is_kept_by_save_as() {
     let hash = writer.session.document().tracks()[0].source;
     writer.save(&writer.dir("m"));
     write_generated_mark(&writer.dir("m.voxproj"), &hash);
+    // 印のある音源は `sources\` から読む
+    let sources = writer.dir("m.voxproj").join("sources");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::copy(&path, sources.join(format!("{hash}.wav"))).unwrap();
     let mut rig = Rig::new();
 
     rig.open(&writer.dir("m.voxproj"));

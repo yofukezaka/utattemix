@@ -1,7 +1,7 @@
 //! ソースの登録簿。 ドキュメントの版には入れず、Undo/Redo で変わらない。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use vox_io::{PcmMap, PcmPin};
@@ -10,6 +10,7 @@ use vox_model::{Source, SourceHash};
 use crate::peaks::WaveformPeaks;
 
 /// 参照切れのソースの状態 (プロジェクトを開いたときに決まる)。 `path` は `project.json` の `sources[].path`。
+/// 中に置く音源 (分離の印があるもの) の `path` は、理由を決めた `sources\` の下の場所。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MissingKind {
     /// パスのファイルがない (パスが絶対パスでないものを含む)。
@@ -38,8 +39,10 @@ struct Entry {
 
 /// ソースの登録簿 (ハッシュ → ソースの情報)。
 ///
-/// 同じハッシュのソースは 1 件だけ持ち、最初に登録したパスのまま変えない。 プロジェクトを開いたときの参照切れの
-/// ソースは、`project.json` の値のまま登録し、サンプルとピークを持たない。
+/// 同じハッシュのソースは 1 件だけ持つ。 パス (読む場所) は最初に登録したままで、替えるのは、参照切れの解消、
+/// 中に置く音源を写した後と同じ内容を読み込んだときの `set_place`、分離の結果を取り込む `adopt_generated` だけ。
+/// プロジェクトを開いたときの参照切れのソースは、`project.json` の値で登録し (中に置く音源のパスは、先頭の候補の
+/// 場所)、サンプルとピークを持たない。
 #[derive(Default)]
 pub struct SourceRegistry {
     entries: HashMap<SourceHash, Entry>,
@@ -128,13 +131,52 @@ impl SourceRegistry {
         true
     }
 
-    /// 参照切れのソースを、`source` (`project.json` の値) のまま登録する。 `pin` は要素が持ち続ける
+    /// 分離の結果を、登録済みの同じハッシュのソースに取り込む。 読む場所を `source.path` に替え、印がなければ付ける。
+    /// 参照切れなら、サンプルを用意できた内容に置き換えて `true` を返す。 登録していなければ何もせず `false`。
+    pub(crate) fn adopt_generated(
+        &mut self,
+        mut source: Source,
+        pcm: PcmMap,
+        peaks: WaveformPeaks,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&source.hash) else {
+            return false;
+        };
+        source.generated = entry.source.generated.take().or(source.generated);
+        if matches!(entry.content, Content::Missing { .. }) {
+            *entry = Entry {
+                source,
+                content: Content::Ready {
+                    pcm: Arc::new(pcm),
+                    peaks,
+                },
+            };
+            return true;
+        }
+        // 内容は同じなので、使っているサンプルはそのままにする
+        entry.source.path = source.path;
+        entry.source.generated = source.generated;
+        false
+    }
+
+    /// 参照切れのソースを、`source` のまま登録する。 `pin` は要素が持ち続ける
     /// (ソースの `.pcm` を掃除から守る)。 すでにあれば何も変えない (`pin` は手放す)。
     pub(crate) fn register_missing(&mut self, source: Source, kind: MissingKind, pin: PcmPin) {
         self.entries.entry(source.hash).or_insert(Entry {
             source,
             content: Content::Missing { kind, _pin: pin },
         });
+    }
+
+    /// `hash` の読む場所が今も `from` なら `to` に替えて `true`。 中身 (サンプル、印) は変えない。
+    pub(crate) fn set_place(&mut self, hash: &SourceHash, from: &Path, to: PathBuf) -> bool {
+        match self.entries.get_mut(hash) {
+            Some(entry) if entry.source.path == from => {
+                entry.source.path = to;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// ソースのサンプルのメモリマップ (レンダリングが読む。 登録簿が生きている間、共有して持つ)。

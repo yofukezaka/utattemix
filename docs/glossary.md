@@ -456,6 +456,12 @@
 | ほかのアプリの判定 | `check_other_instances` (結果は `OtherInstances`) | 掃除が `.pcm` を消す前に、`instances\` の自分以外のロックのファイルにロックを試し、取れないもの (または調べられないもの) があれば、ほかのアプリが動いているとする判定。 動いていれば `.pcm` を消さない。 試しにロックが取れ、更新から 24 時間より長く経ったファイル (異常終了の跡) は消す |
 | ロックのファイルのフォルダ | `instances\` (`INSTANCES_DIR`) | キャッシュのフォルダの下の、ロックのファイル (`<プロセス ID>-<起動の時刻のナノ秒>.lock`) を置くフォルダ。 `pcm\` の外にあるので、`.pcm`・`.pcm.tmp` の名前の規則に当たらない |
 | 解析結果のファイル | `analysis` | プロジェクトのフォルダの中の、音の生成が依存する解析結果のファイル。 内容のハッシュで参照する変更不可のファイル |
+| 中に置く音源 | `Source::generated` が `Some`、`sources\` (`SOURCES_DIR`) | アプリが作った (分離した) 音源。 プロジェクトと自動保存のセッションのフォルダの `sources\` に、内容のハッシュを名前にして置く。 ユーザーが読み込んだ音源は場所だけを覚え、置かない ([ADR 0059](adr/0059-project-sources-folder.md)) |
+| 読む場所 | `Source::path` (`SourceRegistry`) | 音源のサンプルを用意するファイルの場所。 中に置く音源は、保存と自動保存で写した後に `sources\` のファイルへ替わる |
+| 音源の掃除 | source cleanup (`SourceCleanup`、`run_cleanup`、`CleanupThread`、スレッド `source-cleanup`) | 保存と自動保存の成功の後に、`sources\` の使わなくなったファイルを消す処理。 「キャッシュの掃除」(`.pcm` を消す) とは別 |
+| 掃除から守る印 | `SourceHolds`、`SourceHold` | 音源 (ハッシュ) と分離の一時ファイル (場所) を、掃除で消さないようにする印。 捨てると外れる |
+| 分離の結果の受け口 | `GeneratedIntake`、`PlacedSource`、`AcceptedSource`、`Session::generated_intake`・`accept_placed` | 分離で作った WAV をセッションの `sources\` に置き、中に置く音源として登録する vox-core の内部の口 |
+| 分離の一時ファイル | `SeparationFile`、`separation_file_name` | 分離の入力と出力の一時ファイル (`separation-<番号>.wav`)。 セッションの `sources\` に置き、登録している間は掃除しない |
 | 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` | セッションが持つ、解析のフレームの値 (`AnalysisFrames`) をハッシュから引く・加える操作。 引くのは `Option<Arc<AnalysisFrames>>` を返し、加えるのは `encode_analysis_frames` のバイト列の `analysis_hash` を返す (同じハッシュがあれば加えない)。 ソースの登録簿と同じく、ドキュメントの版の外にあり、Undo/Redo で変わらない |
 | 解析のフレームの値の保持の場所 | `AnalysisStore` | セッションが持つ、ハッシュから `Arc<AnalysisFrames>` への対応 (vox-core の内部の型)。 手放すのはドキュメントを差し替える `install` (新規プロジェクト、開く、復旧) だけで、版を作るときと Undo/Redo では手放さない。 保存と自動保存には、編集履歴のどれかの版が参照するものだけを `Arc` の複製で渡す |
 | 解析結果のファイルのバイト列の作成・読み取り・ハッシュ | `encode_analysis_frames`、`decode_analysis_frames`、`analysis_hash` | `AnalysisFrames` を `analysis\` のファイルのバイト列にする・バイト列から読む・バイト列のハッシュを求める vox-io の関数 |

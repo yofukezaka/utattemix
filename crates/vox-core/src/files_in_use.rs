@@ -101,6 +101,15 @@ impl FilesInUse {
         }
     }
 
+    /// `path` が読み込みの途中か読み込みを待つファイルか。 ファイル操作はしない。
+    pub(crate) fn is_being_read(&self, path: &Path) -> bool {
+        let key = key_text(&absolute_place(path));
+        self.list()
+            .reading
+            .iter()
+            .any(|(_, reading)| key_text(&absolute_place(reading)) == key)
+    }
+
     /// 登録している音源の場所を、`paths` に入れ替える。
     pub(crate) fn set_registered(&self, paths: Vec<PathBuf>) {
         let mut list = self.list();
@@ -458,6 +467,25 @@ mod tests {
         assert!(contains(&files, &path), "もう 1 つが読み込みの途中");
         drop(second);
         assert!(!contains(&files, &path), "どちらも終わった");
+    }
+
+    #[test]
+    fn f223_a_file_is_being_read_only_while_a_reading_guard_of_it_lives() {
+        let files = FilesInUse::default();
+        let path = Path::new("C:\\u\\a.wav");
+        files.set_registered(vec![PathBuf::from("C:\\u\\b.wav")]);
+        assert!(!files.is_being_read(path), "読み始める前");
+
+        let guard = files.reading(path);
+
+        assert!(files.is_being_read(Path::new("c:\\U\\x\\..\\A.WAV")));
+        assert!(files.is_being_read(Path::new("\\\\?\\C:\\u\\a.wav")));
+        assert!(
+            !files.is_being_read(Path::new("C:\\u\\b.wav")),
+            "登録しているだけ"
+        );
+        drop(guard);
+        assert!(!files.is_being_read(path), "捨てた後");
     }
 
     #[test]
