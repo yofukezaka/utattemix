@@ -9,7 +9,7 @@ use crate::key::{Frame, frame_in};
 use super::parallel::map_in_chunks;
 use super::tuning::{
     CHROMA_BAND_FLOOR_RATIO, CHROMA_HIGHEST_NOTE, CHROMA_HOP_SAMPLES, CHROMA_LEVEL_GATE_RATIO,
-    CHROMA_LOWEST_NOTE, CHROMA_WINDOW_SAMPLES,
+    CHROMA_LEVEL_REFERENCE_PERCENT, CHROMA_LOWEST_NOTE, CHROMA_WINDOW_SAMPLES,
 };
 
 /// STFT を区切るフレームの数。 区切りごとにキャンセルを確かめ、進捗を報告する。
@@ -64,11 +64,11 @@ fn raw_frame(magnitudes: &[f64]) -> Frame {
 /// フレームの値の列から、音高クラスの列を作る。 音名の値の平方根を取り、平均を引き、長さ 1 にそろえる。
 /// 無音のフレームは、すべて 0。
 fn normalize(raw: &[Frame]) -> Chroma {
-    let loudest = raw.iter().map(|frame| frame.level).fold(0.0, f64::max);
+    let reference = reference_level(raw);
     let (frames, active) = raw
         .iter()
         .map(|frame| {
-            let audible = frame.level >= CHROMA_LEVEL_GATE_RATIO * loudest
+            let audible = frame.level >= CHROMA_LEVEL_GATE_RATIO * reference
                 && frame.level >= CHROMA_BAND_FLOOR_RATIO * frame.full_level;
             let roots = frame.classes.map(f64::sqrt);
             let mean = roots.iter().sum::<f64>() / 12.0;
@@ -82,6 +82,21 @@ fn normalize(raw: &[Frame]) -> Chroma {
         })
         .unzip();
     Chroma { frames, active }
+}
+
+/// 無音の判定の基準にする大きさ。 大きさが 0 でないフレームを小さい順に並べた
+/// `CHROMA_LEVEL_REFERENCE_PERCENT` % の位置の値。 そのフレームがなければ 0。
+///
+/// 最大の値を使わないのは、短い異常な大きい音が 1 つあるだけで、ほかのすべてのフレームが無音になるため。
+fn reference_level(raw: &[Frame]) -> f64 {
+    let mut levels: Vec<f64> = raw
+        .iter()
+        .map(|frame| frame.level)
+        .filter(|&level| level > 0.0)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    let index = levels.len().saturating_sub(1) * CHROMA_LEVEL_REFERENCE_PERCENT / 100;
+    levels.get(index).copied().unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -163,6 +178,32 @@ mod tests {
         };
         assert_eq!(quiet_part_is_active(0.011), Some(true));
         assert_eq!(quiet_part_is_active(0.009), Some(false));
+    }
+
+    #[test]
+    fn a_short_burst_of_huge_samples_does_not_silence_the_other_frames() {
+        // 30 秒の中の 0.2 秒が、扱う値の上限
+        let mut pcm = sine(440.0, 0.5, 360_000);
+        pcm[120_000..122_400].fill(65_536.0);
+        let found = chroma(&pcm);
+        assert_eq!(found.frames.len(), 300);
+        assert_eq!(
+            (found.active.get(50), found.active.get(250)),
+            (Some(&true), Some(&true))
+        );
+    }
+
+    #[test]
+    fn the_level_is_compared_with_the_frame_at_the_top_five_percent() {
+        // 60 秒 (600 フレーム) の小さい音の中の、`loud` サンプルだけが 500 倍
+        let quiet_part_is_active = |loud: usize| {
+            let mut pcm = sine(440.0, 0.001, 720_000);
+            pcm[..loud].copy_from_slice(&sine(440.0, 0.5, loud));
+            chroma(&pcm).active.get(500).copied()
+        };
+        // 大きいフレームが 10% なら小さい音は無音、2% なら有音
+        assert_eq!(quiet_part_is_active(72_000), Some(false));
+        assert_eq!(quiet_part_is_active(14_400), Some(true));
     }
 
     #[test]

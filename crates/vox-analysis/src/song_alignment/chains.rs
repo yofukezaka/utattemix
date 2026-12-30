@@ -2,12 +2,13 @@
 
 use std::ops::Range;
 
+use super::ROUNDING;
 use super::tuning::{
-    CHAIN_MAX, COMPETITOR_OVERLAP_RATIO, COMPETITOR_SCORE_FACTOR, LINK_MAX_WINDOWS,
-    LINK_TOLERANCE_PER_SKIPPED_SECONDS, LINK_TOLERANCE_SECONDS, WINDOW_FRAMES,
+    CHAIN_MAX, CHROMA_FRAME_SECONDS, COMPETITOR_OVERLAP_RATIO, COMPETITOR_SCORE_FACTOR,
+    LINK_MAX_WINDOWS, LINK_TOLERANCE_PER_SKIPPED_SECONDS, LINK_TOLERANCE_SECONDS, RATIO_LIMIT,
+    WINDOW_FRAMES,
 };
 use super::windows::{Candidate, Window};
-use super::{ROUNDING, ratio_in_range};
 
 /// 1 本の線に乗る候補の続き。 `nodes` は窓の順。
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +36,15 @@ impl Chain {
             }
             // 候補のない続きは作らない
             (None, None) => song_seconds,
+        }
+    }
+
+    /// 窓の中央が `span` (原曲の音高クラスのフレーム) に入る候補だけの続き。
+    pub(crate) fn within(&self, windows: &[Window], span: &Range<usize>) -> Chain {
+        let inside =
+            |node: &&Candidate| span.contains(&(windows[node.window].start + WINDOW_FRAMES / 2));
+        Chain {
+            nodes: self.nodes.iter().filter(inside).copied().collect(),
         }
     }
 
@@ -108,7 +118,11 @@ fn links(from: &Candidate, to: &Candidate, windows: &[Window]) -> bool {
     let karaoke = to.position - from.position;
     let expected = song * (from.ratio + to.ratio) / 2.0;
     let tolerance = LINK_TOLERANCE_SECONDS + LINK_TOLERANCE_PER_SKIPPED_SECONDS * skipped as f64;
-    (karaoke - expected).abs() <= tolerance + ROUNDING && ratio_in_range(karaoke / song)
+    // 位置は 0.1 秒刻みなので、進みは、速さの比の範囲を 1 刻みまで超えてよい。 超えを許さないと、比が
+    // 範囲の端の曲で、刻みの丸めのたびに続きが切れる
+    let slack = CHROMA_FRAME_SECONDS + ROUNDING;
+    (karaoke - expected).abs() <= tolerance + ROUNDING
+        && (song / RATIO_LIMIT - slack..=song * RATIO_LIMIT + slack).contains(&karaoke)
 }
 
 /// 窓 `to.window` の候補 `to` へつながる、前の窓の候補と、その (窓、添字)。
@@ -389,11 +403,26 @@ mod tests {
     }
 
     #[test]
-    fn the_advance_must_be_between_the_limits_of_the_speed_ratio() {
+    fn the_advance_must_be_between_the_limits_of_the_speed_ratio_give_or_take_a_position_step() {
+        // 5 秒の 0.80 倍は 4.0 秒、1.25 倍は 6.25 秒。 位置は 0.1 秒刻みなので、その分を許す
         assert!(linked(1, 4.0, 0.80));
         assert!(linked(1, 6.25, 1.25));
-        assert!(!linked(1, 3.95, 0.79));
-        assert!(!linked(1, 6.3, 1.26));
+        assert!(linked(1, 3.9, 0.80));
+        assert!(linked(1, 6.35, 1.25));
+        assert!(!linked(1, 3.89, 0.80));
+        assert!(!linked(1, 6.36, 1.25));
+    }
+
+    #[test]
+    fn only_the_windows_with_their_center_in_the_span_are_kept() {
+        let windows = windows_of(600);
+        let found = chain(&windows, &run(0..6, 0.0, 0.8));
+        let kept = |span| chain_windows(&[found.within(&windows, &span)]).concat();
+        // 窓 w は 50w から 50w + 200 のフレームで、中央は 50w + 100
+        assert_eq!(kept(0..300), [0, 1, 2, 3]);
+        assert_eq!(kept(0..301), [0, 1, 2, 3, 4]);
+        assert_eq!(kept(100..300), [0, 1, 2, 3]);
+        assert_eq!(kept(101..300), [1, 2, 3]);
     }
 
     #[test]

@@ -1,21 +1,306 @@
 //! 原曲とカラオケの時間の対応を求める。 段ごとに 1 ファイルの純粋な計算に分ける。
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
+use std::ops::Range;
+
+use vox_model::{SAMPLE_RATE_RANGE, Seconds};
+
+use crate::AnalysisProgress;
+use crate::karaoke::resample_karaoke;
+use crate::onset_envelope::envelope_of;
+use crate::progress::{OverallProgress, StageProgress};
+use crate::stats::median;
+use crate::tempo::beat_seconds;
+
+use chains::{Chain, closest_competitor, longest_chains};
+use chroma::{Chroma, chroma_of};
+use refine::{MatchedPoint, refine_points};
+use span::{choose_longest, is_partial, matched_span};
+use time_points::{TimeRelation, time_relation};
+use tuning::{
+    BEAT_SECONDS_DEFAULT, BEAT_SECONDS_MAX, BEAT_SECONDS_MIN, CHROMA_END, CHROMA_FRAME_SECONDS,
+    KARAOKE_ENVELOPE_END, MIN_MATCH_FRAMES, MIN_SECONDS, RESAMPLE_END, ROTATION_END,
+    SONG_ENVELOPE_END, WINDOW_END,
+};
+use windows::{Window, choose_rotation, window_candidates, windows_of};
+
 mod chains;
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod chroma;
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod parallel;
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod refine;
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod span;
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod time_points;
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod tuning;
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 の align_songs が使う"))]
 mod windows;
+
+pub use time_points::TimePoint;
+
+/// 曲の位置合わせの結果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum SongAlignment {
+    Aligned(AlignedSongs),
+    /// 合わない。 誤りではない。
+    NotAligned,
+}
+
+/// 合った原曲とカラオケの時間の対応。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlignedSongs {
+    /// 「組の開始位置 − カラオケの開始位置」の秒。
+    pub position: Seconds,
+    /// 原曲かカラオケの鳴っている時間の一部だけが合うか。
+    pub partial: bool,
+    pub tempo: SongTempo,
+}
+
+/// 原曲とカラオケのテンポの関係。
+#[derive(Debug, Clone, PartialEq)]
+pub enum SongTempo {
+    Same,
+    /// 原曲の元音源の秒から、対応した後の秒への点の列。 2 点以上で、どちらの値も点ごとに増え、最初の点は
+    /// 2 つの値が同じ。
+    Different(Vec<TimePoint>),
+}
+
+/// 測定用の内訳。 「合わない」でも、そこまでに分かった値を持つ。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SongAlignmentDetails {
+    /// 「合わない」の理由。 合ったら `None`。
+    pub reason: Option<SongMismatch>,
+    /// 音名の回転。 原曲の音名 `c` が、カラオケの音名 `(c + r) % 12` に当たる `r`。
+    pub rotation: Option<u8>,
+    /// 速さの比 (カラオケの時間 ÷ 原曲の時間) の最小と最大。 直した点の隣どうしの傾きで、点が 2 つに
+    /// 満たなければ、選んだ続きの候補の比。
+    pub ratio_range: Option<(f64, f64)>,
+    /// 選んだ続きが合う、原曲の範囲。
+    pub span: Option<(Seconds, Seconds)>,
+    pub competitor: Option<CompetitorDetails>,
+    /// 直せた点の数。
+    pub point_count: usize,
+}
+
+/// 選んだ続きと競合する続き。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompetitorDetails {
+    /// 競合に当てたときの相対の位置。
+    pub position: Seconds,
+    /// `A / C − 1`。 `A` は選んだ続き、`C` は競合の、重なる窓での度合いの和。 `C` が 0 なら正の無限大、
+    /// 重なる窓に選んだ続きの候補がなければ `A` が 0 で −1。
+    pub margin: f64,
+}
+
+/// 「合わない」の理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SongMismatch {
+    /// どちらかの音が短い。
+    TooShort,
+    /// どちらかの音に、鳴っているフレームがない。
+    Silent,
+    /// 合う位置の候補がない。
+    NoCandidate,
+    /// 一番長く合う範囲が短い。
+    ShortMatch,
+    /// 競合する続きと見分けられない。
+    Ambiguous,
+    /// 発音の強さで直せた点が足りない。
+    NoOnset,
+}
+
+/// モノラルの PCM (原曲とカラオケ) から、時間の対応を求める。 キャンセルなら `None`。
+///
+/// どちらかの音が 30 秒に満たないか無音なら「合わない」。 有限でないサンプルは 0、大きさが 65536 を
+/// 超えるサンプルは ±65536 として扱う。 同じ入力からは、スレッドの数によらずビット単位で同じ結果を
+/// 返す。 進捗は 0.0 から 1.0 を報告する。
+///
+/// # Panics
+///
+/// `song_rate` か `karaoke_rate` が 8000 Hz 未満、または 384000 Hz を超えるとき。
+pub fn align_songs(
+    song: &[f32],
+    song_rate: u32,
+    karaoke: &[f32],
+    karaoke_rate: u32,
+    progress: &dyn AnalysisProgress,
+) -> Option<SongAlignment> {
+    align_songs_with_details(song, song_rate, karaoke, karaoke_rate, progress)
+        .map(|(alignment, _)| alignment)
+}
+
+/// `align_songs` の結果と、測定用の内訳を返す。
+///
+/// # Panics
+///
+/// `align_songs` と同じ。
+pub fn align_songs_with_details(
+    song: &[f32],
+    song_rate: u32,
+    karaoke: &[f32],
+    karaoke_rate: u32,
+    progress: &dyn AnalysisProgress,
+) -> Option<(SongAlignment, SongAlignmentDetails)> {
+    assert!(
+        SAMPLE_RATE_RANGE.contains(&song_rate) && SAMPLE_RATE_RANGE.contains(&karaoke_rate),
+        "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
+    );
+    let overall = OverallProgress::new(progress);
+    overall.report(0.0);
+    if overall.is_cancelled() {
+        return None;
+    }
+    let mut details = SongAlignmentDetails::default();
+    let found = compare(
+        (song, song_rate),
+        (karaoke, karaoke_rate),
+        &overall,
+        &mut details,
+    )?;
+    overall.report(1.0);
+    let alignment = match found {
+        Ok(songs) => SongAlignment::Aligned(songs),
+        Err(reason) => {
+            details.reason = Some(reason);
+            SongAlignment::NotAligned
+        }
+    };
+    Some((alignment, details))
+}
+
+/// 原曲とカラオケの (PCM, サンプルレート) を段の順に比べ、分かった値を `details` に入れる。
+/// 外側の `None` はキャンセル、`Err` は「合わない」の理由。
+fn compare(
+    (song, song_rate): (&[f32], u32),
+    (karaoke, karaoke_rate): (&[f32], u32),
+    overall: &OverallProgress,
+    details: &mut SongAlignmentDetails,
+) -> Option<Result<AlignedSongs, SongMismatch>> {
+    // 長さは、変換する前の元のサンプルで比べる
+    let is_short = |pcm: &[f32], rate: u32| (pcm.len() as u64) < MIN_SECONDS * u64::from(rate);
+    if is_short(song, song_rate) || is_short(karaoke, karaoke_rate) {
+        return Some(Err(SongMismatch::TooShort));
+    }
+    let stage = |start, end| StageProgress {
+        overall,
+        start,
+        end,
+    };
+
+    let half = RESAMPLE_END / 2.0;
+    let song_12k = resample_karaoke(song, song_rate, &stage(0.0, half))?;
+    let karaoke_12k = resample_karaoke(karaoke, karaoke_rate, &stage(half, RESAMPLE_END))?;
+    let half = (RESAMPLE_END + CHROMA_END) / 2.0;
+    let song_chroma = chroma_of(&song_12k, &stage(RESAMPLE_END, half))?;
+    let karaoke_chroma = chroma_of(&karaoke_12k, &stage(half, CHROMA_END))?;
+    let is_silent = |chroma: &Chroma| !chroma.active.contains(&true);
+    if is_silent(&song_chroma) || is_silent(&karaoke_chroma) {
+        return Some(Err(SongMismatch::Silent));
+    }
+
+    let windows = windows_of(song_chroma.frames.len());
+    let rotation = choose_rotation(
+        &song_chroma,
+        &karaoke_chroma,
+        &windows,
+        &stage(CHROMA_END, ROTATION_END),
+    )?;
+    details.rotation = Some(rotation as u8);
+    // カラオケの発音の強さは、拍と細かい直しの両方に使う
+    let karaoke_envelope = envelope_of(&karaoke_12k, &stage(ROTATION_END, KARAOKE_ENVELOPE_END))?;
+    let beat = beat_seconds(&karaoke_envelope).map_or(BEAT_SECONDS_DEFAULT, |beat| {
+        beat.clamp(BEAT_SECONDS_MIN, BEAT_SECONDS_MAX)
+    });
+    let candidates = window_candidates(
+        &song_chroma,
+        &karaoke_chroma,
+        &windows,
+        rotation,
+        beat,
+        &stage(KARAOKE_ENVELOPE_END, WINDOW_END),
+    )?;
+
+    let chains = longest_chains(&candidates, &windows, beat);
+    let spans: Vec<Range<usize>> = chains
+        .iter()
+        .map(|chain| matched_span(chain, &windows, &song_chroma, &karaoke_chroma, rotation))
+        .collect();
+    let Some(chosen) = choose_longest(&spans) else {
+        return Some(Err(SongMismatch::NoCandidate));
+    };
+    let (chain, span) = (&chains[chosen], &spans[chosen]);
+    let seconds_of = |frame: usize| frame as f64 * CHROMA_FRAME_SECONDS;
+    let span_seconds = seconds_of(span.start)..seconds_of(span.end);
+    details.span = Some((Seconds(span_seconds.start), Seconds(span_seconds.end)));
+    details.ratio_range = range_of(chain.nodes.iter().map(|node| node.ratio));
+    if span.len() < MIN_MATCH_FRAMES {
+        return Some(Err(SongMismatch::ShortMatch));
+    }
+
+    // 範囲の外の窓 (カラオケにない所にはみ出す窓) は、どの位置でも度合いが低く、差が出ないので、
+    // 競合とは範囲の中の窓で比べる
+    let inside = chain.within(&windows, span);
+    let competitor = closest_competitor(&inside, &candidates, &windows, beat);
+    // 相対の位置が決まる前は、続きの候補のずれの中央値で競合の位置を表す
+    let chain_position = median(&offsets_of(chain, &windows));
+    let competitor_at = |position: f64| {
+        competitor.map(|found| CompetitorDetails {
+            position: Seconds(position + found.position_difference),
+            margin: found.margin,
+        })
+    };
+    details.competitor = competitor_at(chain_position);
+    if competitor.is_some_and(|found| found.wins) {
+        return Some(Err(SongMismatch::Ambiguous));
+    }
+
+    let song_envelope = envelope_of(&song_12k, &stage(WINDOW_END, SONG_ENVELOPE_END))?;
+    let points = refine_points(
+        &song_envelope,
+        &karaoke_envelope,
+        span_seconds,
+        &|seconds| chain.position_at(&windows, seconds),
+    );
+    // 直す間の要求もここで受ける
+    if overall.is_cancelled() {
+        return None;
+    }
+    details.point_count = points.len();
+    if let Some(range) = range_of(points.windows(2).map(slope_of)) {
+        details.ratio_range = Some(range);
+    }
+    let (position, tempo) = match time_relation(&points) {
+        Some(TimeRelation::Constant(position)) => (position, SongTempo::Same),
+        Some(TimeRelation::Varying { position, points }) => {
+            (position, SongTempo::Different(points))
+        }
+        None => return Some(Err(SongMismatch::NoOnset)),
+    };
+    details.competitor = competitor_at(position);
+    Some(Ok(AlignedSongs {
+        position: Seconds(position),
+        partial: is_partial(chain, span, &windows, &song_chroma, &karaoke_chroma),
+        tempo,
+    }))
+}
+
+/// 続きの候補ごとの、「カラオケの秒 − 原曲の秒」。
+fn offsets_of(chain: &Chain, windows: &[Window]) -> Vec<f64> {
+    chain
+        .nodes
+        .iter()
+        .map(|node| node.position - windows[node.window].center)
+        .collect()
+}
+
+/// 隣り合う 2 点の傾き (速さの比)。
+fn slope_of(pair: &[MatchedPoint]) -> f64 {
+    (pair[1].karaoke - pair[0].karaoke) / (pair[1].song - pair[0].song)
+}
+
+/// 値の最小と最大。 値がなければ `None`。
+fn range_of(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    values.fold(None, |range, value| {
+        let (low, high) = range.unwrap_or((value, value));
+        Some((low.min(value), high.max(value)))
+    })
+}
 
 /// 境界の値を比べるときの、浮動小数の丸めの誤差の許し。
 const ROUNDING: f64 = 1e-9;

@@ -1,4 +1,4 @@
-//! vox-analysis: 音声の解析 (ボーカルの F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置、別に用意したボーカルの頭合わせ)。
+//! vox-analysis: 音声の解析 (ボーカルの F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置、原曲とカラオケの時間の対応、別に用意したボーカルの頭合わせ)。
 
 mod alignment;
 mod expression;
@@ -31,5 +31,9 @@ pub use original_vocal::{
 };
 pub use pitch_marks::{PITCH_MARK_METHOD_VERSION, estimate_pitch_marks};
 pub use pyin::Pyin;
+pub use song_alignment::{
+    AlignedSongs, CompetitorDetails, SongAlignment, SongAlignmentDetails, SongMismatch, SongTempo,
+    TimePoint, align_songs, align_songs_with_details,
+};
 pub use tempo::{TempoAnalysis, analyze_tempo};
 pub use vocal::{AnalyzedNote, METHOD_VERSION, VocalAnalysisOutput, analyze_vocal, modulation};

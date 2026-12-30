@@ -615,20 +615,20 @@ mod tests {
 
     #[test]
     fn candidates_below_the_score_or_the_ratio_to_the_best_are_dropped() {
-        // 最高が 0.25 なら、0.7 倍は 0.175 なので、下限は 0.2
+        // 最高が 0.25 なら、0.8 倍は 0.2 で、下限は 0.2
         let low = vec![
             candidate(0, 0.19),
             candidate(100, 0.25),
             candidate(200, 0.2),
         ];
         assert_eq!(scores(low, 0.5), vec![0.25, 0.2]);
-        // 最高が 1.0 なら、下限は 0.7
+        // 最高が 1.0 なら、下限は 0.8
         let high = vec![
-            candidate(0, 0.699),
+            candidate(0, 0.799),
             candidate(100, 1.0),
-            candidate(200, 0.701),
+            candidate(200, 0.801),
         ];
-        assert_eq!(scores(high, 0.5), vec![1.0, 0.701]);
+        assert_eq!(scores(high, 0.5), vec![1.0, 0.801]);
         assert_eq!(scores(vec![candidate(0, 0.19)], 0.5), Vec::<f64>::new());
         assert_eq!(scores(Vec::new(), 0.5), Vec::<f64>::new());
     }

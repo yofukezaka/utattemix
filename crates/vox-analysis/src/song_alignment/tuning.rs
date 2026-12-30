@@ -1,5 +1,24 @@
 //! 曲の位置合わせの、調整してよい値。 値を変えるときはここだけを直す。
 
+/// どちらかの音がこの秒数に満たなければ「合わない」とする。 f232 の初期値。
+pub(super) const MIN_SECONDS: u64 = 30;
+/// 選んだ続きが合う範囲がこのフレーム数 (30 秒) に満たなければ「合わない」とする。 f232 の初期値。
+pub(super) const MIN_MATCH_FRAMES: usize = 300;
+/// 1 拍の秒の下限と上限。 カラオケから求めた値をこの範囲に収める。 f232 の初期値。
+pub(super) const BEAT_SECONDS_MIN: f64 = 0.4;
+pub(super) const BEAT_SECONDS_MAX: f64 = 1.0;
+/// 拍が分からないときの 1 拍の秒。 f232 の初期値。
+pub(super) const BEAT_SECONDS_DEFAULT: f64 = 0.5;
+
+/// 進捗の重み: 段が終わるときの全体の割合。 順は、12 kHz への変換、音高クラス、回転、カラオケの発音の
+/// 強さ、窓ごとの候補、原曲の発音の強さで、残りは 1.0 まで。 f232 の初期値。
+pub(super) const RESAMPLE_END: f64 = 0.10;
+pub(super) const CHROMA_END: f64 = 0.30;
+pub(super) const ROTATION_END: f64 = 0.50;
+pub(super) const KARAOKE_ENVELOPE_END: f64 = 0.575;
+pub(super) const WINDOW_END: f64 = 0.80;
+pub(super) const SONG_ENVELOPE_END: f64 = 0.95;
+
 /// 音高クラスの STFT の窓の長さ (12 kHz のサンプル数。 約 0.34 秒)。 f232 の初期値。
 pub(super) const CHROMA_WINDOW_SAMPLES: usize = 4096;
 /// 音高クラスのフレームの間隔 (12 kHz のサンプル数。 0.1 秒)。 f232 の初期値。
@@ -11,8 +30,11 @@ pub(super) const CHROMA_FRAME_SECONDS: f64 = 0.1;
 pub(super) const CHROMA_LOWEST_NOTE: u8 = 48;
 /// 数える半音の上端 (MIDI ノート番号。 B6)。 f232 の初期値。
 pub(super) const CHROMA_HIGHEST_NOTE: u8 = 95;
-/// 音域の大きさが、最大のフレームのこの比に満たないフレームは無音とする。 f232 の初期値。
+/// 音域の大きさが、基準のフレームのこの比に満たないフレームは無音とする。 f232 の初期値。
 pub(super) const CHROMA_LEVEL_GATE_RATIO: f64 = 0.01;
+/// 無音の判定の基準のフレームは、大きさが 0 でないフレームを小さい順に並べた、この百分率の位置。
+/// f232 の初期値。
+pub(super) const CHROMA_LEVEL_REFERENCE_PERCENT: usize = 95;
 /// 音域の大きさが、そのフレームの全ビンの大きさのこの比に満たないフレームは無音とする。 f232 の初期値。
 pub(super) const CHROMA_BAND_FLOOR_RATIO: f64 = 1e-5;
 
@@ -35,7 +57,7 @@ pub(super) const CANDIDATE_MAX: usize = 24;
 /// この度合いに満たない候補は残さない。 f232 の初期値。
 pub(super) const CANDIDATE_SCORE_MIN: f64 = 0.2;
 /// その窓の最高の度合いのこの比に満たない候補は残さない。 f232 の初期値。
-pub(super) const CANDIDATE_RELATIVE_MIN: f64 = 0.7;
+pub(super) const CANDIDATE_RELATIVE_MIN: f64 = 0.8;
 
 /// 続きでつなぐ 2 つの候補の、窓の番号の差の上限 (15 秒)。 f232 の初期値。
 pub(super) const LINK_MAX_WINDOWS: usize = 3;
