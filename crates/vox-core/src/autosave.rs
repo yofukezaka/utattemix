@@ -2,6 +2,7 @@
 //! 自分のセッションのフォルダに書く。 書き込みはワーカースレッドで行い、UI を止めない。
 //! ユーザー向けの文は持たず、状態の種類だけを返す (文は vox-app が組み立てる)。
 
+use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,14 +16,17 @@ use vox_io::source_files::{
     CopyOutcome, SOURCES_DIR, SourceFile, copy_source_file, source_file_path,
 };
 use vox_model::{
-    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, ViewSettings, VocalAlignment,
+    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
+    VocalAlignment,
 };
 
 use crate::analysis_store::referenced_hashes;
 use crate::clock::Clock;
 use crate::history::VersionId;
 use crate::logging;
-use crate::project_session::{build_project_data, folder_key, lock_folder, same_folder};
+use crate::project_session::{
+    build_project_data, folder_key, lock_folder, referenced_source_hashes, same_folder,
+};
 use crate::recovery::{self, Held, LeftoverSession};
 
 /// 自動保存の間隔 (ナノ秒)。
@@ -115,6 +119,16 @@ pub(crate) struct AutosaveSnapshot {
     pub(crate) schema_version: u32,
 }
 
+/// 成功した自動保存 1 回の内容。 掃除が、残すものを決めるのに使う。
+pub(crate) struct AutosavedSources {
+    /// その自動保存が `session.json` に書いた、プロジェクトのフォルダ。
+    pub(crate) project_path: Option<PathBuf>,
+    /// 始めた時点の、中に置く音源の読む場所。
+    pub(crate) places: Vec<SourceFile>,
+    /// 書いた編集履歴の版が参照するすべての音源 (印の有無、参照切れによらない)。
+    pub(crate) referenced: HashSet<SourceHash>,
+}
+
 /// ワーカーの結果の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriteResult {
@@ -174,6 +188,12 @@ pub struct AutosaveSession {
     forced_result: Option<bool>,
     /// 写し終えた音源のうち、`Session` がまだ受け取っていないもの。
     copied_sources: Vec<SourceFile>,
+    /// 書いている途中の自動保存の内容。 成功したら `last_sources` にする。
+    writing_sources: Option<AutosavedSources>,
+    /// 最後に成功した自動保存の内容。 復旧の直後は、元のセッションの内容。
+    last_sources: Option<AutosavedSources>,
+    /// 自動保存が成功したことを、`Session` がまだ受け取っていないか。
+    written: bool,
 }
 
 impl AutosaveSession {
@@ -223,6 +243,9 @@ impl AutosaveSession {
             closing: false,
             forced_result: None,
             copied_sources: Vec::new(),
+            writing_sources: None,
+            last_sources: None,
+            written: false,
         };
         session.mirror_dir();
         session
@@ -288,6 +311,16 @@ impl AutosaveSession {
         }
     }
 
+    /// 終了の 1 段目の後か。
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    /// 前に呼んだ後に、自動保存が成功したか。
+    pub(crate) fn take_written(&mut self) -> bool {
+        std::mem::take(&mut self.written)
+    }
+
     /// 残ったセッションのフォルダを消すワーカーが動いているか。
     pub(crate) fn cleanup_running(&self) -> bool {
         self.cleanups.iter().any(|handle| !handle.is_finished())
@@ -334,6 +367,28 @@ impl AutosaveSession {
         self.prepare_retries
     }
 
+    /// 最後に成功した自動保存。
+    pub(crate) fn last_sources(&self) -> Option<&AutosavedSources> {
+        self.last_sources.as_ref()
+    }
+
+    /// 書いている途中の自動保存が参照するもの。
+    pub(crate) fn in_flight_sources(&self) -> HashSet<SourceHash> {
+        self.writing_sources
+            .as_ref()
+            .map(|writing| writing.referenced.clone())
+            .unwrap_or_default()
+    }
+
+    /// 復旧の直後に、元のセッションの内容を入れる。 書いている途中の自動保存は差し替える前の内容なので、成功しても
+    /// 元のセッションの参照が残るように、その自動保存の参照に足す。
+    pub(crate) fn set_last_sources(&mut self, sources: AutosavedSources) {
+        if let Some(writing) = &mut self.writing_sources {
+            writing.referenced.extend(&sources.referenced);
+        }
+        self.last_sources = Some(sources);
+    }
+
     /// 書き込みの最中か (終わった書き込みも、`poll` が結果を受け取るまでは最中に数える)。
     pub fn in_flight(&self) -> bool {
         self.in_flight.is_some()
@@ -361,8 +416,11 @@ impl AutosaveSession {
                     Some(outcome.result == WriteResult::Written && !outcome.left_in_origin);
             }
             self.copied_sources.extend(outcome.copied);
+            let writing = self.writing_sources.take();
             match outcome.result {
                 WriteResult::Written => {
+                    self.last_sources = writing;
+                    self.written = true;
                     self.count += 1;
                     self.last_version = Some(outcome.version);
                     self.last_relink_count = outcome.relink_count;
@@ -450,6 +508,13 @@ impl AutosaveSession {
         let sender = self.sender.clone();
         let version = snapshot.version;
         let relink_count = snapshot.relink_count;
+        self.writing_sources = Some(AutosavedSources {
+            project_path: snapshot.project_path.clone(),
+            places: snapshot.sources.clone(),
+            referenced: referenced_source_hashes(&snapshot.versions)
+                .into_iter()
+                .collect(),
+        });
         let spawned = std::thread::Builder::new()
             .name("autosave-write".to_string())
             .spawn(logging::inherit(move || {

@@ -136,6 +136,9 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+mod source_cleanup;
+#[cfg(test)]
+mod source_cleanup_tests;
 mod source_holds;
 mod source_load;
 #[cfg(test)]

@@ -23,6 +23,7 @@ use crate::cache_job_tests::NoTouchFs;
 use crate::job::StageProgress;
 use crate::project_session::open_percent;
 use crate::project_test_support::stop_job_hook;
+use crate::source_cleanup_tests::wait_cleanups;
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_doubles::stop::{StopHandle, StopSignal};
 use crate::test_support::{
@@ -203,7 +204,7 @@ impl Rig {
             assert!(Instant::now() < deadline, "保存が終わらない");
             std::thread::yield_now();
         }
-        events.extend(self.session.poll());
+        events.extend(wait_cleanups(&mut self.session));
         events
     }
 

@@ -178,11 +178,16 @@ fn prepared_by_relink() -> Prepared {
 
 /// `app` が復旧の直後に異常終了したものとして、そのセッションを残ったセッションにして起動した別のアプリ。
 fn crashed_again(app: &mut App) -> App {
+    crashed_copy(&app.rig.folder())
+}
+
+/// 自動保存のセッションのフォルダ `folder` を持つアプリが異常終了したものとして、起動した別のアプリ。
+pub(crate) fn crashed_copy(folder: &Path) -> App {
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for entry in std::fs::read_dir(from).unwrap() {
             let entry = entry.unwrap();
-            // `session.lock` は `app` が排他で開いている
+            // `session.lock` は元のアプリが排他で開いている
             if entry.file_name() == "session.lock" {
                 continue;
             }
@@ -196,7 +201,7 @@ fn crashed_again(app: &mut App) -> App {
     }
     let base = TempDir::new("sources-recovery-again");
     let to = base.path().join("autosave").join("2000-42");
-    copy_dir(&app.rig.folder(), &to);
+    copy_dir(folder, &to);
     std::fs::write(to.join("session.lock"), b"").unwrap();
     App::start(base, Vec::new())
 }
@@ -828,9 +833,9 @@ fn f223_a_source_no_version_uses_is_moved_out_of_the_original_session() {
     let own = source_in(&app.rig.folder(), &l1_wav());
     assert!(!origin.exists());
     assert_eq!(app_place_of(&app, &g.hash), own);
-    assert_eq!(std::fs::read(&own).ok(), Some(l1_wav()));
+    // どの版も使わないので、移した後の掃除 (`settle` が待つ) で消える
+    assert!(!own.exists());
     // ファイルがなくなった場所を指していれば、読み込んだファイルへ替える
-    std::fs::remove_file(&own).unwrap();
     let user = app.rig.rig.tmp.write("u.wav", &l1_wav());
 
     load_and_wait(app.session(), TrackRole::CoverVocal, &user);

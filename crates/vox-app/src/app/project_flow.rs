@@ -305,12 +305,15 @@ impl VoxApp {
         true
     }
 
-    /// 終了の 2 段目が UI スレッドで待つ処理 (自動保存の書き込み、残ったセッションを消すワーカー) が動いているか。
+    /// 終了の 2 段目が UI スレッドで待つ処理 (自動保存の書き込み、残ったセッションを消すワーカー、セッションの
+    /// `sources\` の掃除) が動いているか。
     fn shutdown_blocked(&self) -> bool {
-        self.session.autosave_in_flight() || self.session.leftover_cleanup_running()
+        self.session.autosave_in_flight()
+            || self.session.leftover_cleanup_running()
+            || self.session.source_cleanup_running()
     }
 
-    /// 自動保存の書き込みと残ったセッションを消すワーカーの終わりを待っている終了を進める。 `poll` の後に毎回呼ぶ。
+    /// `shutdown_blocked` の処理の終わりを待っている終了を進める。 `poll` の後に毎回呼ぶ。
     /// 終わっていれば 2 段目を行い、閉じる操作を送る (届き直す閉じる要求はそのまま受け入れる)。
     pub(super) fn advance_shutdown(&mut self, ctx: &egui::Context) {
         if self.flow.shutdown == Shutdown::Waiting && !self.shutdown_blocked() {

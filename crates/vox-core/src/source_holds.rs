@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use vox_io::source_files::is_same_place;
+use vox_io::source_files::{is_same_place, source_hash_in_file_name};
 use vox_model::SourceHash;
 
 use crate::registry::SourceRegistry;
@@ -68,7 +68,6 @@ impl SourceHolds {
         self.hold(Item::File(path.to_path_buf()))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn holds_source(&self, hash: &SourceHash) -> bool {
         self.held()
             .items
@@ -77,7 +76,6 @@ impl SourceHolds {
     }
 
     /// `is_same_place` と同じ規則で比べる。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn holds_file(&self, path: &Path) -> bool {
         self.held()
             .items
@@ -97,23 +95,54 @@ pub(crate) struct RegisteredPlace {
 /// 登録簿の写し。 `publish_source_places` が入れ替え、ワーカーが読む。 複製は同じ写しを指す。
 #[derive(Clone, Default)]
 pub(crate) struct RegisteredPlaces {
-    places: Arc<Mutex<HashMap<SourceHash, RegisteredPlace>>>,
+    places: Arc<Mutex<Places>>,
+}
+
+#[derive(Default)]
+struct Places {
+    registered: HashMap<SourceHash, RegisteredPlace>,
+    /// 読み込みと再リンクに成功したファイルの場所。
+    loaded: Vec<PathBuf>,
 }
 
 impl RegisteredPlaces {
-    fn places(&self) -> MutexGuard<'_, HashMap<SourceHash, RegisteredPlace>> {
+    fn places(&self) -> MutexGuard<'_, Places> {
         self.places
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     }
 
     pub(crate) fn get(&self, hash: &SourceHash) -> Option<RegisteredPlace> {
-        self.places().get(hash).cloned()
+        self.places().registered.get(hash).cloned()
     }
 
-    /// 写しを、今の `registry` の内容に入れ替える。
-    pub(crate) fn replace(&self, registry: &SourceRegistry) {
-        let places = registry
+    /// `path` を、印のない音源として読んでいるか (印のない登録の場所と、読み込みに成功した場所)。 読み込みに
+    /// 成功した場所は、名前のハッシュの登録に印があるものを除く。 ファイル操作はしない。
+    pub(crate) fn is_ordinary(&self, path: &Path) -> bool {
+        let places = self.places();
+        let unmarked = places
+            .registered
+            .values()
+            .any(|place| !place.generated && is_same_place(&place.path, path));
+        if unmarked {
+            return true;
+        }
+        let marked = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(source_hash_in_file_name)
+            .and_then(|hash| places.registered.get(&hash))
+            .is_some_and(|place| place.generated);
+        !marked
+            && places
+                .loaded
+                .iter()
+                .any(|loaded| is_same_place(loaded, path))
+    }
+
+    /// 写しを、今の `registry` の内容と、読み込みに成功した場所 `loaded` に入れ替える。
+    pub(crate) fn replace(&self, registry: &SourceRegistry, loaded: &[PathBuf]) {
+        let registered = registry
             .all_sources()
             .into_iter()
             .map(|source| {
@@ -125,17 +154,23 @@ impl RegisteredPlaces {
                 (source.hash, place)
             })
             .collect();
-        *self.places() = places;
+        *self.places() = Places {
+            registered,
+            loaded: loaded.to_vec(),
+        };
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
-    use vox_model::SourceHash;
+    use vox_io::PcmPins;
+    use vox_model::{FrameCount, GeneratedFrom, Source, SourceHash};
 
-    use super::SourceHolds;
+    use super::{RegisteredPlaces, SourceHolds};
+    use crate::registry::{MissingKind, SourceRegistry};
 
     const FIRST: SourceHash = SourceHash([1; 32]);
     const SECOND: SourceHash = SourceHash([2; 32]);
@@ -155,6 +190,53 @@ mod tests {
         assert!(holds.holds_source(&FIRST), "もう 1 つの印が残る");
         drop(two);
         assert!(!holds.holds_source(&FIRST), "すべて捨てた後");
+    }
+
+    /// `registry` に、`path` を読む参照切れのソース (ハッシュは `byte` の並び) を登録する。
+    fn register(registry: &mut SourceRegistry, byte: u8, path: &str, marked: bool) {
+        let source = Source {
+            hash: SourceHash([byte; 32]),
+            path: PathBuf::from(path),
+            sample_rate: 48000,
+            channels: 1,
+            frames: FrameCount(1),
+            generated: marked.then(|| GeneratedFrom {
+                from: SourceHash([0xcc; 32]),
+                model: "model".to_string(),
+            }),
+        };
+        let missing = MissingKind::NotFound {
+            path: source.path.clone(),
+        };
+        let pin = Arc::new(PcmPins::new()).pin(Path::new("C:\\cache"), source.hash);
+        registry.register_missing(source, missing, pin);
+    }
+
+    #[test]
+    fn f223_a_place_is_ordinary_when_a_source_without_a_mark_is_read_from_it() {
+        let named = |byte: &str| format!("C:\\p\\sources\\{}.wav", byte.repeat(32));
+        let mut registry = SourceRegistry::new();
+        register(&mut registry, 1, "C:\\u\\plain.wav", false);
+        register(&mut registry, 2, &named("02"), true);
+        register(&mut registry, 3, "C:\\u\\third.wav", false);
+        let loaded = [
+            PathBuf::from("C:\\u\\loaded.wav"),
+            PathBuf::from(named("02")),
+            PathBuf::from(named("03")),
+            PathBuf::from(named("04")),
+        ];
+        let places = RegisteredPlaces::default();
+
+        places.replace(&registry, &loaded);
+
+        let ordinary = |path: &str| places.is_ordinary(Path::new(path));
+        assert!(ordinary("C:\\u\\plain.wav"), "印のない登録の場所");
+        assert!(ordinary("c:\\U\\PLAIN.WAV"), "大文字・小文字");
+        assert!(ordinary("C:\\u\\loaded.wav"), "読み込みに成功した場所");
+        assert!(ordinary(&named("03")), "名前のハッシュの登録に印がない");
+        assert!(ordinary(&named("04")), "名前のハッシュの登録がない");
+        assert!(!ordinary(&named("02")), "名前のハッシュの登録に印がある");
+        assert!(!ordinary("C:\\u\\other.wav"), "読んでいない");
     }
 
     #[test]

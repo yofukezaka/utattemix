@@ -243,7 +243,7 @@ pub(crate) fn build_project_data(
 }
 
 /// 編集履歴のどれかの版のトラックが参照するソースのハッシュ (古い版から順に、初めて参照した順)。
-fn referenced_hashes(versions: &[Arc<Document>]) -> Vec<SourceHash> {
+pub(crate) fn referenced_source_hashes(versions: &[Arc<Document>]) -> Vec<SourceHash> {
     let mut hashes: Vec<SourceHash> = Vec::new();
     for version in versions {
         for track in version.tracks() {
@@ -260,7 +260,7 @@ pub(crate) fn generated_sources(
     versions: &[Arc<Document>],
     registry: &SourceRegistry,
 ) -> Vec<SourceFile> {
-    referenced_hashes(versions)
+    referenced_source_hashes(versions)
         .iter()
         .filter(|hash| registry.missing(hash).is_none())
         .filter_map(|hash| registry.get(hash))
@@ -280,7 +280,7 @@ fn referenced_sources(
     registry_sources: &[Source],
     base_dir: &Path,
 ) -> Vec<Source> {
-    referenced_hashes(versions)
+    referenced_source_hashes(versions)
         .iter()
         .filter_map(|hash| {
             let found = registry_sources.iter().find(|source| source.hash == *hash);

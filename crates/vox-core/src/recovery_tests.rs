@@ -287,7 +287,8 @@ impl App {
             !(session.is_opening()
                 || session.recovery_in_progress()
                 || session.leftover_cleanup_running()
-                || session.autosave_in_flight())
+                || session.autosave_in_flight()
+                || !session.source_cleanups_idle_for_test())
         })
     }
 
