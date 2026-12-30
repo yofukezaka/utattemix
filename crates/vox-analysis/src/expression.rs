@@ -87,9 +87,11 @@ pub(crate) fn decompose(
     hop: usize,
     sample_rate: u32,
 ) -> Decomposition {
-    let center = note_center(f0, hop, sample_rate);
-    let filled = fill_gaps(f0);
-    let range = stable_range(&filled, hop, sample_rate);
+    let StableCenter {
+        filled,
+        range,
+        center,
+    } = stable_center(f0, hop, sample_rate);
     let frame_rate = f64::from(sample_rate) / hop as f64;
     let swing: Vec<f64> = filled.iter().map(|cents| cents - center).collect();
     let drift = drift_by_parts(
@@ -141,17 +143,38 @@ pub(crate) fn decompose(
 ///
 /// 前提は `decompose` と同じ。 有声のフレームがなければ 0.0。
 pub(crate) fn note_center(f0: &[Option<Cents>], hop: usize, sample_rate: u32) -> f64 {
-    let range = stable_range(&fill_gaps(f0), hop, sample_rate);
+    stable_center(f0, hop, sample_rate).center
+}
+
+/// `stable_center` の結果。
+struct StableCenter {
+    /// `fill_gaps` で隙間を埋めた列。
+    filled: Vec<f64>,
+    /// `filled` の安定した部分の範囲。
+    range: Range<usize>,
+    /// 中心音高 (`note_center`)。
+    center: f64,
+}
+
+/// 隙間を埋めた列と安定した部分の範囲を求め、中心音高と一緒に返す。
+fn stable_center(f0: &[Option<Cents>], hop: usize, sample_rate: u32) -> StableCenter {
+    let filled = fill_gaps(f0);
+    let range = stable_range(&filled, hop, sample_rate);
     let voiced = |frames: &[Option<Cents>]| -> Vec<f64> {
         frames.iter().flatten().map(|cents| cents.0).collect()
     };
-    let stable = voiced(&f0[range]);
+    let stable = voiced(&f0[range.clone()]);
     // 安定した部分に有声のフレームは必ずある (外すのは中央値より低いフレームだけ) が、なければ音符全体の
     // 中央値にする。
-    if stable.is_empty() {
+    let center = if stable.is_empty() {
         median(&voiced(f0))
     } else {
         median(&stable)
+    };
+    StableCenter {
+        filled,
+        range,
+        center,
     }
 }
 

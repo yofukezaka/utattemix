@@ -530,6 +530,22 @@ mod tests {
     }
 
     #[test]
+    fn huge_samples_on_both_channels_keep_the_focus() {
+        let voice = voiced(48000, 20000);
+        let mut input = interleave(&voice, &voice);
+        // フレーム 8000 の左右の両方。 `(L+R)/2` では平均の途中で無限大になって 0 になるが、「弱」には残る。
+        for index in [16000, 16001] {
+            input[index] = f32::MAX;
+        }
+
+        let (output, focus) = run(&input, 2, 48000);
+
+        assert!(focus.applied, "{focus:?}");
+        assert_eq!(output.len(), 20000);
+        assert!(output.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
     fn empty_and_partial_frames() {
         assert_eq!(run(&[], 2, 48000), (Vec::new(), NOT_APPLIED));
 

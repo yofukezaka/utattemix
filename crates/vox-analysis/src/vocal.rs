@@ -109,6 +109,18 @@ fn analyze_with_tuning(
     Some(output)
 }
 
+/// サンプルレートが解析の扱う範囲 (8000 Hz 以上 384000 Hz 以下) にあることを確かめる。
+///
+/// # Panics
+///
+/// 範囲の外のとき。
+pub(crate) fn assert_sample_rate(sample_rate: u32) {
+    assert!(
+        SAMPLE_RATE_RANGE.contains(&sample_rate),
+        "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
+    );
+}
+
 /// フレームごとの値と、音符のフレームの範囲。 `analyze_vocal` の、音符を組み立てる前までの結果。
 ///
 /// `f0`・`voiced_probability`・`loudness_db`・`onset`・`class` は同じ長さ (解析のフレームの数)。
@@ -144,10 +156,7 @@ pub(crate) fn analyze_frames(
     overall: &OverallProgress,
     tuning: Tuning,
 ) -> Option<FrameAnalysis> {
-    assert!(
-        SAMPLE_RATE_RANGE.contains(&sample_rate),
-        "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
-    );
+    assert_sample_rate(sample_rate);
     overall.report(0.0);
     if overall.is_cancelled() {
         return None;
@@ -282,6 +291,10 @@ fn build_notes(
     let mut notes = Vec::with_capacity(ranges.len());
     let mut drift = vec![None; f0.len()];
     for range in ranges {
+        debug_assert!(
+            f0[range.first].is_some(),
+            "音符の範囲の最初のフレームは有声にする"
+        );
         let start = range.first * hop;
         let end = ((range.last + 1) * hop).min(pcm_len);
         if start >= end {
@@ -415,6 +428,27 @@ mod tests {
         assert_eq!(output.notes[0].src.end, SourceFrame(2880));
         assert_eq!(output.notes[0].center, Cents(6900.0));
         assert!((output.notes[0].confidence - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_note_range_starting_without_voice_is_rejected_in_debug_builds() {
+        let result = std::panic::catch_unwind(|| {
+            build_notes(
+                &[FrameRange { first: 0, last: 3 }],
+                &[
+                    None,
+                    Some(Cents(6900.0)),
+                    Some(Cents(6900.0)),
+                    Some(Cents(6900.0)),
+                ],
+                &[0.9; 4],
+                240,
+                48000,
+                960,
+            )
+        });
+        assert!(result.is_err(), "最初のフレームが有声でない範囲を通した");
     }
 
     #[test]
