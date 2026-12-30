@@ -1,4 +1,4 @@
-//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、テンポと拍子、使い方、ショートカット一覧、ライセンス表記、
+//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、分離のモデル、テンポと拍子、使い方、ショートカット一覧、ライセンス表記、
 //! バージョン情報、書き出しの設定画面、確認・復旧の提案のモーダル、音声ファイルの選択、再リンクのファイルの選択を、
 //! `draw` の最後でまとめて扱う。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
@@ -19,7 +19,7 @@ use crate::messages::{UNSAVED_CHANGES_QUESTION, switch_question};
 use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
-    /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、キャッシュ設定、テンポと拍子、
+    /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、キャッシュ設定、分離のモデル、テンポと拍子、
     /// 使い方、ショートカット一覧、ライセンス表記、バージョン情報、書き出しの設定画面、モーダル、音声ファイルの選択
     /// (`pending_role` が選ばれていれば)、再リンクの順。 閉じる途中 (`closing`) のフレームでは、新しいジョブを始めない。
     /// `tempo_window_pos` は「テンポと拍子」を最初に開く位置。
@@ -35,6 +35,12 @@ impl VoxApp {
         self.cache_settings.show(env.ctx, &mut self.session);
         // ウィンドウは別の層なので、終了の待ちの `ui.disable()` が効かない
         let enabled = !self.shutting_down();
+        if let Some(message) = self
+            .separation_models
+            .show(env.ctx, &mut self.session, enabled)
+        {
+            self.errors.push(message);
+        }
         if let Some(command) =
             self.tempo_window
                 .show(env.ctx, &mut self.session, tempo_window_pos, enabled)

@@ -221,12 +221,16 @@ impl CacheFixture {
 // ---- U1: メニューとウィンドウ ----
 
 #[test]
-fn u1_the_settings_menu_has_two_enabled_items_without_a_separator() {
+fn u1_the_settings_menu_has_three_enabled_items_without_a_separator() {
     let mut fixture = Fixture::new("cs-u1-menu");
     fixture.open_menu(&["設定"]);
     assert_eq!(
         fixture.popup_labels(),
-        ["オーディオ設定…", "キャッシュ設定…"]
+        [
+            "オーディオ設定…",
+            "キャッシュ設定…",
+            "ボーカル分離のモデル…"
+        ]
     );
     assert!(fixture.popup_separators().is_empty());
     assert!(fixture.popup_disabled_labels().is_empty());

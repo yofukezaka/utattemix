@@ -37,6 +37,7 @@ use crate::output_worker::{
 use crate::registry::SourceRegistry;
 use crate::render_work::{ElementKey, Renderers};
 use crate::segment_planner::{RenderInputs, SegmentPlanner};
+use crate::separation_choice::saved_model;
 use crate::session::{SessionConfig, SessionEvent};
 use crate::settings_store::{
     SettingsLoad, SettingsWriteKind, SettingsWriter, StoredSettings, read_stored_settings,
@@ -66,6 +67,8 @@ pub enum Notice {
     SettingsNotSaved { dir: PathBuf },
     /// キャッシュの上限を `settings.json` に書けなかった。 `dir` は設定フォルダの絶対パス (末尾に `\` を付けてある)。
     CacheLimitNotSaved { dir: PathBuf },
+    /// 選んだ分離のモデルを `settings.json` に書けなかった。
+    SeparationModelNotSaved,
 }
 
 /// 開き直しの最中に受けて、結果を反映した後に処理する操作。
@@ -129,6 +132,8 @@ pub(crate) struct Playback {
     settings: AudioSettings,
     /// キャッシュの上限 (GB)。 `settings.json` に一緒に保存する。
     cache_limit_gb: u32,
+    /// 選んだ分離のモデルの `setting_name`。 `settings.json` に一緒に保存する。
+    separation_model: String,
     writer: SettingsWriter,
     devices: Vec<DeviceInfo>,
     unreadable: bool,
@@ -137,6 +142,7 @@ pub(crate) struct Playback {
     buffer_fallback: Option<u32>,
     not_saved: Option<PathBuf>,
     limit_not_saved: Option<PathBuf>,
+    model_not_saved: bool,
     cover_rate: Option<u32>,
 
     // ---- ワーカーとエンジン ----
@@ -211,9 +217,15 @@ pub(crate) struct Playback {
 impl Playback {
     /// 設定を読み、最初のストリームを開く (ウィンドウを出す前の起動処理として、UI スレッドで行う)。
     pub(crate) fn new(config: &SessionConfig, pool: Arc<WorkerPool>) -> Playback {
-        let (load, cache_limit_gb) =
-            read_stored_settings(&config.settings_dir, config.settings_fs.as_ref());
-        let (settings, unreadable) = match load {
+        let stored = read_stored_settings(&config.settings_dir, config.settings_fs.as_ref());
+        let cache_limit_gb = stored.cache_limit_gb;
+        let separation_model = saved_model(
+            config.separation_models,
+            stored.separation_model.as_deref().unwrap_or_default(),
+        )
+        .setting_name
+        .to_string();
+        let (settings, unreadable) = match stored.audio {
             SettingsLoad::Missing => (AudioSettings::default(), false),
             SettingsLoad::Loaded(settings) => (settings, false),
             SettingsLoad::Invalid => {
@@ -273,6 +285,7 @@ impl Playback {
         let mut playback = Playback {
             settings,
             cache_limit_gb,
+            separation_model,
             writer: SettingsWriter::new(
                 config.settings_dir.clone(),
                 Arc::clone(&config.settings_fs),
@@ -284,6 +297,7 @@ impl Playback {
             buffer_fallback: None,
             not_saved: None,
             limit_not_saved: None,
+            model_not_saved: false,
             cover_rate: None,
             _prefetch: handle.prefetcher().spawn_worker(),
             handle,
@@ -339,6 +353,10 @@ impl Playback {
         self.cache_limit_gb
     }
 
+    pub(crate) fn separation_model(&self) -> &str {
+        &self.separation_model
+    }
+
     pub(crate) fn device_list(&self) -> &[DeviceInfo] {
         &self.devices
     }
@@ -362,6 +380,9 @@ impl Playback {
         }
         if let Some(dir) = &self.limit_not_saved {
             notices.push(Notice::CacheLimitNotSaved { dir: dir.clone() });
+        }
+        if self.model_not_saved {
+            notices.push(Notice::SeparationModelNotSaved);
         }
         notices
     }
@@ -1290,11 +1311,12 @@ impl Playback {
         self.request_reopen();
     }
 
-    /// 書き込む値 (今のオーディオ設定とキャッシュの上限)。
+    /// 書き込む値 (今のオーディオ設定、キャッシュの上限、分離のモデル)。
     fn stored_settings(&self) -> StoredSettings {
         StoredSettings {
             audio: self.settings.clone(),
             cache_limit_gb: self.cache_limit_gb,
+            separation_model: self.separation_model.clone(),
         }
     }
 
@@ -1304,6 +1326,13 @@ impl Playback {
         self.cache_limit_gb = gb;
         self.writer
             .write(SettingsWriteKind::CacheLimit, self.stored_settings());
+    }
+
+    /// 選んだ分離のモデルを変え、`settings.json` に書く (ワーカー)。 上限の変更と同じく、ほかには触れない。
+    pub(crate) fn set_separation_model(&mut self, setting_name: &str) {
+        self.separation_model = setting_name.to_string();
+        self.writer
+            .write(SettingsWriteKind::SeparationModel, self.stored_settings());
     }
 
     pub(crate) fn refresh_devices(&mut self) {
@@ -1493,16 +1522,18 @@ impl Playback {
         while let Some(result) = self.writer.try_recv_result() {
             let (kind, result) = result;
             match result {
-                // 成功した書き込みは、依頼の種類によらず、両方の知らせを消す
+                // 成功した書き込みは、依頼の種類によらず、書けなかった知らせをすべて消す
                 Ok(()) => {
                     self.not_saved = None;
                     self.limit_not_saved = None;
+                    self.model_not_saved = false;
                 }
                 Err(error) => {
                     tracing::warn!(path = %error.dir.display(), "settings not saved");
                     match kind {
                         SettingsWriteKind::Audio => self.not_saved = Some(error.dir),
                         SettingsWriteKind::CacheLimit => self.limit_not_saved = Some(error.dir),
+                        SettingsWriteKind::SeparationModel => self.model_not_saved = true,
                     }
                 }
             }

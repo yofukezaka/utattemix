@@ -24,9 +24,9 @@ use vox_io::{
 };
 use vox_model::{
     AlignmentOutcome, AnalysisFrames, AnalysisHash, Document, FrameOffset, Grid, NoteId,
-    PitchMarks, PitchMarksHash, Seconds, SourceFrame, SourceHash, TimeMap, TimeMapInput,
-    TimeMapParams, Track, TrackId, TrackRole, TrackTimebase, ViewSettings, VocalAlignment,
-    VocalAnalysis, settle_quantizes, track_name_from_file_name,
+    PitchMarks, PitchMarksHash, SEPARATION_MODELS, Seconds, SeparationModel, SourceFrame,
+    SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole, TrackTimebase,
+    ViewSettings, VocalAlignment, VocalAnalysis, settle_quantizes, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -50,6 +50,8 @@ use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done}
 use crate::karaoke_analysis_job::{KaraokeAnalysisJob, KaraokeAnalysisRun, KaraokeAnalyzer};
 use crate::load_job::{CheckedPlace, LoadJob};
 use crate::logging;
+use crate::model_download_job::ModelDownloadResult;
+use crate::model_transport::ModelTransport;
 use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
 use crate::peaks::WaveformPeaks;
@@ -69,6 +71,7 @@ use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderStores;
+use crate::separation_models::SeparationState;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::source_cleanup::{CleanupThread, SourceCleanup};
 use crate::source_holds::{RegisteredPlaces, SourceHold, SourceHolds};
@@ -83,6 +86,7 @@ use crate::vocal_alignment::{
 use crate::vocal_alignment_job::{AlignOutput, VocalAligner, VocalAlignmentJob};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::vocal_separator::VocalSeparator;
+use crate::winhttp_transport::WinHttpTransport;
 use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
@@ -167,6 +171,18 @@ pub enum SessionEvent {
     /// `take_returned_export` で内容を受け取り、上書きを確認して、「上書きする」なら `start_export` を
     /// `ExistingDest::Overwrite` で呼ぶ。
     ExportOverwriteConfirmNeeded { path: PathBuf },
+    /// GPU の調べが終わった。 結果は `Session::gpu_state`。
+    GpuProbeFinished,
+    /// 分離モデル `model` のダウンロードが終わった。
+    ModelDownloadFinished {
+        model: &'static SeparationModel,
+        result: ModelDownloadResult,
+    },
+    /// 分離モデル `model` が、使う直前の検証に落ちた。 `removed` はファイルを消せたか。
+    SeparationModelBroken {
+        model: &'static SeparationModel,
+        removed: bool,
+    },
 }
 
 /// ジョブごとに、テストが止まる偽の処理を差し込む口。 ジョブの開始時に `start_load` を呼んだスレッドで呼ばれ、
@@ -203,6 +219,14 @@ pub struct SessionConfig {
     pub vocal_aligner: Option<Arc<dyn VocalAligner + Send + Sync>>,
     /// GPU の調べと分離の口 (既定は、アプリの隣の `vox-separator.exe`)。 テストは偽物を与える。
     pub vocal_separator: Arc<dyn VocalSeparator>,
+    /// 分離のモデルの一覧 (既定は `SEPARATION_MODELS`。 空にしない)。 テストは小さなモデルを与える。
+    pub separation_models: &'static [SeparationModel],
+    /// 分離のモデルを置くフォルダ (既定は `%LOCALAPPDATA%\Utattemix\models`)。
+    pub models_dir: PathBuf,
+    /// 分離のモデルのファイル操作 (テストは偽の操作を与える)。
+    pub models_fs: Arc<dyn FileOps>,
+    /// 分離のモデルを受け取る通信 (既定は WinHTTP)。 テストは通信しない偽物を与える。
+    pub model_transport: Arc<dyn ModelTransport>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -228,6 +252,10 @@ impl Default for SessionConfig {
             karaoke_analyzer: None,
             vocal_aligner: None,
             vocal_separator: Arc::new(ProcessSeparator::beside_current_exe()),
+            separation_models: SEPARATION_MODELS,
+            models_dir: default_settings_dir().join("models"),
+            models_fs: Arc::new(RealFileOps),
+            model_transport: Arc::new(WinHttpTransport),
         }
     }
 }
@@ -337,8 +365,8 @@ struct Transaction {
 /// ドキュメントは不変の値で、`apply` が新しい版を作って履歴に積む。 ソースの登録簿はドキュメントの版に入れない。
 /// 読み込みのジョブはワーカースレッドで動き、終わると結果をチャンネルで送る。 `poll` が終わった順に受け取って反映する。
 pub struct Session {
-    config: SessionConfig,
-    playback: Playback,
+    pub(crate) config: SessionConfig,
+    pub(crate) playback: Playback,
     /// 編集履歴。 現在の版が、最後に commit した版 (`committed_document`)。
     history: History,
     /// 履歴に版を積むとき、同じ中身のフレーズをまとめるか。 既定は真。 履歴を作り直すたびに `history` へ伝える。
@@ -350,7 +378,8 @@ pub struct Session {
     /// commit の後に適用する。 破棄では捨てる。
     pending_commands: Vec<Command>,
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
-    deferred_events: Vec<SessionEvent>,
+    pub(crate) deferred_events: Vec<SessionEvent>,
+    pub(crate) separation: SeparationState,
     registry: SourceRegistry,
     /// 登録簿の写し。 ワーカーが読む。 `publish_source_places` だけが入れ替える。
     places: RegisteredPlaces,
@@ -564,6 +593,7 @@ impl Session {
             transaction: None,
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
+            separation: SeparationState::default(),
             registry: SourceRegistry::new(),
             places: RegisteredPlaces::default(),
             holds: SourceHolds::default(),
@@ -620,6 +650,7 @@ impl Session {
         };
         // 起動時の掃除 (使用量の測定を兼ねる)
         session.request_cache_cleanup();
+        session.refresh_separation_models();
         session
     }
 
@@ -2139,6 +2170,11 @@ impl Session {
         }
     }
 
+    /// 定義の型が `D` の最初のジョブの、識別子、定義、進捗。
+    pub(crate) fn first_job_of<D: JobDefinition>(&self) -> Option<(JobId, &D, u8)> {
+        self.host.first_of::<D>()
+    }
+
     /// 共通の部品でジョブを始める。 採番 → 「job started」 → `ObserverHook` → スレッドの作成の順。
     pub(crate) fn start_job<D: JobDefinition>(&mut self, definition: D) -> JobId {
         let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
@@ -2184,15 +2220,15 @@ impl Session {
         events
     }
 
-    /// 実行中のジョブの状態 (始めた順)。 ピッチマークだけを求めるジョブと、読み直しに替えた開くジョブは含めない
-    /// (ステータス表示に出さない)。
+    /// 実行中のジョブの状態 (始めた順)。 ピッチマークだけを求めるジョブ、GPU の調べ、読み直しに替えた開くジョブは
+    /// 含めない (ステータス表示に出さない)。
     pub fn jobs(&self) -> Vec<JobStatus> {
-        // ピッチマークだけを求めるジョブは、ステータス表示に出さない
         self.host
             .statuses()
             .into_iter()
             .filter(|status| {
-                status.kind != JobKind::PitchMarks && !self.superseded_opens.contains(&status.id)
+                !matches!(status.kind, JobKind::PitchMarks | JobKind::ProbeGpu)
+                    && !self.superseded_opens.contains(&status.id)
             })
             .collect()
     }
@@ -3117,7 +3153,7 @@ impl Session {
     ) {
         // 読み込み・再リンク・解析・判定・歌い出しの探索のジョブはキャンセルする (差し替えた後のドキュメントに
         // トラックを加えたり、パスを変えたり、解析結果や判定値や試した結果を入れたりしない)。 書き出しは、始めた
-        // 時点の内容を持つので続ける
+        // 時点の内容を持つので続ける。 GPU の調べとモデルのダウンロードは、ドキュメントによらないので続ける
         self.host.cancel_matching(|kind| match kind {
             JobKind::Load
             | JobKind::Relink
@@ -3125,7 +3161,9 @@ impl Session {
             | JobKind::AnalyzeKaraoke
             | JobKind::AlignVocal
             | JobKind::PitchMarks => true,
-            JobKind::OpenProject | JobKind::Export => false,
+            JobKind::OpenProject | JobKind::Export | JobKind::ProbeGpu | JobKind::DownloadModel => {
+                false
+            }
         });
         self.transaction = None;
         self.pending_commands.clear();
@@ -3133,9 +3171,17 @@ impl Session {
         self.held_kept_manual = None;
         self.waiting_alignments.clear();
         self.alignment_reports.clear();
-        // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせは残す)
-        self.deferred_events
-            .retain(|event| matches!(event, SessionEvent::ProjectOpenFailed { .. }));
+        // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせと、ドキュメントによらない
+        // 分離のモデルの知らせは残す)
+        self.deferred_events.retain(|event| {
+            matches!(
+                event,
+                SessionEvent::ProjectOpenFailed { .. }
+                    | SessionEvent::GpuProbeFinished
+                    | SessionEvent::SeparationModelBroken { .. }
+                    | SessionEvent::ModelDownloadFinished { .. }
+            )
+        });
         self.history_lost = history_lost;
         // 差し替えた後の版を基準にする。 復旧の差し替えは、呼び出し側が直後に立てる
         self.recovered_dirty = false;

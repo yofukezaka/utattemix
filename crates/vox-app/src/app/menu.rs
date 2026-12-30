@@ -88,6 +88,7 @@ const LOAD_ITEMS: [(TrackRole, bool); 4] = [
 pub(super) struct MenuOutcome {
     open_audio_settings: bool,
     open_cache_settings: bool,
+    open_separation_models: bool,
     open_usage_window: bool,
     open_shortcut_window: bool,
     open_license_window: bool,
@@ -166,9 +167,9 @@ impl VoxApp {
         outcome
     }
 
-    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、使い方、ショートカット一覧、
-    /// ライセンス表記、バージョン情報を開く、テンポと拍子の画面を開く、編集、トラックの削除、ファイル、解析し直し、補正、
-    /// 再生、表示) を、この順で実行する。
+    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、分離のモデル、使い方、
+    /// ショートカット一覧、ライセンス表記、バージョン情報を開く、テンポと拍子の画面を開く、編集、トラックの削除、ファイル、
+    /// 解析し直し、補正、再生、表示) を、この順で実行する。
     /// 閉じる途中 (`closing`) のフレームでは、ファイルの操作と解析し直しと補正の操作を実行しない。
     pub(super) fn run_menu_outcome(&mut self, outcome: &MenuOutcome, closing: bool, env: Env<'_>) {
         if outcome.open_audio_settings {
@@ -176,6 +177,9 @@ impl VoxApp {
         }
         if outcome.open_cache_settings {
             self.cache_settings.open(&mut self.session);
+        }
+        if outcome.open_separation_models {
+            self.separation_models.open(&mut self.session);
         }
         if outcome.open_usage_window {
             self.usage_window.open(env.ctx);
@@ -575,11 +579,14 @@ impl VoxApp {
         });
     }
 
-    /// 「設定」メニューの項目を並べ、選ばれた項目 (「オーディオ設定…」「キャッシュ設定…」) を `outcome` に入れる。
+    /// 「設定」メニューの項目を並べ、選ばれた項目 (「オーディオ設定…」「キャッシュ設定…」「ボーカル分離のモデル…」) を
+    /// `outcome` に入れる。
     fn settings_menu(ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         let always = Availability::ENABLED;
         outcome.open_audio_settings = menu_items::item(ui, "オーディオ設定…", always, None);
         outcome.open_cache_settings = menu_items::item(ui, "キャッシュ設定…", always, None);
+        outcome.open_separation_models =
+            menu_items::item(ui, "ボーカル分離のモデル…", always, None);
     }
 
     /// 「ヘルプ」メニューの項目を並べ、選ばれた項目 (「使い方」「ショートカット一覧」「ライセンス表記」「バージョン情報」) を

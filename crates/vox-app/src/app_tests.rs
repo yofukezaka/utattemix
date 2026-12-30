@@ -106,6 +106,7 @@ mod rhea_windows;
 mod scale_slider;
 mod scrollbar;
 mod selection_band;
+mod separation_models;
 mod shortcut_window;
 mod shortcuts;
 mod slider_focus;
@@ -621,6 +622,9 @@ impl Fixture {
             cache_dir: tmp.cache_dir(),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
             settings_dir: tmp.path().join("settings"),
+            models_dir: tmp.path().join("models"),
+            model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
+            vocal_separator: vox_core::test_doubles::separation::FakeSeparator::answering(Ok(None)),
             auto_analyze: false,
             ..SessionConfig::default()
         };

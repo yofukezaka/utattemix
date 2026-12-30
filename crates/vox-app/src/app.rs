@@ -71,6 +71,9 @@ use crate::playback_paging::PagingInput;
 use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
+#[cfg(test)]
+use crate::separation_models_window::ModelWaitOutcome;
+use crate::separation_models_window::SeparationModelsWindow;
 use crate::shortcut_window::ShortcutWindow;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::slider::SliderLayout;
@@ -311,6 +314,7 @@ pub struct VoxApp {
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
     cache_settings: CacheSettingsWindow,
+    separation_models: SeparationModelsWindow,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
     usage_window: UsageWindow,
@@ -451,6 +455,7 @@ impl VoxApp {
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
             cache_settings: CacheSettingsWindow::default(),
+            separation_models: SeparationModelsWindow::default(),
             tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
             usage_window: UsageWindow::default(),
@@ -2286,6 +2291,18 @@ impl VoxApp {
         self.on_project_event(event, Env { ctx, frame: None });
     }
 
+    /// f226 の代わりに、分離を待つ形でモデルのウィンドウを開く。
+    #[cfg(test)]
+    pub fn open_separation_models_for_separation(&mut self) {
+        self.separation_models
+            .open_for_separation(&mut self.session);
+    }
+
+    #[cfg(test)]
+    pub fn take_model_wait_outcome(&mut self) -> Option<ModelWaitOutcome> {
+        self.separation_models.take_wait_outcome()
+    }
+
     /// テストが、画面の操作を通さずにセッションを操作する (偽のデバイスの待ちなど)。
     #[cfg(test)]
     pub fn session_mut(&mut self) -> &mut Session {
@@ -2663,6 +2680,8 @@ mod tests {
                 true,
             )])),
             settings_dir: dir.join("settings"),
+            models_dir: dir.join("models"),
+            model_transport: vox_core::test_doubles::model_transport::FakeTransport::new(),
             auto_analyze: false,
             ..Default::default()
         };
