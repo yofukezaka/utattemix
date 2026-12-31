@@ -94,7 +94,7 @@ pub fn analyze_vocal(
 /// 音符分割の HMM に使う音程のずれ。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Tuning {
-    /// F0 から推定する (`analyze_vocal` が使う)。
+    /// F0 から推定する (`analyze_vocal` と `analyze_reference_vocal` が使う)。
     Estimate,
     /// 決めた値 (セント) を使う。 テストが、ずれを 0 にして分けた場合と比べるために使う。
     #[cfg_attr(not(test), allow(dead_code))]
