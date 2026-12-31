@@ -185,7 +185,7 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
 // ---- ソースの登録簿 ----
 
 /// 何も止めず、何も記録しない受け手。
-struct Silent;
+pub(crate) struct Silent;
 
 impl LoadObserver for Silent {
     fn progress(&self, _stage: Stage, _fraction: f64) -> Flow {

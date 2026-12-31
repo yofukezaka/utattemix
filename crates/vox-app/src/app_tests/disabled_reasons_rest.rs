@@ -172,10 +172,7 @@ fn h7_every_feature_not_yet_available_says_the_same_sentence() {
 
     fixture.open_guide();
     for (heading, titles) in [
-        (
-            "⏵ ② もっと補正",
-            &["オリジナル音源を読み込む", "オリジナル基準で補正"][..],
-        ),
+        ("⏵ ② もっと補正", &["オリジナル基準で補正"][..]),
         (
             "⏵ ③ MIX",
             &[

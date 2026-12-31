@@ -4,12 +4,13 @@ use std::ops::{Deref, DerefMut};
 
 use egui::accesskit::{Role, Toggled};
 use egui::{CornerRadius, Key};
+use vox_core::test_doubles::clock::FakeClock;
 use vox_core::test_doubles::model_transport::{FakeTransport, Reply, Step};
 use vox_core::test_doubles::separation::{FakeSeparator, SMALL_MODELS, place_small_model};
 use vox_core::test_doubles::stop::StopPoint;
 use vox_core::{
-    ModelCheck, ModelDownloadFailure, ModelDownloadResult, SEPARATION_MODELS, SeparationError,
-    SeparationModel, SessionEvent, SettingsFs, TransportError,
+    AutosaveSession, Clock, ModelCheck, ModelDownloadFailure, ModelDownloadResult, RealAutosaveFs,
+    SEPARATION_MODELS, SeparationError, SeparationModel, SessionEvent, SettingsFs, TransportError,
 };
 
 use super::autosave::stopped_write_scene_with;
@@ -17,7 +18,6 @@ use super::fonts_layout::SCALES;
 use super::project::{CONFIRM, accepts_close, make_project};
 use super::switch_confirm::question;
 use super::*;
-use crate::separation_models_window::ModelWaitOutcome;
 
 const TITLE: &str = "ボーカル分離のモデル";
 /// `SMALL_MODELS` のラジオボタンの名前。
@@ -37,6 +37,7 @@ const DOWNLOAD_AFTER_PROBE: &str = "GPU を調べ終わるとダウンロード�
 const SELECT_AFTER_PROBE: &str = "GPU を調べ終わると選べます";
 const NO_GPU_FOR_FULL: &str = "この PC には、本家版に使える GPU がありません";
 const IN_USE: &str = "分離が終わると削除できます";
+const UNSUPPORTED: &str = "Windows 11 か Windows 10（22H2）で使えます";
 
 /// `SMALL_MODELS` に、GPU が要る 3 つ目のモデルを足した一覧。 ファイルは本家版と同じもの。
 const THREE_MODELS: &[SeparationModel] = &[
@@ -132,15 +133,67 @@ impl Models {
         separator: &Arc<FakeSeparator>,
         setup: impl FnOnce(&mut SessionConfig, &TempDir),
     ) -> Models {
+        Models::with_app(label, separator, setup, |app| app)
+    }
+
+    /// `with` に加え、アプリを作った後に `customize_app` で差し替える。
+    fn with_app(
+        label: &str,
+        separator: &Arc<FakeSeparator>,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+    ) -> Models {
+        Models::build(label, separator, setup, |_, _| {}, customize_app)
+    }
+
+    /// `with` に加え、自動保存を組み込んで、オリジナル音源を読み込んだ画面。 自動では分離しないので、分離は
+    /// 「解析」から始める。
+    fn with_original(
+        label: &str,
+        separator: &Arc<FakeSeparator>,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+    ) -> Models {
+        let mut models = Models::build(
+            label,
+            separator,
+            setup,
+            |session, tmp| {
+                session.attach_autosave(AutosaveSession::start(
+                    tmp.path().join("autosave"),
+                    FakeClock::new(0) as Arc<dyn Clock>,
+                    Arc::new(RealAutosaveFs),
+                    4242,
+                ));
+            },
+            |app| app,
+        );
+        let path = models.tmp.write("song.wav", &l1_wav());
+        models.start_load("オリジナル音源", &path);
+        models.wait_jobs_and_reopen();
+        models
+    }
+
+    fn build(
+        label: &str,
+        separator: &Arc<FakeSeparator>,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        prepare_session: impl FnOnce(&mut Session, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+    ) -> Models {
         let transport = FakeTransport::new();
         let shared_transport = Arc::clone(&transport);
         let shared_separator = Arc::clone(separator);
-        let fixture = Fixture::with_config(label, move |config, tmp| {
-            config.separation_models = SMALL_MODELS;
-            config.model_transport = shared_transport;
-            config.vocal_separator = shared_separator;
-            setup(config, tmp);
-        });
+        let fixture = Fixture::with_parts(
+            label,
+            move |config, tmp| {
+                config.separation_models = SMALL_MODELS;
+                config.model_transport = shared_transport;
+                config.vocal_separator = shared_separator;
+                setup(config, tmp);
+            },
+            prepare_session,
+            customize_app,
+        );
         Models { fixture, transport }
     }
 
@@ -174,15 +227,10 @@ impl Models {
         self.wait_jobs();
     }
 
-    fn open_for_separation(&mut self) {
-        self.harness
-            .state_mut()
-            .open_separation_models_for_separation();
+    /// 「解析」>「ボーカルを分離し直す」を選ぶ (モデルがなければ、分離を待つ形でウィンドウを開く)。
+    fn separate_by_hand(&mut self) {
+        self.choose_menu_item("解析", "ボーカルを分離し直す");
         self.harness.run_steps(3);
-    }
-
-    fn outcome(&mut self) -> Option<ModelWaitOutcome> {
-        self.harness.state_mut().take_model_wait_outcome()
     }
 
     fn window_open(&self) -> bool {
@@ -310,6 +358,30 @@ impl Models {
             .filter(|c| !c.is_whitespace())
             .collect()
     }
+}
+
+// ---- 分離の失敗の知らせ (f226) ----
+
+#[test]
+fn a_failed_separation_is_told_in_the_error_window() {
+    let mut models = Models::installed("f226-failed", &SMALL_MODELS[..1]);
+    let path = models.tmp.write("song.wav", &l1_wav());
+    models.start_load("オリジナル音源", &path);
+    models.wait_jobs_and_reopen();
+    models.session_mut().start_gpu_probe();
+    models.wait_jobs();
+    let track = models.session().document().tracks()[0].id;
+
+    // この画面はセッションのフォルダを持たないので、始める前に失敗する
+    assert_eq!(models.session_mut().start_separation(track), None);
+    models.harness.run_steps(3);
+
+    assert_eq!(
+        models.error_messages(),
+        [
+            "「song」のボーカルを分離できませんでした。 作業用のファイルを書き込めません。 ディスクの空き容量を確かめてから、「解析」→「ボーカルを分離し直す」でやり直してください。"
+        ]
+    );
 }
 
 // ---- T1: メニューとウィンドウの中身 ----
@@ -1001,91 +1073,285 @@ fn opening_the_window_again_looks_at_the_files() {
 
 // ---- T11: 分離を待つ形 ----
 
+/// 分離を呼ばれたモデルを、呼ばれた順に。
+fn separated_with(separator: &FakeSeparator) -> Vec<&'static str> {
+    separator
+        .separations()
+        .iter()
+        .map(|call| call.model)
+        .collect()
+}
+
 #[test]
 fn t11_the_waiting_window_closes_when_the_download_succeeds() {
-    let mut models = Models::with_gpu("f225-t11-success", GIGABYTE_8);
-    models.open_for_separation();
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let mut models = Models::with_original("f225-t11-success", &separator, |_, _| {});
+    models.separate_by_hand();
     models.wait_jobs();
     assert!(models.window_open());
-    assert_eq!(models.outcome(), None);
+    assert!(separated_with(&separator).is_empty());
 
     models.download();
     models.harness.run_steps(3);
+    models.wait_jobs();
     assert!(!models.window_open());
-    assert_eq!(models.outcome(), Some(ModelWaitOutcome::Ready));
-    assert_eq!(models.outcome(), None, "1 回だけ");
+    assert_eq!(separated_with(&separator), ["small-distilled"]);
 }
 
 #[test]
 fn t11_the_waiting_window_closes_when_a_downloaded_model_is_selected() {
-    let mut models = Models::installed("f225-t11-select", &SMALL_MODELS[1..]);
-    models.open_for_separation();
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let mut models = Models::with_original("f225-t11-select", &separator, |_, tmp| {
+        let model = &SMALL_MODELS[1];
+        place_small_model(&tmp.path().join("models").join(model.id), model);
+    });
+    models.separate_by_hand();
     models.wait_jobs();
     assert!(models.window_open());
 
     models.press_radio(FULL);
+    models.wait_jobs();
     assert!(!models.window_open());
-    assert_eq!(models.outcome(), Some(ModelWaitOutcome::Ready));
+    assert_eq!(separated_with(&separator), ["small-full"]);
 }
 
 #[test]
-fn t11_the_waiting_window_waits_for_the_probe() {
+fn t11_no_window_opens_while_a_downloaded_model_waits_for_the_probe() {
     let separator = FakeSeparator::with_gpu(GIGABYTE_8);
     separator.hold();
-    let mut models = Models::with("f225-t11-probe", &separator, |_, tmp| {
+    let mut models = Models::with_original("f225-t11-probe", &separator, |_, tmp| {
         let model = &SMALL_MODELS[0];
         place_small_model(&tmp.path().join("models").join(model.id), model);
     });
-    models.open_for_separation();
-    assert!(models.window_open());
-    assert_eq!(models.outcome(), None);
+    models.separate_by_hand();
+    assert!(!models.window_open());
+    assert!(separated_with(&separator).is_empty());
 
     separator.release();
     models.wait_jobs();
     models.harness.run_steps(3);
+    models.wait_jobs();
     assert!(!models.window_open());
-    assert_eq!(models.outcome(), Some(ModelWaitOutcome::Ready));
+    assert_eq!(separated_with(&separator), ["small-distilled"]);
 }
 
 #[test]
 fn t11_the_waiting_window_stays_after_a_failure_and_a_cancel() {
-    let mut models = Models::with_gpu("f225-t11-stays", GIGABYTE_8);
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let mut models = Models::with_original("f225-t11-stays", &separator, |_, _| {});
     models
         .transport
         .reply("core.onnx", Reply::Fail(TransportError::Connection));
-    models.open_for_separation();
+    models.separate_by_hand();
     models.wait_jobs();
     models.download();
     assert!(models.window_open(), "失敗");
-    assert_eq!(models.outcome(), None);
 
     models.transport.reset();
     let stop = models.stop_at_the_second_file();
     models.press_cancel(true);
     models.wait_jobs();
     assert!(models.window_open(), "キャンセル");
-    assert_eq!(models.outcome(), None);
+    assert!(separated_with(&separator).is_empty());
     stop.release();
+    models.download();
+    models.harness.run_steps(3);
+    models.wait_jobs();
+    assert_eq!(separated_with(&separator), ["small-distilled"]);
 }
 
 #[test]
-fn t11_closing_the_waiting_window_is_told() {
-    let mut models = Models::with_gpu("f225-t11-closed", GIGABYTE_8);
+fn t11_closing_the_waiting_window_stops_the_wait() {
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let mut models = Models::with_original("f225-t11-closed", &separator, |_, _| {});
     // メニューから開いていたウィンドウは、待つ形に変わる
     models.open_ready();
-    models.open_for_separation();
+    models.separate_by_hand();
     models.close_window();
-    assert_eq!(models.outcome(), Some(ModelWaitOutcome::ClosedByUser));
+    models.harness.run_steps(3);
+
+    models.open_ready();
+    models.download();
+    models.harness.run_steps(3);
+    models.wait_jobs();
+    assert!(separated_with(&separator).is_empty());
 }
 
 #[test]
-fn the_window_from_the_menu_neither_closes_itself_nor_tells() {
-    let mut models = Models::installed("f225-menu", &SMALL_MODELS[..1]);
+fn the_window_from_the_menu_neither_closes_itself_nor_separates() {
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let mut models = Models::with_original("f225-menu", &separator, |_, tmp| {
+        let model = &SMALL_MODELS[0];
+        place_small_model(&tmp.path().join("models").join(model.id), model);
+    });
     models.open_ready();
     models.harness.run_steps(3);
     assert!(models.window_open());
-    models.close_window();
-    assert_eq!(models.outcome(), None);
+    assert!(separated_with(&separator).is_empty());
+}
+
+// ---- T16 (f226): 分離に対応しない Windows ----
+
+/// Windows 10 の版 (偽の OS の機能に返させる)。
+fn windows_10(build: u32) -> Option<WindowsVersion> {
+    Some(WindowsVersion {
+        major: 10,
+        minor: 0,
+        build,
+    })
+}
+
+/// `build` の Windows 10 で、`settings` を置いて起動した画面。 `installed` のモデルを置く。
+fn on_windows(
+    label: &str,
+    build: u32,
+    separator: &Arc<FakeSeparator>,
+    settings: Option<String>,
+    installed: &'static [SeparationModel],
+) -> (Models, FakeOs) {
+    let os = FakeOs::default();
+    *os.version.lock().unwrap() = windows_10(build);
+    let features = os.clone();
+    let models = Models::with_app(
+        label,
+        separator,
+        move |config, tmp| {
+            if let Some(settings) = settings {
+                std::fs::create_dir_all(&config.settings_dir).unwrap();
+                std::fs::write(config.settings_dir.join("settings.json"), settings).unwrap();
+            }
+            for model in installed {
+                place_small_model(&tmp.path().join("models").join(model.id), model);
+            }
+        },
+        move |app| app.with_os_features(Box::new(features)),
+    );
+    (models, os)
+}
+
+#[test]
+fn t16_unsupported_windows_only_tells_why_and_keeps_the_selection() {
+    // (保存した選択、置くモデル)。 選んでいるモデルが、あるときとないとき
+    let cases: [(&str, &'static [SeparationModel]); 4] = [
+        ("distilled", SMALL_MODELS),
+        ("full", SMALL_MODELS),
+        ("distilled", &[]),
+        ("full", &[]),
+    ];
+    for (selection, installed) in cases {
+        let what = format!("{selection} {}", installed.len());
+        let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+        let (mut models, _os) = on_windows(
+            "f226-t16",
+            19044,
+            &separator,
+            Some(saved(selection)),
+            installed,
+        );
+        models.open_ready();
+        assert!(models.window_open(), "{what}");
+        assert_eq!(separator.probe_count(), 0, "{what}");
+
+        let full = selection == "full";
+        assert_eq!(models.radio(DISTILLED), (!full, false), "{what}");
+        assert_eq!(models.radio(FULL), (full, false), "{what}");
+        assert!(!models.enabled("ダウンロード"), "{what}");
+        for (role, name) in [
+            (Role::RadioButton, DISTILLED),
+            (Role::RadioButton, FULL),
+            (Role::Button, "ダウンロード"),
+        ] {
+            assert_eq!(
+                models.tooltip_of(role, name),
+                [UNSUPPORTED],
+                "{what} {name}"
+            );
+        }
+
+        models.press_radio(if full { DISTILLED } else { FULL });
+        assert_eq!(models.radio(DISTILLED), (!full, false), "{what}");
+        assert_eq!(models.radio(FULL), (full, false), "{what}");
+        assert_eq!(models.saved_setting(), saved(selection), "{what}");
+    }
+}
+
+#[test]
+fn t16_a_downloaded_model_can_still_be_removed_on_unsupported_windows() {
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let (mut models, _os) = on_windows(
+        "f226-t16-remove",
+        19044,
+        &separator,
+        None,
+        &SMALL_MODELS[..1],
+    );
+    models.open_ready();
+    assert_eq!(models.downloaded_count(), 1);
+    assert!(models.enabled("削除"));
+    assert_eq!(models.tooltip_of(Role::Button, "削除"), [REMOVE_HINT]);
+
+    models.press_remove(0);
+    assert_eq!(models.downloaded_count(), 0);
+    assert_eq!(models.files("small-distilled"), Vec::<String>::new());
+    assert!(models.error_messages().is_empty());
+}
+
+#[test]
+fn t16_windows_10_22h2_probes_and_downloads_as_before() {
+    let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+    let (mut models, _os) = on_windows("f226-t16-supported", 19045, &separator, None, &[]);
+    models.open_ready();
+    assert_eq!(separator.probe_count(), 1);
+    assert_eq!(models.radio(DISTILLED), (true, true));
+    assert_eq!(models.radio(FULL), (false, true));
+    assert_eq!(models.tooltip_of(Role::RadioButton, DISTILLED), [CPU_HINT]);
+    models.download();
+    assert_eq!(
+        models.tooltip_of(Role::Button, "ダウンロード"),
+        [ALREADY_DOWNLOADED]
+    );
+}
+
+#[test]
+fn t16_the_reason_stays_the_only_one_over_the_other_states() {
+    // 版は画面を描くたびに読むので、開いた後に替えた版に従う。 調べている途中と、本家版に使える GPU がないとき
+    for probing in [true, false] {
+        let separator = if probing {
+            let separator = FakeSeparator::with_gpu(GIGABYTE_8);
+            separator.hold();
+            separator
+        } else {
+            FakeSeparator::answering(Ok(None))
+        };
+        let (mut models, os) = on_windows("f226-t16-over", 19045, &separator, None, &[]);
+        models.open_window();
+        if !probing {
+            models.wait_jobs();
+        }
+        let stop = models.stop_at_the_second_file();
+
+        *os.version.lock().unwrap() = windows_10(19044);
+        models.harness.run_steps(3);
+        for name in [DISTILLED, FULL] {
+            assert!(!models.radio(name).1, "{probing} {name}");
+            assert_eq!(
+                models.tooltip_of(Role::RadioButton, name),
+                [UNSUPPORTED],
+                "{probing} {name}"
+            );
+        }
+        // 始まっているダウンロードは、進み具合を出して続ける
+        assert!(models.has_label("ダウンロードしています… 42%"), "{probing}");
+
+        separator.release();
+        stop.release();
+        models.wait_jobs();
+        assert_eq!(
+            models.tooltip_of(Role::Button, "ダウンロード"),
+            [UNSUPPORTED],
+            "{probing}"
+        );
+    }
 }
 
 // ---- T12: モデルを足す、下限を変える ----

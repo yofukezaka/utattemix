@@ -53,6 +53,8 @@ pub enum JobKind {
     ProbeGpu,
     /// 分離のモデルのダウンロード (f225)。 `file_name` はモデルの名前。 プロジェクトを差し替えても続ける。
     DownloadModel,
+    /// ボーカルの分離 (f226)。 `file_name` はオリジナル音源のトラックの名前 (ジョブを始めた時点の名前)。
+    SeparateVocals,
 }
 
 /// ステータス表示の 1 行に出すジョブの状態。
@@ -257,6 +259,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::Export => "export",
         JobKind::ProbeGpu => "probe_gpu",
         JobKind::DownloadModel => "download_model",
+        JobKind::SeparateVocals => "separate_vocals",
     }
 }
 
@@ -316,6 +319,13 @@ impl JobContext {
         }
         let value = self.definition.percent(&stages);
         self.percent.fetch_max(value, Ordering::SeqCst);
+    }
+
+    /// 段階 `stage` の、これまでに届いた処理済みの割合。 ない段階は 0。
+    pub(crate) fn fraction_of(&self, stage: usize) -> f64 {
+        self.lock_stages()
+            .get(stage)
+            .map_or(0.0, |progress| progress.fraction)
     }
 
     /// 段階を足す。 足した最初の段階の番号を返す。

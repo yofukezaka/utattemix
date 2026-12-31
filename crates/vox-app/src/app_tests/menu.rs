@@ -397,13 +397,14 @@ fn m2_analysis_menu_items() {
         "テンポとキーを解析し直す",
         "歌い出しの位置を解析し直す",
         "音符を解析し直す",
+        "ボーカルを分離し直す",
     ];
     assert_eq!(fixture.popup_labels(), labels);
     assert_eq!(
         fixture.popup_separators(),
         pairs(&[("テンポと拍子…", "テンポとキーを解析し直す")])
     );
-    // トラックがないときは、解析し直す 3 つが無効。 「テンポと拍子…」はいつでも選べる
+    // トラックがないときは、解析し直す 3 つと「ボーカルを分離し直す」が無効。 「テンポと拍子…」はいつでも選べる
     assert_eq!(fixture.popup_disabled_labels(), labels[1..]);
     fixture.assert_no_submenu_opens(&labels);
 }

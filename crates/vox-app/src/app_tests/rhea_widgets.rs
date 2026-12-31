@@ -116,6 +116,7 @@ fn guide_scene(stage: GuideStage, cover: CoverVocalStep, width: f32) -> Harness<
                     result: Some("結果".to_string()),
                     enabled: true,
                 },
+                original: Default::default(),
                 correction: guide::CorrectionView {
                     strength: &mut strength,
                     timing_strength: &mut timing_strength,

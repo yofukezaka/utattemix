@@ -34,6 +34,7 @@ fn job_head(kind: JobKind) -> Option<&'static str> {
         JobKind::Export => Some("書き出しています"),
         JobKind::ProbeGpu => None,
         JobKind::DownloadModel => Some("モデルをダウンロードしています"),
+        JobKind::SeparateVocals => Some("ボーカルを分離しています"),
     }
 }
 
@@ -41,7 +42,8 @@ fn job_head(kind: JobKind) -> Option<&'static str> {
 /// `プロジェクトを開いています: <名前> <進捗>%`、再リンクは `再リンクしています: <ファイル名> <進捗>%`、
 /// 解析は `解析しています: <名前> <進捗>%`、カラオケの判定は `テンポとキーを判定しています: <トラック名> <進捗>%`、
 /// 歌い出しの探索は `歌い出しの位置を探しています: <トラック名> <進捗>%`、書き出しは `書き出しています: <ファイル名> <進捗>%`、
-/// モデルのダウンロードは `モデルをダウンロードしています: <モデルの名前> <進捗>%`。
+/// モデルのダウンロードは `モデルをダウンロードしています: <モデルの名前> <進捗>%`、ボーカルの分離は
+/// `ボーカルを分離しています: <トラック名> <進捗>%`。
 /// ピッチマークだけを求めるジョブは行を出さない (到達しても空の文)。 画面は、行に収まらないときに短くして描く
 /// (`job_row.rs`) ので、この関数は全文を確かめるテストだけが使う。
 #[cfg(test)]
@@ -193,6 +195,14 @@ mod tests {
         assert_eq!(
             job_row_text(&job(JobKind::DownloadModel, "蒸留版", 42)),
             "モデルをダウンロードしています: 蒸留版 42%"
+        );
+    }
+
+    #[test]
+    fn the_separation_job_row_names_the_track_and_the_percent() {
+        assert_eq!(
+            job_row_text(&job(JobKind::SeparateVocals, "song", 42)),
+            "ボーカルを分離しています: song 42%"
         );
     }
 

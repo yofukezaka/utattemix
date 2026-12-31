@@ -6,7 +6,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 
 | 項目 | 採用 | 備考 |
 | --- | --- | --- |
-| OS | Windows 10 / Windows 11（x64） | ARM64版Windowsは初期対象外 |
+| OS | Windows 10 / Windows 11（x64） | ARM64版Windowsは初期対象外。ボーカルの分離は、Windows 11 と Windows 10 の 22H2 だけに対応する |
 | 言語 | Rust stable | MSRV（最低対応バージョン）を rust-toolchain.toml で固定する |
 | ビルド | Cargoワークスペース | |
 | GUI | egui / eframe | 描画バックエンドは wgpu を第一候補とする |

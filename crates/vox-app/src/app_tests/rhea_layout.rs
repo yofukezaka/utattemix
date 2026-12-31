@@ -729,6 +729,7 @@ pub(super) fn guide_screen(
                         result: scene.export_result.clone(),
                         enabled: true,
                     },
+                    original: Default::default(),
                     correction: CorrectionView {
                         strength: &mut strength,
                         timing_strength: &mut timing_strength,

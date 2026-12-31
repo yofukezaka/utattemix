@@ -1,6 +1,7 @@
 //! 「ボーカル分離のモデル」ウィンドウ (f225)。 分離に使うモデルを、選び、ダウンロードし、消す。
 //!
-//! 選択、GPU の調べの結果、ダウンロード済みか、進み具合はセッションが持つ。 ここは開閉と、分離を待つ形だけを持つ。
+//! 選択、GPU の調べの結果、ダウンロード済みか、進み具合はセッションが持つ。 ここは開閉だけを持つ。 分離を待つ流れは
+//! `app/separation_flow.rs`。
 
 use eframe::egui;
 use vox_core::{ModelUsability, RemoveModelError, SeparationModel, Session, model_usability};
@@ -8,6 +9,7 @@ use vox_core::{ModelUsability, RemoveModelError, SeparationModel, Session, model
 use crate::messages::{
     separation_model_hint, separation_model_no_gpu_reason, separation_model_remove_failed_message,
 };
+use crate::separation_support::UNSUPPORTED_WINDOWS;
 use crate::theme;
 use crate::widgets::{MARK_GAP, MARK_SIZE};
 
@@ -31,43 +33,44 @@ const ALREADY_DOWNLOADED_REASON: &str = "ダウンロード済みです";
 #[derive(Default)]
 pub struct SeparationModelsWindow {
     open: bool,
-    /// 分離を待つ形で開いている。
-    waiting: bool,
-    /// 待つ形の終わり方。 `take_wait_outcome` で取り出すまで持つ。
-    outcome: Option<ModelWaitOutcome>,
-}
-
-/// 分離を待つ形で開いたウィンドウの終わり方。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelWaitOutcome {
-    /// 今使うモデルがダウンロード済みになった。
-    Ready,
-    /// 使う人が閉じた。
-    ClosedByUser,
+    /// 次に描くときに、最前面に出す。
+    raise: bool,
 }
 
 impl SeparationModelsWindow {
-    /// 「設定」>「ボーカル分離のモデル」を選んだとき。 開き、ファイルを見直し、GPU を調べる。
-    pub fn open(&mut self, session: &mut Session) {
+    /// 「設定」>「ボーカル分離のモデル」を選んだとき。 開き、ファイルを見直し、GPU を調べる。 分離に対応しない
+    /// Windows (`supported` が偽) では、GPU を調べない。
+    pub fn open(&mut self, session: &mut Session, supported: bool) {
         self.open = true;
         session.refresh_separation_models();
-        session.start_gpu_probe();
+        if supported {
+            session.start_gpu_probe();
+        }
     }
 
-    /// 分離を待つ形で開く。 すでに開いていれば、待つ形に変える。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
+    /// 分離を待つ形で開く。 すでに開いていれば、最前面に出す。 分離に対応する Windows でだけ呼ぶ。
     pub fn open_for_separation(&mut self, session: &mut Session) {
-        self.open(session);
-        self.waiting = true;
-        self.outcome = None;
+        self.open(session, true);
+        self.raise = true;
     }
 
-    /// ウィンドウを描く。 `enabled` は、終了の待ちでないか。 モデルを消せなかったときは、「エラー」ウィンドウの文を返す。
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.raise = false;
+    }
+
+    /// ウィンドウを描く。 `enabled` は終了の待ちでないか、`supported` は分離に対応する Windows か。 モデルを
+    /// 消せなかったときは、「エラー」ウィンドウの文を返す。
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         session: &mut Session,
         enabled: bool,
+        supported: bool,
     ) -> Option<String> {
         if !self.open {
             return None;
@@ -80,54 +83,35 @@ impl SeparationModelsWindow {
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center());
-        theme::show_window(window, ctx, |ui| {
+        let shown = theme::show_window(window, ctx, |ui| {
             ui.set_width(CONTENT_WIDTH);
             if !enabled {
                 ui.disable();
             }
-            message = show_contents(ui, session);
+            message = show_contents(ui, session, supported);
         });
+        if let Some(shown) = shown
+            && std::mem::take(&mut self.raise)
+        {
+            ctx.move_to_top(shown.response.layer_id);
+        }
         if !open {
-            self.close(ModelWaitOutcome::ClosedByUser);
-        } else if self.waiting && active_model_is_downloaded(session) {
-            self.close(ModelWaitOutcome::Ready);
-            // このフレームでは描いた後なので、次のフレームを描いて消す
-            ctx.request_repaint();
+            self.close();
         }
         message
     }
-
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
-    pub fn take_wait_outcome(&mut self) -> Option<ModelWaitOutcome> {
-        self.outcome.take()
-    }
-
-    /// 閉じる。 待つ形だったときは、終わり方を覚える。
-    fn close(&mut self, outcome: ModelWaitOutcome) {
-        self.open = false;
-        if std::mem::take(&mut self.waiting) {
-            self.outcome = Some(outcome);
-        }
-    }
-}
-
-/// 今使うモデルがダウンロード済みか。 GPU を調べ終わるまでは、偽。
-fn active_model_is_downloaded(session: &Session) -> bool {
-    session
-        .active_separation_model()
-        .is_some_and(|active| session.separation_model_is_downloaded(active.model))
 }
 
 /// 中身を上から描く。 モデルを消せなかったときは、その文を返す。
-fn show_contents(ui: &mut egui::Ui, session: &mut Session) -> Option<String> {
+fn show_contents(ui: &mut egui::Ui, session: &mut Session, supported: bool) -> Option<String> {
     ui.label(DISCLAIMER);
     let mut message = None;
     for model in session.separation_models() {
         add_group_gap(ui);
-        message = show_model(ui, session, model).or(message);
+        message = show_model(ui, session, model, supported).or(message);
     }
     add_group_gap(ui);
-    show_download(ui, session);
+    show_download(ui, session, supported);
     message
 }
 
@@ -141,11 +125,16 @@ fn show_model(
     ui: &mut egui::Ui,
     session: &mut Session,
     model: &'static SeparationModel,
+    supported: bool,
 ) -> Option<String> {
-    let reason = match model_usability(model, session.gpu_state()) {
-        ModelUsability::Usable => None,
-        ModelUsability::Probing => Some(SELECT_AFTER_PROBE_REASON.to_string()),
-        ModelUsability::NoUsableGpu => Some(separation_model_no_gpu_reason(model.display_name)),
+    let reason = if !supported {
+        Some(UNSUPPORTED_WINDOWS.to_string())
+    } else {
+        match model_usability(model, session.gpu_state()) {
+            ModelUsability::Usable => None,
+            ModelUsability::Probing => Some(SELECT_AFTER_PROBE_REASON.to_string()),
+            ModelUsability::NoUsableGpu => Some(separation_model_no_gpu_reason(model.display_name)),
+        }
     };
     let selected = session.shown_separation_model().id == model.id;
     let name = format!("{}（{}）", model.display_name, model.size_label);
@@ -192,7 +181,7 @@ fn show_downloaded(
 }
 
 /// いちばん下の行。 ダウンロードの間は進み具合と `キャンセル`、そうでなければ `ダウンロード`。
-fn show_download(ui: &mut egui::Ui, session: &mut Session) {
+fn show_download(ui: &mut egui::Ui, session: &mut Session, supported: bool) {
     if let Some(download) = session.model_download() {
         ui.horizontal(|ui| {
             ui.label(format!("ダウンロードしています… {}%", download.percent));
@@ -203,7 +192,9 @@ fn show_download(ui: &mut egui::Ui, session: &mut Session) {
         return;
     }
     let model = session.shown_separation_model();
-    let reason = if model_usability(model, session.gpu_state()) == ModelUsability::Probing {
+    let reason = if !supported {
+        Some(UNSUPPORTED_WINDOWS)
+    } else if model_usability(model, session.gpu_state()) == ModelUsability::Probing {
         Some(DOWNLOAD_AFTER_PROBE_REASON)
     } else if session.separation_model_is_downloaded(model) {
         Some(ALREADY_DOWNLOADED_REASON)

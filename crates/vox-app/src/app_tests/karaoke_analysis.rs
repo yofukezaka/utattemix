@@ -285,6 +285,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                             result: None,
                             enabled: true,
                         },
+                        original: Default::default(),
                         correction: crate::guide::CorrectionView {
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,

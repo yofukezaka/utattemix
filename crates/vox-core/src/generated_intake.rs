@@ -38,7 +38,6 @@ pub(crate) struct SeparationFile {
 }
 
 impl SeparationFile {
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -85,7 +84,6 @@ impl PlacedSource {
 /// 登録した分離の結果。 トラックの追加が確定するか、結果を捨てるまで持つ。
 #[must_use = "トラックを加える前に捨てると、音源はすぐに掃除から守られなくなる"]
 pub(crate) struct AcceptedSource {
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) source: Source,
     pub(crate) _hold: SourceHold,
 }
@@ -110,7 +108,6 @@ impl GeneratedIntake {
     }
 
     /// 分離の一時ファイルの場所を登録する。 番号は起動の間で重ならない。 捨てると返す。 ファイルは作らない。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn separation_file(&self) -> SeparationFile {
         let number = NEXT_SEPARATION_FILE.fetch_add(1, Ordering::SeqCst);
         let path = self.sources_dir.join(separation_file_name(number));
@@ -118,8 +115,21 @@ impl GeneratedIntake {
         SeparationFile { path, _hold: hold }
     }
 
+    /// 分離の一時ファイルを消す (ワーカーで呼ぶ)。 なければ何もしない。 消せなければログに残し、残りは掃除に任せる。
+    pub(crate) fn remove_separation_file(&self, file: &SeparationFile) {
+        match self.env.fs.remove_file(file.path()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    error = %error,
+                    path = %file.path().display(),
+                    "separation file not removed"
+                );
+            }
+            _ => {}
+        }
+    }
+
     /// `sources\` を作る (ワーカーで呼ぶ)。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn create_folder(&self) -> io::Result<()> {
         self.env.fs.create_dir_all(&self.sources_dir)
     }
@@ -127,7 +137,6 @@ impl GeneratedIntake {
     /// `wav` を、内容のハッシュの名前で `sources\` に置き、読み込みと同じ確かめをする (ワーカーで呼ぶ)。 同じ音源が
     /// 中に置く音源として登録され、読む場所にファイルがあれば、何も置かない。 `wav` は消さず、変えない。
     /// 段階は `prepare_source` と同じ 3 つ。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn place(
         &self,
         ctx: &JobContext,
