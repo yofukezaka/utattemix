@@ -108,7 +108,7 @@ $LASTEXITCODE
 
 - 手元で作った ZIP は、配りません。 配る ZIP は GitHub の上で作ります ([ADR 0052](adr/0052-release-distribution.md) の「確かめた版」)。
 - `build-package.ps1` は、ボーカルの分離に使う DLL 2 つ (`onnxruntime.dll`、`dxcompiler.dll`) を `scripts/get-package-dlls.ps1` で取り寄せて、ZIP に入れます。 名前、版、入手元、SHA-256 は [packaging/separator-dlls.json](../packaging/separator-dlls.json) にあります。 取ったものは `target/package-dlls` に残り、SHA-256 が合えば取り直しません。 残っていないときは、ネットが要ります。 GitHub の上でも同じです。
-- `onnxruntime.dll` が入手元に置かれるまでは、取り寄せで失敗し、ZIP は作れません。 置き場所は [ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にあります。
+- `onnxruntime.dll` の置き場所は [ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にあります。
 - `build-package.ps1` を Ctrl+C で止めると、終了コードが 0 になることがあります。 止めたときは、終了コードで成功と判断しないでください (ZIP は残りません)。
 
 ### 配布のスクリプトやワークフローを変えたとき
@@ -135,7 +135,7 @@ cargo test --release -p vox-separator --test executable
 
 ### 分離の DLL を作り直す、版を上げる
 
-版や作り方を変えて `onnxruntime.dll` を作り直すときの手順です。 [build-onnxruntime.yml](../.github/workflows/build-onnxruntime.yml) が main に入った後に使います。 ワークフローが main にない間の初回の作り方は、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にあります。
+版や作り方を変えて `onnxruntime.dll` を作り直すときの手順です。 [build-onnxruntime.yml](../.github/workflows/build-onnxruntime.yml) で作ります。
 
 1. 版を上げるときは、[packaging/onnxruntime/build.ps1](../packaging/onnxruntime/build.ps1) の版 (`$ortCommit` と道具の版)、同じフォルダの `no-dxc.patch`、Dawn の置き換えを直します。
 2. 試しに作ります。 成果物は残りません。 手で起動するワークフローは、main にあるものだけを起動できます。 DLL を作る段に約 69 分かかります (2026-12-30 の実行の値。 ジョブの制限は 350 分)。

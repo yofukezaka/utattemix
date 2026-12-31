@@ -4,7 +4,7 @@
     "version": "1.31.1",
     "url": "https://github.com/yofukezaka/utattemix/releases/download/onnxruntime-1.31.1-1/onnxruntime.dll",
     "entry": null,
-    "sha256": "91dbbd1c4a9127c082925976596da819fbf766df418ce52ba126f5b452cd77d5"
+    "sha256": "7e4ef8593f7b56f39203740c1b63493836afaeab380ca7066b2aea914ca448e7"
   },
   {
     "name": "dxcompiler.dll",

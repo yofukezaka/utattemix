@@ -766,7 +766,7 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
    pwsh scripts/get-package-dlls.ps1 -Destination target\debug
    ```
 
-   `onnxruntime.dll` の置き場所と、入手元にまだないときの用意のしかたは、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にある。
+   `onnxruntime.dll` の置き場所は、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にある。
 3. モデルのファイルを、リポジトリの外の、モデルごとのフォルダに置く。URL は `https://huggingface.co/<配布元>/resolve/<版>/<ファイル名>` で、配布元、版、ファイル名、大きさ、SHA-256 は `SEPARATION_MODELS`（[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧` と同じ値）にある。蒸留版の例は次のとおり。本家版も、同じ形で別のフォルダに置く。
 
    ```powershell

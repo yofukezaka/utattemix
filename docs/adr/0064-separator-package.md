@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-30
 - 対象クレート: なし
-- 状態: 採用 (`onnxruntime.dll` の置き場所は、ユーザーの了承待ち)
+- 状態: 採用
 
 法的な助言ではない。 このプロジェクトの判断の記録である。
 
@@ -33,7 +33,7 @@
 
 - 配り方を決めるだけで、音の計算は変えない。
 - ADR 0058 の数値の差と時間は、手元で作った `onnxruntime.dll` の値である。 配る DLL (GitHub の上で作るもの) では測っていない。
-- ZIP は大きくなる。 手元で確認用の DLL を入れて作った ZIP は約 29.8 MB、公開した 0.1.0 の ZIP は約 9.4 MB である。 差には 0.1.0 の後のアプリの変更も含まれる。 設計の見込みは約 17 MB の増加だった。
+- ZIP は大きくなる。 公開した DLL を入れて手元で作った ZIP は約 29.9 MB、公開した 0.1.0 の ZIP は約 9.4 MB である。 差には 0.1.0 の後のアプリの変更も含まれる。 設計の見込みは約 17 MB の増加だった。
 
 ### 既存ライブラリとの競合
 
@@ -75,38 +75,37 @@ ADR 0052 の `#### 中身` の 4 つに、3 つを足して 7 つにする。 �
 ### onnxruntime.dll の作り方
 
 - `packaging/onnxruntime/build.ps1` で、ADR 0058 の版と指定でソースから作る。 DXC をビルドしない 2 か所の変更も、このスクリプトが当てる。 判断は [記録](../thoughts/2026-12-30-onnxruntime-build-script.md)。
-- 配る DLL は、手で起動するワークフロー `.github/workflows/build-onnxruntime.yml` で作る。 `windows-2022` の Visual Studio Enterprise 2022 を使い、書き込みの権限は求めない。 手元の Build Tools で作ったものは配らない (ADR 0052、ADR 0058)。
+- 配る DLL は、手で起動するワークフロー `.github/workflows/build-onnxruntime.yml` で作る (最初の版の作り方は、下の `#### GitHub の上の全体のビルドの結果`)。 `windows-2022` の Visual Studio Enterprise 2022 を使い、書き込みの権限は求めない。 手元の Build Tools で作ったものは配らない (ADR 0052、ADR 0058)。
 - 道具は版を固定する (CMake 3.31.10、Ninja 1.13.2 など)。 `patch.exe` は Git for Windows のものに固定する。 GitHub の環境では Strawberry Perl の `patch.exe` が選ばれ、ONNX のパッチが当たらずに失敗したためである。
 - 次のどれかがあると失敗する。 Visual C++ のランタイム、UCRT、通信の DLL (`winhttp.dll`、`wininet.dll`) の読み込み。 DLL の中の、`<ドライブ>:\Users\` の形や、ADR 0052 の 3 つのフォルダの場所。
 - 成果物は、起動のときに指定したときだけ残す。 公開リポジトリの成果物は外から取れるので、ユーザーの了承を得てから指定する。
 
 #### GitHub の上の全体のビルドの結果
 
-実行 52743583063 (2026-12-30。 成果物は残さない指定) で、全体のビルドが成功した。
+配る DLL は、実行 52856208775 (2026-12-31) で作った。 ワークフローが main に入る前だったので、使い捨てのブランチに `push` のきっかけと、成果物を残す条件を足して流した。 ビルドの入力 (`packaging/onnxruntime`、`scripts/package-paths.ps1`) は変えていない。 DLL を取った後、成果物と使い捨てのブランチは消した。
 
 - 環境: `windows-2022` (Image Version 20261213.394.1)、Visual Studio Enterprise 2022 17.14.37930.15、MSVC 14.44.35207、Windows SDK 10.0.26100.0
 - 道具: CMake 3.31.10、Ninja 1.13.2、patch 2.8.1 (Git for Windows)
-- 時間: DLL を作る段に約 69 分 (ジョブの制限は 350 分)
-- できた DLL: 29,346,816 バイト、SHA-256 `ed85fe1ff8d2fe6a0652c9aa42e771fc7133c3c237d6d65f5e6f2a4a4441592b`
-- 読み込みの DLL は、通常が 44 個、遅延が 1 個。 リンクの指定にある `.lib` は 164 個。 どちらも手元の確認用の DLL と同じ
-- フォルダの場所と、読み込んではいけない DLL の検査は合格
+- 時間: 全体で約 69 分 (ジョブの制限は 350 分)
+- できた DLL: 29,346,816 バイト、SHA-256 `7e4ef8593f7b56f39203740c1b63493836afaeab380ca7066b2aea914ca448e7`。 公開した URL から取り直しても同じ値である
+- 読み込みの DLL は、通常が 44 個、遅延が 1 個。 リンクの指定にある `.lib` は 164 個。 どちらも、名前まで手元の確認用の DLL と同じ
+- フォルダの場所と、読み込んではいけない DLL の検査は合格。 DLL の中のドライブ名で始まる文字列は、ビルドしたフォルダ `D:\ort` の下のもののほかは、エラーの処理で使う仮の名前とみられる `C:\fakepath` と、バイナリが偶然その形になったもの 2 件で、`Users` の下の場所はない
+- 開発用の PC (Visual C++ のランタイムがある) で、この DLL を ZIP の中身に置き換えて、10 秒の音で蒸留版の GPU と CPU、本家版の GPU が終了コード 0 で終わった
 
-成果物を残していないので、この DLL はもうない。 配る DLL は了承の後にもう一度作るので、SHA-256 は変わりうる。 このため `separator-dlls.json` の仮の値は変えていない。
+先に流した実行 52743583063 (2026-12-30。 成果物なし) の DLL は、大きさ、読み込みの DLL の名前、`.lib` の数が同じで、SHA-256 は `ed85fe1ff8d2fe6a0652c9aa42e771fc7133c3c237d6d65f5e6f2a4a4441592b` だった。 作り直すと値は変わる。
 
 ### onnxruntime.dll の置き場所
 
-**ユーザーの了承待ちである。** 了承があるまで、DLL は Release、成果物、コミットなど、外から取れる所へ置かない。 置き場所を書く文書はこの節だけにし、ほかの文書はここを指す。
+このリポジトリの Release の添付に置く。 公開することと、DLL に含まれる第三者のコードの許諾の扱いは、2026-12-31 にユーザーが了承した。 最初の版は、プレリリース [onnxruntime-1.31.1-1](https://github.com/yofukezaka/utattemix/releases/tag/onnxruntime-1.31.1-1) で、添付は `onnxruntime.dll` と `THIRD-PARTY-NOTICES.txt` である。 置き場所を書く文書はこの節だけにし、ほかの文書はここを指す。
 
-推奨案は、このリポジトリの Release の添付である。
-
-- プレリリースにする。 「最新の版」にならない。 タグが `v*` の形でないので、`release.yml` は動かない。
-- タグは `onnxruntime-1.31.1-1` とする。 作り直すときは、置いたものを差し替えず、終わりの番号を上げる。
+- プレリリースにする。 「最新の版」にならない (置いた後も v0.1.0 が Latest のままである)。 タグが `v*` の形でないので、`release.yml` は動かない。
+- タグは `onnxruntime-<版>-<番号>` とする。 作り直すときは、置いたものを差し替えず、終わりの番号を上げる。
 - リリースの題と説明に「アプリではない」と書き、アプリの版のリリースと見分けられるようにする。
 - 添付は `onnxruntime.dll` と、許諾文として `THIRD-PARTY-NOTICES.txt` とする。 DLL だけを置いても配布になるためである。
 - 理由: サインインなしで URL から取れ、期限で消えず、SHA-256 を固定できる。 手元と GitHub で同じ取り寄せ方になる。
 - 短所: リリースの一覧に、アプリでない項目が並ぶ。 一覧の上のほうに出て、アプリの新しい版と取り違えるおそれがある。 題と説明の「アプリではない」の表示は、これを和らげるためである。
 
-比べた案は次のとおりで、どれも推奨しない。
+比べた案は次のとおりで、どれも選ばなかった。
 
 | 案 | 選ばない理由 |
 | --- | --- |
@@ -116,55 +115,19 @@ ADR 0052 の `#### 中身` の 4 つに、3 つを足して 7 つにする。 �
 | GitHub Actions のキャッシュに置く | 消えることがある。 手元から同じ方法で取れない |
 | DLL 専用の別の公開リポジトリの Release に置く | アプリの版との取り違えは避けられるが、管理するリポジトリが増える |
 
-了承を待つ間の状態は次のとおりである。
+#### 次の版を置くときのコマンド
 
-- `packaging/separator-dlls.json` の `onnxruntime.dll` の `url` は、推奨案の形の仮の値である。 `sha256` は、手元の確認用の DLL の値である。 本物に替えるまで公開できない。
-- 入手元に DLL がないので、`get-package-dlls.ps1` は `onnxruntime.dll` の取り寄せで失敗し、`build-package.ps1` も失敗する (`target/package-dlls` に確認用の DLL があるフォルダを除く)。
-- 開発で分離を動かすときは、2 つの DLL を次の手順で用意する。 リポジトリのルートで実行し、先に `cargo build -p vox-separator` で `target\debug` を作っておく。 `<空のフォルダ>` は、ユーザーのフォルダ、`CARGO_HOME`、リポジトリの外に作る。 1 行目には、Build Tools 2022 か Visual Studio Enterprise 2022 の C++ の道具、Git for Windows、Python が要る。 最後の行の値が、`separator-dlls.json` の `dxcompiler.dll` の `sha256` と同じことを確かめる。
+DLL は、[release.md](../release.md) の「分離の DLL を作り直す、版を上げる」の手順で作って取る。 公開の了承は、版ごとにユーザーから得る。 了承の後、次のコマンドで置く。 `<版>-<番号>` はタグの版と番号、`<フォルダ>` は DLL を取ったフォルダ、`<commit>` は ONNX Runtime の commit (`build.ps1` の `$ortCommit`)、`<実行の ID>` はその DLL を作った実行の ID である。
 
-```powershell
-pwsh packaging/onnxruntime/build.ps1 -WorkDirectory <空のフォルダ> -AllowBuildTools
-Copy-Item <空のフォルダ>\out\onnxruntime.dll target\debug
-
-$package = Join-Path $env:TEMP 'dxc-1.8.2502.8'
-Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/1.8.2502.8 -OutFile "$package.zip"
-Expand-Archive "$package.zip" $package
-Copy-Item "$package\build\native\bin\x64\dxcompiler.dll" target\debug
-(Get-FileHash target\debug\dxcompiler.dll -Algorithm SHA256).Hash.ToLower()
-```
-
-#### 初回の作り方
-
-`build-onnxruntime.yml` は手で起動するワークフローで、main に入るまで起動できない。 main に入った後は、[release.md](../release.md) の「分離の DLL を作り直す、版を上げる」の手順で作れる。 その前に作るときは、ユーザーの了承の後に、次のようにする。
-
-1. 使い捨てのブランチで、`on:` にそのブランチへの `push` を足す。
-2. 同じブランチで、成果物を残すステップの条件を、`push` でも成り立つように変える (例: `if: inputs.keep_artifact == true || github.event_name == 'push'`)。 `push` では `inputs.keep_artifact` が空なので、そのままでは残らない。
-3. ブランチを送って実行し、成果物を `gh run download <実行の ID> -n onnxruntime -D <新しい空のフォルダ>` で取る。 中の `onnxruntime.dll.sha256` の値と、DLL の値が合うことを確かめる。
-4. 取って値を確かめたら、成果物を消す ([release.md](../release.md) の「試しの実行の成果物を消す」のコマンド)。 使い捨てのブランチも消す (`git push origin --delete <ブランチ>`)。 ブランチを消しても、成果物は残る。 公開リポジトリの成果物は外から取れるので、残しておかない。
-5. 実行の記録を、[release.md](../release.md) の「分離の DLL を作り直す、版を上げる」の手順 3 のとおりに確かめてから置く。
-6. 下の「置くときのコマンド」で置き、「置いた後に直す所」を直す。
-7. この変更をマージする前に、`gh workflow run release.yml --ref <この変更のブランチ>` で、配布物の作成を 1 回試す。 手での実行はリリースを作らず、ZIP を成果物として作るだけである。 成果物は外から取れるので、了承の後に行う。 使い終わったら、[release.md](../release.md) の「試しの実行の成果物を消す」のとおりに消す。
-
-`push` を足したブランチでの全体のビルドは成功したが、成果物を残す形では流していない。
-
-#### 置くときのコマンド
-
-**ユーザーの了承の後に実行する。** この ADR を書いた時点では実行していない。 `<フォルダ>` は DLL を取ったフォルダ、`<実行の ID>` はその DLL を作った実行の ID である。
-
-DLL の許諾文が入った、この変更のブランチの作業ツリーのルートで実行する。 マージの前の main の作業ツリーで実行すると、DLL の許諾文のない古い `THIRD-PARTY-NOTICES.txt` が付く。
+新しい DLL の許諾文が入った、DLL を作り直す変更のブランチの作業ツリーのルートで実行する。 変更をマージする前の main の作業ツリーで実行すると、古い `THIRD-PARTY-NOTICES.txt` が付く。
 
 `--target` は付けない。 ブランチは squash でマージされて消えるためである。 タグは実行した時点の main の先頭に付き、DLL を作ったコミットではない。 どこから作ったかは、リリースの説明に書く、実行の ID、ONNX Runtime の commit、`build.ps1` のパスで示す。
 
 ```powershell
-gh release create onnxruntime-1.31.1-1 '<フォルダ>\onnxruntime.dll' THIRD-PARTY-NOTICES.txt --prerelease --latest=false --title 'onnxruntime.dll 1.31.1-1 (アプリではありません)' --notes 'Utattemix の配布物に入れる onnxruntime.dll です。 アプリではありません。 アプリは、v で始まる版のリリースから取ってください。 許諾文は添付の THIRD-PARTY-NOTICES.txt にあります。 ONNX Runtime の commit 6af1a932e2286d5c58166085d24c68783033edee から、このリポジトリの packaging/onnxruntime/build.ps1 を使い、GitHub Actions の実行 <実行の ID> で作りました。'
+gh release create onnxruntime-<版>-<番号> '<フォルダ>\onnxruntime.dll' THIRD-PARTY-NOTICES.txt --prerelease --latest=false --title 'onnxruntime.dll <版>-<番号> (アプリではありません)' --notes 'Utattemix の配布物に入れる onnxruntime.dll です。 アプリではありません。 アプリは、v で始まる版のリリースから取ってください。 許諾文は添付の THIRD-PARTY-NOTICES.txt にあります。 ONNX Runtime の commit <commit> から、このリポジトリの packaging/onnxruntime/build.ps1 を使い、GitHub Actions の実行 <実行の ID> で作りました。'
 ```
 
-#### 置いた後に直す所
-
-- この節と、この ADR の「状態」の行
-- `packaging/separator-dlls.json` の `url` と `sha256`
-- [release.md](../release.md) の 4 の「手元で作る」の、入手元に置かれるまで取り寄せで失敗するという記述
-- [tech-spec.md](../tech-spec.md) の「開発のときに分離を動かす手順」の 2 の、入手元にまだないときについての記述
+置いた後は、`separator-dlls.json` を直し、[release.md](../release.md) の同じ手順の 6 と 7 を行う。 この ADR の版と SHA-256 の記述も直す。 マージの前に、[release.md](../release.md) の「GitHub で作る (手での実行)」で、配布物を作れることを確かめる。
 
 ### 配布物の検査と、許す DLL の足し方の例外
 
@@ -253,8 +216,8 @@ ADR 0058 の表は、部品の本体のライセンスを書いている。 ソ�
 
 ## 確かめていないこと
 
-- 配る `onnxruntime.dll` は、まだ作っていない。 大きさと SHA-256 は決まっていない (全体のビルドの結果は `#### GitHub の上の全体のビルドの結果`)。
-- GitHub で作った DLL での分離の動作。
+- 配る `onnxruntime.dll` での分離は、開発用の PC で終了コードを確かめただけである。 出力の音は確かめていない。 数値の差と時間も測っていない。
+- 配る DLL を指す形での、GitHub の上の配布物の作成 (`release.yml`)。
 - 配布物の実機での確認 ([release.md](../release.md) の 5)。 結果は、確かめてから書き足す。
 - 10.0.19045 より古い Windows 10 で `onnxruntime.dll` を読み込めるか (分離を動かさない対象なので、確かめる予定はない)。
 - 対象の外の Windows で分離を始めない判定と画面 (#468 が作る。 まだない)。
