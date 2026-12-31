@@ -163,7 +163,7 @@
 
 **Files:**
 - Modify: `docs/spec.md`、`docs/tech-spec.md`、`docs/glossary.md`、`docs/design-system.md`、`docs/adr/README.md` (一覧があれば)
-- Create: `docs/adr/0066-reference-analysis-storage.md` (番号はマージの直前に、origin/main、未マージの PR、ほかのブランチと重ならないかを確かめる)
+- Create: `docs/adr/0067-reference-analysis-storage.md` (番号はマージの直前に、origin/main、未マージの PR、ほかのブランチと重ならないかを確かめる)
 
 design doc の `### 文書の更新` の f228 の欄にある項目を、行番号でなく内容で探して直す。 書く内容は実装したコードを読んで合わせる。
 
