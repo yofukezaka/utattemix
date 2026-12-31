@@ -1,21 +1,21 @@
-//! f227 のお手本の解析の入口 `analyze_reference_vocal` (T1〜T4、T6〜T9)。 音はすべて合成する。
+//! f227 のお手本の解析の入口 `analyze_reference_vocal` (T1〜T4、T8、T9)。 音はすべて合成する。
 //!
-//! テストの名前の頭は、検証項目の番号。
+//! テストの名前の頭は、検証項目の番号。 番号のないテストは、結果の型の契約を確かめる。
 
 mod common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use common::{
-    RecordingProgress, ScriptedEstimator, assert_output_invariants_with_gaps, gate, seconds,
-    sequence_a, synth,
+    RecordingProgress, ScriptedEstimator, assert_output_invariants, gate, seconds, sequence_a,
+    synth,
 };
 use vox_analysis::{
-    AnalyzedNote, F0Estimator, F0Frame, METHOD_VERSION, MergeRules, Pyin, REFERENCE_METHOD_VERSION,
+    AnalyzedNote, F0Estimator, F0Frame, METHOD_VERSION, Pyin, REFERENCE_METHOD_VERSION,
     ReferenceDetails, ReferenceSettings, VocalAnalysisOutput, analyze_reference_vocal,
     analyze_reference_vocal_with, analyze_vocal,
 };
-use vox_model::{Cents, FrameClass, SourceFrame};
+use vox_model::Cents;
 use vox_testkit::{noise, note_sequence, voice};
 
 const SAMPLE_RATE: u32 = 48000;
@@ -93,19 +93,10 @@ fn is_near(note: &AnalyzedNote, cents: f64) -> bool {
 // ----- T1 -----
 
 #[test]
-fn t1_a_mono_voice_without_merging_equals_the_vocal_analysis() {
+fn t1_a_mono_voice_equals_the_vocal_analysis() {
     let (pcm, _) = sequence_a();
-    let settings = ReferenceSettings {
-        merge: MergeRules {
-            max_pitch_difference_cents: 0.0,
-            max_sandwiched_ms: 0,
-            max_gap_ms: 0,
-            min_onset_strength: 0.0,
-        },
-        ..ReferenceSettings::default()
-    };
 
-    let actual = details(&pcm, 1, SAMPLE_RATE, &Pyin::new(), &settings).output;
+    let actual = pyin_details(&pcm, 1, SAMPLE_RATE).output;
     let expected = analyze_vocal(&pcm, SAMPLE_RATE, &Pyin::new(), &RecordingProgress::new())
         .expect("キャンセルしていない");
 
@@ -178,7 +169,6 @@ fn t2_the_center_voice_becomes_the_notes() {
         &Pyin::new(),
         &ReferenceSettings {
             max_drop_db: -1000.0,
-            ..ReferenceSettings::default()
         },
     );
 
@@ -196,7 +186,7 @@ fn t2_the_center_voice_becomes_the_notes() {
         unfocused.output.notes
     );
     assert_eq!(input, original);
-    assert_output_invariants_with_gaps(&focused.output, 96000);
+    assert_output_invariants(&focused.output, 96000);
 }
 
 // ----- T3 -----
@@ -210,7 +200,7 @@ fn t3_a_one_sided_voice_still_has_notes() {
 
     assert!(!result.center.applied, "{:?}", result.center);
     assert_eq!(result.output.notes.len(), 3);
-    assert_output_invariants_with_gaps(&result.output, pcm.len());
+    assert_output_invariants(&result.output, pcm.len());
 }
 
 // ----- T4 -----
@@ -274,7 +264,7 @@ fn t4_the_lowest_and_highest_rates_work() {
 
         assert!(result.center.applied, "{rate} Hz: {:?}", result.center);
         assert_eq!(result.output.notes.len(), 1, "{rate} Hz");
-        assert_output_invariants_with_gaps(&result.output, frames);
+        assert_output_invariants(&result.output, frames);
     }
 }
 
@@ -294,7 +284,7 @@ fn t4_short_silent_and_broken_inputs_do_not_fail() {
     ] {
         let output = reference(&vec![0.1; samples], channels, SAMPLE_RATE);
         assert!(output.notes.is_empty(), "{samples} / {channels}");
-        assert_output_invariants_with_gaps(&output, samples / usize::from(channels));
+        assert_output_invariants(&output, samples / usize::from(channels));
     }
     for channels in [1, 2] {
         let output = reference(&vec![0.0; 48000], channels, SAMPLE_RATE);
@@ -307,7 +297,7 @@ fn t4_short_silent_and_broken_inputs_do_not_fail() {
     input[60000] = f32::NEG_INFINITY;
     let output = reference(&input, 2, SAMPLE_RATE);
     assert_eq!(output.notes.len(), 3);
-    assert_output_invariants_with_gaps(&output, pcm.len());
+    assert_output_invariants(&output, pcm.len());
 }
 
 #[test]
@@ -332,7 +322,7 @@ fn t4_a_rate_out_of_range_panics_before_the_preprocessing() {
     }
 }
 
-// ----- T6 -----
+// ----- 音符の範囲 -----
 
 /// 同じ高さの 0.3 秒の音を 5 回、接して歌う。 2 音目からは、頭の 40 ms を 20 dB 下げて、5 ms で立ち上げ直す。
 fn reattacked_notes() -> Vec<f32> {
@@ -351,49 +341,6 @@ fn reattacked_notes() -> Vec<f32> {
     };
     voice(SAMPLE_RATE, 81600, 8, |_| 6900.0, |i| amplitude(seconds(i)))
 }
-
-/// 同じ高さの 0.3 秒の音を 5 回、`gap` 秒の無音をはさんで歌う。
-fn separated_notes(gap: f64) -> Vec<f32> {
-    let notes: Vec<_> = (0..5)
-        .map(|k| {
-            let start = 0.1 + (0.3 + gap) * f64::from(k);
-            synth(start, start + 0.3, 6900.0)
-        })
-        .collect();
-    note_sequence(SAMPLE_RATE, 0.2 + 1.5 + 4.0 * gap, &notes)
-}
-
-#[test]
-fn t6_repeated_notes_stay_separate() {
-    let without_onsets = ReferenceSettings {
-        merge: MergeRules {
-            // 強さは 1.0 以下なので、候補は 1 つもない。
-            min_onset_strength: 2.0,
-            ..MergeRules::default()
-        },
-        ..ReferenceSettings::default()
-    };
-    for (name, pcm) in [
-        ("接する", reattacked_notes()),
-        ("30 ms の無音", separated_notes(0.030)),
-        ("40 ms の無音", separated_notes(0.040)),
-    ] {
-        let result = pyin_details(&pcm, 1, SAMPLE_RATE);
-        let merged = details(&pcm, 1, SAMPLE_RATE, &Pyin::new(), &without_onsets);
-
-        assert_eq!(result.output.notes.len(), 5, "{name}");
-        assert_eq!(result.unmerged.len(), 5, "{name}");
-        for pair in result.unmerged.windows(2) {
-            assert!(result.has_onset_between(&pair[0], &pair[1]), "{name}");
-            assert!(!merged.has_onset_between(&pair[0], &pair[1]), "{name}");
-        }
-        // 発音位置の候補がなければ 1 つにまとまるので、区切っているのは候補である。
-        assert_eq!(merged.output.notes.len(), 1, "{name}");
-        assert_output_invariants_with_gaps(&result.output, pcm.len());
-    }
-}
-
-// ----- T7 -----
 
 /// 有声 40、無声 2、有声 (外れた高さ) 2、無声 2、有声 40 のフレームを返す推定器。
 fn gapped_estimator() -> ScriptedEstimator {
@@ -419,73 +366,31 @@ fn gapped_estimator() -> ScriptedEstimator {
     }
 }
 
+/// 音符はまとめないので、音符の範囲に有声でないフレームは入らない (`analyze_vocal` と同じ契約)。
 #[test]
-fn t7_values_cover_the_merged_range() {
-    let pcm = held(86 * HOP, 6900.0, 0.3);
+fn every_frame_in_a_note_is_voiced() {
+    let (pyin, gapped) = (Pyin::new(), gapped_estimator());
+    let cases: [(&str, Vec<f32>, &dyn F0Estimator, usize); 2] = [
+        ("接する同じ高さ", reattacked_notes(), &pyin, 5),
+        ("短い無声の隙間", held(86 * HOP, 6900.0, 0.3), &gapped, 2),
+    ];
+    for (name, pcm, estimator, count) in cases {
+        // モノラルでは、「弱」の後の音は入力と同じ。
+        let vocal = analyze_vocal(&pcm, SAMPLE_RATE, estimator, &RecordingProgress::new())
+            .expect("キャンセルしていない");
 
-    let result = details(
-        &pcm,
-        1,
-        SAMPLE_RATE,
-        &gapped_estimator(),
-        &ReferenceSettings::default(),
-    );
+        let result = details(
+            &pcm,
+            1,
+            SAMPLE_RATE,
+            estimator,
+            &ReferenceSettings::default(),
+        );
 
-    assert_eq!(result.unmerged.len(), 2);
-    assert_eq!(result.unmerged[0].src.end, SourceFrame(40 * 240));
-    assert_eq!(result.unmerged[1].src.start, SourceFrame(46 * 240));
-    assert!(!result.has_onset_between(&result.unmerged[0], &result.unmerged[1]));
-    let output = &result.output;
-    assert_eq!(output.notes.len(), 1);
-    let note = &output.notes[0];
-    assert_eq!(note.src.start, SourceFrame(0));
-    assert_eq!(note.src.end, SourceFrame(86 * 240));
-    assert_eq!(note.center, Cents(6900.0));
-    // (80 × 0.9 + 2 × 0.5) ÷ 82
-    assert!(
-        (note.confidence - 0.890_243_902_4).abs() < 1e-6,
-        "{}",
-        note.confidence
-    );
-    let frames = &output.frames;
-    let before = analyze_vocal(
-        &pcm,
-        SAMPLE_RATE,
-        &gapped_estimator(),
-        &RecordingProgress::new(),
-    )
-    .expect("キャンセルしていない");
-    assert_eq!(frames.class(), before.frames.class());
-    for frame in [40, 41, 44, 45] {
-        assert_eq!(frames.class()[frame], FrameClass::Unvoiced, "{frame}");
-        assert_eq!(frames.f0()[frame], None, "{frame}");
-        assert_eq!(frames.drift()[frame], None, "{frame}");
+        assert_eq!(vocal.notes.len(), count, "{name}");
+        assert_eq!(result.output.notes.len(), count, "{name}");
+        assert_output_invariants(&result.output, pcm.len());
     }
-    for frame in [42, 43] {
-        assert_eq!(frames.class()[frame], FrameClass::Voiced, "{frame}");
-        assert_eq!(frames.f0()[frame], Some(Cents(7500.0)), "{frame}");
-        assert!(frames.drift()[frame].is_some(), "{frame}");
-    }
-    assert_output_invariants_with_gaps(output, pcm.len());
-}
-
-#[test]
-fn t7_a_merged_note_ends_within_the_pcm() {
-    // 最後のフレームは 100 サンプルだけ。
-    let pcm = held(85 * HOP + 100, 6900.0, 0.3);
-
-    let result = details(
-        &pcm,
-        1,
-        SAMPLE_RATE,
-        &gapped_estimator(),
-        &ReferenceSettings::default(),
-    );
-
-    assert_eq!(result.output.notes.len(), 1);
-    assert_eq!(result.output.notes[0].src.start, SourceFrame(0));
-    assert_eq!(result.output.notes[0].src.end, SourceFrame(20500));
-    assert_output_invariants_with_gaps(&result.output, 20500);
 }
 
 // ----- T8 -----
@@ -515,7 +420,7 @@ fn t8_a_centered_chorus_becomes_notes() {
         .map(|note| note.src.end.0.saturating_sub(note.src.start.0.max(48000)))
         .sum();
     assert!(in_second_half >= 43200, "{:?}", result.output.notes);
-    assert_output_invariants_with_gaps(&result.output, 96000);
+    assert_output_invariants(&result.output, 96000);
 }
 
 // ----- T9 -----
@@ -546,7 +451,16 @@ fn t9_progress_reaches_the_end_without_decreasing() {
         "{reports:?}"
     );
     assert!(reports.contains(&0.10), "{reports:?}");
-    assert!(reports.contains(&0.98), "{reports:?}");
+    // 解析は 0.10 から 1.00 なので、その中の F0 の推定の終わり (0.80) と音符の分割の終わり (0.95) は、
+    // 0.82 と 0.955 になる。
+    for expected in [0.82, 0.955] {
+        assert!(
+            reports
+                .iter()
+                .any(|report| (report - expected).abs() < 1e-9),
+            "{expected}: {reports:?}"
+        );
+    }
 }
 
 /// `progress` でキャンセルしたら結果がないことを確かめて、そこまでの報告を返す。
@@ -588,13 +502,9 @@ fn t9_cancel_stops_in_every_stage() {
         assert!(
             analyzing
                 .last()
-                .is_some_and(|&last| (0.5..0.98).contains(&last)),
+                .is_some_and(|&last| (0.5..1.0).contains(&last)),
             "{channels} ch: {analyzing:?}"
         );
-        for fraction in [0.98, 0.99] {
-            let reports = cancel(fraction);
-            assert_eq!(reports.last(), Some(&fraction), "{channels} ch");
-        }
     }
 }
 

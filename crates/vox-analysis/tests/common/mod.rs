@@ -112,16 +112,6 @@ impl AnalysisProgress for RecordingProgress {
 /// - 音量 (dBFS) は有限で、下限 -120.0 以上
 /// - `vox_model::group_phrases` に音符を渡して panic しない
 pub fn assert_output_invariants(output: &VocalAnalysisOutput, pcm_len: usize) {
-    check_output(output, pcm_len, false);
-}
-
-/// `assert_output_invariants` の、お手本用。 音符の中に有声でないフレームがあってよい (最初と最後のフレームは
-/// `Voiced`)。 ドリフトは、音符の中の有声のフレームだけが持つ。
-pub fn assert_output_invariants_with_gaps(output: &VocalAnalysisOutput, pcm_len: usize) {
-    check_output(output, pcm_len, true);
-}
-
-fn check_output(output: &VocalAnalysisOutput, pcm_len: usize, allow_gaps: bool) {
     let frames = &output.frames;
     let hop = frames.hop() as usize;
     for (frame, loudness) in frames.loudness_db().iter().enumerate() {
@@ -158,13 +148,11 @@ fn check_output(output: &VocalAnalysisOutput, pcm_len: usize, allow_gaps: bool) 
         );
         for (offset, inside) in in_note[first..last_exclusive].iter_mut().enumerate() {
             let frame = first + offset;
-            if !allow_gaps || frame == first || frame == last_exclusive - 1 {
-                assert_eq!(
-                    frames.class()[frame],
-                    FrameClass::Voiced,
-                    "note {index}: フレーム {frame} が Voiced でない"
-                );
-            }
+            assert_eq!(
+                frames.class()[frame],
+                FrameClass::Voiced,
+                "note {index}: フレーム {frame} が Voiced でない"
+            );
             *inside = true;
         }
         assert!(
@@ -180,8 +168,8 @@ fn check_output(output: &VocalAnalysisOutput, pcm_len: usize, allow_gaps: bool) 
     for (frame, inside) in in_note.iter().enumerate() {
         assert_eq!(
             frames.drift()[frame].is_some(),
-            *inside && frames.class()[frame] == FrameClass::Voiced,
-            "フレーム {frame}: ドリフトは音符の有声のフレームだけが持つ"
+            *inside,
+            "フレーム {frame}: ドリフトは音符のフレームだけが持つ"
         );
     }
     let notes: Vec<Note> = output

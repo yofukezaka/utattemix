@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use vox_model::{
-    AnalysisFrames, Cents, ExpressionTag, FrameClass, SAMPLE_RATE_RANGE, SourceFrame, SourceRange,
+    AnalysisFrames, Cents, ExpressionTag, SAMPLE_RATE_RANGE, SourceFrame, SourceRange,
 };
 
 use crate::expression::decompose;
@@ -37,7 +37,7 @@ pub struct AnalyzedNote {
     pub src: SourceRange,
     /// 中心音高 (セントの絶対値)。
     pub center: Cents,
-    /// 信頼度。 音符の範囲の有声のフレームの有声確率の平均。
+    /// 信頼度。 音符の範囲の解析のフレームの有声確率の平均。
     pub confidence: f64,
     /// 表現のタグ。
     pub tags: BTreeSet<ExpressionTag>,
@@ -45,7 +45,6 @@ pub struct AnalyzedNote {
 
 /// `analyze_vocal` と `analyze_reference_vocal` の結果。
 ///
-/// 音符の範囲に有声でないフレームが入りうるのは、`analyze_reference_vocal` の結果だけである。
 /// `notes` は元音源時刻の順で重ならない。 値の範囲は feature doc (f028) の `### 値の範囲` のとおりで、
 /// f029 の型の契約 (有限の値と範囲) を満たす。
 #[derive(Debug, Clone, PartialEq)]
@@ -82,7 +81,14 @@ pub fn analyze_vocal(
     estimator: &dyn F0Estimator,
     progress: &dyn AnalysisProgress,
 ) -> Option<VocalAnalysisOutput> {
-    analyze_with_tuning(pcm, sample_rate, estimator, progress, Tuning::Estimate)
+    analyze_with_tuning(
+        pcm,
+        sample_rate,
+        estimator,
+        progress,
+        Tuning::Estimate,
+        METHOD_VERSION,
+    )
 }
 
 /// 音符分割の HMM に使う音程のずれ。
@@ -95,76 +101,28 @@ pub(crate) enum Tuning {
     Fixed(f64),
 }
 
-/// `analyze_vocal` の本体。 HMM に使う音程のずれを `tuning` で決める。
-fn analyze_with_tuning(
+/// `analyze_vocal` と `analyze_reference_vocal` の解析の本体。 HMM に使う音程のずれを `tuning` で決め、
+/// 解析のフレームの値に解析の手法の版 `method_version` を持たせる。
+pub(crate) fn analyze_with_tuning(
     pcm: &[f32],
     sample_rate: u32,
     estimator: &dyn F0Estimator,
     progress: &dyn AnalysisProgress,
     tuning: Tuning,
+    method_version: u32,
 ) -> Option<VocalAnalysisOutput> {
-    let overall = OverallProgress::new(progress);
-    let analysis = analyze_frames(pcm, sample_rate, estimator, &overall, tuning)?;
-    let output = analysis.to_output(&analysis.ranges, METHOD_VERSION, sample_rate, pcm.len());
-    overall.report(1.0);
-    Some(output)
-}
-
-/// サンプルレートが解析の扱う範囲 (8000 Hz 以上 384000 Hz 以下) にあることを確かめる。
-///
-/// # Panics
-///
-/// 範囲の外のとき。
-pub(crate) fn assert_sample_rate(sample_rate: u32) {
     assert!(
         SAMPLE_RATE_RANGE.contains(&sample_rate),
         "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
     );
-}
-
-/// フレームごとの値と、音符のフレームの範囲。 `analyze_vocal` の、音符を組み立てる前までの結果。
-///
-/// `f0`・`voiced_probability`・`loudness_db`・`onset`・`class` は同じ長さ (解析のフレームの数)。
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FrameAnalysis {
-    /// 解析のフレームの間隔 (音源のサンプルレートで数えたフレーム)。
-    pub hop: u32,
-    /// F0 (有声のフレームだけが持つ)。
-    pub f0: Vec<Option<Cents>>,
-    /// 有声確率。
-    pub voiced_probability: Vec<f32>,
-    /// 音量 (dBFS)。
-    pub loudness_db: Vec<f32>,
-    /// 発音位置の候補の強さ (候補でなければ 0.0)。
-    pub onset: Vec<f64>,
-    /// フレームの区別。
-    pub class: Vec<FrameClass>,
-    /// 音符のフレームの範囲。
-    pub ranges: Vec<FrameRange>,
-}
-
-/// フレームごとの値と、音符のフレームの範囲を求める。
-///
-/// 進捗は `overall` の 0.0 から `SEGMENT_END` まで。 キャンセルされたら `None` を返す。
-///
-/// # Panics
-///
-/// `analyze_vocal` と同じ。
-pub(crate) fn analyze_frames(
-    pcm: &[f32],
-    sample_rate: u32,
-    estimator: &dyn F0Estimator,
-    overall: &OverallProgress,
-    tuning: Tuning,
-) -> Option<FrameAnalysis> {
-    assert_sample_rate(sample_rate);
+    let overall = OverallProgress::new(progress);
     overall.report(0.0);
     if overall.is_cancelled() {
         return None;
     }
 
     let f0_stage = StageProgress {
-        overall,
+        overall: &overall,
         start: 0.0,
         end: F0_END,
     };
@@ -201,29 +159,14 @@ pub(crate) fn analyze_frames(
     overall.report(ONSET_END);
 
     let f0: Vec<Option<Cents>> = track.frames().iter().map(|frame| frame.f0).collect();
-    let class = track
-        .frames()
-        .iter()
-        .zip(&loudness_db)
-        .map(|(frame, loudness)| classify(frame.is_voiced(), *loudness))
-        .collect();
-    let mut analysis = FrameAnalysis {
-        hop,
-        f0,
-        voiced_probability,
-        loudness_db,
-        onset,
-        class,
-        ranges: Vec::new(),
-    };
     let tuning_offset = match tuning {
-        Tuning::Estimate => estimate_tuning_offset(&analysis.f0, hop_samples, sample_rate),
+        Tuning::Estimate => estimate_tuning_offset(&f0, hop_samples, sample_rate),
         Tuning::Fixed(offset) => offset,
     };
-    analysis.ranges = segment_notes(
-        &analysis.f0,
-        &analysis.loudness_db,
-        &analysis.onset,
+    let ranges = segment_notes(
+        &f0,
+        &loudness_db,
+        &onset,
         hop_samples,
         sample_rate,
         tuning_offset,
@@ -236,41 +179,35 @@ pub(crate) fn analyze_frames(
     if overall.is_cancelled() {
         return None;
     }
-    Some(analysis)
-}
 
-impl FrameAnalysis {
-    /// 音符のフレームの範囲 `ranges` (`self.ranges` でなくてもよい) から、結果を組み立てる。
-    ///
-    /// `pcm_len` は解析した PCM のフレーム数。 `ranges` の条件は `build_notes` のとおり。
-    pub(crate) fn to_output(
-        &self,
-        ranges: &[FrameRange],
-        method_version: u32,
-        sample_rate: u32,
-        pcm_len: usize,
-    ) -> VocalAnalysisOutput {
-        let (notes, drift) = build_notes(
-            ranges,
-            &self.f0,
-            &self.voiced_probability,
-            self.hop as usize,
-            sample_rate,
-            pcm_len,
-        );
-        let frames = AnalysisFrames::new(
-            sample_rate,
-            self.hop,
-            method_version,
-            self.f0.clone(),
-            drift,
-            self.voiced_probability.clone(),
-            self.loudness_db.clone(),
-            self.class.clone(),
-        )
-        .expect("F0Track の値の範囲の契約を満たす列から作るので、AnalysisFrames の条件を満たす");
-        VocalAnalysisOutput { frames, notes }
-    }
+    let class = track
+        .frames()
+        .iter()
+        .zip(&loudness_db)
+        .map(|(frame, loudness)| classify(frame.is_voiced(), *loudness))
+        .collect();
+    let (notes, drift) = build_notes(
+        &ranges,
+        &f0,
+        &voiced_probability,
+        hop_samples,
+        sample_rate,
+        pcm.len(),
+    );
+    let frames = AnalysisFrames::new(
+        sample_rate,
+        hop,
+        method_version,
+        f0,
+        drift,
+        voiced_probability,
+        loudness_db,
+        class,
+    )
+    .expect("F0Track の値の範囲の契約を満たす列から作るので、AnalysisFrames の条件を満たす");
+
+    overall.report(1.0);
+    Some(VocalAnalysisOutput { frames, notes })
 }
 
 /// 音符のフレームの範囲から、音符とフレームごとのドリフトを作る。
@@ -278,9 +215,7 @@ impl FrameAnalysis {
 /// 範囲は `src.start` = 最初のフレーム × hop、`src.end` = min((最後のフレーム + 1) × hop, PCM のフレーム数)。
 /// 範囲が空になる音符 (最初のフレームが PCM の外) は作らない。
 /// 中心音高・ドリフト・タグ・信頼度は `expression::decompose` で求める (音符のフレームの F0 と、保存する
-/// `f32` の有声確率から)。 ドリフトは、音符の中の有声のフレームだけに書く。
-///
-/// `ranges` は順に並んで重ならず、各範囲の最初のフレームは有声にする (途中に有声でないフレームがあってよい)。
+/// `f32` の有声確率から)。
 fn build_notes(
     ranges: &[FrameRange],
     f0: &[Option<Cents>],
@@ -292,29 +227,27 @@ fn build_notes(
     let mut notes = Vec::with_capacity(ranges.len());
     let mut drift = vec![None; f0.len()];
     for range in ranges {
-        debug_assert!(
-            f0[range.first].is_some(),
-            "音符の範囲の最初のフレームは有声にする"
-        );
         let start = range.first * hop;
         let end = ((range.last + 1) * hop).min(pcm_len);
         if start >= end {
             continue;
         }
         let last_exclusive = end.div_ceil(hop);
-        let note_f0 = &f0[range.first..last_exclusive];
+        let values: Vec<f64> = f0[range.first..last_exclusive]
+            .iter()
+            .map(|frame| frame.expect("音符のフレームは有声").0)
+            .collect();
         let decomposed = decompose(
-            note_f0,
+            &values,
             &voiced_probability[range.first..last_exclusive],
             hop,
             sample_rate,
         );
-        for ((slot, value), f0) in drift[range.first..last_exclusive]
+        for (slot, value) in drift[range.first..last_exclusive]
             .iter_mut()
             .zip(&decomposed.drift)
-            .zip(note_f0)
         {
-            *slot = f0.map(|_| Cents(*value));
+            *slot = Some(Cents(*value));
         }
         notes.push(AnalyzedNote {
             src: SourceRange {
@@ -346,7 +279,7 @@ mod tests {
     use crate::F0Frame;
     use crate::F0Track;
     use crate::progress::test_support::NoProgress;
-    use vox_model::{FrameCount, SourceFrame};
+    use vox_model::{FrameClass, FrameCount, SourceFrame};
 
     fn note(center: f64) -> AnalyzedNote {
         AnalyzedNote {
@@ -391,65 +324,6 @@ mod tests {
         assert_eq!(modulation(&frames(), &note(6900.0), 2), None);
         // フレームがない。
         assert_eq!(modulation(&frames(), &note(6900.0), 3), None);
-    }
-
-    #[test]
-    fn to_output_writes_no_drift_to_unvoiced_frames_in_a_note() {
-        let unvoiced = |k: usize| k == 5 || k == 6;
-        let analysis = FrameAnalysis {
-            hop: 240,
-            f0: (0..12)
-                .map(|k| (!unvoiced(k)).then_some(Cents(6900.0)))
-                .collect(),
-            voiced_probability: (0..12)
-                .map(|k| if unvoiced(k) { 0.1 } else { 0.9 })
-                .collect(),
-            loudness_db: vec![-20.0; 12],
-            onset: vec![0.0; 12],
-            class: (0..12)
-                .map(|k| {
-                    if unvoiced(k) {
-                        FrameClass::Silence
-                    } else {
-                        FrameClass::Voiced
-                    }
-                })
-                .collect(),
-            ranges: Vec::new(),
-        };
-        let range = FrameRange { first: 0, last: 11 };
-        let output = analysis.to_output(&[range], 7, 48000, 12 * 240);
-        let drift = output.frames.drift();
-        for (k, value) in drift.iter().enumerate() {
-            assert_eq!(value.is_some(), !unvoiced(k), "フレーム {k}: {value:?}");
-        }
-        assert_eq!(output.frames.method_version(), 7);
-        assert_eq!(output.notes.len(), 1);
-        assert_eq!(output.notes[0].src.start, SourceFrame(0));
-        assert_eq!(output.notes[0].src.end, SourceFrame(2880));
-        assert_eq!(output.notes[0].center, Cents(6900.0));
-        assert!((output.notes[0].confidence - 0.9).abs() < 1e-6);
-    }
-
-    #[test]
-    #[cfg(debug_assertions)]
-    fn a_note_range_starting_without_voice_is_rejected_in_debug_builds() {
-        let result = std::panic::catch_unwind(|| {
-            build_notes(
-                &[FrameRange { first: 0, last: 3 }],
-                &[
-                    None,
-                    Some(Cents(6900.0)),
-                    Some(Cents(6900.0)),
-                    Some(Cents(6900.0)),
-                ],
-                &[0.9; 4],
-                240,
-                48000,
-                960,
-            )
-        });
-        assert!(result.is_err(), "最初のフレームが有声でない範囲を通した");
     }
 
     #[test]
@@ -517,6 +391,7 @@ mod tests {
             &FixedEstimator { frames },
             &NoProgress,
             tuning,
+            METHOD_VERSION,
         );
         assert!(output.is_some(), "キャンセルされない解析は結果を返す");
         output.expect("キャンセルされない解析は結果を返す").notes

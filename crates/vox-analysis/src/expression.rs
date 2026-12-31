@@ -4,16 +4,13 @@
 //! フレーム) は「F0 − 中心音高」そのもので、安定した区間は、端の傾きを延ばした直線で前後を埋めた 3 Hz の
 //! 低域通過に、境目の近くで前後の区間の値からのつなぎを足したもの。
 //!
-//! 音符の中に有声でないフレーム (隙間) があるときは、直線で埋めた列で区間・ドリフト・タグを求め (詰めてつなぐと
-//! 揺れの周期がくずれるため)、中心音高と信頼度には有声のフレームだけを使う。
-//!
 //! 解釈 (閾値の境界の扱い) は `docs/thoughts/2026-12-12-f028-expression-tag-interpretation.md` に記録している。
 
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 use std::ops::Range;
 
-use vox_model::{Cents, ExpressionTag};
+use vox_model::ExpressionTag;
 
 use crate::stats::{frames_within, median};
 
@@ -64,36 +61,34 @@ pub(crate) struct Decomposition {
     pub confidence: f64,
     /// 表現のタグ。
     pub tags: BTreeSet<ExpressionTag>,
-    /// 音符のフレームごとのドリフト (セント。 `f0` と同じ長さ)。 有声でないフレームの値は意味を持たない
-    /// (呼ぶ側が捨てる)。
+    /// 音符のフレームごとのドリフト (セント。 `f0` と同じ長さ)。
     pub drift: Vec<f64>,
 }
 
-/// 音符のフレームごとの F0 (セント。 有声でないフレームは `None`) と有声確率から、中心音高・ドリフト・タグ・
-/// 信頼度を求める。
+/// 音符のフレームごとの F0 (セント) と有声確率から、中心音高・ドリフト・タグ・信頼度を求める。
 ///
-/// 中心音高は `note_center`、信頼度は有声のフレームの有声確率の平均。 以下の「F0」は、有声でないフレームを
-/// `fill_gaps` で埋めた列。
-///
-/// ドリフトは「F0 − 中心音高」を区間ごとに求めた値 (`drift_by_parts`。 外した部分は「F0 − 中心音高」、安定した
-/// 部分は 3 Hz の低域通過とつなぎ)、モジュレーションは「F0 − 中心音高 − ドリフト」で、タグは中心音高と
+/// 中心音高は安定した部分 (先頭のしゃくりと末尾のフォールの部分を外した残り) の F0 の中央値。 ドリフトは
+/// 「F0 − 中心音高」を区間ごとに求めた値 (`drift_by_parts`。 外した部分は「F0 − 中心音高」、安定した部分は
+/// 3 Hz の低域通過とつなぎ)、モジュレーションは「F0 − 中心音高 − ドリフト」で、タグは中心音高と
 /// モジュレーションから決める。 `hop` は音源のサンプルレート `sample_rate` で数えたフレームの間隔。
 ///
-/// 前提: `f0` は有声のフレームを 1 つ以上持ち、その値は有限。 `voiced_probability` は 0.0 以上 1.0 以下で `f0` と
-/// 同じ長さ、`hop` は 1 以上、`sample_rate` は 0 でない。
+/// 前提: `f0` は空でなく有限、`voiced_probability` は 0.0 以上 1.0 以下で `f0` と同じ長さ、`hop` は 1 以上、
+/// `sample_rate` は 0 でない。
 pub(crate) fn decompose(
-    f0: &[Option<Cents>],
+    f0: &[f64],
     voiced_probability: &[f32],
     hop: usize,
     sample_rate: u32,
 ) -> Decomposition {
-    let StableCenter {
-        filled,
-        range,
-        center,
-    } = stable_center(f0, hop, sample_rate);
+    let range = stable_range(f0, hop, sample_rate);
+    // 安定した部分は空にならない (外すのは中央値より低いフレームだけ) が、空なら音符全体の中央値にする。
+    let center = if range.is_empty() {
+        median(f0)
+    } else {
+        median(&f0[range.clone()])
+    };
     let frame_rate = f64::from(sample_rate) / hop as f64;
-    let swing: Vec<f64> = filled.iter().map(|cents| cents - center).collect();
+    let swing: Vec<f64> = f0.iter().map(|cents| cents - center).collect();
     let drift = drift_by_parts(
         &swing,
         range,
@@ -110,96 +105,18 @@ pub(crate) fn decompose(
     if has_vibrato(&modulation, frame_rate) {
         tags.insert(ExpressionTag::Vibrato);
     }
-    if has_scoop(
-        &filled,
-        center,
-        frames_within(LEAD_WINDOW_MS, hop, sample_rate),
-    ) {
+    if has_scoop(f0, center, frames_within(LEAD_WINDOW_MS, hop, sample_rate)) {
         tags.insert(ExpressionTag::Scoop);
     }
-    if has_fall(
-        &filled,
-        center,
-        frames_within(TAIL_WINDOW_MS, hop, sample_rate),
-    ) {
+    if has_fall(f0, center, frames_within(TAIL_WINDOW_MS, hop, sample_rate)) {
         tags.insert(ExpressionTag::Fall);
     }
-    let probabilities: Vec<f32> = f0
-        .iter()
-        .zip(voiced_probability)
-        .filter(|(value, _)| value.is_some())
-        .map(|(_, probability)| *probability)
-        .collect();
     Decomposition {
         center,
-        confidence: mean_probability(&probabilities).clamp(0.0, 1.0),
+        confidence: mean_probability(voiced_probability).clamp(0.0, 1.0),
         tags,
         drift,
     }
-}
-
-/// 音符の中心音高: 安定した部分 (先頭のしゃくりと末尾のフォールの部分を外した残り) の、有声のフレームの F0 の
-/// 中央値。
-///
-/// 前提は `decompose` と同じ。 有声のフレームがなければ 0.0。
-pub(crate) fn note_center(f0: &[Option<Cents>], hop: usize, sample_rate: u32) -> f64 {
-    stable_center(f0, hop, sample_rate).center
-}
-
-/// `stable_center` の結果。
-struct StableCenter {
-    /// `fill_gaps` で隙間を埋めた列。
-    filled: Vec<f64>,
-    /// `filled` の安定した部分の範囲。
-    range: Range<usize>,
-    /// 中心音高 (`note_center`)。
-    center: f64,
-}
-
-/// 隙間を埋めた列と安定した部分の範囲を求め、中心音高と一緒に返す。
-fn stable_center(f0: &[Option<Cents>], hop: usize, sample_rate: u32) -> StableCenter {
-    let filled = fill_gaps(f0);
-    let range = stable_range(&filled, hop, sample_rate);
-    let voiced = |frames: &[Option<Cents>]| -> Vec<f64> {
-        frames.iter().flatten().map(|cents| cents.0).collect()
-    };
-    let stable = voiced(&f0[range.clone()]);
-    // 安定した部分に有声のフレームは必ずある (外すのは中央値より低いフレームだけ) が、なければ音符全体の
-    // 中央値にする。
-    let center = if stable.is_empty() {
-        median(&voiced(f0))
-    } else {
-        median(&stable)
-    };
-    StableCenter {
-        filled,
-        range,
-        center,
-    }
-}
-
-/// 有声でないフレーム (`None`) を、前後の有声の値を直線で結んで埋めた F0 の列 (端は近い方の値)。
-///
-/// 有声のフレームの値はそのまま。 有声のフレームがなければ、すべて 0.0。
-fn fill_gaps(f0: &[Option<Cents>]) -> Vec<f64> {
-    let mut filled = Vec::with_capacity(f0.len());
-    let mut previous: Option<(usize, f64)> = None;
-    for (index, value) in f0.iter().enumerate() {
-        let Some(Cents(here)) = *value else {
-            continue;
-        };
-        match previous {
-            None => filled.resize(index, here),
-            Some((at, before)) => {
-                let step = (here - before) / (index - at) as f64;
-                filled.extend((1..index - at).map(|i| before + step * i as f64));
-            }
-        }
-        filled.push(here);
-        previous = Some((index, here));
-    }
-    filled.resize(f0.len(), previous.map_or(0.0, |(_, last)| last));
-    filled
 }
 
 /// 安定した部分のフレームの範囲。
@@ -650,11 +567,6 @@ mod tests {
     /// 解析のフレームのレート (Hz)。
     const FRAME_RATE: f64 = 200.0;
 
-    /// すべて有声の F0 の列。
-    fn voiced(values: &[f64]) -> Vec<Option<Cents>> {
-        values.iter().map(|value| Some(Cents(*value))).collect()
-    }
-
     fn range_of(f0: &[f64]) -> (usize, usize) {
         let range = stable_range(f0, HOP, SAMPLE_RATE);
         (range.start, range.end)
@@ -1008,7 +920,7 @@ mod tests {
 
     #[test]
     fn decompose_a_flat_note() {
-        let result = decompose(&voiced(&[7000.0; 100]), &[0.9; 100], HOP, SAMPLE_RATE);
+        let result = decompose(&[7000.0; 100], &[0.9; 100], HOP, SAMPLE_RATE);
         assert_eq!(result.center, 7000.0);
         assert_eq!(result.drift.len(), 100);
         assert!(result.drift.iter().all(|drift| drift.abs() < 1e-9));
@@ -1018,7 +930,7 @@ mod tests {
 
     #[test]
     fn decompose_a_single_frame_note() {
-        let result = decompose(&voiced(&[6900.0]), &[0.25], HOP, SAMPLE_RATE);
+        let result = decompose(&[6900.0], &[0.25], HOP, SAMPLE_RATE);
         assert_eq!(result.center, 6900.0);
         assert_eq!(result.drift, vec![0.0]);
         assert!(result.tags.is_empty());
@@ -1030,97 +942,8 @@ mod tests {
         // 6900 が 50 フレーム、7000 が 50 フレーム: 単純な中央値は 6950。 安定した部分の 7000 が中心。
         let mut f0 = vec![6900.0; 50];
         f0.extend([7000.0; 50]);
-        let result = decompose(&voiced(&f0), &[1.0; 100], HOP, SAMPLE_RATE);
+        let result = decompose(&f0, &[1.0; 100], HOP, SAMPLE_RATE);
         assert_eq!(result.center, 7000.0);
-    }
-
-    /// (値, 個数) の並びから F0 の列を作る。 値が `None` の区間は有声でない。
-    fn runs(parts: &[(Option<f64>, usize)]) -> Vec<Option<Cents>> {
-        parts
-            .iter()
-            .flat_map(|(value, count)| std::iter::repeat_n(value.map(Cents), *count))
-            .collect()
-    }
-
-    #[test]
-    fn gaps_are_filled_on_a_straight_line_and_the_ends_take_the_nearest_value() {
-        let f0 = runs(&[
-            (None, 2),
-            (Some(6900.0), 1),
-            (None, 3),
-            (Some(7000.0), 1),
-            (None, 2),
-        ]);
-        assert_eq!(
-            fill_gaps(&f0),
-            vec![
-                6900.0, 6900.0, 6900.0, 6925.0, 6950.0, 6975.0, 7000.0, 7000.0, 7000.0
-            ]
-        );
-    }
-
-    #[test]
-    fn a_gap_is_not_counted_in_center_and_confidence() {
-        let f0 = runs(&[(Some(6900.0), 20), (None, 4), (Some(6900.0), 20)]);
-        let probability: Vec<f32> = f0
-            .iter()
-            .map(|value| if value.is_some() { 0.8 } else { 0.1 })
-            .collect();
-        let result = decompose(&f0, &probability, HOP, SAMPLE_RATE);
-        assert_eq!(result.center, 6900.0);
-        assert!(
-            (result.confidence - 0.8).abs() < 1e-6,
-            "{}",
-            result.confidence
-        );
-        assert_eq!(result.drift.len(), 44);
-        for k in (0..20).chain(24..44) {
-            assert!(result.drift[k].abs() < 1e-9, "{k}: {}", result.drift[k]);
-        }
-    }
-
-    #[test]
-    fn a_gap_keeps_the_period_of_a_vibrato() {
-        // 200 フレームは 5.5 周期。 正弦で始めると正の半周期が 1 つ多く、中央値が寄るので、山から始める。
-        let f0: Vec<Option<Cents>> = (0..200)
-            .map(|k| {
-                (!(100..108).contains(&k))
-                    .then(|| Cents(6900.0 + 40.0 * (2.0 * PI * 5.5 * k as f64 / FRAME_RATE).cos()))
-            })
-            .collect();
-        let probability: Vec<f32> = f0
-            .iter()
-            .map(|value| if value.is_some() { 0.9 } else { 0.0 })
-            .collect();
-        let result = decompose(&f0, &probability, HOP, SAMPLE_RATE);
-        assert!(
-            result.tags.contains(&ExpressionTag::Vibrato),
-            "{:?}",
-            result.tags
-        );
-        assert!((result.center - 6900.0).abs() <= 5.0, "{}", result.center);
-    }
-
-    #[test]
-    fn voiced_frames_in_a_gap_count() {
-        let f0 = runs(&[
-            (Some(6900.0), 5),
-            (None, 1),
-            (Some(6940.0), 3),
-            (None, 1),
-            (Some(6900.0), 2),
-        ]);
-        assert_eq!(note_center(&f0, HOP, SAMPLE_RATE), 6900.0);
-        // 先頭の 6900 は、しゃくりとして安定した部分から外れる。
-        let f0 = runs(&[(Some(6900.0), 2), (None, 1), (Some(6940.0), 3)]);
-        assert_eq!(note_center(&f0, HOP, SAMPLE_RATE), 6940.0);
-    }
-
-    #[test]
-    fn interpolated_frames_are_not_counted_in_the_center() {
-        // 有声の中央値は 6915。 隙間を埋めた 4 フレーム (6912・6909・6906・6903) まで数えると 6909 になる。
-        let f0 = runs(&[(Some(6915.0), 3), (None, 4), (Some(6900.0), 2)]);
-        assert_eq!(note_center(&f0, HOP, SAMPLE_RATE), 6915.0);
     }
 
     #[test]
@@ -1257,7 +1080,7 @@ mod tests {
     }
 
     fn parts_of(f0: &[f64]) -> Parts {
-        let result = decompose(&voiced(f0), &vec![1.0; f0.len()], HOP, SAMPLE_RATE);
+        let result = decompose(f0, &vec![1.0; f0.len()], HOP, SAMPLE_RATE);
         let swing: Vec<f64> = f0.iter().map(|cents| cents - result.center).collect();
         let modulation = swing
             .iter()

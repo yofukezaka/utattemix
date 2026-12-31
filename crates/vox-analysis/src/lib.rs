@@ -8,7 +8,6 @@ mod karaoke;
 mod karaoke_tuning;
 mod key;
 mod loudness;
-mod note_merge;
 mod onset;
 mod onset_envelope;
 mod original_vocal;
@@ -29,7 +28,6 @@ pub use alignment::{
 pub use center_focus::CenterFocus;
 pub use f0::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
 pub use key::{KeyAnalysis, KeyCandidate, analyze_key};
-pub use note_merge::MergeRules;
 pub use onset_envelope::{OnsetEnvelope, onset_envelope};
 pub use original_vocal::{
     VocalPlacement, VocalPlacementDetails, align_original_vocal, align_original_vocal_with_details,
