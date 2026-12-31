@@ -1444,7 +1444,8 @@ fn analysis_from_json<P>(
 /// トラック 1 つを読む。 ソースが `sources` になければ `None`。 範囲の外の値は、そのソースの範囲の端にする。
 /// `file_version` は移行する前のファイルの版で、7 未満なら、切り詰めた後の `offset` を全音符の時刻から引く
 /// (`note_time_shift`)。 解析結果を持てる役割も版で違う (版 10 以下は歌ってみたボーカルだけ、版 11 はオリジナル
-/// ボーカルも。 `may_hold_analysis`)。 持てない役割に解析結果があれば `None`。 `resolve` は解析結果のフレーズの表し方 (`P`) と、音符の時刻から引くフレーム数からフレーズを得る。
+/// ボーカルも。 `may_hold_analysis`)。 持てない役割に解析結果があれば `None`。
+/// `resolve` は解析結果のフレーズの表し方 (`P`) と、音符の時刻から引くフレーム数からフレーズを得る。
 fn track_from_json<P>(
     json: &TrackJson<P>,
     sources: &[Source],

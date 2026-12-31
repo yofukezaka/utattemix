@@ -2946,7 +2946,7 @@ fn b6_recovering_from_an_autosave_session_normalizes_scale_bases() {
 // ---- f096: 版 6 の自動保存の復旧は、音符の時刻から開始位置補正を引く ----
 // 期待値は feature doc (f096) の T12 の literal。 自動保存したフォルダを版 6 の形にしてから復旧する。
 
-/// 版 10 の形で保存したフォルダ `dir` の `project.json` と `history.bin` の JSON を、版 7 の形にする (版の番号は
+/// 今の版の形で保存したフォルダ `dir` の `project.json` と `history.bin` の JSON を、版 7 の形にする (版の番号は
 /// 変えない)。 版 5〜版 7 からの移行は版 8 の項目を上書きするとは限らないので、版 10 の形のままでは版 5〜版 7 のファイルに
 /// ならない。
 pub(crate) fn reshape_to_v7(dir: &Path) {
