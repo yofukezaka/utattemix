@@ -120,6 +120,8 @@ struct Separations {
     /// 次の呼び出しを、キャンセルに気付いた後でもう一度止める。
     linger: Option<StopPoint>,
     calls: Vec<SeparationCall>,
+    /// `Succeed` のボーカルの出力 (`None` は `FAKE_VOCALS`)。
+    vocals: Option<Vec<f32>>,
     running: usize,
     most_running: usize,
 }
@@ -169,6 +171,11 @@ impl FakeSeparator {
     /// 以後の分離の振る舞い。 呼ばれた順に使い、なくなれば `Succeed`。
     pub fn plan_separations(&self, steps: impl IntoIterator<Item = SeparateStep>) {
         self.separations_state().steps.extend(steps);
+    }
+
+    /// 以後の `Succeed` のボーカルの出力を `samples` にする (どのチャンネルも同じ値)。
+    pub fn set_vocals(&self, samples: Vec<f32>) {
+        self.separations_state().vocals = Some(samples);
     }
 
     /// 次の分離を、割合 `fraction` を報告した所で止める。 キャンセルでは戻る。
@@ -238,7 +245,7 @@ impl VocalSeparator for FakeSeparator {
         request: &SeparationRequest<'_>,
         progress: &dyn AnalysisProgress,
     ) -> Result<(), SeparationError> {
-        let (step, hold, linger) = {
+        let (step, hold, linger, vocals) = {
             let mut state = self.separations_state();
             state.calls.push(SeparationCall {
                 model: request.model.id,
@@ -252,11 +259,13 @@ impl VocalSeparator for FakeSeparator {
             state.running += 1;
             state.most_running = state.most_running.max(state.running);
             let step = state.steps.pop_front().unwrap_or(SeparateStep::Succeed);
-            (step, state.hold.take(), state.linger.take())
+            let vocals = state.vocals.clone();
+            (step, state.hold.take(), state.linger.take(), vocals)
         };
         // panic でも数を戻す
         let _running = Running(self);
-        let result = run_step(request, progress, step, hold);
+        let vocals = vocals.as_deref().unwrap_or(&FAKE_VOCALS);
+        let result = run_step(request, progress, step, hold, vocals);
         if result == Err(SeparationError::Cancelled)
             && let Some(linger) = linger
         {
@@ -280,6 +289,7 @@ fn run_step(
     progress: &dyn AnalysisProgress,
     step: SeparateStep,
     hold: Option<(f64, StopPoint)>,
+    vocals: &[f32],
 ) -> Result<(), SeparationError> {
     // 本物は入力を書いてから起動し、出力は書き進めるので、途中のファイルを置いておく
     for path in [request.input, request.vocals, request.instrumental] {
@@ -306,7 +316,7 @@ fn run_step(
             }
         }
         SeparateStep::Succeed => {
-            write_fake_output(request.vocals, request, &FAKE_VOCALS)?;
+            write_fake_output(request.vocals, request, vocals)?;
             write_fake_output(request.instrumental, request, &FAKE_INSTRUMENTAL)?;
         }
         SeparateStep::Panic => panic!("分離の panic (テスト)"),
@@ -319,7 +329,7 @@ fn run_step(
 fn write_fake_output(
     path: &Path,
     request: &SeparationRequest<'_>,
-    frames: &[f32; 4],
+    frames: &[f32],
 ) -> Result<(), SeparationError> {
     let spec = WavSpec {
         sample_rate: request.sample_rate,

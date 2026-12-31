@@ -142,6 +142,8 @@ mod render_jobs;
 mod render_playback_tests;
 mod render_work;
 mod segment_planner;
+#[cfg(test)]
+mod separated_reference_tests;
 mod separation_choice;
 #[cfg(test)]
 mod separation_choice_tests;

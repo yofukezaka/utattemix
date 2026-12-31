@@ -317,6 +317,7 @@
 | 分離の操作と状態 | `Session::start_separation`、`Session::separation_status` (`SeparationStatus`) | 分離を始める操作と、動いている分離の状態 (対象のトラックと音源、進捗、CPU でやり直しているか) |
 | 分離の失敗の原因 | `SeparationFailure`、`SessionEvent::SeparationFailed`、`separation_failed_message` | 分離が失敗した原因の型と、トラックの名前つきで知らせるイベントと、原因で「エラー」ウィンドウの文を選ぶ vox-app の関数。 キャンセルでは出ない |
 | 分離の結果の反映 | `Command::ApplySeparation`、`apply_separation` | 分離したオリジナルボーカルとオリジナルカラオケを、1 回の操作でトラックにするコマンド。 前の結果があれば、そのトラックの音源だけを替える |
+| 分離の反映で変わったボーカル | `separated_vocals`、`SeparatedVocal`、`VocalChange` (vox-core の内部) | 分離の結果の反映の前後の版を比べ、結果のボーカルを使うオリジナルボーカルを、加わった (`Added`)、音源が替わった (`Replaced`)、変わらない (`Unchanged`) に分ける。 お手本の解析を自動で始めるのに使う |
 | 前の分離の結果 | `separated_tracks` | 音源の印の分離元が、対象のオリジナル音源の音源と同じトラック。 役割ごとに見る |
 | 別に用意したオリジナルボーカル | `has_prepared_original_vocal` | 分離で作ったものではない (印のない音源の) オリジナルボーカルのトラック。 あると分離を自動では始めない |
 | 分離の対象 | `VoxApp::separation_target` | 手で始める分離と ②-1 の相手。 選んでいるトラックがオリジナル音源ならそのトラック、そうでなければトラック一覧で最も上のオリジナル音源 |
@@ -537,7 +538,7 @@
 | 無音の範囲 | `muted_ranges` (`crates/vox-render/src/renderer.rs`) | 接して並ぶ無音化した音符の列を 1 つにまとめた範囲。 外側の両端にだけ、フェード (`min(5 ms, 範囲の長さ / 2)`) を入れ、音符の境界にはフェードを入れない |
 | 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことを、役割 (`role`)、トラックの名前 (`track_name`)、原因 (`failure`) つきで知らせるセッションのイベント。 vox-app は原因で文を、役割で案内するメニューの名前を選び、「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない。 最後に commit した版に、ジョブと `TrackId`・`SourceHash`・役割が同じトラックがないときも出ない |
 | 解析の失敗の原因 | `AnalysisFailure` | 解析のジョブとテンポとキーの判定のジョブが失敗した原因の型 (vox-core の `analyze_job.rs`)。 `SourceUnreadable` (音源のデータを読めない。 ジョブがデコード済み PCM を持たない)、`UnsupportedSampleRate { sample_rate }` (ソースのサンプルレートが 8000 Hz 以上 384000 Hz 以下の外)、`Internal` (それ以外。 ワーカープールを作れない、本体の panic、ジョブのスレッドを作れない) の 3 種。 ジョブの本体は PCM の有無、サンプルレートの範囲、ワーカープールの有無の順に確かめ、最初に当たった原因で失敗する。 `AnalyzeOutput::Failed` と `SessionEvent::AnalysisFailed` が運ぶ |
-| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルとオリジナルボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかと、オリジナル音源の読み込みで分離を自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
+| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・分離の結果の反映・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルとオリジナルボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかと、オリジナル音源の読み込みで分離を自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
 | ワーカープール | `WorkerPool` | vox-core が持つ rayon のスレッドプール 1 つ (`worker_pool.rs`)。 `Session` と `Playback` が `Arc<WorkerPool>` で共有し、解析・テンポとキーの判定のジョブ・ピッチマークだけを求めるジョブ・レンダリング・書き出しの音を作る計算 (`ExportContent::render`) が使う。 ジョブの本体は 1 ジョブ 1 スレッドのまま動き、解析のフレームの計算やレンダリングのような重い計算だけをここに出す。 最初に要るとき (`get` の最初の呼び出し) に 1 回だけ作り、スレッドの数は `max(1, available_parallelism − 1)`、スレッドの名前は `analysis-pool-{index}` |
 | 解析し直す | `reanalyze`、`AnalysisAction` | 「解析」>「音符を解析し直す」(歌ってみたボーカル) と「お手本の音符を解析し直す」(オリジナルボーカル。 `AnalysisAction::ReanalyzeReference`) の操作。 手で直した値を持つ音符を含むフレーズは分け直さず、残りの区間だけ新しく音符に分ける。 同じ「解析」メニューの `テンポとキーを解析し直す` (`AnalysisAction::ReanalyzeTempoAndKey`) は使うカラオケの判定を、`歌い出しの位置を解析し直す` (`AnalysisAction::ReanalyzeVocalPosition`) は表示対象のボーカルの探索を始める (音符は `AnalysisAction::ReanalyzeNotes`。 f191) |
 | テンポとキーの判定のジョブ | `JobKind::AnalyzeKaraoke`、`KaraokeAnalysisJob` | 使うカラオケのテンポとキーを続けて判定するジョブ (f134)。 同時に動くのは 1 つ。 本体のスレッド名の接頭辞は `karaoke-analysis-job` |

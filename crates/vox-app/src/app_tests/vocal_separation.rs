@@ -489,6 +489,8 @@ fn t2_undo_and_redo_do_not_separate_again() {
     scene.load_original("song");
     assert_eq!(scene.calls().len(), 1);
 
+    // 読み込み、分離、お手本の解析の 3 つ
+    scene.undo();
     scene.undo();
     scene.undo();
     assert_eq!(scene.track_count(), 0);
@@ -497,8 +499,11 @@ fn t2_undo_and_redo_do_not_separate_again() {
     assert_eq!(scene.track_count(), 1);
     scene.redo();
     scene.wait_jobs();
+    scene.redo();
+    scene.wait_jobs();
 
     assert_eq!(scene.rows(), separated("song"));
+    assert!(!scene.session().can_redo());
     assert_eq!(scene.calls().len(), 1);
 }
 
