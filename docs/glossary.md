@@ -297,6 +297,15 @@
 | 同期アンカー | `AlignmentAnchor` | ユーザーが置く「こことここが対応する」という固定点 |
 | オニオンスキン | `OnionSkin` | オリジナルのピッチを歌ってみたのピッチに重ねて表示すること |
 | ボーカル分離 | `separation` | オリジナル音源からボーカルを取り出す処理 |
+| 分離のジョブ | `JobKind::SeparateVocals`、`SeparationJob` (vox-core の `separation_job.rs`) | オリジナル音源 1 つをボーカルとカラオケに分けるジョブの種類と定義。 使う直前のモデルの検証、分離、2 つの結果の配置の順に進める。 同時に動く分離は 1 つで、ステータス表示の行は `ボーカルを分離しています: <トラック名> <進捗>%` |
+| 分離の操作と状態 | `Session::start_separation`、`Session::separation_status` (`SeparationStatus`) | 分離を始める操作と、動いている分離の状態 (対象のトラックと音源、進捗、CPU でやり直しているか) |
+| 分離の失敗の原因 | `SeparationFailure`、`SessionEvent::SeparationFailed`、`separation_failed_message` | 分離が失敗した原因の型と、トラックの名前つきで知らせるイベントと、原因で「エラー」ウィンドウの文を選ぶ vox-app の関数。 キャンセルでは出ない |
+| 分離の結果の反映 | `Command::ApplySeparation`、`apply_separation` | 分離したオリジナルボーカルとオリジナルカラオケを、1 回の操作でトラックにするコマンド。 前の結果があれば、そのトラックの音源だけを替える |
+| 前の分離の結果 | `separated_tracks` | 音源の印の分離元が、対象のオリジナル音源の音源と同じトラック。 役割ごとに見る |
+| 別に用意したオリジナルボーカル | `has_prepared_original_vocal` | 分離で作ったものではない (印のない音源の) オリジナルボーカルのトラック。 あると分離を自動では始めない |
+| 分離の対象 | `VoxApp::separation_target` | 手で始める分離と ②-1 の相手。 選んでいるトラックがオリジナル音源ならそのトラック、そうでなければトラック一覧で最も上のオリジナル音源 |
+| 分離の待ち | `SeparationWait` (vox-app の `app/separation_flow.rs`) | モデルがそろうか GPU を調べ終わるのを待っている分離 |
+| 分離に対応する Windows | `supports_separation`、`VoxApp::separation_supported` (vox-app の `separation_support.rs`) | Windows 11 と Windows 10 の 22H2 (メジャー番号が 10 以上で、ビルド番号が 19045 以上)。 版を得られないときは、対応するとみなす |
 | 分離した音源の印 | `GeneratedFrom`、`Source::generated` | 分離で作った音源に付く印。分離元の音源のハッシュ (`from`) とモデルの識別子 (`model`) を持つ。音源の登録 (`SourceRegistry`) に付くので、「元に戻す」の対象ではない |
 | 分離モデル | `SeparationModel`、`SEPARATION_MODELS` | ボーカル分離に使う学習済みモデル。 一覧の 1 行が 1 つで、識別子 (`id`)、ファイル、版、GPU の専用メモリの下限などを持つ。 UI の題と項目は「ボーカル分離のモデル」 |
 | 蒸留版 | `melband-roformer-distilled-1` (設定の値は `distilled`) | 既定の分離モデル。 使える GPU がない PC でも使える |
@@ -323,9 +332,10 @@
 | 右ペインの表示 | `SidePaneMode` | 右ペインの表示。 ガイド (`Guide`) と詳細 (`Detail`) |
 | ガイド | `Guide` | 4 段階の手順で操作を案内する、右ペインの表示 |
 | ガイドの段階 | `GuideStage` | ① 基本補正、② もっと補正、③ MIX、④ 書き出し |
-| ガイドの手順 | `GuideStep`、`GuideStepKind` | 段階の中の 1 つの操作 (例: ①-2 歌ってみたボーカルを読み込む)。 描き方は番号でなく種類 (`GuideStep::kind`。 `LoadKaraoke`・`LoadCoverVocal`・`Correct`・`EditByHand`・`Export`・`Unavailable`) で決める |
+| ガイドの手順 | `GuideStep`、`GuideStepKind` | 段階の中の 1 つの操作 (例: ①-2 歌ってみたボーカルを読み込む)。 描き方は番号でなく種類 (`GuideStep::kind`。 `LoadKaraoke`・`LoadCoverVocal`・`Correct`・`EditByHand`・`Export`・`LoadOriginal`・`Unavailable`) で決める |
 | ガイドの ①-2 の状態 | `CoverVocalStep`、`cover_vocal_step` | 手順 2 のボタンの行の下に出す内容を決める状態と、それを表示対象のトラックと解析のジョブの有無から決める関数。 歌ってみたボーカルなし (`NoVocal`)、解析中 (`Analyzing { percent }`。 `percent` はそのジョブの進捗で、ステータス表示の行と同じ 0〜100 の整数。 `Session::analysis_percent` が読み、文は `音符に分けています… <percent>%`)、解析済み (`Analyzed { notes }`。 文は `音符数 <notes>`)、解析前 (`NotAnalyzed`。 `音符に分ける` だけを出す) |
 | 音符に分ける | `CoverVocalStep::NotAnalyzed`、`GuideOutput::notes_analysis_requested` | ガイドの ①-2 の未解析のときのボタン (f198)。 「解析」>「音符を解析し直す」と同じ操作 (`Session::start_analysis`) を表示対象に行う。 押せるかどうかと理由は `GuideView::notes_analysis` が持ち、`Session::can_start_analysis` が偽のときと閉じる処理の最中は押せない |
+| ガイドの ②-1 の状態 | `OriginalStep`、`OriginalStepState`、`original_step` (vox-app の `guide_original_step.rs`) | ②-1 の `読み込む…` の下に出すもの (CPU でやり直し中、分離中、ダウンロード中、分離済み、`ボーカルを分離する`、何もなし)、済みの印、ホバー、ボタンを押せるか |
 | ガイドの ①-1 の状態 | `KaraokeStep`、`karaoke_step` | 手順 1 の読み込みのボタンの下に出す内容を決める状態と、それを最後に commit した版と判定のジョブから決める関数 (f134)。 カラオケなし (`NoKaraoke`)、判定中 (`Analyzing { percent }`)、未判定 (`NotAnalyzed`。 `テンポとキーを判定する` だけを出す)、判定の結果 (`Result { lines }`。 テンポとキーの 1 行か 2 行。 直し方の文を含め、どの行も小さい文字) |
 | ガイドの ①-4 | `guide::show` | ① の手順 4 「気になるところを手で直す」の、題の下に並べる内容 (f056)。 説明の文 (小さい文字。 折り返して全文を出し、ホバーで操作の詳しい説明を出す)、チェックボックス「半音に合わせる」(`snap_to_semitone` を読み書きする)、「拍に合わせる」(`snap_to_beat` を読み書きする)、合わせる単位の行 (`snap_unit` を読み書きする。 f179)、「揺れ」のスライダー (`show_scale_slider`) を上から並べる。 `guide::show` が返す `GuideOutput` の `modulation_slider` (「揺れ」のスライダーの当たり判定。 ガイドのスクロールの見えている範囲に切る。 ① を開いていないときは `None`。 開いていれば、全部が隠れていても `Some`) は、`SliderLayout::visible` を通して (全部が隠れていれば `None`) `Layout::modulation_slider` に入れ、「詳細」の「揺れ」と同じ押下の経路 (`press_scale_slider`) を共有する |
 | ガイドの ①-1・①-3 | `guide::show`、`GuideView`、`CorrectionView`、`GuideOutput` | ① の手順 1 は、題の下にボタン `読み込む…` を置き、その下に ①-1 の状態 (`KaraokeStep`) の文を出し、未判定ならボタン `テンポとキーを判定する` だけを置く (f062、f130、f134)。 手順 3 は、題の下に、補正の強さ (`補正の強さ`)・タイミングの強さ (`タイミングの強さ`。 f141)・ボタン `補正する` と `補正を取り消す`・結果の文・直し方の文・知らせを置く。 `guide::show` の引数は `GuideView` (`cover`・`karaoke`・`karaoke_analysis`・`notes_analysis`・`alignment_availability`・`export`・`alignment` (①-2 の歌い出しの `AlignmentStep`)・`correction_done`・`load_enabled`・`snap_to_semitone`・`snap_to_beat`・`snap_unit`・`scale`・`correction`) にまとめ、手順 3 に出す値は `CorrectionView` (`strength`・`timing_strength`・`apply`・`clear` (`Availability`)・`result` (`Option<&CorrectionResult>`)・`notices`)。 `GuideOutput` は、`load_requested` (①-2 の読み込みのボタンが押された)、`notes_analysis_requested` (①-2 の `音符に分ける` が押された。 f198)、`karaoke_load_requested` (①-1 の読み込みのボタンが押された。 役割はカラオケ音源)、`karaoke_analysis_requested` (①-1 の `テンポとキーを判定する` が押された)、`alignment_requested` (①-2 の `歌い出しを合わせる` か `もう一度試す` が押された)、`position_choice` (①-2 の今の位置でない候補が押されたときの開始位置補正)、`modulation_slider`、`correction` (押された補正の操作 `CorrectionRequest::{Apply, Clear}`。 `VoxApp::run_correction` で実行する)、`export_requested`・`open_export_folder` (④-1 の 2 つのボタンが押された) を持つ |
@@ -339,7 +349,7 @@
 | 表示対象 (ボーカル編集) | `vocal_editor_target` | ボーカル編集、ガイドの ①-2、「解析」>「音符を解析し直す」と「解析」>「歌い出しの位置を解析し直す」の対象になる 1 つの歌ってみたボーカルのトラックを決める規則。 選んでいるトラックが歌ってみたボーカルならそのトラック、そうでなければトラック一覧の表示順で最も上の歌ってみたボーカル。 なければ表示対象はない |
 | テンポと拍子 (の画面) | `TempoWindow` (vox-app の `tempo_window.rs`)、`TempoWindow::open`、`ToolbarCommand::ToggleTempoWindow`、`VoxApp` の `tempo_window` | ツールバーの BPM か拍子を押すか、「解析」の `テンポと拍子…` を選ぶと開くウィンドウ (メニューから選ぶと、開いているときは閉じずに前に出す。 f191)。 再生位置の区切りの BPM・半分と 2 倍・拍子・小節の頭・区切りの追加と削除・判定値への戻しを手で行う (f132)。 開いているかは保存しない |
 | キャッシュ設定 | `CacheSettingsWindow` | メニューの「設定」>「キャッシュ設定…」で開くウィンドウ。 キャッシュの使用量 (`計算中…`、`<小数 1 桁> GB`、`測れませんでした`) を表示し、上限 (1〜1000 GB) を入力して変える。 「オーディオ設定」のウィンドウとは別のもの |
-| ボーカル分離のモデル | `SeparationModelsWindow` (vox-app の `separation_models_window.rs`) | メニューの「設定」>「ボーカル分離のモデル…」で開くウィンドウ。 分離モデルを選び、ダウンロードし、削除する |
+| ボーカル分離のモデル | `SeparationModelsWindow` (vox-app の `separation_models_window.rs`) | メニューの「設定」>「ボーカル分離のモデル…」で開くウィンドウ。 分離モデルを選び、ダウンロードし、削除する。 分離を始めるときにモデルがなければ、分離を待つ形で開く |
 | 使い方 | `UsageWindow` (vox-app の `usage_window.rs`)、`USAGE`、`UsageBlock` (`usage_text.rs`) | メニューの「ヘルプ」>「使い方」で開くウィンドウと、その全文。 全文は見出し (`Heading`)・段落 (`Paragraph`)・箇条書きの項目 (`Item`) の列 |
 | ショートカット一覧 | `ShortcutWindow` (vox-app の `shortcut_window.rs`)、`MOUSE_ROWS` | メニューの「ヘルプ」>「ショートカット一覧」で開くウィンドウ。 キーの一覧はショートカットの表から作り、マウスの操作は固定の行 (`MOUSE_ROWS`) から出す |
 | ライセンス表記 | `LicenseWindow` | メニューの「ヘルプ」>「ライセンス表記」で開くウィンドウ。 一覧の文書 (`THIRD-PARTY-NOTICES.txt`) を、そのまま出す |
@@ -511,7 +521,7 @@
 | 無音の範囲 | `muted_ranges` (`crates/vox-render/src/renderer.rs`) | 接して並ぶ無音化した音符の列を 1 つにまとめた範囲。 外側の両端にだけ、フェード (`min(5 ms, 範囲の長さ / 2)`) を入れ、音符の境界にはフェードを入れない |
 | 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことを、トラックの名前 (`track_name`) と原因 (`failure`) つきで知らせるセッションのイベント。 vox-app は原因で文を選び、「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない。 最後に commit した版に、ジョブと `TrackId`・`SourceHash` の組が同じ歌ってみたボーカルのトラックがないときも出ない |
 | 解析の失敗の原因 | `AnalysisFailure` | 解析のジョブとテンポとキーの判定のジョブが失敗した原因の型 (vox-core の `analyze_job.rs`)。 `SourceUnreadable` (音源のデータを読めない。 ジョブがデコード済み PCM を持たない)、`UnsupportedSampleRate { sample_rate }` (ソースのサンプルレートが 8000 Hz 以上 384000 Hz 以下の外)、`Internal` (それ以外。 ワーカープールを作れない、本体の panic、ジョブのスレッドを作れない) の 3 種。 ジョブの本体は PCM の有無、サンプルレートの範囲、ワーカープールの有無の順に確かめ、最初に当たった原因で失敗する。 `AnalyzeOutput::Failed` と `SessionEvent::AnalysisFailed` が運ぶ |
-| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
+| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかと、オリジナル音源の読み込みで分離を自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
 | ワーカープール | `WorkerPool` | vox-core が持つ rayon のスレッドプール 1 つ (`worker_pool.rs`)。 `Session` と `Playback` が `Arc<WorkerPool>` で共有し、解析・テンポとキーの判定のジョブ・ピッチマークだけを求めるジョブ・レンダリング・書き出しの音を作る計算 (`ExportContent::render`) が使う。 ジョブの本体は 1 ジョブ 1 スレッドのまま動き、解析のフレームの計算やレンダリングのような重い計算だけをここに出す。 最初に要るとき (`get` の最初の呼び出し) に 1 回だけ作り、スレッドの数は `max(1, available_parallelism − 1)`、スレッドの名前は `analysis-pool-{index}` |
 | 解析し直す | `reanalyze`、`AnalysisAction` | 「解析」>「音符を解析し直す」の操作。 手で直した値を持つ音符を含むフレーズは分け直さず、残りの区間だけ新しく音符に分ける。 同じ「解析」メニューの `テンポとキーを解析し直す` (`AnalysisAction::ReanalyzeTempoAndKey`) は使うカラオケの判定を、`歌い出しの位置を解析し直す` (`AnalysisAction::ReanalyzeVocalPosition`) は表示対象のボーカルの探索を始める (音符は `AnalysisAction::ReanalyzeNotes`。 f191) |
 | テンポとキーの判定のジョブ | `JobKind::AnalyzeKaraoke`、`KaraokeAnalysisJob` | 使うカラオケのテンポとキーを続けて判定するジョブ (f134)。 同時に動くのは 1 つ。 本体のスレッド名の接頭辞は `karaoke-analysis-job` |
@@ -520,7 +530,7 @@
 | 判定の計算の差し込み口 | `KaraokeAnalyzer`、`SessionConfig::karaoke_analyzer` | 判定の計算のトレイトと、差し替えの設定 (既定の `None` は `analyze_tempo` の後に `analyze_key`)。 テストが、止める・決めた結果を返す実装を差し込む |
 | 判定の失敗の通知 | `SessionEvent::KaraokeAnalysisFailed`、`karaoke_analysis_failed_message` | 判定のジョブが失敗したことを、カラオケのトラックの名前と原因 (`AnalysisFailure`) つきで知らせるセッションのイベントと、原因で「エラー」ウィンドウの文を選ぶ vox-app の関数。 「判定できない」とキャンセルでは出ない |
 | ジョブ | `Job` | バックグラウンドで実行し、進捗の表示とキャンセルができる処理 |
-| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`)、round 2 でピッチマークだけを求めるジョブ (`JobKind::PitchMarks`) を実装し、Phase 3 で書き出し (`JobKind::Export`) とテンポとキーの判定 (`JobKind::AnalyzeKaraoke`)、歌い出しの探索 (`JobKind::AlignVocal`) を加え、Phase 4 で GPU の調べ (`JobKind::ProbeGpu`) と分離モデルのダウンロード (`JobKind::DownloadModel`) を加えた。 キャンセルの後も結果を捨てない口 (`keeps_result_when_cancelled`) は、置き換えた後の書き出しと、正式な名前にした後の分離モデルのダウンロードだけが使う |
+| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`)、round 2 でピッチマークだけを求めるジョブ (`JobKind::PitchMarks`) を実装し、Phase 3 で書き出し (`JobKind::Export`) とテンポとキーの判定 (`JobKind::AnalyzeKaraoke`)、歌い出しの探索 (`JobKind::AlignVocal`) を加え、Phase 4 で GPU の調べ (`JobKind::ProbeGpu`)、分離モデルのダウンロード (`JobKind::DownloadModel`)、ボーカルの分離 (`JobKind::SeparateVocals`) を加えた。 キャンセルの後も結果を捨てない口 (`keeps_result_when_cancelled`) は、置き換えた後の書き出し、正式な名前にした後の分離モデルのダウンロード、使う直前の検証でモデルが壊れていた分離だけが使う |
 | ジョブの口 | `JobContext` | ジョブの本体に渡す口。 段階の処理済みの割合の報告、キャンセルが要求されたかの確認、段階の追加を行う |
 | トラック | `Track` | ドキュメントに置く、1 つのソースを参照する再生・編集の単位。 役割・名前などの設定を持つ |
 | 読み込みのエラーの種類 | `NotFound`、`DecodeFailed`、`UnsupportedChannels`、`UnsupportedSampleRate`、`ReadFailed`、`CacheWriteFailed` | vox-io が返す読み込みのエラーの種類。 ユーザー向けの文は vox-app が組み立てる |
