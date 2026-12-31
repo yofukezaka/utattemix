@@ -11,7 +11,7 @@ const MIN_NOTES: usize = 20;
 /// 分布をならすガウス窓の標準偏差 (セント)。
 const KERNEL_SIGMA_CENTS: f64 = 25.0;
 /// ガウス窓を掛ける片側の幅 (セント)。 標準偏差の 10 倍より外は、丸めの誤差より小さい。
-const KERNEL_REACH_CENTS: usize = 250;
+const KERNEL_REACH_CENTS: usize = 10 * KERNEL_SIGMA_CENTS as usize;
 /// 半音の点数に使うずれの、片側の幅 (セント、両端を含む)。
 const SEMITONE_REACH_CENTS: i32 = 50;
 /// 返す移調量の大きさの上限 (半音)。
