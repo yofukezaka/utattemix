@@ -214,8 +214,9 @@ pub struct SessionConfig {
     pub engine_config: EngineConfig,
     /// プロジェクトのスキーマバージョンの移行関数の列 (既定は空。 現在の版は 1)。 テストが与える。
     pub migrations: Migrations,
-    /// 読み込み・プロジェクトを開く・再リンクの後に、解析結果を持てる役割 (`TrackRole::holds_analysis`) のトラックを自動で
-    /// 解析するか。 カラオケの読み込みでのテンポとキーの自動の判定と、歌い出しの自動の探索にも効く。 既定は `true`。
+    /// 読み込み・プロジェクトを開く・再リンク・分離の結果の反映の後に、解析結果を持てる役割 (`TrackRole::holds_analysis`) の
+    /// トラックを自動で解析するか。 カラオケの読み込みでのテンポとキーの自動の判定と、歌い出しの自動の探索にも
+    /// 効く。 既定は `true`。
     pub auto_analyze: bool,
     /// 解析に使う F0 推定器 (既定の `None` は `Pyin`)。 テストが止められる推定器を差し込む。
     pub analysis_estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
@@ -1049,6 +1050,9 @@ impl Session {
     /// カラオケがない版にカラオケを加えたときは、同じ設定が有効なら、テンポとキーの判定 (`start_karaoke_analysis`) も始める。
     /// 同じ設定が有効なら、加えた歌ってみたボーカルと、判定を始めたときの歌ってみたボーカルのすべてを、歌い出しの
     /// 探索の待ちに入れる。 待ちの確認は呼び出し元がする。
+    ///
+    /// 分離の結果 (`ApplySeparation`) で加わったり音源が替わったりしたオリジナルボーカルの解析は、ここでは始めず、
+    /// 反映する側 (`apply_separated`) が始める。
     pub(crate) fn apply_now(&mut self, cmd: &Command) -> bool {
         let old = Arc::clone(self.history.current());
         let Some(next) = cmd.apply_to(&old, &self.registry) else {
@@ -1371,15 +1375,16 @@ impl Session {
     /// トラック `track` の解析のジョブを始める。 最後に commit した版にトラックがない、解析結果を持てる役割でない、
     /// ソースが参照切れ、そのトラックを相手とする解析のジョブが動いている (`analysis_running`) ときは、始めず
     /// `None`。 完了すると、`poll` が解析結果を 1 つの履歴として積む (トランザクションの最中なら commit の後)。
-    /// 失敗すると `AnalysisFailed` を返し、キャンセルでは何も返さない。
+    /// 失敗すると `AnalysisFailed` を返し、キャンセルでは何も返さない。 解析済みのトラックも解析し直す (分離の結果で
+    /// 自動で始まる解析と同じジョブ)。
     pub fn start_analysis(&mut self, track: TrackId) -> Option<JobId> {
         let id = self.launch_analysis(track);
         self.settle_waiting();
         id
     }
 
-    /// `start_analysis` の本体。 待ちの確認はしない。
-    fn launch_analysis(&mut self, track: TrackId) -> Option<JobId> {
+    /// `start_analysis` の本体。 待ちの確認はしない。 分離の結果の反映も使う (`analyze_separated_vocals`)。
+    pub(crate) fn launch_analysis(&mut self, track: TrackId) -> Option<JobId> {
         if self.analysis_running(track) {
             return None;
         }
@@ -1915,8 +1920,9 @@ impl Session {
     }
 
     /// 編集履歴のどの版 (Redo の側を含む) にも、相手が同じトラックがない解析のジョブをキャンセルする (待たない)。
-    /// そのボーカルには戻る方法がなく、結果が使われることはない。
-    fn cancel_unreachable_analyses(&self) {
+    /// そのボーカルには戻る方法がなく、結果が使われることはない。 解析を新しく始めたとき (トラックの追加と、分離の結果の
+    /// 反映) に呼ぶ。
+    pub(crate) fn cancel_unreachable_analyses(&self) {
         let reachable: HashSet<AnalysisSubject> = self
             .history
             .versions()

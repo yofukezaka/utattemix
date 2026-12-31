@@ -1,13 +1,14 @@
-//! ガイドの ②-1 「オリジナル音源を読み込む」の状態と描画 (f226 の `### ガイドの ②-1`)。
+//! ガイドの ②-1 「オリジナル音源を読み込む」の状態と描画 (f226 と f229 の `### ガイドの ②-1`)。
 
 use eframe::egui::{self, RichText, Sense, vec2};
 
-use vox_core::{Session, Track, TrackRole, has_prepared_original_vocal, separated_tracks};
+use vox_core::{Session, Track, TrackRole, separated_tracks, used_reference_vocal};
 
 use crate::availability::Availability;
 use crate::guide::{
     GuideStep, MANUAL_ITEM_GAP, STEP_HEIGHT, add_small_sentence, allocate_status_body,
-    button_row_ui, paint_step_marker, status_body_ui, step_center, title_ui,
+    button_row_ui, note_count, notes_button, paint_step_marker, status_body_ui, step_center,
+    title_ui,
 };
 use crate::theme;
 
@@ -28,10 +29,40 @@ pub enum OriginalStepState {
     Separating { percent: u8 },
     /// 対象がダウンロードを待っていて、ダウンロード中。
     Downloading { percent: u8 },
-    /// 対象の前の結果が 1 本でもある。
+    /// 対象の前の結果のオリジナルボーカルがある。
     Separated,
     /// 上のどれでもない。 `ボーカルを分離する` を出す。
     NotSeparated,
+}
+
+/// ②-1 のお手本の行。 対象は使うお手本。 上から当てはめて最初のもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceStep {
+    /// オリジナルボーカルがない。 何も出さない。
+    NoVocal,
+    /// 使うお手本を解析している (前の音符があっても)。
+    Analyzing { percent: u8 },
+    /// 使うお手本が解析済み。 `notes` は音符の数。
+    Analyzed { notes: usize },
+    /// 上のどれでもない。 `音符に分ける` を出す。
+    NotAnalyzed,
+}
+
+/// お手本の行の状態を、最後に commit した版の使うお手本とジョブから決める。
+pub fn reference_step(session: &Session) -> ReferenceStep {
+    let document = session.committed_document();
+    let Some(track) = used_reference_vocal(document, session.registry()) else {
+        return ReferenceStep::NoVocal;
+    };
+    if let Some(percent) = session.analysis_percent(track.id) {
+        return ReferenceStep::Analyzing { percent };
+    }
+    match &track.analysis {
+        Some(analysis) => ReferenceStep::Analyzed {
+            notes: note_count(analysis),
+        },
+        None => ReferenceStep::NotAnalyzed,
+    }
 }
 
 /// ②-1 に出す値。
@@ -44,6 +75,10 @@ pub struct OriginalStep {
     pub load_hint: &'static str,
     /// `ボーカルを分離する` を押せるかと、押せない理由。
     pub separate: Availability,
+    /// お手本の行。
+    pub reference: ReferenceStep,
+    /// `音符に分ける` を押せるかと、押せない理由。
+    pub analyze: Availability,
 }
 
 /// オリジナル音源がないときの値。
@@ -54,19 +89,25 @@ impl Default for OriginalStep {
             done: false,
             load_hint: LOAD_HINT,
             separate: Availability::ENABLED,
+            reference: ReferenceStep::NoVocal,
+            analyze: Availability::ENABLED,
         }
     }
 }
 
 /// `target` (分離の対象) の ②-1 の値を、最後に commit した版で決める。 `waiting` は、対象の分離がモデルか GPU の調べを
-/// 待っているか、`supported` は、動いている Windows が分離に対応するか。
+/// 待っているか、`supported` は、動いている Windows が分離に対応するか。 お手本の行は、`target` がなくても決める。 `analyze` は
+/// 使うお手本の `音符に分ける` の押せるかどうか。
 pub fn original_step(
     session: &Session,
     target: Option<&Track>,
     waiting: bool,
     supported: bool,
     separate: Availability,
+    analyze: Availability,
 ) -> OriginalStep {
+    let reference = reference_step(session);
+    let analyzed = matches!(reference, ReferenceStep::Analyzed { .. });
     let step = OriginalStep {
         load_hint: if supported {
             LOAD_HINT
@@ -74,6 +115,9 @@ pub fn original_step(
             LOAD_HINT_UNSUPPORTED
         },
         separate,
+        reference,
+        analyze,
+        done: analyzed,
         ..OriginalStep::default()
     };
     let Some(target) = target else {
@@ -84,12 +128,9 @@ pub fn original_step(
         .filter(|status| (status.track, status.source) == (target.id, target.source));
     let document = session.committed_document();
     let registry = session.registry();
-    let separated = [TrackRole::OriginalVocal, TrackRole::OriginalKaraoke]
-        .into_iter()
-        .any(|role| !separated_tracks(document, registry, &target.source, role).is_empty());
-    let done = status.is_none()
-        && !waiting
-        && (separated || has_prepared_original_vocal(document, registry));
+    let separated =
+        !separated_tracks(document, registry, &target.source, TrackRole::OriginalVocal).is_empty();
+    let done = analyzed && status.is_none() && !waiting;
     let download = session.model_download().filter(|_| waiting);
     let state = match (status, download) {
         (Some(status), _) if status.on_cpu_after_gpu => OriginalStepState::RetryingOnCpu {
@@ -117,11 +158,14 @@ pub struct OriginalStepPressed {
     pub load: bool,
     /// `ボーカルを分離する`。
     pub separate: bool,
+    /// `音符に分ける`。
+    pub analyze: bool,
 }
 
 /// ② の手順 1 の行と、その下の中身を描く。 部品は ① の手順 1 と同じで、題の下に `読み込む…` の行を置き、その下に
-/// `original.state` の文かボタンを出す。 文は小さい文字で、ボタンは上に間 `MANUAL_ITEM_GAP` を空ける。 オリジナル
-/// 音源がなければ、何も置かず、余白も空けない。 `load_enabled` が `false` なら、`読み込む…` は無効。
+/// `original.state` の文かボタンを出し、続けて `original.reference` の文かボタンを出す。 文は小さい文字で、最初に置くものが
+/// ボタンのときは上に間 `MANUAL_ITEM_GAP` を空ける。 出すものがなければ、何も置かず、余白も空けない。 `load_enabled` が
+/// `false` なら、`読み込む…` は無効。
 pub fn show_original_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
@@ -152,9 +196,18 @@ pub fn show_original_step(
         OriginalStepState::NoOriginal | OriginalStepState::NotSeparated => None,
     };
     let offers_button = original.state == OriginalStepState::NotSeparated;
+    let reference_sentence = match original.reference {
+        ReferenceStep::Analyzing { percent } => {
+            Some(format!("お手本を音符に分けています… {percent}%"))
+        }
+        ReferenceStep::Analyzed { notes } => Some(format!("お手本の音符数 {notes}")),
+        ReferenceStep::NoVocal | ReferenceStep::NotAnalyzed => None,
+    };
+    let offers_analysis = original.reference == ReferenceStep::NotAnalyzed;
     let mut separate = false;
-    if sentence.is_some() || offers_button {
-        if offers_button {
+    let mut analyze = false;
+    if sentence.is_some() || offers_button || original.reference != ReferenceStep::NoVocal {
+        if offers_button || (sentence.is_none() && offers_analysis) {
             ui.add_space(MANUAL_ITEM_GAP);
         }
         let top = ui.cursor().top();
@@ -167,7 +220,17 @@ pub fn show_original_step(
             let button = body.add_enabled(original.separate.enabled(), button);
             separate = theme::hints(button, None, original.separate.reason()).clicked();
         }
+        if let Some(sentence) = reference_sentence {
+            add_small_sentence(&mut body, &sentence);
+        }
+        if offers_analysis {
+            analyze = notes_button(&mut body, original.analyze);
+        }
         allocate_status_body(ui, row, top, &body);
     }
-    OriginalStepPressed { load, separate }
+    OriginalStepPressed {
+        load,
+        separate,
+        analyze,
+    }
 }

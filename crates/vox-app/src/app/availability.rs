@@ -409,9 +409,14 @@ impl VoxApp {
             .or_else(|| used_reference_vocal(document, self.session.registry()))
     }
 
-    /// 「お手本の音符を解析し直す」。 理由は、対象なし、参照切れ、解析中の順に見る (f228)。
+    /// 「お手本の音符を解析し直す」。
     pub(super) fn reanalyze_reference_availability(&self) -> Availability {
-        let target = self.reference_target();
+        self.reference_availability(self.reference_target())
+    }
+
+    /// お手本 `target` の解析を始められるか。 「お手本の音符を解析し直す」と ②-1 の `音符に分ける` で使う。 理由は、対象なし、
+    /// 参照切れ、解析中の順に見る (f228)。 参照切れの文は `missing_hint` で選ぶ (f229)。
+    pub(super) fn reference_availability(&self, target: Option<&Track>) -> Availability {
         Availability::when(
             target.is_some_and(|track| self.session.can_start_analysis(track.id)),
             || {
@@ -419,7 +424,7 @@ impl VoxApp {
                     return Some(self.no_reference_reason());
                 };
                 if self.is_missing(track) {
-                    return Some(SOURCE_MISSING);
+                    return Some(self.missing_hint(&track.source));
                 }
                 self.session.analysis_running(track.id).then_some(ANALYZING)
             },
