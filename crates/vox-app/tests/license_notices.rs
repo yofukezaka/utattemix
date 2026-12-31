@@ -28,6 +28,217 @@ Microsoft の条件は、Visual Studio と Windows SDK の使用許諾契約書�
 
 Microsoft は Utattemix を作っておらず、公認もサポートもしていません。";
 
+/// `licenses/ms-separator-dlls.txt` の全文。 C ランタイムの文の後に続ける
+const SEPARATOR_RUNTIME_STATEMENT: &str = "ボーカルの分離に使う部品について
+
+「onnxruntime.dll」にも、Microsoft の C と C++ のランタイムの一部が入っています。 「dxcompiler.dll」は Microsoft が配っている部品で、Microsoft の条件が当たる可能性があります。
+
+この 2 つの Microsoft の部分にも、上に書いた「しないでください」の 4 つと、Microsoft の定める条件が当てはまります。";
+
+/// 配る DLL の部品の行。 ADR 0058 の `## 配る DLL の再配布` の部品 (Microsoft のランタイムは、C ランタイムの節の文で扱う) と、
+/// 部品のソースの中にある、別の許諾の文をまとめた行
+const DLL_ROWS: [&str; 22] = [
+    "ONNX Runtime 1.31.1 (onnxruntime.dll) | MIT",
+    "Dawn と Tint v20260916.214021 (onnxruntime.dll) | BSD-3-Clause",
+    "Abseil 20250814.0 (onnxruntime.dll) | Apache-2.0",
+    "FlatBuffers 23.5.26 (onnxruntime.dll) | Apache-2.0",
+    "ONNX 1.22.0 (onnxruntime.dll) | Apache-2.0",
+    "protobuf-lite 33.6 (onnxruntime.dll) | BSD-3-Clause",
+    "RE2 2024-07-02 (onnxruntime.dll) | BSD-3-Clause",
+    "utf8_range 33.6 (onnxruntime.dll) | MIT",
+    "cpuinfo 66ee79c (onnxruntime.dll) | BSD-2-Clause",
+    "GSL 4.2.1 (onnxruntime.dll) | MIT",
+    "SafeInt 3.0.28 (onnxruntime.dll) | MIT",
+    "nlohmann/json 3.11.3 (onnxruntime.dll) | MIT",
+    "WIL 1.0.250325.1 (onnxruntime.dll) | MIT",
+    "RenderDoc の API のヘッダー 1.40 (onnxruntime.dll) | MIT",
+    "Boost.Mp11 1.82.0 (onnxruntime.dll) | BSL-1.0",
+    "Eigen 1d8b82b (onnxruntime.dll) | MPL-2.0",
+    "Eigen のソースの中の表示 1d8b82b (onnxruntime.dll) | BSD-3-Clause",
+    "ONNX Runtime の MPL-2.0 のファイル 1.31.1 (onnxruntime.dll) | MPL-2.0",
+    "DirectXShaderCompiler 1.8.2502 (dxcompiler.dll) | NCSA",
+    "SPIRV-Tools 4d2f0b4 (dxcompiler.dll) | Apache-2.0",
+    "SPIRV-Headers 3f17b2a (dxcompiler.dll) | MIT",
+    "DirectX-Headers 980971e (dxcompiler.dll) | MIT",
+];
+
+/// onnxruntime.dll にコンパイルしたソースと、読んだヘッダーの中にある許諾の文。 (対象, 本文にある語句)
+const SOURCE_NOTICES: [(&str, &str); 49] = [
+    (
+        "RE2 2024-07-02",
+        "Copyright (c) 2002 by Lucent Technologies.",
+    ),
+    ("RE2 2024-07-02", "provided that this entire notice"),
+    (
+        "Dawn と Tint v20260916.214021",
+        "Copyright (c) 2019, \"WebGPU native\" developers",
+    ),
+    (
+        "Dawn と Tint v20260916.214021",
+        "Copyright (c) 2009 The Chromium Authors. All rights reserved.",
+    ),
+    (
+        "nlohmann/json 3.11.3",
+        "Copyright (c) 2009 Florian Loitsch.",
+    ),
+    (
+        "nlohmann/json 3.11.3",
+        "Copyright (c) 2008-2009 Bjoern Hoehrmann",
+    ),
+    (
+        "nlohmann/json 3.11.3",
+        "SPDX-FileCopyrightText: 2016-2021 Evan Nemerson",
+    ),
+    (
+        "nlohmann/json 3.11.3",
+        "SPDX-FileCopyrightText: 2018 The Abseil Authors",
+    ),
+    (
+        "Abseil 20250814.0",
+        "Copyright 2016 Google Inc. All Rights Reserved.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright 2015 The TensorFlow Authors.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright 2016 The TensorFlow Authors.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2016-present, Facebook, Inc.",
+    ),
+    ("ONNX Runtime 1.31.1", "Copyright 2024 Arm Limited"),
+    ("ONNX Runtime 1.31.1", "Copyright 2026 Arm Limited"),
+    ("ONNX Runtime 1.31.1", "Oracle and/or its affiliates"),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) Intel Corporation. All rights reserved.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2020 Intel Corporation.",
+    ),
+    ("ONNX Runtime 1.31.1", "Copyright(C) 2019 Intel Corporation"),
+    ("ONNX Runtime 1.31.1", "Copyright(C) 2022 Intel Corporation"),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2023 NVIDIA Corporation.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2023 Advanced Micro Devices, Inc.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) Huawei. All rights reserved.",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2019, NXP Semiconductor, Inc.",
+    ),
+    // ソースが由来を書き、ONNX Runtime の `ThirdPartyNotices.txt` に文があるもの (PyTorch と Caffe2、Caffe、scikit-learn、dlfcn-win32、Pillow)
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)",
+    ),
+    (
+        "ONNX Runtime 1.31.1",
+        "Copyright (c) 2014-2017 The Regents of the University of California (Regents)",
+    ),
+    ("ONNX Runtime 1.31.1", "The scikit-learn developers."),
+    (
+        "ONNX Runtime 1.31.1",
+        "dlfcn-win32/dlfcn-win32 is licensed under the MIT License",
+    ),
+    ("ONNX Runtime 1.31.1", "1997-2011 by Secret Labs AB"),
+    (
+        "ONNX Runtime の MPL-2.0 のファイル 1.31.1",
+        "https://github.com/microsoft/onnxruntime/blob/6af1a932e2286d5c58166085d24c68783033edee/include/onnxruntime/core/platform/Barrier.h",
+    ),
+    (
+        "ONNX Runtime の MPL-2.0 のファイル 1.31.1",
+        "https://github.com/microsoft/onnxruntime/blob/6af1a932e2286d5c58166085d24c68783033edee/include/onnxruntime/core/platform/EigenNonBlockingThreadPool.h",
+    ),
+    (
+        "ONNX Runtime の MPL-2.0 のファイル 1.31.1",
+        "Copyright (C) 2016 Dmitry Vyukov",
+    ),
+    (
+        "ONNX Runtime の MPL-2.0 のファイル 1.31.1",
+        "Mozilla Public License Version 2.0",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (c) 2014-2015, Open Source Robotics Foundation",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (c) 2011, Intel Corporation.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (c) 2001 Intel Corporation.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (c) Fabian Giesen, 2016",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (c) 1994 by Xerox Corporation.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (c) 1998-2003 by the University of Florida.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright 2017 The TensorFlow Authors.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright 1984, 1987, 1992, 2000 by Stephen L. Moshier",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright 1985, 1987, 1992 by Stephen L. Moshier",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (c) 2006, Timothy A. Davis.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "LDL Copyright (c) 2005 by Timothy A. Davis.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "See LEGAL.TXT for all the legal information.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "Copyright (C) 2005, the Regents of the University of Minnesota",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "released under the terms of the GNU LGPL:",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "However, Yousef Saad gave us permission to relicense his ILUT code to MPL2.",
+    ),
+    (
+        "Eigen のソースの中の表示 1d8b82b",
+        "http://comments.gmane.org/gmane.comp.lib.eigen/3302",
+    ),
+];
+
 /// 文書の中身を確かめる失敗の文に添える、直し方
 const REBUILD_HINT: &str =
     "一覧が古いときは `pwsh scripts/update-license-notices.ps1` を流して作り直す";
@@ -135,7 +346,7 @@ fn drive_path_detection_ignores_urls() {
 }
 
 #[test]
-fn notices_start_with_app_license_then_runtime_statement_then_list() {
+fn notices_start_with_app_license_then_runtime_statements_then_list() {
     let sections = read_sections();
     let license = read_repository_file("LICENSE.md");
 
@@ -144,7 +355,11 @@ fn notices_start_with_app_license_then_runtime_statement_then_list() {
         format!("{APP_HEADING}\n\n{}", license.trim_end_matches('\n')),
         "{REBUILD_HINT}"
     );
-    assert_eq!(sections[1], RUNTIME_STATEMENT, "{REBUILD_HINT}");
+    assert_eq!(
+        sections[1],
+        format!("{RUNTIME_STATEMENT}\n\n{SEPARATOR_RUNTIME_STATEMENT}"),
+        "{REBUILD_HINT}"
+    );
     assert_eq!(
         sections[2].lines().next(),
         Some(LIST_HEADING),
@@ -175,7 +390,8 @@ fn list_rows_are_unique_and_locked() {
             seen.insert((name, version)),
             "行が重なる: {row}。 {REBUILD_HINT}"
         );
-        if !ROWS_OUTSIDE_LOCK_FILE.contains(&name) {
+        // DLL の部品の行は `Cargo.lock` にない。 外すのは `DLL_ROWS` にある行だけ
+        if !DLL_ROWS.contains(&row.as_str()) && !ROWS_OUTSIDE_LOCK_FILE.contains(&name) {
             assert!(
                 locked.contains(&(name.to_owned(), version.to_owned())),
                 "Cargo.lock にない: {row}。 {REBUILD_HINT}"
@@ -200,6 +416,122 @@ fn list_has_crates_fonts_and_standard_library() {
         assert!(
             rows.iter().any(|row| row == expected),
             "行がない: {expected}。 {REBUILD_HINT}"
+        );
+    }
+}
+
+#[test]
+fn list_has_the_crates_of_the_separator() {
+    let rows = list_rows(&read_sections());
+
+    for expected in [
+        "libloading 0.9.1 | ISC",
+        "ort 2.0.0-rc.15 | MIT OR Apache-2.0",
+        "ort-sys 2.0.0-rc.15 | MIT OR Apache-2.0",
+    ] {
+        assert!(
+            rows.iter().any(|row| row == expected),
+            "行がない: {expected}。 {REBUILD_HINT}"
+        );
+    }
+}
+
+#[test]
+fn list_has_every_part_of_the_shipped_dlls() {
+    let rows = list_rows(&read_sections());
+
+    for expected in DLL_ROWS {
+        assert!(
+            rows.iter().any(|row| row == expected),
+            "行がない: {expected}。 {REBUILD_HINT}"
+        );
+    }
+}
+
+#[test]
+fn notices_have_the_statements_of_the_dll_parts() {
+    let texts = &read_sections()[3];
+    let apache = "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION";
+
+    for (target, phrase) in [
+        ("ONNX Runtime 1.31.1", "Copyright (c) Microsoft Corporation"),
+        (
+            "Dawn と Tint v20260916.214021",
+            "Copyright 2017-2026 The Dawn & Tint Authors",
+        ),
+        ("Abseil 20250814.0", apache),
+        ("FlatBuffers 23.5.26", apache),
+        ("ONNX 1.22.0", apache),
+        (
+            "ONNX 1.22.0",
+            "This product includes software from the following third-party projects",
+        ),
+        ("protobuf-lite 33.6", "Copyright 2008 Google Inc."),
+        ("RE2 2024-07-02", "Copyright (c) 2009 The RE2 Authors."),
+        ("utf8_range 33.6", "Copyright (c) 2019 Yibo Cai"),
+        ("cpuinfo 66ee79c", "Copyright (C) 2010-2012 Marat Dukhan"),
+        ("GSL 4.2.1", "Copyright (c) 2015 Microsoft Corporation."),
+        ("SafeInt 3.0.28", "Copyright (c) 2018 Microsoft"),
+        (
+            "nlohmann/json 3.11.3",
+            "Copyright (c) 2013-2022 Niels Lohmann",
+        ),
+        (
+            "WIL 1.0.250325.1",
+            "Copyright (c) Microsoft Corporation. All rights reserved.",
+        ),
+        // WIL の `wistd` のヘッダーは libc++ の写しを含む
+        ("WIL 1.0.250325.1", "Libc++"),
+        (
+            "RenderDoc の API のヘッダー 1.40",
+            "Copyright (c) 2019-2025 Baldur Karlsson",
+        ),
+        ("Boost.Mp11 1.82.0", "Boost Software License - Version 1.0"),
+        ("Boost.Mp11 1.82.0", "Peter Dimov"),
+        ("Eigen 1d8b82b", "Mozilla Public License Version 2.0"),
+        (
+            "DirectXShaderCompiler 1.8.2502",
+            "University of Illinois/NCSA",
+        ),
+        (
+            "DirectXShaderCompiler 1.8.2502",
+            "Copyrights and Licenses for Third Party Software Distributed with LLVM:",
+        ),
+        (
+            "DirectXShaderCompiler 1.8.2502",
+            "THIRD-PARTY SOFTWARE NOTICES AND INFORMATION",
+        ),
+        ("SPIRV-Tools 4d2f0b4", apache),
+        ("SPIRV-Headers 3f17b2a", "The Khronos Group Inc."),
+        (
+            "DirectX-Headers 980971e",
+            "Copyright (c) Microsoft Corporation.",
+        ),
+    ]
+    .into_iter()
+    .chain(SOURCE_NOTICES)
+    {
+        assert!(
+            has_notice(texts, target, phrase),
+            "{target} の文がない: {phrase}。 {REBUILD_HINT}"
+        );
+    }
+}
+
+/// MPL-2.0 の Eigen は、ソースの入手先と、当てたパッチと、ライセンスの全文を載せる
+#[test]
+fn eigen_notice_has_its_source_locations_and_the_whole_license() {
+    let texts = &read_sections()[3];
+
+    for phrase in [
+        "https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33",
+        "https://github.com/microsoft/onnxruntime/blob/v1.31.1/cmake/patches/eigen/s390x-build.patch",
+        "1. Definitions",
+        "Exhibit B - \"Incompatible With Secondary Licenses\" Notice",
+    ] {
+        assert!(
+            has_notice(texts, "Eigen 1d8b82b", phrase),
+            "Eigen の文がない: {phrase}。 {REBUILD_HINT}"
         );
     }
 }

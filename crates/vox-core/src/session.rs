@@ -71,6 +71,7 @@ use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderStores;
+use crate::separation_job::{HeldSeparation, SeparationFailure, SeparationOrder};
 use crate::separation_models::SeparationState;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::source_cleanup::{CleanupThread, SourceCleanup};
@@ -182,6 +183,11 @@ pub enum SessionEvent {
     SeparationModelBroken {
         model: &'static SeparationModel,
         removed: bool,
+    },
+    /// オリジナル音源 `track_name` (分離を始めた時点の名前) の分離が失敗した。 キャンセルでは出ない。
+    SeparationFailed {
+        track_name: String,
+        failure: SeparationFailure,
     },
 }
 
@@ -380,6 +386,11 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     pub(crate) deferred_events: Vec<SessionEvent>,
     pub(crate) separation: SeparationState,
+    /// 分離のプロセスを同時に 1 つにする順番の錠。
+    pub(crate) separation_order: Arc<SeparationOrder>,
+    /// トランザクションの最中に終わった分離の結果。 commit で、保留したコマンドを適用した後に反映する。
+    /// 破棄と差し替えでは捨てる。
+    pub(crate) held_separation: Option<HeldSeparation>,
     registry: SourceRegistry,
     /// 登録簿の写し。 ワーカーが読む。 `publish_source_places` だけが入れ替える。
     places: RegisteredPlaces,
@@ -423,7 +434,7 @@ pub struct Session {
     karaoke_runs: HashMap<(TrackId, SourceHash), KaraokeAnalysisRun>,
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
-    host: JobHost,
+    pub(crate) host: JobHost,
     /// ワーカープール。 最初に要るとき (最初の解析のジョブ) に作る。 レンダリングと共有する。
     pool: Arc<WorkerPool>,
     /// 解析のジョブのピッチマークの段の始めに呼ぶ処理 (テストが、その時点で止めるために差し込む)。
@@ -594,6 +605,8 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             separation: SeparationState::default(),
+            separation_order: Arc::default(),
+            held_separation: None,
             registry: SourceRegistry::new(),
             places: RegisteredPlaces::default(),
             holds: SourceHolds::default(),
@@ -1035,12 +1048,13 @@ impl Session {
     /// カラオケがない版にカラオケを加えたときは、同じ設定が有効なら、テンポとキーの判定 (`start_karaoke_analysis`) も始める。
     /// 同じ設定が有効なら、加えた歌ってみたボーカルと、判定を始めたときの歌ってみたボーカルのすべてを、歌い出しの
     /// 探索の待ちに入れる。 待ちの確認は呼び出し元がする。
-    fn apply_now(&mut self, cmd: &Command) -> bool {
+    pub(crate) fn apply_now(&mut self, cmd: &Command) -> bool {
         let old = Arc::clone(self.history.current());
         let Some(next) = cmd.apply_to(&old, &self.registry) else {
             return false;
         };
         self.history.push(Arc::new(next));
+        self.cancel_unreachable_separation();
         if cmd.clears_alignment_reports() {
             self.alignment_reports.clear();
         }
@@ -1225,8 +1239,8 @@ impl Session {
     }
 
     /// トランザクションを確定し、仮の版を 1 つの履歴として積む。 始めたときと同じ版なら積まず `false`。
-    /// そのあと、保留していたコマンドを受けた順に適用し、保留していた歌い出しの探索の結果を反映して、探索の待ちを
-    /// 確かめる。 最中でなければ何もせず `false`。
+    /// そのあと、保留していたコマンドを受けた順に適用し、保留していた歌い出しの探索の結果と分離の結果を反映して、
+    /// 探索の待ちを確かめる。 最中でなければ何もせず `false`。
     ///
     /// 積む版は、同じ中身のフレーズをまとめた仮の版とは別の `Arc` になりうる。 ただし値は仮の版と
     /// ビット単位で同じなので、表示と再生に使う版の値は変わらず、確定そのものは再生に知らせない。
@@ -1239,6 +1253,7 @@ impl Session {
             && !transaction.draft.same_content(&transaction.base);
         if changed {
             self.history.push(transaction.draft);
+            self.cancel_unreachable_separation();
             self.alignment_reports.clear();
         }
         self.flush_pending_commands();
@@ -1246,6 +1261,7 @@ impl Session {
             self.report_kept_manual(karaoke);
         }
         self.flush_held_alignments();
+        self.flush_held_separation();
         self.settle_waiting();
         changed
     }
@@ -1261,6 +1277,7 @@ impl Session {
         self.deferred_events.clear();
         self.held_alignments.clear();
         self.held_kept_manual = None;
+        self.held_separation = None;
         if let Some(transaction) = transaction
             && !Arc::ptr_eq(&transaction.draft, self.history.current())
             && !transaction.draft.same_content(self.history.current())
@@ -1291,6 +1308,7 @@ impl Session {
         self.deferred_events.clear();
         self.held_alignments.clear();
         self.held_kept_manual = None;
+        self.held_separation = None;
         self.waiting_alignments.clear();
         self.alignment_reports.clear();
         self.history = History::new(Arc::new(document));
@@ -2356,6 +2374,7 @@ impl Session {
         self.host.wait_all_and_discard();
         self.pending_replacement = None;
         self.returned_export = None;
+        self.held_separation = None;
         // 保存の最中なら、終わるのを待つ (結果は捨てる。 終了するときだけ使う)
         if let Some(saving) = self.saving.take()
             && let Some(handle) = saving.handle
@@ -3151,7 +3170,7 @@ impl Session {
         vocal_alignments: VocalAlignmentStore,
         project_path: Option<PathBuf>,
     ) {
-        // 読み込み・再リンク・解析・判定・歌い出しの探索のジョブはキャンセルする (差し替えた後のドキュメントに
+        // 読み込み・再リンク・解析・判定・歌い出しの探索・分離のジョブはキャンセルする (差し替えた後のドキュメントに
         // トラックを加えたり、パスを変えたり、解析結果や判定値や試した結果を入れたりしない)。 書き出しは、始めた
         // 時点の内容を持つので続ける。 GPU の調べとモデルのダウンロードは、ドキュメントによらないので続ける
         self.host.cancel_matching(|kind| match kind {
@@ -3160,7 +3179,8 @@ impl Session {
             | JobKind::Analyze
             | JobKind::AnalyzeKaraoke
             | JobKind::AlignVocal
-            | JobKind::PitchMarks => true,
+            | JobKind::PitchMarks
+            | JobKind::SeparateVocals => true,
             JobKind::OpenProject | JobKind::Export | JobKind::ProbeGpu | JobKind::DownloadModel => {
                 false
             }
@@ -3169,6 +3189,7 @@ impl Session {
         self.pending_commands.clear();
         self.held_alignments.clear();
         self.held_kept_manual = None;
+        self.held_separation = None;
         self.waiting_alignments.clear();
         self.alignment_reports.clear();
         // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせと、ドキュメントによらない
@@ -3839,7 +3860,6 @@ impl Session {
 
     /// 分離の結果と一時ファイルの受け口。 自動保存のセッションのフォルダと `session.lock` がなければ `None`
     /// (分離を始める前に尋ねる)。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
     pub(crate) fn generated_intake(&self) -> Option<GeneratedIntake> {
         let folder = self.autosave.as_ref()?.locked_folder()?;
         Some(GeneratedIntake::new(
@@ -3854,7 +3874,7 @@ impl Session {
     /// `GeneratedIntake::place` の結果を登録する。 `None` は、「今あるものを使う」結果で、その登録がもうない
     /// (差し替えた後の) とき。 新しく置いた結果は、差し替えた後の登録簿にも登録する (そのため、分離のジョブは差し替えで
     /// キャンセルする)。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
+    #[must_use = "印を捨てると、音源はすぐに掃除から守られなくなる"]
     pub(crate) fn accept_placed(&mut self, placed: PlacedSource) -> Option<AcceptedSource> {
         let (content, hold) = placed.into_parts();
         let hash = match content {

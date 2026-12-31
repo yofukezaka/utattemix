@@ -50,10 +50,8 @@ pub(super) enum TrackAction {
     Delete,
 }
 
-/// 「解析」メニューの、解析し直す項目。
+/// 「解析」メニューの、解析や分離をし直す項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// 3 つとも解析のやり直しのため、接頭辞がそろう
-#[allow(clippy::enum_variant_names)]
 pub(crate) enum AnalysisAction {
     /// 「テンポとキーを解析し直す」。 使うカラオケのテンポとキーの判定を始める。 ①-1 の `テンポとキーを判定する` と同じ操作。
     ReanalyzeTempoAndKey,
@@ -62,6 +60,9 @@ pub(crate) enum AnalysisAction {
     ReanalyzeVocalPosition(TrackId),
     /// 「音符を解析し直す」。 メニューを開いた時点の表示対象のトラック (解析を始められるもの) の解析を始める。
     ReanalyzeNotes(TrackId),
+    /// 「ボーカルを分離し直す」。 分離の対象 (`separation_target`) の分離を始める。 モデルがないときと GPU を調べ終わる
+    /// 前は、待つ。
+    SeparateVocals,
 }
 
 /// 「補正」メニューの項目。
@@ -179,7 +180,8 @@ impl VoxApp {
             self.cache_settings.open(&mut self.session);
         }
         if outcome.open_separation_models {
-            self.separation_models.open(&mut self.session);
+            let supported = self.separation_supported();
+            self.separation_models.open(&mut self.session, supported);
         }
         if outcome.open_usage_window {
             self.usage_window.open(env.ctx);
@@ -212,6 +214,7 @@ impl VoxApp {
             Some(AnalysisAction::ReanalyzeVocalPosition(track)) => {
                 self.session.start_vocal_alignment(track);
             }
+            Some(AnalysisAction::SeparateVocals) => self.separate_by_hand(),
             Some(AnalysisAction::ReanalyzeNotes(track)) => {
                 self.session.start_analysis(track);
             }
@@ -430,6 +433,7 @@ impl VoxApp {
     /// - `歌い出しの位置を解析し直す` は、表示対象のボーカルの探索を始められる (`Session::can_start_vocal_alignment`)
     ///   ときだけ有効
     /// - `音符を解析し直す` は、表示対象のトラックを解析できる (`Session::can_start_analysis`) ときだけ有効
+    /// - `ボーカルを分離し直す` は、分離を始められる (`separation_availability`) ときだけ有効
     fn analysis_menu(&self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         if menu_items::item(ui, "テンポと拍子…", Availability::ENABLED, None) {
             outcome.open_tempo_window = true;
@@ -447,6 +451,10 @@ impl VoxApp {
         let notes = self.reanalyze_notes_availability();
         if menu_items::item(ui, "音符を解析し直す", notes, None) {
             outcome.analysis_action = shown.map(AnalysisAction::ReanalyzeNotes);
+        }
+        let separate = self.separation_availability();
+        if menu_items::item(ui, "ボーカルを分離し直す", separate, None) {
+            outcome.analysis_action = Some(AnalysisAction::SeparateVocals);
         }
     }
 

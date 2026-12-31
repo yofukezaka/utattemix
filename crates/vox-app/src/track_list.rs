@@ -11,7 +11,6 @@ use eframe::egui::{
 };
 use vox_core::{Track, TrackId, TrackRole};
 
-use crate::availability::SOURCE_MISSING;
 use crate::inspector::ratio_of_volume;
 use crate::lane_axis::{COLLAPSED_LANE_HEIGHT, LaneAxis};
 use crate::panels::HANDLE_WIDTH;
@@ -133,9 +132,9 @@ pub struct TrackListView<'a> {
     /// 行の縦の位置と高さ (レーンと同じもの)。
     pub lane_axis: &'a LaneAxis,
     pub selected: Option<TrackId>,
-    /// トラックごとの参照切れ (ソースのファイルがない・内容が違う・読めない) かどうか。 参照切れのトラックは、
-    /// 名前の左に `参照切れ` を出す。
-    pub missing: &'a [bool],
+    /// トラックごとの、参照切れ (ソースのファイルがない・内容が違う・読めない) のときの説明。 参照切れでなければ
+    /// `None`。 参照切れのトラックは、名前の左に `参照切れ` を出し、重ねるとこの文を出す。
+    pub missing: &'a [Option<&'static str>],
 }
 
 /// トラック一覧で利用者が行った操作。
@@ -229,13 +228,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, view: &TrackListView<'_>) -> TrackLis
         }
         let expanded = f64::from(row_height) > COLLAPSED_LANE_HEIGHT;
         show_header(ui, &row_painter, body, row, track, expanded, kind);
-        show_name(
-            ui,
-            body,
-            row,
-            track,
-            missing.get(index).copied().unwrap_or(false),
-        );
+        show_name(ui, body, row, track, missing.get(index).copied().flatten());
         if expanded {
             if let Some(action) = show_buttons(ui, body, row, track) {
                 output.action = Some(action);
@@ -340,8 +333,9 @@ fn show_header(
     );
 }
 
-/// トラック名の段。 参照切れは名前の左に省かずに出し、名前は残りの幅に入らなければ省く。
-fn show_name(ui: &mut egui::Ui, body: Rect, row: Rect, track: &Track, missing: bool) {
+/// トラック名の段。 参照切れは名前の左に省かずに出し、名前は残りの幅に入らなければ省く。 `missing` は、参照切れの
+/// ときの説明。
+fn show_name(ui: &mut egui::Ui, body: Rect, row: Rect, track: &Track, missing: Option<&str>) {
     let (left, right) = content_x(row);
     let area = Rect::from_min_max(
         pos2(left, row.top() + NAME_TOP),
@@ -356,13 +350,13 @@ fn show_name(ui: &mut egui::Ui, body: Rect, row: Rect, track: &Track, missing: b
     );
     child.spacing_mut().interact_size.y = area.height();
     child.spacing_mut().item_spacing.x = MISSING_GAP;
-    if missing {
+    if let Some(hint) = missing {
         let mark = child.add(
             Label::new(RichText::new("参照切れ").color(MISSING_COLOR))
                 .selectable(false)
                 .extend(),
         );
-        theme::hover_text(mark, SOURCE_MISSING);
+        theme::hover_text(mark, hint);
     }
     // 非表示のトラックは、名前を薄く表示する (行は残す)
     let color = if track.visible {

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 止まったままのテストを失敗させるための待ちの上限。 同期はチャンネルと条件変数で取る。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -37,6 +37,19 @@ impl Gate {
             .unwrap();
         assert!(!timeout.timed_out(), "止まった処理が再開されない");
         drop(guard);
+    }
+
+    /// 開くか `given_up` が真になるまで待つ。
+    #[track_caller]
+    fn wait_open_unless(&self, given_up: impl Fn() -> bool) {
+        let started = Instant::now();
+        let mut open = self.open.lock().unwrap();
+        while !*open && !given_up() {
+            assert!(started.elapsed() < WAIT_LIMIT, "止まった処理が再開されない");
+            // `given_up` は知らせてくれないので、短い間隔で見直す
+            let step = Duration::from_millis(1);
+            open = self.changed.wait_timeout(open, step).unwrap().0;
+        }
     }
 
     pub fn open(&self) {
@@ -98,6 +111,13 @@ impl StopPoint {
     pub fn stop(&self) {
         let _ = self.arrived.send(());
         self.gate.wait_open();
+    }
+
+    /// 到着を知らせて、再開されるか `given_up` が真になるまで止まる。
+    #[track_caller]
+    pub fn stop_unless(&self, given_up: impl Fn() -> bool) {
+        let _ = self.arrived.send(());
+        self.gate.wait_open_unless(given_up);
     }
 
     /// 止まる側から再開させる (後始末で、手を持たない所から開けるため)。

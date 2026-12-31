@@ -21,6 +21,7 @@ mod menu;
 mod note_ops;
 mod percent_press;
 mod project_flow;
+mod separation_flow;
 mod slider_focus;
 mod timing_nudge;
 
@@ -71,9 +72,8 @@ use crate::playback_paging::PagingInput;
 use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
-#[cfg(test)]
-use crate::separation_models_window::ModelWaitOutcome;
 use crate::separation_models_window::SeparationModelsWindow;
+use crate::separation_support::supports_separation;
 use crate::shortcut_window::ShortcutWindow;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::slider::SliderLayout;
@@ -315,6 +315,8 @@ pub struct VoxApp {
     audio_settings: AudioSettingsWindow,
     cache_settings: CacheSettingsWindow,
     separation_models: SeparationModelsWindow,
+    /// モデルか GPU の調べを待っている分離。
+    separation_wait: Option<separation_flow::SeparationWait>,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
     usage_window: UsageWindow,
@@ -456,6 +458,7 @@ impl VoxApp {
             audio_settings: AudioSettingsWindow::default(),
             cache_settings: CacheSettingsWindow::default(),
             separation_models: SeparationModelsWindow::default(),
+            separation_wait: None,
             tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
             usage_window: UsageWindow::default(),
@@ -491,6 +494,11 @@ impl VoxApp {
         self
     }
 
+    /// 動いている Windows が分離に対応するか。 覚えずに、呼ぶたびに版を読む。
+    pub(super) fn separation_supported(&self) -> bool {
+        supports_separation(self.os_features.windows_version())
+    }
+
     /// 描画の前に毎回行う処理 (出来事の処理、自動保存の判定、描画の要求)。 `eframe::App::logic` と `show` が呼ぶ。
     /// ウィンドウが最小化・非表示のときは `App::ui` が呼ばれず、これだけが呼ばれる。 自動保存の判定と終了の処理は
     /// ここで行い、描画に頼らない。
@@ -515,7 +523,7 @@ impl VoxApp {
                 SessionEvent::OutputUnusable { name } => {
                     self.errors.push(output_unusable_message(&name));
                 }
-                SessionEvent::TrackAdded(_) => {}
+                SessionEvent::TrackAdded(track) => self.separate_loaded_track(track),
                 other => self.on_project_event(other, env),
             }
         }
@@ -528,6 +536,7 @@ impl VoxApp {
             self.session.autosave_tick();
         }
         self.flow.closing = passing || self.shutting_down();
+        self.advance_separation_wait();
         self.run_drop_queue(ctx);
         // ← / → で出した吹き出しの残り時間は使わない。 描画しない間は egui の時刻が進まず、吹き出しを消す処理も
         // 動かないので、残り時間で縮めると短い間隔が続く
@@ -699,7 +708,7 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len, column_bottom_name_only, export_percent);
 
-        // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
+        // ガイドの読み込みのボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
         let guide_role = self.guide_load_requested.take();
         // 「テンポと拍子」の画面は、BPM のボタンの下で、開いたまま線を見られるように時間ルーラーの下に開く
         let above = self.layout.ruler.unwrap_or(toolbar_rect);
@@ -1058,7 +1067,11 @@ impl VoxApp {
                     .iter()
                     .map(|track| self.session.missing_source(&track.source))
                     .collect();
-                let missing_flags: Vec<bool> = missing.iter().map(Option::is_some).collect();
+                let missing_hints: Vec<Option<&'static str>> = tracks
+                    .iter()
+                    .zip(&missing)
+                    .map(|(track, kind)| kind.as_ref().map(|_| self.missing_hint(&track.source)))
+                    .collect();
                 let notes: Vec<Option<String>> = missing
                     .iter()
                     .map(|kind| kind.as_ref().map(missing_lane_text))
@@ -1078,7 +1091,7 @@ impl VoxApp {
                         tracks: &tracks,
                         lane_axis: &self.timeline.lane_axis,
                         selected: self.selection.track,
-                        missing: &missing_flags,
+                        missing: &missing_hints,
                     };
                     let output = track_list::show(ui, list_rect, &view);
                     self.layout.track_list_row_tops = output.row_tops;
@@ -1412,6 +1425,7 @@ impl VoxApp {
                     result: self.export_result_summary(),
                     enabled: !self.flow.closing,
                 };
+                let original = self.original_step();
                 let output = guide::show(
                     ui,
                     rects.content,
@@ -1430,6 +1444,7 @@ impl VoxApp {
                         snap_unit: &mut self.vocal_editor.snap_unit,
                         scale: &scales,
                         export,
+                        original,
                         correction: guide::CorrectionView {
                             strength: &mut self.correction_strength,
                             apply,
@@ -1473,12 +1488,18 @@ impl VoxApp {
                         self.session.apply(Command::SetOffset { track, samples });
                     }
                 }
-                // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
-                // ボタンが同じフレームに押されたら、手順 1 (カラオケ音源) を優先する
+                // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 同じフレームに
+                // 複数押されたら、①-1 (カラオケ音源)、①-2、②-1 の順に優先する
                 if output.karaoke_load_requested {
                     self.guide_load_requested = Some(TrackRole::Karaoke);
                 } else if output.load_requested {
                     self.guide_load_requested = Some(TrackRole::CoverVocal);
+                } else if output.original_load_requested {
+                    self.guide_load_requested = Some(TrackRole::OriginalMix);
+                }
+                // 「解析」>「ボーカルを分離し直す」と同じ操作。 閉じる処理の最中は始まらない
+                if output.separation_requested {
+                    self.separate_by_hand();
                 }
                 self.layout.modulation_slider =
                     output.modulation_slider.and_then(SliderLayout::visible);
@@ -2291,16 +2312,20 @@ impl VoxApp {
         self.on_project_event(event, Env { ctx, frame: None });
     }
 
-    /// f226 の代わりに、分離を待つ形でモデルのウィンドウを開く。
+    /// テストが、トラック `index` が分離を待っているかを確かめる。
     #[cfg(test)]
-    pub fn open_separation_models_for_separation(&mut self) {
-        self.separation_models
-            .open_for_separation(&mut self.session);
+    pub fn waits_for_model_for_test(&self, index: usize) -> bool {
+        self.session
+            .document()
+            .tracks()
+            .get(index)
+            .is_some_and(|track| self.waits_for_model(track))
     }
 
+    /// テストが、`track` が読み込みで加わったとして扱う (閉じる途中の追加は、画面の操作では起こせない)。
     #[cfg(test)]
-    pub fn take_model_wait_outcome(&mut self) -> Option<ModelWaitOutcome> {
-        self.separation_models.take_wait_outcome()
+    pub fn separate_loaded_track_for_test(&mut self, track: TrackId) {
+        self.separate_loaded_track(track);
     }
 
     /// テストが、画面の操作を通さずにセッションを操作する (偽のデバイスの待ちなど)。
@@ -2647,6 +2672,7 @@ mod tests {
     use vox_core::Session;
 
     use super::*;
+    use crate::app_tests::FakeOs;
     use crate::file_dialog::FileDialog;
 
     struct NoDialog;
@@ -2685,7 +2711,8 @@ mod tests {
             auto_analyze: false,
             ..Default::default()
         };
-        let mut app = VoxApp::with_parts(Session::new(config), Box::new(NoDialog));
+        let mut app = VoxApp::with_parts(Session::new(config), Box::new(NoDialog))
+            .with_os_features(Box::new(FakeOs::default()));
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(800.0, 600.0))
             .allow_missing_glyphs()

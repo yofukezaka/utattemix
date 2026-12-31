@@ -3,7 +3,8 @@
 //! 常に 1 つの段階だけを開く。 見出しは別ウィンドウの題と同じ大きさで、開いていれば `⏷`、閉じていれば `⏵` の印を
 //! 付ける。 手順の題の下の中身は、どれも題の左端から始める。
 //! 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
-//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」と、④ の手順 1 「MIX 音源を書き出す」だけである。 手順 1 は題の下に読み込みのボタンと、
+//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」と、② の手順 1 「オリジナル音源を読み込む」
+//! (`guide_original_step`)、④ の手順 1 「MIX 音源を書き出す」だけである。 ① の手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (未判定なら `テンポとキーを判定する`。 カラオケ音源がなければ何も出さない) を、手順 2 は題の下に読み込みのボタンと、
 //! `音符数` か解析の進み具合 (未解析で解析も動いていなければ `音符に分ける`) と、歌い出しの自動補正の行 (進み具合か直し方か名前、候補、
 //! `歌い出しを合わせる`・`もう一度試す`。 出すものがなければ行ごと出さない) を、手順 3 は題の下に補正の強さ・タイミングの強さ・`補正する`・`補正を取り消す` と、結果の短い文・直し方の文・知らせを、手順 4 は
@@ -28,6 +29,7 @@ use crate::auto_correction::{
 };
 use crate::auto_correction_section::TIMING_STRENGTH_HINT;
 use crate::availability::{Availability, NOT_YET};
+use crate::guide_original_step::{OriginalStep, show_original_step};
 use crate::messages::shift_text;
 use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row};
 use crate::panels::HANDLE_WIDTH;
@@ -39,7 +41,7 @@ use crate::vocal_editor::vocal_editor_target;
 /// 段階の見出しの行の高さ (px)。
 const HEADING_HEIGHT: f32 = 32.0;
 /// 手順の行の高さ (px)。
-const STEP_HEIGHT: f32 = 28.0;
+pub(crate) const STEP_HEIGHT: f32 = 28.0;
 /// 手順の題の下の、読み込みのボタンを置く行の高さ (px)。 ボタンの高さと同じ。
 const BUTTON_ROW_HEIGHT: f32 = 32.0;
 /// 手順の番号を囲む丸の半径 (px)。 線の太さは 1 px。
@@ -50,9 +52,9 @@ const NUMBER_FONT_SIZE: f32 = 12.0;
 const SIDE_PADDING: f32 = 8.0;
 /// 手順の丸と題の間 (px)。
 const CIRCLE_TITLE_GAP: f32 = 8.0;
-/// ① の手順 1〜4 と ④ の手順 1 の中身の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
-const MANUAL_ITEM_GAP: f32 = 6.0;
-/// ① の手順 1〜4 と ④ の手順 1 の中身の、下の余白 (px)。
+/// ① の手順 1〜4、② の手順 1、④ の手順 1 の中身の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
+pub(crate) const MANUAL_ITEM_GAP: f32 = 6.0;
+/// ① の手順 1〜4、② の手順 1、④ の手順 1 の中身の、下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
 /// ① の手順 3 の、補正の強さの欄の名前。
 const CORRECTION_STRENGTH_LABEL: &str = "補正の強さ";
@@ -121,6 +123,8 @@ pub enum GuideStepKind {
     EditByHand,
     /// MIX 音源の書き出し。
     Export,
+    /// オリジナル音源の読み込みと分離。
+    LoadOriginal,
     /// まだ使えない手順 (番号と題だけを無効の表示にする)。
     Unavailable,
 }
@@ -160,7 +164,7 @@ const MORE_STEPS: [GuideStep; 2] = [
     GuideStep {
         number: 1,
         title: "オリジナル音源を読み込む",
-        kind: GuideStepKind::Unavailable,
+        kind: GuideStepKind::LoadOriginal,
     },
     GuideStep {
         number: 2,
@@ -518,6 +522,10 @@ pub struct GuideOutput {
     pub export_requested: bool,
     /// ④-1 の `フォルダを開く` が押された。
     pub open_export_folder: bool,
+    /// ② の手順 1 の `読み込む…` が押された (役割はオリジナル音源)。
+    pub original_load_requested: bool,
+    /// ② の手順 1 の `ボーカルを分離する` が押された。
+    pub separation_requested: bool,
 }
 
 /// `show` が読む、ガイドに出す値。
@@ -550,6 +558,8 @@ pub struct GuideView<'a> {
     pub correction: CorrectionView<'a>,
     /// ④-1 に出す値。
     pub export: ExportStep,
+    /// ② の手順 1 に出す値。
+    pub original: OriginalStep,
 }
 
 /// ① の手順 3 「ボーカルを自動補正」に出す値。
@@ -587,6 +597,8 @@ pub struct CorrectionView<'a> {
 /// いれば、全部が隠れていても `Some`)。 ① の手順 3 は `view.correction` の値を出し、押されたボタンを
 /// `correction` に返す (強さは `view.correction.strength` に読み書きする)。 ④ の手順 1 は `view.export` の値を出し、
 /// `MIX 音源を書き出す…` が押されたら `export_requested`、`フォルダを開く` が押されたら `open_export_folder` が真になる。
+/// ② の手順 1 は `view.original` の値を出し (`show_original_step`)、`読み込む…` が押されたら
+/// `original_load_requested`、`ボーカルを分離する` が押されたら `separation_requested` が真になる。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -608,6 +620,7 @@ pub fn show(
         scale,
         correction,
         export,
+        original,
     } = view;
     let mut correction = Some(correction);
     let mut correction_request = None;
@@ -620,6 +633,8 @@ pub fn show(
     let mut slider = None;
     let mut export_pressed = false;
     let mut folder_pressed = false;
+    let mut original_load_pressed = false;
+    let mut separate_pressed = false;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     let scroll_rect = Rect::from_min_max(
         Pos2::new((rect.left() + HANDLE_WIDTH).min(rect.right()), rect.top()),
@@ -688,6 +703,11 @@ pub fn show(
                                     scale,
                                 ));
                             }
+                            GuideStepKind::LoadOriginal => {
+                                let pressed = show_original_step(ui, step, &original, load_enabled);
+                                original_load_pressed |= pressed.load;
+                                separate_pressed |= pressed.separate;
+                            }
                             GuideStepKind::Export => {
                                 let (export, folder) = show_export_step(ui, step, &export);
                                 export_pressed |= export;
@@ -712,6 +732,8 @@ pub fn show(
         correction: correction_request,
         export_requested: export_pressed,
         open_export_folder: folder_pressed,
+        original_load_requested: original_load_pressed,
+        separation_requested: separate_pressed,
     }
 }
 
@@ -761,7 +783,7 @@ fn show_step(ui: &mut egui::Ui, step: &GuideStep) {
 }
 
 /// 手順の行 `row` の、番号の丸の中心。
-fn step_center(row: Rect) -> Pos2 {
+pub(crate) fn step_center(row: Rect) -> Pos2 {
     Pos2::new(
         row.left() + SIDE_PADDING + NUMBER_CIRCLE_RADIUS,
         row.center().y,
@@ -781,8 +803,8 @@ fn paint_number(ui: &egui::Ui, center: Pos2, number: u8, color: egui::Color32) {
     );
 }
 
-/// 手順の番号の位置に、済みなら済みの印を、でなければ有効の色の番号を描く (① の手順 1〜3 が共有する)。
-fn paint_step_marker(ui: &egui::Ui, center: Pos2, number: u8, done: bool) {
+/// 手順の番号の位置に、済みなら済みの印を、でなければ有効の色の番号を描く (① の手順 1〜3 と ② の手順 1 が共有する)。
+pub(crate) fn paint_step_marker(ui: &egui::Ui, center: Pos2, number: u8, done: bool) {
     if done {
         paint_done_mark(ui, center);
     } else {
@@ -791,7 +813,7 @@ fn paint_step_marker(ui: &egui::Ui, center: Pos2, number: u8, done: bool) {
 }
 
 /// 手順の行 `row` の、題を置く領域 (番号の丸の右から行の右端まで) を子の `Ui` にして返す。
-fn title_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
+pub(crate) fn title_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
     ui.new_child(
         UiBuilder::new()
             .max_rect(Rect::from_min_max(
@@ -1040,7 +1062,7 @@ fn show_export_step(ui: &mut egui::Ui, step: &GuideStep, export: &ExportStep) ->
 
 /// 手順の行の下の文とボタンを置く子の `Ui`。 題の左端から、右は `SIDE_PADDING` 内側までの幅で、今のカーソルの高さから
 /// 上に詰めて並べる。
-fn status_body_ui(
+pub(crate) fn status_body_ui(
     ui: &mut egui::Ui,
     row: Rect,
     center: Pos2,
@@ -1063,7 +1085,7 @@ fn status_body_ui(
 }
 
 /// 小さい文字の、折り返して全文を出す、選択できない文を置く。
-fn add_small_sentence(ui: &mut egui::Ui, sentence: &str) -> egui::Response {
+pub(crate) fn add_small_sentence(ui: &mut egui::Ui, sentence: &str) -> egui::Response {
     let text = RichText::new(sentence)
         .size(theme::SMALL_TEXT_SIZE)
         .color(theme::WEAK_TEXT);
@@ -1071,7 +1093,7 @@ fn add_small_sentence(ui: &mut egui::Ui, sentence: &str) -> egui::Response {
 }
 
 /// `status_body_ui` の中身の高さと、下の余白を、スクロールの領域の高さに入れる。 `top` は中身の上端。
-fn allocate_status_body(ui: &mut egui::Ui, row: Rect, top: f32, body: &egui::Ui) {
+pub(crate) fn allocate_status_body(ui: &mut egui::Ui, row: Rect, top: f32, body: &egui::Ui) {
     let bottom = body.min_rect().bottom() + MANUAL_BOTTOM_PADDING;
     ui.allocate_rect(
         Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(row.right(), bottom)),
@@ -1081,7 +1103,7 @@ fn allocate_status_body(ui: &mut egui::Ui, row: Rect, top: f32, body: &egui::Ui)
 
 /// 高さ `BUTTON_ROW_HEIGHT` のボタンの行を確保し、題の左端から右の `SIDE_PADDING` 内側までに左から並べる子の `Ui` を返す。
 /// `row` と `center` は、直前の手順の行とその番号の丸の中心。
-fn button_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
+pub(crate) fn button_row_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
     let (button_row, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), BUTTON_ROW_HEIGHT),
         Sense::hover(),

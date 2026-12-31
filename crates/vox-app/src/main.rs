@@ -23,6 +23,7 @@ mod file_dialog;
 mod fonts;
 mod grid_lines;
 mod guide;
+mod guide_original_step;
 mod help_frame;
 #[cfg(test)]
 mod icon_assets_tests;
@@ -60,6 +61,7 @@ mod scale_slider;
 mod selection;
 mod selection_band;
 mod separation_models_window;
+mod separation_support;
 mod shortcut_table;
 mod shortcut_window;
 mod side_pane;

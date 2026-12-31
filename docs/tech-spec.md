@@ -35,7 +35,7 @@ vox-separator（ボーカル分離の別プロセス） → vox-dsp、vox-io、v
 | vox-render | ドキュメントから音声を作る。セグメント分割、レンダリング、キャッシュ | vox-dsp、vox-model | Phase 1 で作成 |
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー、書き出し用のミックス（`ExportMixer`。再生と同じミキサーとリサンプラーを、オーディオコールバックの外で動かす）。レンダリング済みバッファを読むだけ | vox-model、vox-dsp、cpal、arc-swap、rtrb、assert_no_alloc | Phase 1 で作成 |
 | vox-io | 音声のデコード、WAV の書き込み（一時ファイルに書いて置き換える `export_wav` と、一時ファイルを消すことを呼ぶ側に任せる `export_wav_with_remover`。書き出しのジョブが使うのは後者）、独自のチャンクを持つ WAV の直接の書き込み（`write_wav`）、ソース管理、プロジェクトの保存・読み込み、分離モデルのファイルの受け取り・検証・削除（`ModelFiles`） | vox-model | Phase 1 で作成 |
-| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI、書き出し（内容の決定、書き出し専用の列 `ExportContent`・`ExportAudio`、書き出しのジョブ、使用中の音源の一覧。vox-dsp の整数化と vox-io の WAV の書き込みをつなぐ）、分離の口（`VocalSeparator` と、別プロセスを使う `ProcessSeparator`）、分離モデルの選択・GPU の調べ・ダウンロードのジョブと通信の口（`ModelTransport`、`WinHttpTransport`）。ワーカープール（rayon のスレッドプール）を作る | vox-model、vox-dsp、vox-analysis、vox-render、vox-engine、vox-io、rayon | Phase 1 で作成 |
+| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI、書き出し（内容の決定、書き出し専用の列 `ExportContent`・`ExportAudio`、書き出しのジョブ、使用中の音源の一覧。vox-dsp の整数化と vox-io の WAV の書き込みをつなぐ）、分離の口（`VocalSeparator` と、別プロセスを使う `ProcessSeparator`）、分離のジョブと結果の反映、分離モデルの選択・GPU の調べ・ダウンロードのジョブと通信の口（`ModelTransport`、`WinHttpTransport`）。ワーカープール（rayon のスレッドプール）を作る | vox-model、vox-dsp、vox-analysis、vox-render、vox-engine、vox-io、rayon | Phase 1 で作成 |
 | vox-app | egui/eframe による GUI。実行ファイル名は `utattemix.exe` (`Cargo.toml` の `[[bin]] name = "utattemix"`。パッケージ名は `vox-app` のまま) | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
 | vox-testkit | テストとベンチマークが使う合成信号（正弦波、倍音を持つ音、グライド、ビブラート、パルス列、乱数波形、無音、フォルマントを持つ母音、打楽器と和音の伴奏）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
 | vox-separator | ボーカル分離を行う別プロセスの実行ファイル `vox-separator.exe`（`## ボーカル分離`） | vox-model、vox-dsp、vox-io、ort、windows、serde_json | Phase 4 で作成 |
@@ -502,8 +502,8 @@ struct TimingLayers {
   | 一時ファイルに書く | 3 | 3 |
 
 - **ワーカープールの分け合い方**：足りない音のレンダリングは、再生と同じプールに、同時に `max(1, スレッド数 ÷ 2)` までを出し、残りを再生のジョブに空ける。ピッチマークは、1 組ずつ同じプールで求める。最大を測る処理と書く処理は、ジョブの本体のスレッドだけで動き、プールを使わない。
-- **キャンセルと完了**：キャンセルは、音を作る段では、プールの結果を待つ間は 10 ms ごと、計画を作る間はトラックごとに確かめる。測る間と書く間は 1 区切り（4096 フレーム）ごとに確かめる。名前の有無の問い合わせと 2 回の使用中の確認では、問い合わせの結果を待つ間は 20 ms ごとに確かめる（問い合わせのスレッドは、場所を 1 つ問い合わせるごとに、鍵を作る途中も、同じ旗を見て続きをやめる）。最後の使用中の確認で一覧のロックを取った後（置き換える直前）に、最後の 1 回を確かめる。ファイルの同期と置き換えは、途中で止めない。置き換える前のキャンセルは、書き出し先を変えず、完了も失敗も上書きの確認も返さず、一時ファイルがあれば消す。最後の使用中の確認の途中か直後にやめたときは、書き出し先が応答しないと削除も止まるので、一時ファイルを別のスレッドで消し、ジョブが待つのは 500 ms（`TMP_REMOVAL_WAIT`）までとする。過ぎたら置き去りにしてログに書き、削除のスレッドを作れなければ消さずにログに書く。一覧のロックは、削除を待つ前に手放している。置き換えた後は、キャンセルの旗が立っていても完了を返す（`JobDefinition::keeps_result_when_cancelled` を、完了の結果にだけ真にする。使うのは、書き出しと分離モデルのダウンロードである）。アプリの終了（`cancel_all_and_wait`）では、この口によらず結果を捨てる。動いている書き出しはキャンセルし、後始末が終わるのを待つ（置き換えた後なら、書き出したファイルは残る）。
-- **差し替えで続ける**：プロジェクトの新規・開く・復旧（`Session::install`）は、読み込み・再リンク・解析・ピッチマークだけを求めるジョブをキャンセルするが、書き出しはキャンセルしない。始めた時点の内容と音源を持っているためである。
+- **キャンセルと完了**：キャンセルは、音を作る段では、プールの結果を待つ間は 10 ms ごと、計画を作る間はトラックごとに確かめる。測る間と書く間は 1 区切り（4096 フレーム）ごとに確かめる。名前の有無の問い合わせと 2 回の使用中の確認では、問い合わせの結果を待つ間は 20 ms ごとに確かめる（問い合わせのスレッドは、場所を 1 つ問い合わせるごとに、鍵を作る途中も、同じ旗を見て続きをやめる）。最後の使用中の確認で一覧のロックを取った後（置き換える直前）に、最後の 1 回を確かめる。ファイルの同期と置き換えは、途中で止めない。置き換える前のキャンセルは、書き出し先を変えず、完了も失敗も上書きの確認も返さず、一時ファイルがあれば消す。最後の使用中の確認の途中か直後にやめたときは、書き出し先が応答しないと削除も止まるので、一時ファイルを別のスレッドで消し、ジョブが待つのは 500 ms（`TMP_REMOVAL_WAIT`）までとする。過ぎたら置き去りにしてログに書き、削除のスレッドを作れなければ消さずにログに書く。一覧のロックは、削除を待つ前に手放している。置き換えた後は、キャンセルの旗が立っていても完了を返す（`JobDefinition::keeps_result_when_cancelled` を、完了の結果にだけ真にする。この口を使うのは、書き出し、分離モデルのダウンロード、ボーカルの分離（使う直前の検証でモデルが壊れていた結果だけ）である）。アプリの終了（`cancel_all_and_wait`）では、この口によらず結果を捨てる。動いている書き出しはキャンセルし、後始末が終わるのを待つ（置き換えた後なら、書き出したファイルは残る）。
+- **差し替えで続ける**：プロジェクトの新規・開く・復旧（`Session::install`）は、読み込み、再リンク、解析、テンポとキーの判定、歌い出しの探索、ピッチマークだけを求めるジョブ、ボーカルの分離をキャンセルするが、書き出しはキャンセルしない。始めた時点の内容と音源を持っているためである。
 - **変えないもの**：書き出しは、ドキュメント、履歴、保存していない変更の印、保存形式、再生の状態を変えず、再生と編集を妨げない。
 - **結果**：完了は `SessionEvent::ExportCompleted { path, attenuation_tenths_db }`（下げた量は 0.1 dB 単位。下げなければ `None`）、失敗は `SessionEvent::ExportFailed { path, failure }` で、失敗では書き出し先のファイルは変わっていない。名前の有無の確認で書き出さずに終わったときは `SessionEvent::ExportOverwriteConfirmNeeded { path }` で、内容は `take_returned_export` で受け取る。`ExportFailure` は次の 6 つである。失敗が持つトラックの名前は内容を決めた時点のもので、位置は、書き出す範囲によらず曲の頭からの時刻である。ログには、トラックの名前を書かない。
 
@@ -559,7 +559,7 @@ vox-app の書き出しは、設定画面の `export_window.rs`（選んだ値�
   - `open_folder`：フォルダがあることを確かめてから、`ShellExecuteW`（動詞は `explore`）で開く。
   - `open_link`：`ShellExecuteW`（動詞は `open`）で既定のブラウザーに渡す。`ShellExecuteW` はファイルやプログラムも開くので、`https://` で始まらないものは OS を呼ばずに断る。`ShellExecuteW` の戻り値は、32 より大きければ成功とする。
   - `copy_text`：改行を `\r\n` にそろえた `CF_UNICODETEXT` を入れる。用意に失敗しても利用者のクリップボードが消えないように、中身を消す前にメモリーを用意する。`OpenClipboard`（持ち主のウィンドウは null）は、別のアプリが使っているときのために、間に 10 ms 待って 10 回まで試す（画面が止まるのは最大 90 ms）。開けた後の失敗は、やり直さない。
-  - `windows_version`：`RtlGetVersion` で、メジャー、マイナー、ビルド番号を得る。失敗したら `None`。
+  - `windows_version`：`RtlGetVersion` で、メジャー、マイナー、ビルド番号を得る。失敗したら `None`。分離に対応する Windows の判定にも使う（`## ボーカル分離`）。
 
 ## ボーカル処理（ピッチシフト・時間伸縮）
 
@@ -754,11 +754,27 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
 
 | 要ること | 口 |
 | --- | --- |
-| 今使うモデルと動かす先 | `Session::active_separation_model`（`ActiveModel` の `model` と `device`）。GPU を調べ終わるまで `None`。`start_gpu_probe` を呼び、`SessionEvent::GpuProbeFinished` を待つ |
+| 今使うモデルと動かす先 | `Session::active_separation_model`（`ActiveModel` の `model` と `device`）。GPU を調べ終わるまで `None`。`start_gpu_probe` を呼び、`active_separation_model` が `Some` になるまで毎回読む（`GpuProbeFinished` は待ちに使わない） |
 | ダウンロード済みか、使う直前の検証 | `Session::separation_model_is_downloaded`。検証は `Session::separation_model_files().check_before_use` をワーカーで呼び、結果（`ModelCheck`）が `Removed` か `RemoveFailed` なら `Session::report_unusable_model` を呼ぶ（`SessionEvent::SeparationModelBroken` が出る） |
-| ダウンロードの終わり | `SessionEvent::ModelDownloadFinished`（成功、失敗、キャンセル）。キャンセルの知らせは、ジョブの行が消えた次の `poll` で届く |
+| ダウンロードの終わり | 待ちは `Session::separation_model_is_downloaded` と `Session::model_download` を毎回読む。`SessionEvent::ModelDownloadFinished`（成功、失敗、キャンセル）は、失敗の文を出すのに使う。キャンセルの知らせは、ジョブの行が消えた次の `poll` で届く |
 | 使っている間、消させない印 | `Session::hold_separation_model` が返す `ModelUse` を持つ。持つ間の削除は `RemoveModelError::InUse` |
-| 分離を待つ形のウィンドウ（vox-app） | `SeparationModelsWindow::open_for_separation`。使うモデルがダウンロード済みになると閉じる。終わり方は `take_wait_outcome`（`Ready` か `ClosedByUser`）で受け取る |
+| 分離を待つ形のウィンドウ（vox-app） | `SeparationModelsWindow::open_for_separation`・`is_open`・`close`。ウィンドウは開閉だけを持ち、待ちと終わり方は `app/separation_flow.rs` が決める（下の「分離のジョブと結果の反映」） |
+
+### 分離のジョブと結果の反映（f226）
+
+画面の決まりは [spec.md](spec.md) の `## 自動解析` の `### ボーカル分離` による。vox-core は、始めろと言われた分離だけを動かす。始めるかの判断（対応する Windows、別に用意したボーカル、モデルの待ち）は vox-app が持つ。
+
+- ジョブは `JobKind::SeparateVocals`（定義は `SeparationJob`。`separation_job.rs`）で、行の名前はオリジナル音源のトラックの名前（始めた時点）。本体のスレッドの接頭辞は `separation-job`。進捗の段階と重みは、使う直前のモデルの検証 2、分離 92、ボーカルの配置 1・1・1、カラオケの配置 1・1・1 で、99% を上限とする（100% は `finish` だけ）。
+- 本体の順は、(1) 順番の錠（`SeparationOrder`。`Session` が持ち、分離のプロセスを同時に 1 つにする。待つ間もキャンセルを見る）、(2) `ModelFiles::check_before_use`、(3) 一時ファイル 3 つ（入力と出力 2 つ）の登録と `sources\` の作成、(4) `VocalSeparator::separate`、(5) ボーカル、カラオケの順の `GeneratedIntake::place` である。一時ファイルは、成功、失敗、キャンセル、panic のどれでも、ワーカーがその場で消して返す。消せなければログに残し、掃除に任せる。
+- CPU でのやり直しは、CPU でも動くモデルを GPU で動かして `SeparationError::Gpu` か `Other` で失敗したときの 1 回だけである。出力を消してから始め、進捗は、それまでに届いた割合の続きに残りを写す。
+- 失敗は `SeparationFailure`（`ProgramMissing`・`SourceUnreadable`・`TooLong`・`WriteFailed`・`GpuOnlyModel`・`Other`）にして `SessionEvent::SeparationFailed` で知らせ、vox-app が文を選ぶ。使う直前の検証でモデルが壊れていたときは `report_unusable_model` を呼ぶ。この結果は、キャンセルの後も捨てない。
+- `Session` の口（`separation_session.rs`）は `start_separation`、`separation_status`、`auto_analyzes` である。`start_separation` は、分離が動いている（キャンセルを要求したものは除き、ドラッグの終わりを待つ結果は含む）か、そのオリジナル音源のトラックがないか、GPU を調べ終わっていなければ始めない。プロセスを始めずに分かる失敗（音源を読めない、入力の一時 WAV が 4 GB を超える、セッションのフォルダがない）は、ジョブを始めず、次の `poll` で知らせる。
+- 成功した結果は、`accept_placed` で 2 つを登録し、`Command::ApplySeparation { track, source, vocals, instrumental }`（トランザクションで受けない。1 つの履歴）を適用する。最後に commit した版に対象のトラックと音源の組がなければ捨てる。トランザクションの最中は `held_separation` が `PlacedSource` のまま持ち、commit の後に反映する。`discard_transaction` と差し替えでは捨てる。失敗は、対象があるときだけ知らせる。
+- 前の結果の見分け（`separated_tracks`）、別に用意したオリジナルボーカルの有無（`has_prepared_original_vocal`）、コマンドの適用（`apply_separation`）は `separation_result.rs` にある。
+- やめる条件は、版を積むたび（`apply_now` と `commit_transaction`）に調べる。最後に commit した版に対象のトラックと音源の組がなければ、動いている分離をキャンセルする。版を積むとやり直す側が消えるので、この 1 つの条件が「削除」「差し替え」「履歴のどの版にもない」を満たす。「元に戻す」と「やり直す」だけでは調べない。差し替え（`Session::install`）では種類でキャンセルする。
+- vox-app の待ちは `app/separation_flow.rs` の `SeparationWait`（対象のトラックと音源、手で始めたか、ウィンドウを開いたか）が持つ。自動の開始は `SessionEvent::TrackAdded` で行い、`SessionConfig::auto_analyze` に従う。待ちは、`logic_pass` が `poll` の結果を取り込んだ後に毎回 `advance_separation_wait` で今の状態から進めるので、最小化の間も進む。差し替えでは `reset_for_replacement` が空にする。
+- 分離に対応する Windows の判定は、vox-app の `separation_support.rs` の `supports_separation`（メジャー番号が 10 以上で、かつビルド番号が 19045 以上。版を得られないときは対応する）で行う。`VoxApp::separation_supported` が、呼ぶたびに `OsFeatures::windows_version` を読む。vox-core と vox-separator は判定しない。モデルのウィンドウの `open` と `show` には引数で渡し、偽なら GPU を調べない。
+- ②-1 の状態と描画は `guide_original_step.rs`（`original_step`・`show_original_step`）、「解析」と ②-1 の押せる条件と理由は `VoxApp::separation_availability`、参照切れの文の選び方は `VoxApp::missing_hint` にある。
 
 ### 開発のときに分離を動かす手順
 
@@ -770,18 +786,14 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
    cargo build -p vox-separator
    ```
 
-2. `dxcompiler.dll` を NuGet の `Microsoft.Direct3D.DXC` 1.8.2502.8 から取り出して置く。最後の行の値が、ADR 0058 の SHA-256（`f79943b02f73b621421b58a569fd6ee120d0023fb6bfa23844ecad6b00d6a295`）と同じことを確かめる。
+2. `onnxruntime.dll` と `dxcompiler.dll` を取り寄せて、同じ `target\debug` に写す。 名前、版、入手元、SHA-256 は `packaging/separator-dlls.json` にあり、SHA-256 が合わないと失敗する。
 
    ```powershell
-   $package = Join-Path $env:TEMP 'dxc-1.8.2502.8'
-   Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/1.8.2502.8 -OutFile "$package.zip"
-   Expand-Archive "$package.zip" $package
-   Copy-Item "$package\build\native\bin\x64\dxcompiler.dll" target\debug
-   (Get-FileHash target\debug\dxcompiler.dll -Algorithm SHA256).Hash.ToLower()
+   pwsh scripts/get-package-dlls.ps1 -Destination target\debug
    ```
 
-3. `onnxruntime.dll` は自前でビルドし、同じ `target\debug` に置く。指定と 2 か所の変更は、[ADR 0058](adr/0058-onnxruntime-webgpu.md) の `#### DLL の入手元とビルド` による。確認に使った DLL は、リポジトリにも公開の場所にもないので、各自で作る。
-4. モデルのファイルを、リポジトリの外の、モデルごとのフォルダに置く。URL は `https://huggingface.co/<配布元>/resolve/<版>/<ファイル名>` で、配布元、版、ファイル名、大きさ、SHA-256 は `SEPARATION_MODELS`（[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧` と同じ値）にある。蒸留版の例は次のとおり。本家版も、同じ形で別のフォルダに置く。
+   `onnxruntime.dll` の置き場所は、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にある。
+3. モデルのファイルを、リポジトリの外の、モデルごとのフォルダに置く。URL は `https://huggingface.co/<配布元>/resolve/<版>/<ファイル名>` で、配布元、版、ファイル名、大きさ、SHA-256 は `SEPARATION_MODELS`（[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧` と同じ値）にある。蒸留版の例は次のとおり。本家版も、同じ形で別のフォルダに置く。
 
    ```powershell
    $model = Join-Path $env:LOCALAPPDATA 'utattemix-dev\models\distilled'
@@ -792,7 +804,7 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
    }
    ```
 
-5. アプリを通さずに確かめるときは、直接呼ぶ。`probe` は使う GPU を 1 行の JSON で返す。`separate` の `--input` は分ける曲の WAV、`--origin` は出力のチャンクに入る 64 桁の 16 進で、手で呼ぶときは何でもよい。出力のフォルダは先に作っておく。
+4. アプリを通さずに確かめるときは、直接呼ぶ。`probe` は使う GPU を 1 行の JSON で返す。`separate` の `--input` は分ける曲の WAV、`--origin` は出力のチャンクに入る 64 桁の 16 進で、手で呼ぶときは何でもよい。出力のフォルダは先に作っておく。
 
    ```powershell
    target\debug\vox-separator.exe probe
@@ -808,7 +820,7 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
 | オーディオコールバック | ミキシング、エフェクト、レンダリング済みバッファの読み出し | メモリ確保・解放、ロック、ファイルI/O、ログ出力 (ただし、コールバックが panic したときの panic のログ 1 行だけは例外。 `## エラー処理`) |
 | 分離プロセス | ボーカル分離 | — |
 
-- ワーカープールは、vox-core が作る rayon のスレッドプール1つで、アプリで共有する。ジョブ（読み込み、プロジェクトを開く、再リンク、解析、テンポとキーの判定、歌い出しの探索、ピッチマークだけを求める、書き出し、GPU の調べ、分離モデルのダウンロード）の本体は、今のとおり1ジョブ1スレッドで動かし、重い計算（解析のフレームの計算、テンポとキーの判定の計算、歌い出しの探索、書き出しの足りない音のレンダリングとピッチマーク）だけをワーカープールに出す。解析が長くかかっても、読み込みのジョブの開始は待たされない。レンダリングのジョブ（`RenderJobs`。ジョブの一覧 `JobKind` には入れない）も、同じワーカープールに出す（`## レンダリングとキャッシュ`。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。波形ピーク・保存をワーカープールに載せるかは、それぞれを作るときに決める（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。UI スレッドではレンダリングしない（[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。ジョブの進捗・キャンセル・panic の捕捉・結果の受け渡しは、vox-core の共通の部品（`JobDefinition`・`JobContext`）が行い、種類ごとの定義は、本体・進捗の段階と重み・結果の型・反映の処理を持つ。
+- ワーカープールは、vox-core が作る rayon のスレッドプール1つで、アプリで共有する。ジョブ（読み込み、プロジェクトを開く、再リンク、解析、テンポとキーの判定、歌い出しの探索、ピッチマークだけを求める、書き出し、GPU の調べ、分離モデルのダウンロード、ボーカルの分離）の本体は、今のとおり1ジョブ1スレッドで動かし、重い計算（解析のフレームの計算、テンポとキーの判定の計算、歌い出しの探索、書き出しの足りない音のレンダリングとピッチマーク）だけをワーカープールに出す。解析が長くかかっても、読み込みのジョブの開始は待たされない。レンダリングのジョブ（`RenderJobs`。ジョブの一覧 `JobKind` には入れない）も、同じワーカープールに出す（`## レンダリングとキャッシュ`。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。波形ピーク・保存をワーカープールに載せるかは、それぞれを作るときに決める（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。UI スレッドではレンダリングしない（[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。ジョブの進捗・キャンセル・panic の捕捉・結果の受け渡しは、vox-core の共通の部品（`JobDefinition`・`JobContext`）が行い、種類ごとの定義は、本体・進捗の段階と重み・結果の型・反映の処理を持つ。
 - ワーカープールは、`WorkerPool`（vox-core の `worker_pool.rs`）が持つ rayon のスレッドプール1つで、`Session` と `Playback` が `Arc<WorkerPool>` で共有する（解析・テンポとキーの判定・歌い出しの探索・ピッチマークを求めるジョブとレンダリングで1つ）。書き出しの音を作る計算（`ExportContent::render`。`## レンダリングとキャッシュ` の 9）も、同じプールを使う。プールは起動時には作らず、最初に要るとき（`WorkerPool::get` の最初の呼び出し。最初の解析・テンポとキーの判定・歌い出しの探索・ピッチマークだけを求めるジョブのどれかを始めるときか、最初のレンダリングのジョブを出すときか、書き出しの音を作る計算がピッチマークを求めるかレンダリングを出すとき）に1回だけ作る。スレッドの数は `max(1, available_parallelism − 1)`（`available_parallelism` が失敗したら1）で、スレッドの名前は `analysis-pool-{index}` とする（レンダリングも載るが、名前は変えない。判断は `docs/thoughts/2026-12-13-f048-plan-decisions.md`）。作れなかったときは、プールを持たないまま（`None`。作り直さない）ジョブを始め、解析のジョブが失敗を返す（失敗の文が出る）。ピッチマークだけを求めるジョブも失敗を返す（ログだけで、画面には出さない）。レンダリングのジョブは失敗の結果を返し、ログに残すだけで、画面に出さない。書き出しの音を作る計算は、ピッチマークか足りないレンダリングを作る必要があるとき、`ExportAudioError::RenderFailed` を返してログに残す。解析のジョブの本体は `ThreadPool::install` の中で `analyze_vocal` を呼び、並列の計算をこのプールで動かす。解析のジョブの本体のスレッドの名前は `analysis-job-{ジョブの識別子}` とする。レンダリングのジョブは、`ThreadPool::spawn` でプールに出す。`spawn` に渡した処理が panic すると、panic handler を設定していないプールでは既定でプロセスが止まるため、処理の中でレンダリングを `std::panic::catch_unwind` で包み、panic も失敗の結果として UI スレッドに返す。結果は `crossbeam-channel` で返し、ドキュメントの差し替えで世代（`epoch`）を進めて、差し替えの前に出したジョブの結果を捨てる。
 - 解析のジョブ（`JobKind::Analyze`）は、共通の部品（`JobDefinition`・`JobContext`）で作り、1トラックにつき1つとする。同じトラックの解析のジョブが動いている間は、そのトラックの新しい解析のジョブを始めない。どのトラックのジョブかは、`TrackId` と音源の内容のハッシュ (`SourceHash`) の組で決め、相手にするのは組が同じ歌ってみたボーカルのトラックだけとする（追加を元に戻すと、同じ `TrackId` が別の音源や別の役割のトラックに使われるため）。解析が動いているか・進み具合・失敗の知らせ・結果の反映は、すべてこの照合による。vox-analysis は vox-core に依存しないため、進捗の報告とキャンセルの確認は `AnalysisProgress` のトレイトで受け、vox-core が実装する。画面に出す進捗は、次の 2 つで読む（どちらもジョブの `entry.percent` を、ステータス表示の行と同じ値として読む）。`JobHost::active_percent_of` は、条件に合う最初のジョブの進捗（0〜100）を返す。キャンセルを要求したジョブは除く（`any_active_of` と同じ条件）。`Session::analysis_percent(track)` は、それを使い、最後に commit した版のトラック `track` を相手とする解析のジョブの進捗を返す。動いていない（キャンセルを要求したジョブを含む）ときは `None`。
 - 解析を自動で始めるのは、読み込みのジョブが歌ってみたボーカルのトラックを加えたとき、プロジェクトを開くジョブ（復旧を含む）が完了してドキュメントを差し替えたとき（解析結果のないトラックごと）、再リンクが完了したとき（そのソースを参照する、解析結果のないトラックごと）である。いずれも、音源が参照切れでなく、そのトラックの解析のジョブが動いていない場合に限る。読み込みで歌ってみたボーカルのトラックを加えて解析を新しく始めたときは、編集履歴のどの版（元に戻す側とやり直す側の両方）にも組が同じ歌ってみたボーカルのトラックがない解析のジョブを、すべてキャンセルする（止まるのは待たない）。元に戻しただけではキャンセルせず、動いている解析をそのまま使う読み込みでもキャンセルしない。解析の結果は、完了の時点の版にそのトラック（同じ `TrackId` で同じソースの歌ってみたボーカル）があるときだけ反映し、なければ捨てる。失敗は、同じ条件のときだけ知らせる。ドキュメントの差し替えでは、動いている解析のジョブをすべてキャンセルする（[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
@@ -1123,7 +1135,7 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
   - 役割の名前に `OriginalKaraoke` を加える。
   - `project.json` の `sources[]` の各項目に `generated` を加える（鍵の順は `hash`、`path`、`sample_rate`、`channels`、`frames`、`generated`）。`null` か `{"from": 分離元の音源のハッシュ（64 桁の小文字の 16 進）, "model": モデルの識別子}`。
   - 版10の読み込みで不正とするもの（プロジェクトを開けない）：`generated` の鍵がない、`null` でもオブジェクトでもない、`from` がないか 64 桁の小文字の 16 進でない、`model` がないか文字列でないか空。知らない鍵は無視する。知らないモデルの識別子は不正にしない（モデルの一覧が後で変わっても開けるようにする）。書く側も `model` が空の印は書かず、保存を失敗（`SaveError::WriteFailed`）にする。
-  - 印は音源の登録（`SourceRegistry`。`### 音源（Source）`）に付き、Undo の対象でなく、`history.bin` には書かない。印のある音源（中に置く音源）の `path` は、`project.json` には相対パス `sources\<ハッシュ>.wav` を書き、開くときは使わない（下の「中に置く音源の扱い」。版の番号と読み込みの検査は変えない）。画面の操作で印が付くことはない（印を付けるのは、分離の結果の受け口だけで、呼ぶ画面はまだない）。
+  - 印は音源の登録（`SourceRegistry`。`### 音源（Source）`）に付き、Undo の対象でなく、`history.bin` には書かない。印のある音源（中に置く音源）の `path` は、`project.json` には相対パス `sources\<ハッシュ>.wav` を書き、開くときは使わない（下の「中に置く音源の扱い」。版の番号と読み込みの検査は変えない）。印を付けるのは分離の結果の受け口だけで、分離のジョブ（`## ボーカル分離`）が呼ぶ。
   - 移行：`migrate_project_v9_to_v10`・`migrate_history_v9_to_v10`（`crates/vox-io/src/project.rs`。`Migrations::default()` の2つの列の末尾に足す）で、`project.json` の `sources[]` の各項目に `"generated": null` を加える。トラックと `history.bin` の中身は変えない。版1〜8は版9を経て版10にする。自動保存と復旧も同じ形式と移行を使う。
   - 版10で保存したプロジェクトは、版9までのアプリでは今の版より新しい版として開けない（`OpenError::NewerVersion`）。版9までのプロジェクトは、新しいアプリで版10に移行して開ける。
 - 解析結果のファイルの扱い（[ADR 0019](adr/0019-analysis-storage-and-cache.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）：
@@ -1158,12 +1170,12 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
     - 掃除を始めた後に参照が増えた音源（分離の結果の登録、読み込みの完了、ドキュメントの差し替え）には、掃除がどちらも終わるまで印を付ける。差し替え（`Session::install`）では、差し替えた後の編集履歴の全版が参照する音源に付ける（復旧の直後の強制の自動保存が、掃除より先に排他を取って音源を写すことがあるため）。
   - 排他：保存先の側は保存と同じ `lock_folder(<プロジェクト>)`、セッションの側は `lock_folder(<セッション>\sources)` を取り、置く、写す、掃除を同時に行わない。入れ子にしない。
   - 差し替えと終了：保存先の側の掃除が動いている間は、開くと復旧の結果の差し替えを待つ（`can_replace_now` が偽。その間も `has_running_jobs` は真）。vox-app は、掃除が終わってから変更の有無を確かめる。新規プロジェクトは待たない。終了は、セッションの側の掃除が終わるのを待ってから、セッションのフォルダを消す（`source_cleanup_running`）。保存先の側の掃除は待たない。
-  - 分離の結果の受け口（`generated_intake.rs`。分離のジョブ f226 が使う。今は呼ぶ所がない）：
+  - 分離の結果の受け口（`generated_intake.rs`。分離のジョブが使う）：
     - `Session::generated_intake` は、自分のセッションのフォルダと `session.lock` がなければ `None`（分離を始める前に尋ねる）。
-    - `GeneratedIntake::separation_file` は、セッションの `sources\` の下の分離の一時ファイルの場所を登録して返す（番号は起動の間で重ならない。ファイルは作らない。`SeparationFile` を捨てると登録を返す）。`create_folder` は `sources\` を作る。
+    - `GeneratedIntake::separation_file` は、セッションの `sources\` の下の分離の一時ファイルの場所を登録して返す（番号は起動の間で重ならない。ファイルは作らない。`SeparationFile` を捨てると登録を返す）。`create_folder` は `sources\` を作る。`remove_separation_file` は、分離の一時ファイルを消す（消せなければログに残す）。
     - `GeneratedIntake::place`（ワーカー）は、渡された WAV のハッシュを求め、そのハッシュに印（`SourceHold`）を付ける。参照切れでない中に置く音源として登録され、読む場所にファイルがあれば、何も置かない。そうでなければ、セッションの `sources\` に写し、読み込みと同じ確かめをして分離の印を付ける。渡された WAV は変えない。
     - `Session::accept_placed`（UI スレッド）は、結果を受け取って `AcceptedSource` を返す。`sources\` に置いた結果（`Placed::New`）は、登録のないハッシュなら登録するだけである（未保存の変更は、続くトラックの追加が作る）。登録済みなら、読む場所をセッションのファイルへ替え、印がなければ付け、参照切れは直して、未保存の変更ありにする（「元に戻す」の回数は増やさない）。今あるものを使う結果（`Placed::Existing`）は何も変えず、差し替えた後でもう登録がなければ `None`。
-    - f226 で守ること：分離のジョブの種類を、差し替え（`Session::install`）でキャンセルする対象に加える（`accept_placed` は、置いた結果を差し替えた後の登録簿にも登録するため）。`AcceptedSource` は、トラックの追加が確定するか結果を捨てるまで持つ。
+    - 分離のジョブは、差し替え（`Session::install`）でキャンセルする（`accept_placed` は、置いた結果を差し替えた後の登録簿にも登録するため）。`AcceptedSource` は、トラックの追加が確定するか結果を捨てるまで持つ。
   - 既知の点：
     - 掃除が守る自動保存の参照は、自分のセッションのものだけである。復旧せずに残したほかのセッションだけが参照する、プロジェクトの音源は守らない。
     - 場所の比較は文字の比較なので、ジャンクションや `subst` の別名は同じ場所とみなさない。
@@ -1210,8 +1222,8 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
   - panic: vox-app の `main` が、購読者を設定した後に `vox_core::panic_log::install` で、プロセス全体の panic のフックを 1 つだけ入れる。 フックは、panic したスレッドの購読者に、内容 (`&str` か `String` のときだけ。 フィールド名は `panic_message`) と、位置 (ソースのファイル名と行) を ERROR の行 1 行で書き、前からあるフックを続けて呼ぶ (開発用のビルドでは、今までどおり標準エラーにも出る)。 ログの書き込み中に起きた panic でフックに入り直しても止まらないよう、スレッドごとの印で 2 回目を飛ばす。 ワーカーの panic は、ジョブの共通の部品が書く「捕まえた」という行と合わせて 2 行になり、ジョブの失敗の扱いは変わらない。
   - 待ち: フックが書き終えるのを待つのは、`install` を呼んだスレッド (UI スレッド) の panic だけで、最大 2 秒とする。 ワーカーとオーディオコールバックなどほかのスレッドでは待たない。 ログの書き込みが止まっていても、待ちは 2 秒で終わり、止まったままにならない。 ただし、UI スレッドの panic で書き込みが止まっているときは、フックの待ち (最大 2 秒) の後、panic が `main` まで巻き戻って `LogGuard` が drop されるときにもう一度待つので、最悪でおよそ 4 秒かかる。
 - オーディオコールバックの panic は、ただ 1 つの例外として、同じフックが ERROR の行を書く。 書き終えるのは待たない。 コールバックからログを出さない決まりは、再生中に音を途切れさせないためのものだが、panic した時点で、その再生はすでに続けられない。 panic の仕組みもメモリを確保するので、守るべき性質はもう失われていて、記録がなければ、突然音が止まった理由を知る方法がない。 正常な処理と、キューで知らせる異常では、これまでどおりコールバックからログを出さない。 開発用のビルドでは、コールバックの中の確保を assert_no_alloc が見つけると、その場でプロセスが止まるため、ログに残らないことがある。 配布する版ではこの検出は働かない ([ADR 0024](adr/0024-core-tracing.md))。
-- Windows 向けのビルド (`x86_64-pc-windows-msvc`) は、C ランタイムを静的に入れる。 リポジトリ直下の `.cargo/config.toml` の `rustflags = ["-C", "target-feature=+crt-static"]` の 1 か所で指定し、普段のビルド、テスト、CI、配布で同じ設定を使う。 リリースの `utattemix.exe` は、Visual C++ のランタイム (`VCRUNTIME*.dll`) と `api-ms-win-crt-*` を読み込まないので、追加の部品を入れていない Windows でも起動できる。 環境変数 `RUSTFLAGS` を設定すると、`.cargo/config.toml` の `rustflags` より優先され、この指定が黙って外れるので、配るものを作るときは `RUSTFLAGS` を設定しない。
-- リリースのビルドは、黒い窓 (コンソール) を出さない。 `crates/vox-app/src/main.rs` の先頭の `#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]` による。 条件は「`debug_assertions` がなく、`test` でもない」で、`test` を外すのは、`cargo test --release` の出力を消さないためである。 手元の `cargo run --release` でも、黒い窓と標準エラーの文は出なくなる。 開発用のビルドでは今までどおり出る。 リリースで出なくなる標準エラーの内容 (panic の文、起動の失敗) は、上のログに残る。
+- Windows 向けのビルド (`x86_64-pc-windows-msvc`) は、C ランタイムを静的に入れる。 リポジトリ直下の `.cargo/config.toml` の `rustflags = ["-C", "target-feature=+crt-static"]` の 1 か所で指定し、普段のビルド、テスト、CI、配布で同じ設定を使う。 リリースの `utattemix.exe` は、Visual C++ のランタイム (`VCRUNTIME*.dll`) と `api-ms-win-crt-*` を読み込まないので、追加の部品を入れていない Windows でも起動できる。 `vox-separator.exe` にも同じ設定が当たる。 `onnxruntime.dll` は、ビルドの指定 `--enable_msvc_static_runtime` で静的に入れる。 Microsoft が配る `dxcompiler.dll` は、Windows 10 から OS の一部である UCRT (`api-ms-win-crt-*`) を読み込むが、Visual C++ のランタイムは読み込まない ([ADR 0064](adr/0064-separator-package.md))。 環境変数 `RUSTFLAGS` を設定すると、`.cargo/config.toml` の `rustflags` より優先され、この指定が黙って外れるので、配るものを作るときは `RUSTFLAGS` を設定しない。
+- リリースのビルドは、黒い窓 (コンソール) を出さない。 `crates/vox-app/src/main.rs` の先頭の `#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]` による。 条件は「`debug_assertions` がなく、`test` でもない」で、`test` を外すのは、`cargo test --release` の出力を消さないためである。 `crates/vox-separator/src/main.rs` にも同じ指定がある。 手元の `cargo run --release` でも、黒い窓と標準エラーの文は出なくなる。 開発用のビルドでは今までどおり出る。 リリースで出なくなる標準エラーの内容 (panic の文、起動の失敗) は、上のログに残る。
 
 ## 性能と動作環境の要件
 
@@ -1254,6 +1266,7 @@ main への push では、`.github/workflows/main.yml` が `scripts/decide-main-
 - Windows (x64) 向けの ZIP で配布する。 展開して `utattemix.exe` を開けば使える。 MSI インストーラーは後で決める。 判断は [ADR 0052](adr/0052-release-distribution.md)、ツールは `docs/tech-stack.md` を参照。
 - ZIP は GitHub の上で作る。 版のタグを push すると、ワークフロー (`.github/workflows/release.yml`) が検査とビルドを行い、下書きのリリースを作るまでを自動で行う。 公開は人が行う。
 - `scripts/build-package.ps1` は、配布する実行ファイルをビルドして、`dist/` に ZIP と照合用の値 (SHA-256) を作る。 `scripts/check-package.ps1 <ZIP のパス>` は、ビルドをせずに、その ZIP が配ってよい中身か (中身の一覧、追加の部品が要らないこと、フォルダの場所が入っていないこと、黒い窓を出さない設定) を確かめる。 手元と GitHub の上で同じスクリプトを使う。
+- ZIP には、ボーカルの分離の `vox-separator.exe`、`onnxruntime.dll`、`dxcompiler.dll` も入れ、`utattemix.exe` と同じフォルダに置く。 モデルは入れない。 DLL は `build-package.ps1` が `scripts/get-package-dlls.ps1` で取り寄せ、普段のビルド、テスト、CI は取りに行かない。 配る `onnxruntime.dll` は、手で起動するワークフロー (`.github/workflows/build-onnxruntime.yml`) で作る ([ADR 0064](adr/0064-separator-package.md))。
 - 公開の準備から公開の後までの手順は [release.md](release.md) に書く。
 
 ## フェーズごとの実装の要点

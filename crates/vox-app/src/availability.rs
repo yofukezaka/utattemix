@@ -18,6 +18,10 @@ pub const NO_SELECTION: &str = "音符を選ぶと使えます";
 pub const BOTH_STRENGTHS_OFF: &str = "補正の強さかタイミングの強さを選ぶと使えます";
 pub const SAVING: &str = "保存が終わると使えます";
 pub const OPENING: &str = "プロジェクトを開き終わると使えます";
+pub const NO_ORIGINAL: &str = "オリジナル音源を読み込むと使えます";
+pub const SEPARATING: &str = "ボーカルの分離が終わると使えます";
+/// 分離で作った音源が参照切れで、作り直せるときの説明。
+pub const SEPARATED_SOURCE_MISSING: &str = "分離した音声が見つからないか、読み込めません。 「解析」→「ボーカルを分離し直す」で作り直してください";
 pub const ANALYSIS_NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください";
 
 /// 押せるかどうかと、押せないときにホバーで出す理由。
@@ -123,6 +127,12 @@ mod tests {
             (NOT_YET, "今後のバージョンで使えるようになります"),
             (NO_VOCAL, "歌ってみたボーカルを読み込むと使えます"),
             (NO_KARAOKE, "カラオケ音源を読み込むと使えます"),
+            (NO_ORIGINAL, "オリジナル音源を読み込むと使えます"),
+            (SEPARATING, "ボーカルの分離が終わると使えます"),
+            (
+                SEPARATED_SOURCE_MISSING,
+                "分離した音声が見つからないか、読み込めません。 「解析」→「ボーカルを分離し直す」で作り直してください",
+            ),
             (
                 SOURCE_MISSING,
                 "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください",

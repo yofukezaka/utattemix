@@ -35,9 +35,10 @@ impl VoxApp {
         self.cache_settings.show(env.ctx, &mut self.session);
         // ウィンドウは別の層なので、終了の待ちの `ui.disable()` が効かない
         let enabled = !self.shutting_down();
-        if let Some(message) = self
-            .separation_models
-            .show(env.ctx, &mut self.session, enabled)
+        let supported = self.separation_supported();
+        if let Some(message) =
+            self.separation_models
+                .show(env.ctx, &mut self.session, enabled, supported)
         {
             self.errors.push(message);
         }

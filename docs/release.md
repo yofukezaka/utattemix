@@ -107,20 +107,69 @@ $LASTEXITCODE
 成功すると、1 つ目は最後の行に `dist` の中の ZIP の場所を出し、2 つ目は `合格: utattemix-0.1.0-windows-x64.zip` を出して、最後に `0` が出ます。 `dist/` には ZIP と `.sha256` のファイルができます。
 
 - 手元で作った ZIP は、配りません。 配る ZIP は GitHub の上で作ります ([ADR 0052](adr/0052-release-distribution.md) の「確かめた版」)。
+- `build-package.ps1` は、ボーカルの分離に使う DLL 2 つ (`onnxruntime.dll`、`dxcompiler.dll`) を `scripts/get-package-dlls.ps1` で取り寄せて、ZIP に入れます。 名前、版、入手元、SHA-256 は [packaging/separator-dlls.json](../packaging/separator-dlls.json) にあります。 取ったものは `target/package-dlls` に残り、SHA-256 が合えば取り直しません。 残っていないときは、ネットが要ります。 GitHub の上でも同じです。
+- `onnxruntime.dll` の置き場所は [ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にあります。
 - `build-package.ps1` を Ctrl+C で止めると、終了コードが 0 になることがあります。 止めたときは、終了コードで成功と判断しないでください (ZIP は残りません)。
 
 ### 配布のスクリプトやワークフローを変えたとき
 
-次の 4 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-release-workflow.ps1` は、`main.yml` か `scripts/decide-main-ci.ps1` を変えた PR と、examples か benches の `test` の指定を `Cargo.toml` に足した PR でも流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。
+次の 5 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-release-workflow.ps1` は、`main.yml` か `scripts/decide-main-ci.ps1` を変えた PR と、examples か benches の `test` の指定を `Cargo.toml` に足した PR でも流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。
 
 ```powershell
 pwsh scripts/test-package.ps1
+pwsh scripts/test-package-dlls.ps1
 pwsh scripts/test-release-scripts.ps1
 pwsh scripts/test-release-workflow.ps1
 pwsh scripts/test-decide-main-ci.ps1
 ```
 
 どれも、1 件ごとに `ok` (流さない件は `skip`) が出て、`NG` がなければ成功です。
+
+`vox-separator` の実行ファイル (引数、出力の書き方、`windows_subsystem`) を変えた PR では、次も流します。 CI のテストは debug の形だけなので、配る形 (コンソールの窓が出ない形) の実行ファイルの標準出力がパイプに届くことは、これでしか確かめられません。
+
+```powershell
+cargo test --release -p vox-separator --test executable
+```
+
+`test result: ok.` が出れば成功です。
+
+### 分離の DLL を作り直す、版を上げる
+
+版や作り方を変えて `onnxruntime.dll` を作り直すときの手順です。 [build-onnxruntime.yml](../.github/workflows/build-onnxruntime.yml) で作ります。
+
+1. 版を上げるときは、[packaging/onnxruntime/build.ps1](../packaging/onnxruntime/build.ps1) の版 (`$ortCommit` と道具の版)、同じフォルダの `no-dxc.patch`、Dawn の置き換えを直します。
+2. 試しに作ります。 成果物は残りません。 手で起動するワークフローは、main にあるものだけを起動できます。 DLL を作る段に約 69 分かかります (2026-12-30 の実行の値。 ジョブの制限は 350 分)。
+
+   ```powershell
+   gh workflow run build-onnxruntime.yml --ref <PR のブランチ>
+   gh run list --workflow build-onnxruntime.yml --limit 3
+   gh run watch <実行の ID>
+   gh run view <実行の ID> --log
+   ```
+
+3. 実行の記録を確かめます。 次が出ます。 読み込んではいけない DLL か、フォルダの場所があると、実行は失敗します。
+   - Visual Studio、MSVC、Windows SDK の版。 [ADR 0052](adr/0052-release-distribution.md) の `#### 確かめた版` の `windows-2022` の行と比べます。 違えば、下の「ビルドに使われた版と条項を確かめる」の手順 4 と同じ扱いにします。
+   - 大きさと SHA-256
+   - 通常と遅延の読み込みの DLL。 [scripts/check-package.ps1](../scripts/check-package.ps1) の一覧にないものがあれば、[ADR 0064](adr/0064-separator-package.md) の足し方で確かめてから足します。
+   - リンクの指定にある `.lib`。 部品が増えたか変わったときは、[ADR 0058](adr/0058-onnxruntime-webgpu.md) の部品の表、`licenses/dll-*.txt` を直します。
+4. ユーザーの了承を得てから、成果物を残して作ります。 公開リポジトリの成果物は、外から取れます。
+
+   ```powershell
+   gh workflow run build-onnxruntime.yml --ref <PR のブランチ> -f keep_artifact=true
+   gh run download <実行の ID> -n onnxruntime -D <新しい空のフォルダ>
+   ```
+
+   作るたびに SHA-256 が変わることがあるので、配るのは、この実行で取った DLL です。 中の `onnxruntime.dll.sha256` の値と、DLL の値が合うことを確かめます。 実行の記録は、手順 3 のとおりに確かめます。
+   取って値を確かめたら、成果物を消します。 コマンドは下の「試しの実行の成果物を消す」と同じですが、節 5 の確認を待たずに消します。
+5. DLL を置く前に、ライセンスの一覧を、置く DLL に合わせます。 置くときに、この一覧を一緒に付けるためです。
+   - 版を上げたときは、`packaging/separator-dlls.json` の `version` を直し、`licenses/dll-*.txt` の文を新しい版で確かめて、`含むもの:` の DLL の版を直します。 [crates/vox-app/tests/license_notices.rs](../crates/vox-app/tests/license_notices.rs) の、版を書いた期待値も直します。
+   - 部品が増えたか変わったときは、`licenses/dll-*.txt` の `対象:` の版と `確かめた場所:`、文も直します。
+   - 一覧を作り直し (`pwsh scripts/update-license-notices.ps1`。 `licenses/` の文の版が JSON の `version` と違うと失敗します)、`cargo test -p vox-app --test license_notices` が通ることを確かめます。
+   - `url` と `sha256` は、ここではまだ直しません。 このスクリプトが JSON と照らすのは DLL の名前と版だけなので、古いままでも作れます。
+6. DLL と、手順 5 の後の `THIRD-PARTY-NOTICES.txt` を、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` のとおりに置きます。
+7. `packaging/separator-dlls.json` の `url` と `sha256` を直し、ZIP を作って確かめ、節 5 の「ボーカルの分離の確認」をします。
+
+`dxcompiler.dll` の版を上げるときは、`separator-dlls.json` の `version`、`url`、`entry`、`sha256` を直し、読み込みの DLL を確かめてから、手順 5 の一覧の直しと、手順 7 の ZIP の確認をします。 Microsoft が配るものを取るので、手順 6 はありません。
 
 ### GitHub で作る (手での実行)
 
@@ -182,7 +231,7 @@ gh run view --job $job --log | Select-String 'Set up job.*(Image|Version|Include
 
 **3. ADR 0052 と比べる**
 
-- 版: ADR 0052 の `#### 確かめた版` の表の、GitHub の行と比べます。 比べるのは、Visual Studio の製品と年の版 (例: `Enterprise 2026`) と、Windows SDK の版 (例: `10.0.26100.0`) です。
+- 版: ADR 0052 の `#### 確かめた版` の表の、GitHub の `windows-latest` か `windows-2025` の行と比べます (`windows-2022` の行は、`onnxruntime.dll` を作るときのものです)。 比べるのは、Visual Studio の製品と年の版 (例: `Enterprise 2026`) と、Windows SDK の版 (例: `10.0.26100.0`) です。
 - 条項: ADR 0052 の `#### 条件と出典` の下に挙げた文書で読みます。
   - Visual Studio: 使われた製品のライセンスのページから文書を取り、ファイルの名前 (ADR に `Last Updated` の日付があれば、日付も) が ADR の記録と同じかを見ます。 `Distributable Code` の節を読み、ADR の表の条件と比べます。
   - Windows SDK: その版の SDK が入っているパソコンの `C:\Program Files (x86)\Windows Kits\10\Licenses\<版>\sdk_license.rtf` の `Distributable Code` の節を、ADR の表の条件と比べます。
@@ -236,6 +285,8 @@ gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/<成果物の ID>"
 | 音源の読み込みから書き出しまで | カラオケと歌の読み込み、自動補正、再生、WAV の書き出し。 書き出した WAV を、別のアプリで再生する |
 | ウイルス対策ソフトの反応 | ZIP と実行ファイルを、Windows の標準の対策ソフトで調べる。 開いたときと、書き出したときに止められない |
 | 新しい版への替え方 | 前の版の設定、ウィンドウの配置、自動保存、最近使ったプロジェクトの一覧がある状態で、新しいフォルダから開くと残っている |
+| ボーカル分離のモデルのウィンドウ | アプリを起動して、「設定」メニューの「ボーカル分離のモデル…」を開く。 黒い窓が出ず、注意の文と、蒸留版と本家版の作者・ライセンス・ダウンロード元、「ダウンロード」が表示される。 起動してから最初に開くと `vox-separator.exe probe` で GPU を調べるので、GPU の専用メモリが 6 GB 以上の PC では、少し待つと本家版を選べることも見る |
+| ボーカルの分離 | `vox-separator.exe` が入る版では、下の「ボーカルの分離の確認」をする |
 
 - 警告の文や操作が説明と違ったときは、[packaging/readme.txt](../packaging/readme.txt) の文を直します (準備の PR)。
 - 「違った」があったときや、直しが要るときは、9 の「タグを付ける前」のとおりに直して、やり直します。 直さずに既知の問題として公開するか、設計ステージに戻すかは、ユーザーが決めます (ウイルス対策ソフトが止めたときは、下の決まりに従います)。
@@ -272,9 +323,199 @@ gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/<成果物の ID>"
 | 音源の読み込みから書き出しまで | | |
 | ウイルス対策ソフトの反応 | | |
 | 新しい版への替え方 | | |
+| ボーカル分離のモデルのウィンドウ | | |
+| ボーカルの分離 (組ごとの結果は、「ボーカルの分離の確認」の形で別に貼る) | | |
 ```
 
-確認が終わったら、実装者 (AI) が、4 の「試しの実行の成果物を消す」を行います。 人は、確かめに使ったパソコンの `package.zip` と試しの ZIP を消します。
+### ボーカルの分離の確認
+
+**行う人**: 人
+
+組ごとの終了コードと時間を見るために、展開した ZIP の `vox-separator.exe` を PowerShell から直接動かし (手順 1〜4)、その後で、アプリの画面から分離できることを確かめます (手順 5)。 直接動かすときのモデルは、アプリの画面でダウンロードしたものを渡します。 この項目のコマンドは、Windows に最初から入っている Windows PowerShell (5.1) でも動きます。 開発用のツールを入れていない Windows では、こちらを使います。
+
+#### 確かめる組と環境
+
+| 組 | `--model` | `--device` | GPU の専用メモリ |
+| --- | --- | --- | --- |
+| 蒸留版の CPU | `melband-roformer-distilled-1` | `cpu` | 使わない |
+| 蒸留版の GPU | `melband-roformer-distilled-1` | `gpu` | 3 GB 以上が要る |
+| 本家版の GPU | `melband-roformer-full-1` | `gpu` | 6 GB 以上が要る |
+
+- 分離を確かめる Windows は、Windows 10 の 22H2 (10.0.19045) と Windows 11 です。 ほかの Windows は、分離の対象にしません ([ADR 0064](adr/0064-separator-package.md) の `### 古い Windows 10`)。
+- 蒸留版の CPU は、Visual C++ のランタイムのない Windows 10 (22H2) と 11 で確かめます。 片方しか用意できないときは、上の「確認の決まり」のとおりです。
+- GPU の 2 つの組は、GPU のある PC で確かめます。 GPU の組をランタイムのない環境で確かめていないときは、そのことを記録し、進めるかはユーザーが決めます。
+- **仮想マシンと Windows サンドボックスでは、Windows 10 (22H2) と 11 のどちらも、蒸留版の CPU だけを確かめます。** ソフトウェアの GPU での計算は、数時間かかっても終わらないことがありました ([ADR 0058](adr/0058-onnxruntime-webgpu.md) の「確認 4 の実行」)。 `vox-separator` はソフトウェアの GPU と専用メモリの足りない GPU を使わないので、`--device gpu` は終了コード 4 で終わる作りですが、仮想マシンでは確かめていません。
+- GPU のある PC で CPU の動きを確かめるときも、`--device cpu` を指定します。 本家版は CPU では動きません。
+- 蒸留版の CPU は、メインメモリを 2 GB より多く使います。
+
+#### 1. 準備
+
+ZIP をブラウザーでダウンロードしてエクスプローラーで展開し、PowerShell を開いて次を実行します。 `<...>` は置き換えます。 同じウィンドウで、下の手順まで続けて実行します。
+
+```powershell
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$app = '<展開した中の utattemix.exe があるフォルダ>'
+$song = '<分ける曲の WAV>'
+$work = Join-Path $env:TEMP 'utattemix-separate'
+$models = Join-Path $env:LOCALAPPDATA 'Utattemix\models'
+New-Item -ItemType Directory -Force "$work\out" | Out-Null
+$exe = Join-Path $app 'vox-separator.exe'
+```
+
+曲は [test-audio.md](test-audio.md) の方針に従います。 WAV は、モノラルかステレオにします。 音源とモデルは、リポジトリに入れません。
+
+Visual C++ のランタイムがないことを確かめます。 ない環境では、4 行とも `False` が出ます。
+
+```powershell
+Test-Path "$env:SystemRoot\System32\vcruntime140.dll"
+Test-Path "$env:SystemRoot\System32\vcruntime140_1.dll"
+Test-Path "$env:SystemRoot\System32\msvcp140.dll"
+Test-Path 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+```
+
+#### 2. モデルを置く
+
+展開した ZIP の `utattemix.exe` を起動し、「設定」メニューの「ボーカル分離のモデル…」で、確かめる組のモデルを選んで「ダウンロード」を押し、「ダウンロード済み」が出るまで待ちます (蒸留版は 219 MB、本家版は 464 MB)。 本家版は、GPU の専用メモリが 6 GB 以上の PC でだけ選べます。 アプリは、大きさと SHA-256 が合ったファイルだけを使える名前で置くので、下の SHA-256 の確認は要りません。
+
+ファイルは `%LOCALAPPDATA%\Utattemix\models\<モデルの識別子>` に置かれます。 手順 1 の `$models` はその 1 つ上を指し、フォルダの名前は `--model` の値と同じなので、下のコマンドはこのフォルダをそのまま `--model-dir` に渡します。
+
+画面を使わずに置くときは、次でダウンロードします (合わせて約 680 MB)。 画面のダウンロードが失敗してこちらを使うときは、失敗したことを記録します。 `curl` ではなく `curl.exe` と書きます。
+
+```powershell
+$models = Join-Path $work 'models'
+New-Item -ItemType Directory -Force "$models\melband-roformer-distilled-1", "$models\melband-roformer-full-1" | Out-Null
+$base = 'https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62'
+foreach ($name in 'duality_student_core_t1100.onnx', 'duality_student_core_t1100.onnx.data') {
+    curl.exe --fail --location --output "$models\melband-roformer-distilled-1\$name" "$base/$name"
+}
+$base = 'https://huggingface.co/audiojs/mel-roformer/resolve/c1aba02c00a0bee852d6754fe6ede8164f90a4b3'
+curl.exe --fail --location --output "$models\melband-roformer-full-1\mel-roformer.fp16.onnx" "$base/mel-roformer.fp16.onnx"
+Get-ChildItem "$models\*\*" | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+```
+
+`curl.exe` で取ったときは、最後の行の値が、次と合うことを確かめます (正本は [design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧`)。
+
+| ファイル | SHA-256 |
+| --- | --- |
+| `duality_student_core_t1100.onnx` | `0198c50e408bf040522aa1b12042628e3218c61c958f06fdc9bb1aad9465a594` |
+| `duality_student_core_t1100.onnx.data` | `d7bea7fae93748cbc210208b8b9728dc274e1cc9e0bdad852ad08294ee1c335b` |
+| `mel-roformer.fp16.onnx` | `adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef` |
+
+#### 3. 分離する
+
+初めに、使う GPU を調べます。
+
+```powershell
+& $exe probe | Out-Host
+$LASTEXITCODE
+```
+
+`{"adapter":{"dedicated_bytes":...,"name":"..."},"type":"gpu"}` の 1 行と `0` が出ます。 使える GPU がないときは、`adapter` が `null` です。
+
+続けて、3 つの組を順に動かします。 GPU を使わない環境では、1 つ目だけを実行します。
+
+```powershell
+function Invoke-Separation($name, $model, $device) {
+    $time = Measure-Command {
+        & $exe separate --model $model --model-dir "$models\$model" --device $device --origin ('0' * 64) --input $song --vocals "$work\out\$name-vocals.wav" --instrumental "$work\out\$name-instrumental.wav" | Out-Host
+    }
+    "${name}: 終了コード $LASTEXITCODE、$([int]$time.TotalSeconds) 秒"
+}
+Invoke-Separation distilled-cpu melband-roformer-distilled-1 cpu
+Invoke-Separation distilled-gpu melband-roformer-distilled-1 gpu
+Invoke-Separation full-gpu melband-roformer-full-1 gpu
+```
+
+- 成功すると、進み具合の行 (`"type":"progress"`) の後に `{"type":"done"}` が出て、終了コードは `0` です。 `$work\out` にボーカルとカラオケの WAV ができるので、聴いて確かめます。
+- 失敗すると、`"type":"error"` の行が出ます。 終了コードは、1 (その他)、2 (呼び方)、3 (モデル)、4 (GPU)、5 (入力)、6 (出力)、7 (DLL などの実行の部品) です。
+- 出力のパイプ (`| Out-Host`) は外さないでください。 外すと、PowerShell は終わるのを待たず、終了コードも分かりません。
+
+#### 4. 黒い窓が出ないことを見る
+
+上の呼び方では、PowerShell のウィンドウを使うので、窓が出る形でも新しい窓は開きません。 次の呼び方で蒸留版の CPU をもう一度動かし、終わるまで黒い窓が出ないことを見ます。 最後に `0` が出れば、分離も成功しています。
+
+```powershell
+$arguments = "separate --model melband-roformer-distilled-1 --model-dir `"$models\melband-roformer-distilled-1`" --device cpu --origin $('0' * 64) --input `"$song`" --vocals `"$work\out\window-vocals.wav`" --instrumental `"$work\out\window-instrumental.wav`""
+(Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait).ExitCode
+```
+
+#### 5. アプリの画面から確かめる
+
+手順 1〜4 の後に行います。 確かめる人のダウンロード済みのモデルは消さずに、アプリの保存先を空のフォルダに替えて、モデルがない状態を作ります。 アプリは、モデル、設定、自動保存などを、環境変数 `LOCALAPPDATA` のフォルダに置きます。 次で替える値は、その PowerShell と、そこから起動したアプリだけに効きます。 手順 1 の `$models` は替える前の値から決めているので、手順 1〜4 より先には替えません。 手順 5 の後に手順 1〜4 をやり直すときは、`LOCALAPPDATA` が替わったままなので、PowerShell を開き直します。
+
+開いている Utattemix をすべて閉じてから、手順 1 と同じ PowerShell で次を実行します。 エクスプローラーから起動すると、いつもの保存先が使われるので、この手順では、起動し直すときも PowerShell から起動します。
+
+前に使った `$work\appdata` が残っているときは、先に次で消します。 `$work` が空のままだと別の場所を指すので、手順 1 で `$work` を設定した後に実行します。
+
+```powershell
+Remove-Item -Recurse -Force "$work\appdata"
+```
+
+```powershell
+$env:LOCALAPPDATA = Join-Path $work 'appdata'
+& "$app\utattemix.exe"
+```
+
+PowerShell を開き直したときは、次の全部を実行して、値を設定し直してから起動します。
+
+```powershell
+$app = '<展開した中の utattemix.exe があるフォルダ>'
+$work = Join-Path $env:TEMP 'utattemix-separate'
+$env:LOCALAPPDATA = Join-Path $work 'appdata'
+& "$app\utattemix.exe"
+```
+
+ガイドの「② もっと補正」を開いておきます。 どの分離でも、黒い窓が出ないことと、進み具合がステータス表示 (`ボーカルを分離しています: <トラック名> <n>%`) とガイドの ②-1 (`ボーカルを分離しています… <n>%`) に出ることを見ます。
+
+GPU を使えない環境 (仮想マシンなど) では、次の 1 だけを行います。 蒸留版が CPU で動くので、結果は蒸留版の CPU の行に書きます。
+
+1. **蒸留版の GPU (モデルがない状態から)**
+   1. 「トラック」メニューの「オリジナル音源を読み込む…」で、手順 1 の曲を読み込みます。 「ボーカル分離のモデル」のウィンドウが開きます。
+   2. 蒸留版が選ばれていることを見ます。 専用メモリが 6 GB 以上の GPU のある PC では、本家版が選べることも見ます (GPU を調べ終わるまで少し待ちます)。 次に「ダウンロード」を押します。 終わるとウィンドウが閉じ、分離が始まります。 本家版が選べなかったとき (GPU の調べに失敗していて、下のやり直しの文も出ずに、初めから CPU で動きます) と、②-1 に `GPU で分離できなかったため、CPU で分離しています… <n>%` が出たときは、蒸留版の GPU は「違った」とします。
+   3. 名前の終わりが「（ボーカル）」と「（カラオケ）」の 2 本のトラックが、ミュートで加わります。 ミュートを外して聴きます。
+   4. 「ファイル」メニューの「保存」で、`%TEMP%\utattemix-separate` (手順 1 の `$work`) に保存します。 アプリを閉じて起動し直し、「開く…」で開くと、分離は始まらず、同じ音が鳴ります。
+2. **本家版の GPU**: 「設定」メニューの「ボーカル分離のモデル…」で本家版を選んで「ダウンロード」を押し、「ダウンロード済み」が出たらウィンドウを閉じます。 「解析」メニューの「ボーカルを分離し直す」を選びます。 2 本のトラックの音が替わり、トラックは増えません。 終わったら「保存」します。
+3. **蒸留版の CPU**: アプリを閉じ、デバイス マネージャーで GPU を無効にして、蒸留版の下限 (専用メモリ 3 GB) に満たない GPU だけか、GPU がない状態にしてから起動し直します (アプリは、使える GPU を閉じるまで覚えています)。 専用メモリが 6 GB 以上の GPU のある PC では、「ボーカル分離のモデル」のウィンドウで本家版が選べないことを見ます。 保存したプロジェクトを開き、「解析」メニューの「ボーカルを分離し直す」を選びます。 本家版を選んだままでも、蒸留版で分離します。 終わったら聴きます。 **終わったら、GPU を有効に戻します。** この状態で画面が出ない PC では、上の「3. 分離する」の蒸留版の CPU の結果で代え、そのことを記録と完了の報告に書きます。
+
+#### 6. 記録する
+
+次の形を、Windows の版と環境ごとに 1 つ、公開の準備の Issue に貼ります (この項目を Issue #512 で確かめた分は、#512 のコメントに書きます。 #468 で確かめた分は、#468 のコメントに書きます)。 パソコンの名前、アカウント名、パス、曲名は書きません。
+
+```markdown
+## ボーカルの分離の確認の結果
+
+- 確かめた日:
+- Windows の版 (`winver` の表示):
+- ZIP の照合用の値:
+- 環境: 実際のパソコン / 仮想マシン / Windows サンドボックス
+- Visual C++ のランタイム: ない / ある
+- モデルの置き方: 画面でダウンロード / `curl.exe` (画面のダウンロードが失敗したときは、そのことも書く)
+- `probe` の行:
+
+| 組 | 終了コード | かかった時間 | 出力を聴いた結果 (よい / 違った / 確かめていない) | 気づいたこと |
+| --- | --- | --- | --- | --- |
+| 蒸留版の CPU | | | | |
+| 蒸留版の GPU | | | | |
+| 本家版の GPU | | | | |
+
+- 黒い窓: 出ない / 出た / 確かめていない
+
+| アプリの画面から | 結果 (よい / 違った / 確かめていない) | 気づいたこと |
+| --- | --- | --- |
+| 蒸留版の GPU (モデルがない状態から、ダウンロード、分離、保存、開き直し) | | |
+| 本家版の GPU (分離し直し) | | |
+| 蒸留版の CPU (分離し直し。 GPU を使えない環境では、ダウンロードから開き直しまで) | | |
+
+- 画面からの分離の黒い窓: 出ない / 出た / 確かめていない
+- 画面の進み具合 (ステータス表示とガイドの ②-1): 出る / 出ない / 確かめていない
+- 蒸留版の CPU の確かめ方: 画面 / 画面が出ないので「3. 分離する」の結果で代えた
+```
+
+終わったら、アプリを閉じて `Remove-Item -Recurse -Force $work` を実行し、出力、`curl.exe` で取ったモデル、手順 5 の保存先とプロジェクト (そこにダウンロードしたモデルを含む) を消します。 手順 2 で画面からダウンロードしたモデルは、いつもの保存先に残ります。 要らなければ、エクスプローラーから起動したアプリで、ウィンドウの「削除」で消します。 前から持っていたモデルは消しません。
+
+### 確認が終わった後
+
+上の表の確認と、「ボーカルの分離の確認」の両方が終わってから、実装者 (AI) が、4 の「試しの実行の成果物を消す」を行います。 人は、確かめに使ったパソコンの `package.zip` と試しの ZIP を消します。 分離の確認でも同じ ZIP を使うので、先に消しません。
 
 ## 6. タグと下書き
 

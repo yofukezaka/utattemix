@@ -179,20 +179,43 @@ function Get-Apache([string]$Marker) { "$Marker`n$apachePhrases" }
 function Get-Bsd3([string]$Marker) { "$Marker`n$bsd3Phrases" }
 function Get-Unicode([string]$Marker) { "$Marker`nUNICODE LICENSE V3" }
 
+# 配布物に入れる DLL の一覧 (packaging/separator-dlls.json) と、その DLL に当たる Microsoft の条件の文を置く。
+# $Dlls は @{ name; version } の並び
+function Set-DllList($Fixture, [object[]]$Dlls) {
+    Set-TextFile (Join-Path $Fixture.Root 'packaging/separator-dlls.json') (ConvertTo-Json -InputObject @($Dlls) -Depth 3)
+    Set-TextFile (Join-Path $Fixture.Root 'licenses/ms-separator-dlls.txt') "対象: 分離の部品`n確かめた場所: https://example.invalid/ms-dll`n確かめた日: 2026-12-30`n---`n分離の部品の説明`n"
+}
+
+# licenses/ に置く DLL の部品の文。 $Notes は、見出しに足す `注記:` の行
+function Add-DllText($Fixture, [string]$FileName, [string]$Target, [string]$Contained, [string]$License, [string]$Body, [string[]]$Notes = @()) {
+    $lines = @('種類: DLL', "対象: $Target", "含むもの: $Contained", "ライセンス: $License", "確かめた場所: https://example.invalid/$FileName") +
+        @($Notes | ForEach-Object { "注記: $_" })
+    Set-TextFile (Join-Path $Fixture.Root "licenses/$FileName") (($lines -join "`n") + "`n---`n$Body`n")
+}
+
+function Get-Ncsa([string]$Marker) { "$Marker`nUniversity of Illinois/NCSA`nOpen Source License`n`nRedistributions in binary form must reproduce the above copyright notice." }
+function Get-Bsl([string]$Marker) { "$Marker`nBoost Software License - Version 1.0 - August 17th, 2003`n`nPermission is hereby granted, free of charge, to any person or organization`nobtaining a copy of the software." }
+
 # cargo を作り物に差し替えて、-PackagesFile なしで流す。 tree は行をそのまま返し、metadata は作り物のクレートを返す
-function Invoke-WithFakeCargo($Fixture, [string[]]$TreeLines) {
+function Invoke-WithFakeCargo($Fixture, [string[]]$TreeLines, [string[]]$SeparatorTreeLines = @()) {
     $directory = Join-Path $Fixture.Root '../fake-cargo'
     $packages = @(
         @{ name = 'vox-app'; version = '0.1.0'; license = 'MIT'; source = $null; manifest_path = (Join-Path $Fixture.Root 'Cargo.toml') }
+        @{ name = 'vox-separator'; version = '0.1.0'; license = 'MIT'; source = $null; manifest_path = (Join-Path $Fixture.Root 'Cargo.toml') }
         foreach ($package in $Fixture.Packages) {
             @{ name = $package.name; version = $package.version; license = $package.license; source = 'registry+https://example.invalid'; manifest_path = (Join-Path $package.directory 'Cargo.toml') }
         }
     )
     Set-TextFile (Join-Path $directory 'tree.txt') (($TreeLines -join "`n") + "`n")
+    Set-TextFile (Join-Path $directory 'tree-separator.txt') (($SeparatorTreeLines -join "`n") + "`n")
     Set-TextFile (Join-Path $directory 'metadata.json') (ConvertTo-Json -InputObject @{ packages = $packages } -Depth 4)
     Set-TextFile (Join-Path $directory 'cargo.ps1') @'
 if ($args[0] -eq 'tree') {
     Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tree.txt') -Encoding utf8
+    # 本物の cargo tree と同じく、vox-separator の依存は -p で名指ししたときだけ出る
+    if ($args -contains 'vox-separator') {
+        Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tree-separator.txt') -Encoding utf8
+    }
 } else {
     Get-Content -LiteralPath (Join-Path $PSScriptRoot 'metadata.json') -Raw -Encoding utf8
 }
@@ -892,6 +915,111 @@ try {
         Add-LicenseText $f 'alpha-W3C-20150513.txt' 'alpha 1.0.0' 'W3C-20150513' $sun '種類: 追加の表示'
         Add-LicenseText $f 'alpha-SunPro.txt' 'alpha 1.0.0' 'SunPro' $w3c '種類: 追加の表示'
         Assert-Failure $f @('W3C-20150513 の許諾文でない', 'SunPro の許諾文でない')
+    }
+    # vox-separator だけが使うクレートも載り、2 つのパッケージが使うクレートは 1 行になる
+    Invoke-Case 'S44' {
+        $f = New-Fixture 's44'
+        Add-Crate $f 'shared' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-shared') }
+        Add-Crate $f 'only' '2.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-only') }
+        $result = Invoke-WithFakeCargo $f @('vox-app v0.1.0 (C:\work\vox-app)', 'shared v1.0.0') @('vox-separator v0.1.0 (C:\work\vox-separator)', 'only v2.0.0', 'shared v1.0.0 (*)')
+        Assert-True ($result.Code -eq 0) "失敗した: $($result.Output)"
+        $doc = [System.IO.File]::ReadAllText((Get-NoticesPath $f), $utf8)
+        Assert-Contains $doc "only 2.0.0 | MIT`nshared 1.0.0 | MIT`nRust の標準ライブラリ" 'クレートの行が違う'
+        Assert-Contains $doc 'text-only' 'vox-separator だけが使うクレートの文がない'
+    }
+
+    # DLL の部品の行と文。 行はクレートの後に、JSON の DLL の順、ファイルの名前の順で並ぶ
+    Invoke-Case 'S45' {
+        $f = New-Fixture 's45'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-alpha') }
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' }, @{ name = 'b.dll'; version = '2.0.0' })
+        Add-DllText $f 'dll-aaa.txt' 'Zeta 4.0' 'b.dll 2.0.0' 'Apache-2.0 AND MIT' ((Get-Apache 'text-zeta') + "`n" + $mitPhrases)
+        Add-DllText $f 'dll-zzz.txt' 'Part One と Two v3.0' 'a.dll 1.0.0' 'MIT' (Get-Mit 'text-part') @('ソース: https://example.invalid/source', 'パッチ: https://example.invalid/patch')
+        $doc = Get-Notices $f
+        $rows = @(
+            'alpha 1.0.0 | MIT'
+            'Part One と Two v3.0 (a.dll) | MIT'
+            'Zeta 4.0 (b.dll) | Apache-2.0 AND MIT'
+            'Rust の標準ライブラリ 1.100.1 | MIT OR Apache-2.0'
+        )
+        Assert-Contains $doc (($rows -join "`n") + "`n") 'DLL の行が違う'
+        Assert-Contains $doc "対象: Part One と Two v3.0`nソース: https://example.invalid/source`nパッチ: https://example.invalid/patch`n`ntext-part" '注記の付いた文がない'
+        Assert-Contains $doc "対象: Zeta 4.0`n`ntext-zeta" 'DLL の文がない'
+        Assert-Contains $doc "C ランタイムの説明`n`n分離の部品の説明`n`n$('=' * 80)" 'C ランタイムの文の後に、分離の部品の文がない'
+        Assert-NotContains $doc '含むもの' '見出しが文書に写った'
+    }
+
+    # DLL の版を JSON だけで上げると、古い文のファイルの名前を挙げて失敗する
+    Invoke-Case 'S46' {
+        $f = New-Fixture 's46'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.1' })
+        Add-DllText $f 'dll-part.txt' 'Part 3.0' 'a.dll 1.0.0' 'MIT' (Get-Mit 'text-part')
+        Assert-Failure $f @('licenses/dll-part.txt', 'a.dll の版は 1.0.0', '1.0.1')
+    }
+
+    # JSON にある DLL の文が 1 つもない
+    Invoke-Case 'S47' {
+        $f = New-Fixture 's47'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' }, @{ name = 'b.dll'; version = '2.0.0' })
+        Add-DllText $f 'dll-part.txt' 'Part 3.0' 'a.dll 1.0.0' 'MIT' (Get-Mit 'text-part')
+        Assert-Failure $f @('b.dll 2.0.0 の許諾文がない')
+    }
+
+    # JSON にない DLL を指す文
+    Invoke-Case 'S48' {
+        $f = New-Fixture 's48a'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' })
+        Add-DllText $f 'dll-part.txt' 'Part 3.0' 'a.dll 1.0.0' 'MIT' (Get-Mit 'text-part')
+        Add-DllText $f 'dll-ghost.txt' 'Ghost 1.0' 'ghost.dll 1.0.0' 'MIT' (Get-Mit 'text-ghost')
+        Assert-Failure $f @('licenses/dll-ghost.txt', 'ghost.dll', 'separator-dlls.json にない')
+
+        # JSON がないときも、DLL の文は使われない
+        $f = New-Fixture 's48b'
+        Add-DllText $f 'dll-ghost.txt' 'Ghost 1.0' 'ghost.dll 1.0.0' 'MIT' (Get-Mit 'text-ghost')
+        Assert-Failure $f @('licenses/dll-ghost.txt', 'ghost.dll', 'separator-dlls.json にない')
+    }
+
+    # DLL の文も、見出しのライセンスと中身を照合する。 AND は、すべての文を求める
+    Invoke-Case 'S49' {
+        $f = New-Fixture 's49a'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' })
+        Add-DllText $f 'dll-wrong.txt' 'Wrong 1.0' 'a.dll 1.0.0' 'MIT' (Get-Bsd3 'text-wrong')
+        Add-DllText $f 'dll-half.txt' 'Half 1.0' 'a.dll 1.0.0' 'MIT AND Apache-2.0' (Get-Mit 'text-half')
+        Assert-Failure $f @('licenses/dll-wrong.txt', 'MIT の許諾文でない', 'licenses/dll-half.txt', 'Apache-2.0 の許諾文でない')
+
+        # 含むものの形が違う文と、含むものがない文
+        $f = New-Fixture 's49b'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' })
+        Add-DllText $f 'dll-part.txt' 'Part 3.0' 'a.dll 1.0.0' 'MIT' (Get-Mit 'text-part')
+        Add-DllText $f 'dll-noversion.txt' 'NoVersion 1.0' 'a.dll' 'MIT' (Get-Mit 'text-noversion')
+        Add-DllText $f 'dll-nocontent.txt' 'NoContent 1.0' '' 'MIT' (Get-Mit 'text-nocontent')
+        Assert-Failure $f @('licenses/dll-noversion.txt の形式が違う', 'licenses/dll-nocontent.txt の形式が違う')
+    }
+
+    # 中身で見分ける NCSA と BSL-1.0
+    Invoke-Case 'S50' {
+        $f = New-Fixture 's50a'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' })
+        Add-DllText $f 'dll-ncsa.txt' 'Ncsa 1.0' 'a.dll 1.0.0' 'NCSA' (Get-Ncsa 'text-ncsa')
+        Add-DllText $f 'dll-bsl.txt' 'Bsl 1.0' 'a.dll 1.0.0' 'BSL-1.0' (Get-Bsl 'text-bsl')
+        $doc = Get-Notices $f
+        Assert-Contains $doc 'text-ncsa' 'NCSA の文がない'
+        Assert-Contains $doc 'text-bsl' 'BSL-1.0 の文がない'
+
+        $f = New-Fixture 's50b'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' })
+        Add-DllText $f 'dll-ncsa.txt' 'Ncsa 1.0' 'a.dll 1.0.0' 'NCSA' (Get-Bsl 'text-bsl')
+        Add-DllText $f 'dll-bsl.txt' 'Bsl 1.0' 'a.dll 1.0.0' 'BSL-1.0' (Get-Ncsa 'text-ncsa')
+        Assert-Failure $f @('NCSA の許諾文でない', 'BSL-1.0 の許諾文でない')
+    }
+
+    # DLL を配るときは、Microsoft の条件の文が要る
+    Invoke-Case 'S51' {
+        $f = New-Fixture 's51'
+        Set-DllList $f @(@{ name = 'a.dll'; version = '1.0.0' })
+        Add-DllText $f 'dll-part.txt' 'Part 3.0' 'a.dll 1.0.0' 'MIT' (Get-Mit 'text-part')
+        Remove-Item -LiteralPath (Join-Path $f.Root 'licenses/ms-separator-dlls.txt')
+        Assert-Failure $f @('ms-separator-dlls.txt')
     }
 } finally {
     if (Test-Path -LiteralPath $workDirectory) {
