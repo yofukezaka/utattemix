@@ -293,6 +293,17 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
+| 曲の位置合わせ | `align_songs` | 原曲のミックスとカラオケの演奏を比べて、時間の対応を求める vox-analysis の関数。 相対の位置は「組の開始位置 − カラオケの開始位置」の秒 (組は、同じ曲のオリジナルのトラックのまとまり。 [設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`)。 歌どうしを対応付ける「時間軸の同期」とは別である ([ADR 0060](adr/0060-song-alignment-method.md)) |
+| 曲の位置合わせの結果 | `SongAlignment`、`AlignedSongs` | `Aligned(AlignedSongs)` (合った。 相対の位置 `position`、一部だけか `partial`、テンポの関係 `tempo`) か `NotAligned` (合わない。 誤りではない) |
+| 一部だけ | `AlignedSongs::partial` | 合った範囲が、原曲かカラオケの鳴っている時間の 90% に満たないこと。 間奏を省いたカラオケや短い版で起きる |
+| テンポの関係 | `SongTempo` | `Same` (1 つのずれで全体が 30 ms 以内に収まる) か `Different(Vec<TimePoint>)` (収まらない。 時間の対応の点の列を持つ) |
+| 時間の対応の点 | `TimePoint` | 原曲の元音源の秒 (`source`) と、対応した後の秒 (`mapped`。 カラオケの秒 − 相対の位置) の対 |
+| 曲の位置合わせの内訳 | `SongAlignmentDetails`、`CompetitorDetails`、`SongMismatch` | 測定用の値 (理由、音名の回転、速さの比の範囲、合う範囲、合う範囲の度合いの平均 `similarity`、競合の位置と度合いの差、直せた点の数)。 `SongMismatch` は「合わない」の理由 (`TooShort`、`Silent`、`NoCandidate`、`ShortMatch`、`LowSimilarity`、`Ambiguous`、`NoOnset`)。 `LowSimilarity` は、似ている度合いが下限に満たないこと (一部だけが合う続きは平均 0.65、曲の全体が合う続きは平均 × 範囲の秒が 15) |
+| 1 拍 (曲の位置合わせ) | `beat_seconds` | 候補を同じ位置とみなすか、別の位置とみなすかを分ける秒。 カラオケの発音の強さから求め (半分の速さのほうが合うときは、テンポの判定と同じ確認で半分の速さにする)、0.4〜1.0 秒に収め、求められなければ 0.5 秒。 拍の線 (`GridBeat`) とは別である |
+| 続き | `Chain` | 原曲の窓ごとの、カラオケで合う位置の候補を、窓の順に飛びなくつないだ列。 原曲の時間で長いものから最大 4 本を取り出す |
+| 競合 | `Competitor` | 選んだ続きと同じ原曲の区間を、カラオケの 1 拍以上離れた位置に当てる別の続き。 重なる区間の度合いの和が、選んだ続きのほうが 10% 以上高くなければ、その続きは選ばない (残る続きがなければ「合わない」) |
+| 頭合わせ | `align_original_vocal` | 別に用意したボーカルが原曲のどこに当たるかを、相互相関で求める vox-analysis の関数。 相対の位置は「ボーカルの開始位置 − 組の開始位置」の秒 (組は、同じ曲のオリジナルのトラックのまとまり。 [設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`) |
+| 頭合わせの結果 | `VocalPlacement`、`VocalPlacementDetails` | `Placed(Seconds)` (合った) か `NotPlaced` (合わない。 誤りではない)。 内訳は、一番高い山と 2 番目の山の位置と、高さの比 |
 | 時間軸の同期 | `Alignment` | オリジナルボーカルと歌ってみたボーカルの、フレーズ・音符の対応付け |
 | 同期アンカー | `AlignmentAnchor` | ユーザーが置く「こことここが対応する」という固定点 |
 | オニオンスキン | `OnionSkin` | オリジナルのピッチを歌ってみたのピッチに重ねて表示すること |
