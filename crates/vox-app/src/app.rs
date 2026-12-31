@@ -2310,6 +2310,12 @@ impl VoxApp {
             .is_some_and(|track| self.waits_for_model(track))
     }
 
+    /// テストが、`track` が読み込みで加わったとして扱う (閉じる途中の追加は、画面の操作では起こせない)。
+    #[cfg(test)]
+    pub fn separate_loaded_track_for_test(&mut self, track: TrackId) {
+        self.separate_loaded_track(track);
+    }
+
     /// テストが、画面の操作を通さずにセッションを操作する (偽のデバイスの待ちなど)。
     #[cfg(test)]
     pub fn session_mut(&mut self) -> &mut Session {

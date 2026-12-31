@@ -757,6 +757,56 @@ fn a_downloaded_cpu_model_opens_no_window_while_probing() {
 }
 
 #[test]
+fn a_download_that_ends_before_the_probe_still_starts_the_separation() {
+    for close in [true, false] {
+        let separator = FakeSeparator::with_gpu(GPU_BYTES);
+        separator.hold();
+        let mut setup = Setup::new().no_model();
+        setup.separator = Arc::clone(&separator);
+        let mut scene = setup.launch("f226-download-before-probe");
+        scene.load_without_waiting("オリジナル音源", "song");
+        scene.harness.run_steps(3);
+        let stop = scene.download_stopped();
+        if close {
+            scene.close_window();
+        }
+        stop.release();
+        scene.step_until("ダウンロードが終わらない", |f| {
+            f.session().model_download().is_none()
+        });
+        scene.harness.run_steps(3);
+        assert!(scene.waits(0), "{close}: 調べの終わりを待つ");
+        assert_eq!(scene.calls(), [], "{close}");
+
+        separator.release();
+        scene.wait_jobs();
+
+        let expected = [(DISTILLED_ID, scene.source_of("song"))];
+        assert_eq!(scene.calls(), expected, "{close}");
+        assert!(!scene.window_open(), "{close}");
+    }
+}
+
+#[test]
+fn closing_the_window_while_probing_without_a_download_stops_waiting() {
+    let separator = FakeSeparator::with_gpu(GPU_BYTES);
+    separator.hold();
+    let mut setup = Setup::new().no_model();
+    setup.separator = Arc::clone(&separator);
+    let mut scene = setup.launch("f226-probing-closed");
+    scene.load_without_waiting("オリジナル音源", "song");
+    scene.harness.run_steps(3);
+    assert!(scene.waits(0));
+
+    scene.close_window();
+    assert!(!scene.waits(0));
+    separator.release();
+    scene.wait_jobs();
+
+    assert_eq!(scene.calls(), []);
+}
+
+#[test]
 fn a_minimized_window_still_starts_the_separation() {
     let mut scene = Setup::new().no_model().launch("f226-minimized");
     scene.load_original("song");
@@ -1198,8 +1248,38 @@ fn t12_nothing_starts_while_the_app_is_closing() {
     scene.harness.run_steps(3);
 
     assert_eq!(scene.calls(), []);
+    // 調べは別のスレッドで動くので、回数より先に、ジョブがないことを見る
+    assert!(!scene.session().has_running_jobs());
     assert_eq!(scene.separator.probe_count(), 0);
     assert!(!scene.window_open());
+    stop.release();
+}
+
+#[test]
+fn a_track_added_while_the_app_is_closing_starts_no_probe() {
+    let fs = ScriptAutosaveFs::new();
+    let mut setup = Setup::new().before(|tmp| {
+        let source = tmp.write("song.wav", &song_wav("song"));
+        make_original_project(tmp, "original", &source);
+    });
+    setup.autosave_fs = Arc::clone(&fs) as Arc<dyn AutosaveFs>;
+    let mut scene = setup.launch("f226-closing-added");
+    // 開くだけでは調べない。 カラオケ音源は、自動保存を書き込ませるための変更
+    let folder = scene.tmp.path().join("original.voxproj");
+    scene.open_project_folder(folder);
+    scene.load_as("カラオケ音源", "karaoke");
+    let track = scene.track_id(0);
+    let stop = scene.stop_the_shutdown(&fs);
+    assert!(!scene.session().has_running_jobs());
+
+    scene
+        .harness
+        .state_mut()
+        .separate_loaded_track_for_test(track);
+
+    // 調べを始めていれば、ジョブがある
+    assert!(!scene.session().has_running_jobs());
+    assert_eq!(scene.separator.probe_count(), 0);
     stop.release();
 }
 

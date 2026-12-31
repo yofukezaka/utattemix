@@ -65,7 +65,10 @@ impl VoxApp {
 
     /// 読み込みで加わったトラック `track` がオリジナル音源なら、自動で分離を始める。 `TrackAdded` で呼ぶ。
     pub(super) fn separate_loaded_track(&mut self, track: TrackId) {
-        if !self.session.auto_analyzes() || !self.separation_supported() {
+        if !self.session.auto_analyzes()
+            || !self.separation_supported()
+            || self.separation_closing()
+        {
             return;
         }
         self.drop_stale_separation_wait();
@@ -115,7 +118,11 @@ impl VoxApp {
                 });
             }
         } else if !self.separation_models.is_open() && self.session.model_download().is_none() {
-            self.separation_wait = None;
+            // GPU を調べる途中にダウンロードが終わったときは、使うモデルが決まるまで待つ
+            let shown = self.session.shown_separation_model();
+            if active.is_some() || !self.session.separation_model_is_downloaded(shown) {
+                self.separation_wait = None;
+            }
         }
     }
 
