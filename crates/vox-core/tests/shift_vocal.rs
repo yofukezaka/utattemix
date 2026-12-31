@@ -1,19 +1,25 @@
-//! 試聴のコマンド `shift_vocal` (R12、R13): 合成信号の WAV (一時フォルダ) を `run` に渡し、出力の WAV を
+//! 試聴のコマンド `shift_vocal` (R12、R13、f250 の T3): 合成信号の WAV (一時フォルダ) を `run` に渡し、出力の WAV を
 //! `plan_segments` と `PsolaRenderer` で直接作った結果と比べる。 リポジトリは、一時フォルダに作った疑似のもの
 //! (`.git` フォルダを持つ main と、`.git` ファイルを持つ worktree) を `workspace_root` に渡す。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use vox_core::dev::shift_vocal::{Prepared, prepare, render, run};
-use vox_model::{Cents, FrameCount, Note, SourceRange};
+use vox_analysis::{
+    AnalysisProgress, METHOD_VERSION, PITCH_MARK_METHOD_VERSION, Pyin, ReferenceSettings,
+    analyze_reference_vocal, analyze_reference_vocal_with, analyze_vocal, estimate_pitch_marks,
+};
+use vox_core::dev::shift_vocal::{AnalysisChoice, Prepared, prepare, prepare_with, render, run};
+use vox_model::{
+    AnalysisFrames, AnalysisHash, Cents, FrameCount, Note, PitchMarks, SourceHash, SourceRange,
+};
 use vox_render::{
     PhraseRenderInput, PlannedSegment, PsolaRenderer, SourceSamples, VoiceRenderer, plan_segments,
 };
 use vox_testkit::{SynthNote, TempDir, note_sequence, wav_f32};
 
 const RATE: u32 = 48000;
-const USAGE: &str = "使い方: shift_vocal <ボーカルのファイル> <移調量 (セント)> <出力のファイル>";
+const USAGE: &str = "使い方: shift_vocal <ボーカルのファイル> <移調量 (セント)> <出力のファイル> [--analysis <vocal|reference>]";
 
 /// 8 倍音の 2 つの音符 (220 Hz 付近と 262 Hz 付近) を持つ 1.4 秒の信号。
 fn mono_signal() -> Vec<f32> {
@@ -58,8 +64,9 @@ struct TestSource {
 }
 
 // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の中身を返す。
-// `frames()` は `len / channels` で、`signal(channels)` がモノラル (1 チャンネル) か、モノラルの各サンプルを
-// 2 つに並べたステレオ (2 チャンネル) を作るので割り切れ、長さは `frames() × channels()` になる。
+// `frames()` は `len / channels` で、`samples` は `signal(channels)` か `wide_signal()` の写し。 前者はモノラル
+// (1 チャンネル) か、モノラルの各サンプルを 2 つに並べたステレオ (2 チャンネル)、後者は 2 つずつ並べた
+// ステレオなので割り切れ、長さは `frames() × channels()` になる。
 unsafe impl SourceSamples for TestSource {
     fn interleaved(&self) -> &[f32] {
         &self.samples
@@ -737,4 +744,283 @@ fn r13_an_output_outside_the_repository_is_written() {
         assert_eq!(read_float_wav(&output, 1, RATE).len(), samples.len());
     }
     assert_eq!(fs::read(&input).unwrap(), input_bytes, "入力のバイト列");
+}
+
+// ---- f250 T3 ----
+
+/// 進捗を受け取らず、キャンセルもしない `AnalysisProgress`。
+struct NoProgress;
+
+impl AnalysisProgress for NoProgress {
+    fn report(&self, _fraction: f64) {}
+
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
+/// 左右に広がった信号。 左は `mono_signal` + w、右は `mono_signal` − 0.5 × w。 w は別の高さの音
+/// (振幅は `note_sequence` の 0.3 倍)。
+fn wide_signal() -> Vec<f32> {
+    let side = note_sequence(
+        RATE,
+        1.4,
+        &[
+            SynthNote {
+                start: 0.2,
+                end: 0.7,
+                cents: 6400.0,
+            },
+            SynthNote {
+                start: 0.8,
+                end: 1.3,
+                cents: 6700.0,
+            },
+        ],
+    );
+    mono_signal()
+        .into_iter()
+        .zip(side)
+        .flat_map(|(center, side)| {
+            let w = side * 0.3;
+            [center + w, center - w * 0.5]
+        })
+        .collect()
+}
+
+/// ステレオの (L+R)/2。
+fn average(samples: &[f32]) -> Vec<f32> {
+    let (frames, rest) = samples.as_chunks::<2>();
+    assert!(rest.is_empty());
+    frames
+        .iter()
+        .map(|frame| (frame[0] + frame[1]) / 2.0)
+        .collect()
+}
+
+/// チャンネル交互の PCM に `analyze_reference_vocal` を直接かけたフレームの値。
+fn reference_frames(samples: &[f32], channels: u16) -> AnalysisFrames {
+    analyze_reference_vocal(samples, channels, RATE, &Pyin::new(), &NoProgress)
+        .expect("解析の結果")
+        .frames
+}
+
+/// モノラルの PCM に `analyze_vocal` を直接かけたフレームの値。
+fn vocal_frames(mono: &[f32]) -> AnalysisFrames {
+    analyze_vocal(mono, RATE, &Pyin::new(), &NoProgress)
+        .expect("解析の結果")
+        .frames
+}
+
+/// `estimate_pitch_marks` を直接呼んだ値から作った、ハッシュが 0 のピッチマーク。
+fn direct_pitch_marks(mono: &[f32], frames: &AnalysisFrames) -> PitchMarks {
+    let marks = estimate_pitch_marks(mono, RATE, frames, &NoProgress).expect("ピッチマーク");
+    PitchMarks::new(
+        SourceHash([0; 32]),
+        AnalysisHash([0; 32]),
+        RATE,
+        PITCH_MARK_METHOD_VERSION,
+        marks,
+    )
+    .expect("ピッチマークが狭義に増える")
+}
+
+/// `wide_signal` に「弱」がかかり、2 つの解析のフレームの値が (版の番号のほかにも) 違うことを確かめる。
+/// 違わなければ、このあとの検査は解析の取り違えを見つけられない。
+fn assert_wide_signal_separates_the_analyses(samples: &[f32]) {
+    let details = analyze_reference_vocal_with(
+        samples,
+        2,
+        RATE,
+        &Pyin::new(),
+        &ReferenceSettings::default(),
+        &NoProgress,
+    )
+    .expect("解析の結果");
+    assert!(details.center.applied, "「弱」がかかる");
+    let vocal = vocal_frames(&average(samples));
+    assert!(
+        details.output.frames.f0() != vocal.f0()
+            || details.output.frames.loudness_db() != vocal.loudness_db(),
+        "2 つの解析のフレームの値が違う"
+    );
+}
+
+fn analysis_args(input: &Path, shift: &str, output: &Path, extra: &[&str]) -> Vec<String> {
+    let mut list = args(input, shift, output);
+    list.extend(extra.iter().map(|arg| arg.to_string()));
+    list
+}
+
+#[test]
+fn f250_vocal_choice_matches_analyze_vocal() {
+    let samples = wide_signal();
+    assert_wide_signal_separates_the_analyses(&samples);
+    let plain = prepare(&samples, 2, RATE, 200).expect("解析");
+    let chosen = prepare_with(&samples, 2, RATE, 200, AnalysisChoice::Vocal).expect("解析");
+    assert_eq!(chosen.frames, plain.frames);
+    assert_eq!(chosen.pitch_marks, plain.pitch_marks);
+    assert_eq!(chosen.phrases, plain.phrases);
+    assert_eq!(chosen.segments, plain.segments);
+    assert_eq!(plain.frames, vocal_frames(&average(&samples)));
+    assert_eq!(plain.frames.method_version(), METHOD_VERSION);
+}
+
+#[test]
+fn f250_reference_choice_uses_the_reference_analysis() {
+    let samples = wide_signal();
+    assert_wide_signal_separates_the_analyses(&samples);
+    let prepared = prepare_with(&samples, 2, RATE, 200, AnalysisChoice::Reference).expect("解析");
+    assert_eq!(prepared.frames.method_version(), 1_000_001);
+    assert_eq!(prepared.frames, reference_frames(&samples, 2));
+    assert_ne!(prepared.frames, vocal_frames(&average(&samples)));
+    let notes: Vec<&Note> = prepared
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter())
+        .collect();
+    assert!(!notes.is_empty(), "解析が音符を見つけた");
+    for note in notes {
+        assert_eq!(note.center.manual, Some(Cents(note.center.base.0 + 200.0)));
+    }
+}
+
+#[test]
+fn f250_reference_pitch_marks_come_from_the_plain_average() {
+    let samples = wide_signal();
+    assert_wide_signal_separates_the_analyses(&samples);
+    let frames = reference_frames(&samples, 2);
+    let expected = direct_pitch_marks(&average(&samples), &frames);
+    // 検査が空振りしない: 中央の音だけや、左だけから求めると、違うマークになる
+    assert_ne!(expected, direct_pitch_marks(&mono_signal(), &frames));
+    let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
+    assert_ne!(expected, direct_pitch_marks(&left, &frames));
+
+    let prepared = prepare_with(&samples, 2, RATE, 200, AnalysisChoice::Reference).expect("解析");
+    assert_eq!(prepared.pitch_marks, expected);
+}
+
+#[test]
+fn f250_run_with_reference_writes_the_reference_render() {
+    let repo = repo();
+    let samples = wide_signal();
+    let input = repo.outside.join("in.wav");
+    let output = repo.outside.join("reference.wav");
+    let omitted = repo.outside.join("omitted.wav");
+    write_input(&input, 2, &samples);
+
+    let result = run(
+        &analysis_args(&input, "200", &output, &["--analysis", "reference"]),
+        &repo.worktree,
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(run(&args(&input, "200", &omitted), &repo.worktree), Ok(()));
+
+    let written = read_float_wav(&output, 2, RATE);
+    let prepared = prepare_with(&samples, 2, RATE, 200, AnalysisChoice::Reference).expect("解析");
+    assert_bits_equal(
+        &written,
+        &direct_output(&samples, 2, &prepared),
+        "直接のレンダリング",
+    );
+    assert!(
+        written != read_float_wav(&omitted, 2, RATE),
+        "省略したときの出力と違う"
+    );
+}
+
+#[test]
+fn f250_run_without_the_option_equals_vocal() {
+    let repo = repo();
+    let samples = wide_signal();
+    let input = repo.outside.join("in.wav");
+    let omitted = repo.outside.join("omitted.wav");
+    let vocal = repo.outside.join("vocal.wav");
+    write_input(&input, 2, &samples);
+
+    assert_eq!(run(&args(&input, "200", &omitted), &repo.worktree), Ok(()));
+    let result = run(
+        &analysis_args(&input, "200", &vocal, &["--analysis", "vocal"]),
+        &repo.worktree,
+    );
+    assert_eq!(result, Ok(()));
+
+    assert_bits_equal(
+        &read_float_wav(&vocal, 2, RATE),
+        &read_float_wav(&omitted, 2, RATE),
+        "--analysis vocal の出力",
+    );
+}
+
+#[test]
+fn f250_reference_accepts_mono() {
+    let samples = mono_signal();
+    let result = prepare_with(&samples, 1, RATE, 200, AnalysisChoice::Reference);
+    assert!(result.is_ok(), "{:?}", result.as_ref().err());
+    let prepared = result.unwrap();
+    assert!(
+        prepared
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, PlannedSegment::Render { .. })),
+        "レンダリングする範囲がある"
+    );
+}
+
+#[test]
+fn f250_reference_rejects_a_sample_rate_outside_the_range() {
+    for channels in [1u16, 2] {
+        let samples = vec![0.0f32; 1000];
+        for rate in [7999u32, 384_001] {
+            let result = prepare_with(&samples, channels, rate, 100, AnalysisChoice::Reference);
+            assert_eq!(
+                result.err(),
+                Some(format!("サンプルレートが対応の範囲の外です: {rate} Hz"))
+            );
+        }
+        for rate in [8000u32, 384_000] {
+            let result = prepare_with(&samples, channels, rate, 100, AnalysisChoice::Reference);
+            assert_eq!(result.err(), None, "{rate}");
+        }
+    }
+}
+
+#[test]
+fn f250_invalid_analysis_arguments_are_rejected() {
+    let repo = repo();
+    let input = repo.outside.join("in.wav");
+    let output = repo.outside.join("out.wav");
+    write_input(&input, 1, &mono_signal());
+    let unknown = "--analysis は vocal か reference で指定してください: other";
+    let cases: [(&[&str], &str); 5] = [
+        (&["--analysis"], USAGE),
+        (&["--analysis", "other"], unknown),
+        (&["--analysis", "vocal", "--analysis", "reference"], USAGE),
+        (&["--other", "vocal"], USAGE),
+        (&["extra"], USAGE),
+    ];
+    for (extra, expected) in cases {
+        let before = listing(&repo.root_path);
+        let result = run(
+            &analysis_args(&input, "100", &output, extra),
+            &repo.worktree,
+        );
+        assert_eq!(result, Err(expected.to_string()), "{extra:?}");
+        assert!(!output.exists(), "{extra:?}: 出力がない");
+        assert_eq!(listing(&repo.root_path), before, "{extra:?}: 何も書かない");
+    }
+}
+
+#[test]
+fn f250_reference_output_inside_the_worktree_is_rejected() {
+    let repo = repo();
+    let input = repo.outside.join("in.wav");
+    write_input(&input, 1, &mono_signal());
+    let output = repo.worktree.join("out.wav");
+    let result = run(
+        &analysis_args(&input, "100", &output, &["--analysis", "reference"]),
+        &repo.worktree,
+    );
+    assert_eq!(result, Err(inside_message(&output)));
+    assert!(!output.exists());
 }
