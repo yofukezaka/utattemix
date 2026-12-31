@@ -43,7 +43,7 @@ pub struct AnalyzedNote {
     pub tags: BTreeSet<ExpressionTag>,
 }
 
-/// `analyze_vocal` の結果。
+/// `analyze_vocal` と `analyze_reference_vocal` の結果。
 ///
 /// `notes` は元音源時刻の順で重ならない。 値の範囲は feature doc (f028) の `### 値の範囲` のとおりで、
 /// f029 の型の契約 (有限の値と範囲) を満たす。
@@ -81,26 +81,35 @@ pub fn analyze_vocal(
     estimator: &dyn F0Estimator,
     progress: &dyn AnalysisProgress,
 ) -> Option<VocalAnalysisOutput> {
-    analyze_with_tuning(pcm, sample_rate, estimator, progress, Tuning::Estimate)
+    analyze_with_tuning(
+        pcm,
+        sample_rate,
+        estimator,
+        progress,
+        Tuning::Estimate,
+        METHOD_VERSION,
+    )
 }
 
 /// 音符分割の HMM に使う音程のずれ。
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Tuning {
-    /// F0 から推定する (`analyze_vocal` が使う)。
+pub(crate) enum Tuning {
+    /// F0 から推定する (`analyze_vocal` と `analyze_reference_vocal` が使う)。
     Estimate,
     /// 決めた値 (セント) を使う。 テストが、ずれを 0 にして分けた場合と比べるために使う。
     #[cfg_attr(not(test), allow(dead_code))]
     Fixed(f64),
 }
 
-/// `analyze_vocal` の本体。 HMM に使う音程のずれを `tuning` で決める。
-fn analyze_with_tuning(
+/// `analyze_vocal` と `analyze_reference_vocal` の解析の本体。 HMM に使う音程のずれを `tuning` で決め、
+/// 解析のフレームの値に解析の手法の版 `method_version` を持たせる。
+pub(crate) fn analyze_with_tuning(
     pcm: &[f32],
     sample_rate: u32,
     estimator: &dyn F0Estimator,
     progress: &dyn AnalysisProgress,
     tuning: Tuning,
+    method_version: u32,
 ) -> Option<VocalAnalysisOutput> {
     assert!(
         SAMPLE_RATE_RANGE.contains(&sample_rate),
@@ -188,7 +197,7 @@ fn analyze_with_tuning(
     let frames = AnalysisFrames::new(
         sample_rate,
         hop,
-        METHOD_VERSION,
+        method_version,
         f0,
         drift,
         voiced_probability,
@@ -382,6 +391,7 @@ mod tests {
             &FixedEstimator { frames },
             &NoProgress,
             tuning,
+            METHOD_VERSION,
         );
         assert!(output.is_some(), "キャンセルされない解析は結果を返す");
         output.expect("キャンセルされない解析は結果を返す").notes

@@ -110,7 +110,7 @@ pub(super) fn load_interleaved(
     Ok((samples, format))
 }
 
-/// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。 `measure_song_alignment` も使う。
+/// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。 `measure_reference_vocal` と `measure_song_alignment` も使う。
 pub(super) fn unfinished() -> String {
     "解析を完了できませんでした".to_string()
 }
@@ -430,7 +430,7 @@ fn excerpt_lines(summary: &ExcerptSummary) -> Vec<String> {
     lines
 }
 
-/// 行を出力に書く。 `measure_song_alignment` も使う。
+/// 行を出力に書く。 `measure_reference_vocal` と `measure_song_alignment` も使う。
 pub(super) fn write_lines(out: &mut dyn Write, lines: &[String]) -> Result<(), String> {
     lines
         .iter()
