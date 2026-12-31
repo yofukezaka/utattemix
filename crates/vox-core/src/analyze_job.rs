@@ -1,5 +1,6 @@
-//! ボーカルの解析のジョブの定義。 トラックのソースのデコード済み PCM をモノラルにし、`analyze_vocal` を
-//! ワーカープール (rayon の `ThreadPool`) の中で動かす。 ジョブの本体は、ほかのジョブと同じく 1 ジョブ 1 スレッドで動き、
+//! ボーカルの解析のジョブの定義。 トラックのソースのデコード済み PCM を、役割で選ぶ計算に渡し (歌ってみたボーカルは
+//! モノラルにして `analyze_vocal`、オリジナルボーカルは PCM のまま `analyze_reference_vocal`)、ワーカープール
+//! (rayon の `ThreadPool`) の中で動かす。 ジョブの本体は、ほかのジョブと同じく 1 ジョブ 1 スレッドで動き、
 //! フレームの計算だけがプールのスレッドで並列に動く。 結果は UI スレッドで `Session::complete_analysis` が反映する。
 
 use std::borrow::Cow;
@@ -8,10 +9,11 @@ use std::sync::Arc;
 
 use rayon::ThreadPool;
 use vox_analysis::{
-    AnalysisProgress, F0Estimator, Pyin, VocalAnalysisOutput, analyze_vocal, estimate_pitch_marks,
+    AnalysisProgress, F0Estimator, Pyin, VocalAnalysisOutput, analyze_reference_vocal,
+    analyze_vocal, estimate_pitch_marks,
 };
 use vox_io::PcmMap;
-use vox_model::{SAMPLE_RATE_RANGE, SourceFrame, SourceHash, TrackId};
+use vox_model::{SAMPLE_RATE_RANGE, SourceFrame, SourceHash, TrackId, TrackRole};
 
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
 use crate::session::{Session, SessionEvent};
@@ -27,12 +29,22 @@ pub enum AnalysisFailure {
     Internal,
 }
 
+/// 解析の相手。 追加を元に戻すと同じ識別子が別の音源や別の役割のトラックに使われるので、3 つがすべて同じトラックだけを
+/// 相手とする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct AnalysisSubject {
+    pub(crate) track: TrackId,
+    pub(crate) source: SourceHash,
+    pub(crate) role: TrackRole,
+}
+
 /// 解析のジョブの結果。
 pub(crate) enum AnalyzeOutput {
-    /// 解析が完了した。 `marks` は、結果の解析のフレームの値から求めたピッチマーク。
+    /// 解析が完了した。 `marks` は、結果の解析のフレームの値から求めたピッチマーク。 求めない役割 (オリジナルボーカル) は
+    /// `None`。
     Analyzed {
         output: VocalAnalysisOutput,
-        marks: Vec<SourceFrame>,
+        marks: Option<Vec<SourceFrame>>,
     },
     /// 失敗した。 原因は `AnalysisFailure`。
     Failed(AnalysisFailure),
@@ -42,8 +54,7 @@ pub(crate) enum AnalyzeOutput {
 
 /// トラック 1 つのボーカルを解析するジョブ。
 pub(crate) struct AnalyzeJob {
-    track: TrackId,
-    source: SourceHash,
+    subject: AnalysisSubject,
     /// ジョブを始めた時点のトラックの名前 (ステータス表示の行と、失敗の知らせに使う)。
     track_name: String,
     source_path: PathBuf,
@@ -100,6 +111,7 @@ impl AnalyzeJob {
     pub(crate) fn new(
         track: TrackId,
         source: SourceHash,
+        role: TrackRole,
         track_name: String,
         source_path: PathBuf,
         sample_rate: u32,
@@ -109,8 +121,11 @@ impl AnalyzeJob {
         estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
     ) -> AnalyzeJob {
         AnalyzeJob {
-            track,
-            source,
+            subject: AnalysisSubject {
+                track,
+                source,
+                role,
+            },
             track_name,
             source_path,
             sample_rate,
@@ -130,9 +145,9 @@ impl AnalyzeJob {
         self
     }
 
-    /// 解析するトラックと音源の組。
-    pub(crate) fn pair(&self) -> (TrackId, SourceHash) {
-        (self.track, self.source)
+    /// 解析の相手。
+    pub(crate) fn subject(&self) -> AnalysisSubject {
+        self.subject
     }
 }
 
@@ -155,13 +170,19 @@ impl JobDefinition for AnalyzeJob {
         "analysis-job"
     }
 
-    /// 解析の進捗が 2 つの段階。 音符 (重み 0.99) とピッチマーク (重み 0.01)。 ピッチマークの段は短いので、
-    /// 音符の段が終わった後の進捗の整数は 99 で、ピッチマークの段が終わると 100 になる。
+    /// 歌ってみたボーカルは、解析の進捗が 2 つの段階。 音符 (重み 0.99) とピッチマーク (重み 0.01)。 ピッチマークの段は
+    /// 短いので、音符の段が終わった後の進捗の整数は 99 で、ピッチマークの段が終わると 100 になる。 オリジナルボーカルは
+    /// ピッチマークを求めないので、1 つの段階。
     fn stages(&self) -> Vec<f64> {
-        vec![0.99, 0.01]
+        if self.subject.role == TrackRole::OriginalVocal {
+            vec![1.0]
+        } else {
+            vec![0.99, 0.01]
+        }
     }
 
-    /// モノラルにした PCM を、プールの中で解析し (音符の段)、その解析のフレームの値からピッチマークを求める (ピッチマークの段)。 PCM がなければ `SourceUnreadable`、サンプルレートが範囲の外なら `UnsupportedSampleRate`、プールがなければ `Internal` で `Failed` (この順に確かめ、その後でキャンセルを確かめる)。
+    /// 歌ってみたボーカルは、モノラルにした PCM をプールの中で解析し (音符の段)、その解析のフレームの値からピッチマークを
+    /// 求める (ピッチマークの段)。 オリジナルボーカルは、PCM のまま `analyze_reference_vocal` に渡す。 PCM がなければ `SourceUnreadable`、サンプルレートが範囲の外なら `UnsupportedSampleRate`、プールがなければ `Internal` で `Failed` (この順に確かめ、その後でキャンセルを確かめる)。
     /// キャンセルで止まれば `Cancelled`。 終わったら進捗を 100 にする。
     fn run(&self, ctx: &JobContext) -> AnalyzeOutput {
         let Some(pcm) = &self.pcm else {
@@ -178,21 +199,27 @@ impl JobDefinition for AnalyzeJob {
         if ctx.is_cancelled() {
             return AnalyzeOutput::Cancelled;
         }
-        let mono = to_mono(pcm.samples(), self.channels);
         let default_estimator = Pyin::new();
         let estimator: &(dyn F0Estimator + Send + Sync) = match &self.estimator {
             Some(estimator) => estimator.as_ref(),
             None => &default_estimator,
         };
         let sample_rate = self.sample_rate;
+        let progress = JobProgress { ctx, stage: 0 };
         // 推定器 (フレームごとの計算) は、プールのスレッドで動く。 panic はここから呼び出し元に伝わり、共通の部品が捕らえる
         let output = pool.install(|| {
-            let analyzed = analyze_vocal(
-                &mono,
-                sample_rate,
-                estimator,
-                &JobProgress { ctx, stage: 0 },
-            )?;
+            if self.subject.role == TrackRole::OriginalVocal {
+                let analyzed = analyze_reference_vocal(
+                    pcm.samples(),
+                    self.channels,
+                    sample_rate,
+                    estimator,
+                    &progress,
+                )?;
+                return Some((analyzed, None));
+            }
+            let mono = to_mono(pcm.samples(), self.channels);
+            let analyzed = analyze_vocal(&mono, sample_rate, estimator, &progress)?;
             #[cfg(test)]
             if let Some(hook) = &self.pitch_mark_stage_hook {
                 hook();
@@ -203,7 +230,7 @@ impl JobDefinition for AnalyzeJob {
                 &analyzed.frames,
                 &JobProgress { ctx, stage: 1 },
             )?;
-            Some((analyzed, marks))
+            Some((analyzed, Some(marks)))
         });
         match output {
             Some((output, marks)) => {
@@ -239,10 +266,10 @@ impl JobDefinition for AnalyzeJob {
     ) {
         match output {
             AnalyzeOutput::Analyzed { output, marks } => {
-                session.complete_analysis(self.track, self.source, output, marks);
+                session.complete_analysis(self.subject, output, marks);
             }
             AnalyzeOutput::Failed(failure) => {
-                session.analysis_failed(self.track, self.source, &self.track_name, failure, events);
+                session.analysis_failed(self.subject, &self.track_name, failure, events);
             }
             AnalyzeOutput::Cancelled => {}
         }

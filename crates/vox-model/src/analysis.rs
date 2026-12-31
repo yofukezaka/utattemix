@@ -482,7 +482,7 @@ impl AnalysisHash {
     }
 }
 
-/// 歌ってみたボーカルのトラックが持つ解析結果。
+/// 歌ってみたボーカルとオリジナルボーカルのトラックが持つ解析結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct VocalAnalysis {
     /// 解析のフレームの値のファイルのハッシュ。

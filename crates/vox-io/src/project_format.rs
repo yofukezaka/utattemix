@@ -987,6 +987,18 @@ const OFFSET_FREE_NOTE_TIMING_VERSION: u32 = 7;
 /// 壊れたファイルとする (`track_from_json`)。
 const QUANTIZE_VERSION: u32 = 9;
 
+/// オリジナルボーカルが解析結果を持てる保存形式の版。 これより前の版のファイルは、歌ってみたボーカルだけが持てる。
+const REFERENCE_ANALYSIS_VERSION: u32 = 11;
+
+/// 版 `file_version` のファイルで、役割 `role` のトラックが解析結果を持てるか。
+fn may_hold_analysis(role: TrackRole, file_version: u32) -> bool {
+    match role {
+        TrackRole::CoverVocal => true,
+        TrackRole::OriginalVocal => file_version >= REFERENCE_ANALYSIS_VERSION,
+        TrackRole::Karaoke | TrackRole::OriginalMix | TrackRole::OriginalKaraoke => false,
+    }
+}
+
 /// 読み込みで音符の時刻から引く開始位置補正 (フレーム数)。 `file_version` は移行する前のファイルの版。
 /// 版 7 以降のファイルは音符の時刻が開始位置補正を含まないので 0 を返す。
 fn note_time_shift(file_version: u32, offset: FrameOffset) -> i64 {
@@ -1431,7 +1443,9 @@ fn analysis_from_json<P>(
 
 /// トラック 1 つを読む。 ソースが `sources` になければ `None`。 範囲の外の値は、そのソースの範囲の端にする。
 /// `file_version` は移行する前のファイルの版で、7 未満なら、切り詰めた後の `offset` を全音符の時刻から引く
-/// (`note_time_shift`)。 `resolve` は解析結果のフレーズの表し方 (`P`) と、音符の時刻から引くフレーム数からフレーズを得る。
+/// (`note_time_shift`)。 解析結果を持てる役割も版で違う (版 10 以下は歌ってみたボーカルだけ、版 11 はオリジナル
+/// ボーカルも。 `may_hold_analysis`)。 持てない役割に解析結果があれば `None`。
+/// `resolve` は解析結果のフレーズの表し方 (`P`) と、音符の時刻から引くフレーム数からフレーズを得る。
 fn track_from_json<P>(
     json: &TrackJson<P>,
     sources: &[Source],
@@ -1448,9 +1462,8 @@ fn track_from_json<P>(
     let offset_limit = FrameOffset::limit(source.sample_rate);
     let offset = FrameOffset(json.offset).clamp(FrameOffset(-offset_limit.0), offset_limit);
     let shift = note_time_shift(file_version, offset);
-    // 解析結果は歌ってみたボーカルのトラックだけが持つ
     let analysis = match &json.analysis {
-        Some(analysis) if role == TrackRole::CoverVocal => {
+        Some(analysis) if may_hold_analysis(role, file_version) => {
             Some(analysis_from_json(analysis, source.frames, shift, resolve)?)
         }
         Some(_) => return None,

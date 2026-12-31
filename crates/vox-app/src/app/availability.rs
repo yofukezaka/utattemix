@@ -6,13 +6,15 @@
 
 use vox_core::{
     Document, NoteId, SourceFrame, SourceHash, Track, TrackId, TrackRole, overwritable_note_count,
+    used_reference_vocal,
 };
 
 use super::{VoxApp, has_notes};
 use crate::availability::{
     ANALYSIS_NOT_LOADED, ANALYZING, Availability, BOTH_STRENGTHS_OFF, KARAOKE_SOURCE_MISSING,
-    NO_KARAOKE, NO_NOTES, NO_ORIGINAL, NO_SELECTION, NO_VOCAL, NOT_ANALYZED,
-    SEPARATED_SOURCE_MISSING, SEPARATING, SOURCE_MISSING,
+    NO_KARAOKE, NO_NOTES, NO_ORIGINAL, NO_ORIGINAL_OR_VOCAL, NO_ORIGINAL_VOCAL, NO_SELECTION,
+    NO_SEPARATED_VOCAL, NO_VOCAL, NOT_ANALYZED, SEPARATED_SOURCE_MISSING, SEPARATING,
+    SOURCE_MISSING,
 };
 use crate::separation_support::UNSUPPORTED_WINDOWS;
 use crate::vocal_editor::vocal_editor_target;
@@ -392,6 +394,47 @@ impl VoxApp {
                 self.session.analysis_running(track.id).then_some(ANALYZING)
             },
         )
+    }
+
+    /// 「お手本の音符を解析し直す」の対象。 選んでいるトラックがオリジナルボーカルならそれ、そうでなければ使うお手本。
+    /// 最後に commit した版で見る。
+    pub(super) fn reference_target(&self) -> Option<&Track> {
+        let document = self.session.committed_document();
+        let selected = self.selection.track;
+        document
+            .tracks()
+            .iter()
+            .map(|track| track.as_ref())
+            .find(|track| track.role == TrackRole::OriginalVocal && Some(track.id) == selected)
+            .or_else(|| used_reference_vocal(document, self.session.registry()))
+    }
+
+    /// 「お手本の音符を解析し直す」。 理由は、対象なし、参照切れ、解析中の順に見る (f228)。
+    pub(super) fn reanalyze_reference_availability(&self) -> Availability {
+        let target = self.reference_target();
+        Availability::when(
+            target.is_some_and(|track| self.session.can_start_analysis(track.id)),
+            || {
+                let Some(track) = target else {
+                    return Some(self.no_reference_reason());
+                };
+                if self.is_missing(track) {
+                    return Some(SOURCE_MISSING);
+                }
+                self.session.analysis_running(track.id).then_some(ANALYZING)
+            },
+        )
+    }
+
+    /// オリジナルボーカルがないときの理由。 分離に対応しない Windows では、オリジナル音源があっても分離できない。
+    fn no_reference_reason(&self) -> &'static str {
+        if !self.separation_supported() {
+            NO_ORIGINAL_VOCAL
+        } else if self.separation_target().is_some() {
+            NO_SEPARATED_VOCAL
+        } else {
+            NO_ORIGINAL_OR_VOCAL
+        }
     }
 
     /// 「ボーカルを分離し直す」と ②-1 の `ボーカルを分離する`。 理由は、対応しない Windows、対象なし、参照切れ、分離中の順に見る (f226)。

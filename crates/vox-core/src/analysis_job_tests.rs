@@ -45,7 +45,7 @@ pub(crate) fn voice_samples() -> Vec<f32> {
 }
 
 /// 進捗を無視する口。
-struct NoProgress;
+pub(crate) struct NoProgress;
 
 impl AnalysisProgress for NoProgress {
     fn report(&self, _fraction: f64) {}
@@ -299,6 +299,7 @@ fn j5_unreadable_pcm_reports_the_failure_with_the_track_name() {
     let job = AnalyzeJob::new(
         fx.track,
         source,
+        TrackRole::CoverVocal,
         "vocal".to_string(),
         PathBuf::from("vocal.wav"),
         48000,
@@ -314,6 +315,7 @@ fn j5_unreadable_pcm_reports_the_failure_with_the_track_name() {
     assert_eq!(
         events,
         vec![SessionEvent::AnalysisFailed {
+            role: TrackRole::CoverVocal,
             track_name: "vocal".to_string(),
             failure: AnalysisFailure::SourceUnreadable
         }]
@@ -334,6 +336,7 @@ fn j5_a_panic_reports_the_failure_and_the_session_keeps_working() {
     assert_eq!(
         events,
         vec![SessionEvent::AnalysisFailed {
+            role: TrackRole::CoverVocal,
             track_name: "vocal".to_string(),
             failure: AnalysisFailure::Internal
         }]
@@ -374,6 +377,7 @@ fn run_failing_job(
     let job = AnalyzeJob::new(
         fx.track,
         source,
+        TrackRole::CoverVocal,
         "vocal".to_string(),
         PathBuf::from("vocal.wav"),
         sample_rate,
@@ -393,6 +397,7 @@ fn af1_failure_causes_follow_the_check_order() {
     let history_len = fx.session.history_len();
     let failed = |failure: AnalysisFailure| {
         vec![SessionEvent::AnalysisFailed {
+            role: TrackRole::CoverVocal,
             track_name: "vocal".to_string(),
             failure,
         }]
@@ -450,6 +455,7 @@ fn af1_a_panic_in_the_body_is_internal() {
     assert_eq!(
         events,
         vec![SessionEvent::AnalysisFailed {
+            role: TrackRole::CoverVocal,
             track_name: "vocal".to_string(),
             failure: AnalysisFailure::Internal
         }]
@@ -475,6 +481,7 @@ fn af1_a_panic_in_the_pitch_mark_stage_is_internal() {
     assert_eq!(
         events,
         vec![SessionEvent::AnalysisFailed {
+            role: TrackRole::CoverVocal,
             track_name: "vocal".to_string(),
             failure: AnalysisFailure::Internal
         }]
@@ -497,6 +504,7 @@ fn af2_failing_to_spawn_the_job_thread_is_internal() {
     assert_eq!(
         events,
         vec![SessionEvent::AnalysisFailed {
+            role: TrackRole::CoverVocal,
             track_name: "vocal".to_string(),
             failure: AnalysisFailure::Internal
         }]
@@ -690,19 +698,29 @@ fn analysis_percent_is_100_once_the_body_finished_and_none_after_the_result_is_t
 }
 
 #[test]
-fn start_analysis_refuses_a_missing_track_a_non_cover_vocal_and_an_unreadable_source() {
+fn start_analysis_refuses_a_missing_track_a_role_without_analysis_and_an_unreadable_source() {
     let mut fx = Fixture::new();
     // ドキュメントにないトラック
     assert_eq!(fx.session.start_analysis(TrackId(99)), None);
     assert!(!fx.session.can_start_analysis(TrackId(99)));
     assert!(!fx.session.analysis_running(TrackId(99)));
-    // カラオケ
-    let karaoke = fx.tmp.write("karaoke.wav", &l1_wav());
-    fx.session.start_load(TrackRole::Karaoke, karaoke);
-    wait_idle(&mut fx.session);
-    assert_eq!(fx.session.committed_document().tracks().len(), 2);
-    assert!(!fx.session.can_start_analysis(TrackId(2)));
-    assert_eq!(fx.session.start_analysis(TrackId(2)), None);
+    // 解析結果を持てない役割 (カラオケ音源、オリジナル音源、オリジナルカラオケ)
+    for (index, role) in [
+        TrackRole::Karaoke,
+        TrackRole::OriginalMix,
+        TrackRole::OriginalKaraoke,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = fx.tmp.write(&format!("{index}.wav"), &l1_wav());
+        fx.session.start_load(role, path);
+        wait_idle(&mut fx.session);
+        let id = TrackId(2 + index as u64);
+        assert_eq!(fx.session.committed_document().tracks().len(), 2 + index);
+        assert!(!fx.session.can_start_analysis(id), "{role:?}");
+        assert_eq!(fx.session.start_analysis(id), None, "{role:?}");
+    }
     assert!(fx.session.jobs().is_empty());
 
     // 参照切れのソース (a.wav) のトラックは解析しない。 もう 1 つのトラック (歌ってみたボーカル) は始められる
@@ -788,7 +806,7 @@ fn j14_hash_matches_blake3_of_the_encoded_frames_and_frames_are_retrievable() {
 // ---- J1・J7・J8・J9・J17・J18: 自動の解析 ----
 
 /// 1 秒・48000 Hz の、`voice_samples` と違う高さの歌声。
-fn other_samples() -> Vec<f32> {
+pub(crate) fn other_samples() -> Vec<f32> {
     note_sequence(
         48000,
         1.0,
@@ -808,7 +826,11 @@ fn analysis_hash_of(samples: &[f32]) -> [u8; 32] {
 }
 
 /// 自動の解析を有効にして、解析を止める推定器を差し込んだ設定。
-fn auto_config(tmp: &TempDir, gate: &Arc<GatedEstimator>, fake: &FakeOutput) -> SessionConfig {
+pub(crate) fn auto_config(
+    tmp: &TempDir,
+    gate: &Arc<GatedEstimator>,
+    fake: &FakeOutput,
+) -> SessionConfig {
     let mut session_config = config(tmp.cache_dir());
     session_config.output = Arc::new(fake.clone());
     session_config.auto_analyze = true;
@@ -817,7 +839,7 @@ fn auto_config(tmp: &TempDir, gate: &Arc<GatedEstimator>, fake: &FakeOutput) -> 
 }
 
 /// 自動の解析を有効にして、解析を止める推定器を差し込んだ `Rig`。
-fn auto_rig(gate: &Arc<GatedEstimator>) -> Rig {
+pub(crate) fn auto_rig(gate: &Arc<GatedEstimator>) -> Rig {
     Rig::with(RigOptions {
         devices: Some(vec![device(&[48000])]),
         auto_analyze: true,
@@ -827,7 +849,7 @@ fn auto_rig(gate: &Arc<GatedEstimator>) -> Rig {
 }
 
 /// 行の種類と、ジョブを始めた時点のトラックの名前だけ。
-fn rows(session: &Session) -> Vec<(JobKind, String)> {
+pub(crate) fn rows(session: &Session) -> Vec<(JobKind, String)> {
     session
         .jobs()
         .iter()
@@ -842,7 +864,7 @@ fn analysis_rows(session: &Session) -> Vec<(JobKind, String)> {
     rows
 }
 
-fn wait_started(gate: &GatedEstimator) {
+pub(crate) fn wait_started(gate: &GatedEstimator) {
     let deadline = Instant::now() + WAIT_LIMIT;
     while !gate.started() {
         assert!(Instant::now() < deadline, "推定器に入らない");
@@ -851,27 +873,30 @@ fn wait_started(gate: &GatedEstimator) {
 }
 
 /// 止めた推定器を放し、ジョブが終わるまで待つ。 その間の出来事を返す。
-fn release_and_wait_idle(gate: &GatedEstimator, session: &mut Session) -> Vec<SessionEvent> {
+pub(crate) fn release_and_wait_idle(
+    gate: &GatedEstimator,
+    session: &mut Session,
+) -> Vec<SessionEvent> {
     gate.release();
     wait_idle(session)
 }
 
 /// `voice_samples` のモノラルの WAV。
-fn vocal_wav() -> Vec<u8> {
+pub(crate) fn vocal_wav() -> Vec<u8> {
     wav_f32(1, 48000, &voice_samples())
 }
 
 /// 自動の解析を有効にして、解析を止める推定器を差し込んだ、トラックのないセッション。
 ///
 /// フィールドは、セッション (メモリマップを持つ) が一時フォルダより先に捨てられる順に並べる。
-struct AutoFixture {
-    session: Session,
-    gate: Arc<GatedEstimator>,
-    tmp: TempDir,
+pub(crate) struct AutoFixture {
+    pub(crate) session: Session,
+    pub(crate) gate: Arc<GatedEstimator>,
+    pub(crate) tmp: TempDir,
 }
 
 impl AutoFixture {
-    fn new() -> AutoFixture {
+    pub(crate) fn new() -> AutoFixture {
         let tmp = TempDir::new("analysis-auto");
         let gate = GatedEstimator::new(Pyin::new());
         let fake = FakeOutput::new(vec![device(&[48000])]);
@@ -891,16 +916,16 @@ impl AutoFixture {
 
     /// `bytes` を `name` で書いて読み込み、`TrackAdded` を返すまで `poll` する。 解析は待たない。
     #[track_caller]
-    fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> TrackId {
+    pub(crate) fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> TrackId {
         load_track(&mut self.session, &self.tmp, role, name, bytes)
     }
 
-    fn release_and_wait(&mut self) -> Vec<SessionEvent> {
+    pub(crate) fn release_and_wait(&mut self) -> Vec<SessionEvent> {
         release_and_wait_idle(&self.gate, &mut self.session)
     }
 
     /// 最後に commit した版の、トラックごとの「解析結果を持つか」。
-    fn analyses(&self) -> Vec<bool> {
+    pub(crate) fn analyses(&self) -> Vec<bool> {
         self.session
             .committed_document()
             .tracks()

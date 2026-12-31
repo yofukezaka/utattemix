@@ -20,6 +20,14 @@ impl TrackRole {
             TrackRole::Karaoke | TrackRole::CoverVocal => false,
         }
     }
+
+    /// 解析結果を持てる役割 (歌ってみたボーカルとオリジナルボーカル) かどうか。
+    pub fn holds_analysis(self) -> bool {
+        match self {
+            TrackRole::CoverVocal | TrackRole::OriginalVocal => true,
+            TrackRole::Karaoke | TrackRole::OriginalMix | TrackRole::OriginalKaraoke => false,
+        }
+    }
 }
 
 /// ドキュメントの中で一意なトラックの識別子。
@@ -62,7 +70,8 @@ pub struct Track {
     pub offset_by_hand: bool,
     /// このトラックのキー。
     pub key: TrackKey,
-    /// 歌ってみたボーカルの解析結果。 解析していないトラックと、歌ってみたボーカル以外のトラックは `None`。
+    /// ボーカルの解析結果。 解析していないトラックと、解析結果を持てない役割 (`TrackRole::holds_analysis`) の
+    /// トラックは `None`。
     pub analysis: Option<VocalAnalysis>,
 }
 
@@ -91,6 +100,19 @@ mod tests {
             (TrackRole::CoverVocal, false),
         ] {
             assert_eq!(role.is_original(), original, "{role:?}");
+        }
+    }
+
+    #[test]
+    fn only_vocal_tracks_hold_an_analysis() {
+        for (role, holds) in [
+            (TrackRole::Karaoke, false),
+            (TrackRole::OriginalMix, false),
+            (TrackRole::OriginalVocal, true),
+            (TrackRole::OriginalKaraoke, false),
+            (TrackRole::CoverVocal, true),
+        ] {
+            assert_eq!(role.holds_analysis(), holds, "{role:?}");
         }
     }
 

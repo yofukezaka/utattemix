@@ -116,7 +116,7 @@ fn leave_original_session(tmp: &TempDir, source: &Path) {
 
 type Before = Box<dyn FnOnce(&TempDir)>;
 
-struct Setup {
+pub(super) struct Setup {
     installed: &'static [SeparationModel],
     selected: Option<&'static str>,
     auto: bool,
@@ -129,7 +129,7 @@ struct Setup {
 }
 
 impl Setup {
-    fn new() -> Setup {
+    pub(super) fn new() -> Setup {
         Setup {
             installed: &SMALL_MODELS[..1],
             selected: None,
@@ -157,12 +157,12 @@ impl Setup {
         self
     }
 
-    fn manual_only(mut self) -> Setup {
+    pub(super) fn manual_only(mut self) -> Setup {
         self.auto = false;
         self
     }
 
-    fn windows_10(mut self, build: u32) -> Setup {
+    pub(super) fn windows_10(mut self, build: u32) -> Setup {
         self.build = build;
         self
     }
@@ -172,7 +172,7 @@ impl Setup {
         self
     }
 
-    fn launch(self, label: &str) -> Scene {
+    pub(super) fn launch(self, label: &str) -> Scene {
         let transport = FakeTransport::new();
         let clock = FakeClock::new(0);
         let os = FakeOs::default();
@@ -231,7 +231,7 @@ impl Setup {
     }
 }
 
-struct Scene {
+pub(super) struct Scene {
     fixture: Fixture,
     separator: Arc<FakeSeparator>,
     transport: Arc<FakeTransport>,
@@ -259,13 +259,13 @@ impl Scene {
     }
 
     /// `name` を `item` の役割で読み込み、始まった分離も含めてジョブが終わるのを待つ。
-    fn load_as(&mut self, item: &str, name: &str) {
+    pub(super) fn load_as(&mut self, item: &str, name: &str) {
         let path = self.file(name);
         self.start_load(item, &path);
         self.wait_jobs_and_reopen();
     }
 
-    fn load_original(&mut self, name: &str) {
+    pub(super) fn load_original(&mut self, name: &str) {
         self.load_as("オリジナル音源", name);
     }
 
@@ -375,7 +375,7 @@ impl Scene {
     }
 
     /// 「解析」>「ボーカルを分離し直す」を選ぶ。
-    fn press_separate(&mut self) {
+    pub(super) fn press_separate(&mut self) {
         self.choose_menu_item("解析", ITEM);
         self.harness.run_steps(3);
     }
@@ -1150,6 +1150,7 @@ fn t12_the_item_is_below_reanalyze_notes() {
             "歌い出しの位置を解析し直す",
             "音符を解析し直す",
             "ボーカルを分離し直す",
+            "お手本の音符を解析し直す",
         ]
     );
 }
