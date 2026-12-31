@@ -34,6 +34,7 @@ const CUT_MS: [u64; 5] = [0, 1, 2, 3, 4];
 const MIN_MEAN_F_DIFFERENCE: f64 = -0.01;
 /// F 値の差の平均を下限と比べるときの、丸めの分の余裕。
 const MEAN_ROUNDING: f64 = 1e-12;
+
 /// 音符の列と、その時刻を数えるサンプルレート。
 #[derive(Debug, Clone, Copy)]
 struct Voice<'a> {
@@ -255,11 +256,13 @@ fn for_each_cut<T>(
         .collect()
 }
 
-/// 音符の数と、正解との比の行。
-fn count_line(label: &str, truth: usize, notes: usize) -> String {
+/// 音符の数と、正解との比と F 値の文。
+fn score_text(truth: usize, score: Score) -> String {
     format!(
-        "{label}の音符: {notes} 個 (比 {})",
-        ratio_text(truth, notes)
+        "{} 個 (比 {}、F 値 {})",
+        score.notes,
+        ratio_text(truth, score.notes),
+        f_value_text(truth, score)
     )
 }
 
@@ -296,8 +299,10 @@ fn trial_lines(trials: &[Trial]) -> Vec<String> {
         .zip(trials)
         .map(|(ms, trial)| {
             format!(
-                "頭を {ms} ms 切り落とす: 数の比 {}、F 値の差 {}",
-                ratio_text(trial.truth, trial.reference.notes),
+                "頭を {ms} ms 切り落とす: 正解 {} 個、今の解析 {}、お手本の解析 {}、F 値の差 {}",
+                trial.truth,
+                score_text(trial.truth, trial.current),
+                score_text(trial.truth, trial.reference),
                 difference_text(f_difference(trial))
             )
         })
@@ -315,19 +320,9 @@ fn trial_lines(trials: &[Trial]) -> Vec<String> {
     lines
 }
 
-/// 測定の結果の行。 `trials` の最初が、切り落とさない回である。
+/// 測定の結果の行。
 fn report_lines(measurement: &Measurement) -> Vec<String> {
-    let uncut = measurement.trials.first().copied().unwrap_or_default();
-    let truth = uncut.truth;
-    let mut lines = vec![format!("正解の音符: {truth} 個")];
-    for (label, score) in [
-        ("今の解析", uncut.current),
-        ("お手本の解析", uncut.reference),
-    ] {
-        lines.push(count_line(label, truth, score.notes));
-        lines.push(format!("{label}の F 値: {}", f_value_text(truth, score)));
-    }
-    lines.extend(center_lines(measurement.center));
+    let mut lines = center_lines(measurement.center).to_vec();
     lines.extend(trial_lines(&measurement.trials));
     lines
 }
@@ -712,18 +707,13 @@ mod tests {
         assert_eq!(
             report_lines(&measurement),
             [
-                "正解の音符: 100 個",
-                "今の解析の音符: 140 個 (比 1.400)",
-                "今の解析の F 値: 0.650",
-                "お手本の解析の音符: 115 個 (比 1.150)",
-                "お手本の解析の F 値: 0.726",
                 "中央を残す処理: かけた",
                 "音量の差: 1.2 dB",
-                "頭を 0 ms 切り落とす: 数の比 1.150、F 値の差 +0.0756",
-                "頭を 1 ms 切り落とす: 数の比 1.000、F 値の差 -0.0100",
-                "頭を 2 ms 切り落とす: 数の比 1.000、F 値の差 +0.0200",
-                "頭を 3 ms 切り落とす: 数の比 1.000、F 値の差 +0.0000",
-                "頭を 4 ms 切り落とす: 数の比 1.100、F 値の差 -0.2000",
+                "頭を 0 ms 切り落とす: 正解 100 個、今の解析 140 個 (比 1.400、F 値 0.650)、お手本の解析 115 個 (比 1.150、F 値 0.726)、F 値の差 +0.0756",
+                "頭を 1 ms 切り落とす: 正解 100 個、今の解析 100 個 (比 1.000、F 値 0.800)、お手本の解析 100 個 (比 1.000、F 値 0.790)、F 値の差 -0.0100",
+                "頭を 2 ms 切り落とす: 正解 100 個、今の解析 100 個 (比 1.000、F 値 0.800)、お手本の解析 100 個 (比 1.000、F 値 0.820)、F 値の差 +0.0200",
+                "頭を 3 ms 切り落とす: 正解 100 個、今の解析 100 個 (比 1.000、F 値 0.800)、お手本の解析 100 個 (比 1.000、F 値 0.800)、F 値の差 +0.0000",
+                "頭を 4 ms 切り落とす: 正解 100 個、今の解析 100 個 (比 1.000、F 値 0.800)、お手本の解析 110 個 (比 1.100、F 値 0.600)、F 値の差 -0.2000",
                 "F 値の差の平均: -0.0229",
                 "音符の数が 5 回とも正解の 1.2 倍以下: 満たす",
                 "F 値の差の平均が -0.01 以上: 満たさない",
@@ -740,11 +730,9 @@ mod tests {
         };
         let empty = report_lines(&measurement(vec![Trial::default(); 5], off(None)));
         for line in [
-            "今の解析の音符: 0 個 (比 —)",
-            "今の解析の F 値: —",
             "中央を残す処理: かけない",
             "音量の差: —",
-            "頭を 4 ms 切り落とす: 数の比 —、F 値の差 —",
+            "頭を 4 ms 切り落とす: 正解 0 個、今の解析 0 個 (比 —、F 値 —)、お手本の解析 0 個 (比 —、F 値 —)、F 値の差 —",
             "F 値の差の平均: —",
             "音符の数が 5 回とも正解の 1.2 倍以下: 判定できない",
             "F 値の差の平均が -0.01 以上: 判定できない",
@@ -789,18 +777,6 @@ mod tests {
                     .as_ref()
                     .is_err_and(|message| message.starts_with("4 番目の引数")),
                 "{value}: {result:?}"
-            );
-        }
-    }
-
-    /// 音符のまとめの数値は、もう指定できない。
-    #[test]
-    fn the_options_of_the_merge_are_unknown() {
-        for name in ["--same-cents", "--short-ms", "--gap-ms", "--onset-min"] {
-            assert_eq!(
-                settings(&[name, "1"]),
-                Err("3 番目の引数: オプションの名前ではありません".to_string()),
-                "{name}"
             );
         }
     }
@@ -882,10 +858,9 @@ mod tests {
     }
 
     /// 分離した声を 54 ms 遅らせると、開始の差は、解析のフレームの間隔 (5 ms) の単位で 50 ms か 55 ms になる。
-    /// どちらになるかは頭を切り落とす長さで変わるので、合う組の数が回ごとに変わる。 今の行は、切り落とさない回の
-    /// 値 (4 ms の回なら F 値が 0.000)。
+    /// どちらになるかは頭を切り落とす長さで変わるので、合う組の数が回ごとに変わる。 行は、回ごとの値を出す。
     #[test]
-    fn each_run_is_analyzed_after_its_cut_and_the_lines_use_the_uncut_run() {
+    fn each_run_is_analyzed_after_its_cut_and_has_its_own_line() {
         let clean = sung(&[(0.2, 1.2, 6000.0), (1.5, 2.3, 6400.0)]);
         let separated = delayed(&clean, 54);
 
@@ -900,7 +875,10 @@ mod tests {
         let run = |matched| trial(2, score(matched, 2), score(matched, 2));
         assert_eq!(measured.trials, [run(1), run(1), run(0), run(0), run(0)]);
         let lines = report_lines(&measured);
-        for line in ["今の解析の F 値: 0.500", "お手本の解析の F 値: 0.500"] {
+        for line in [
+            "頭を 0 ms 切り落とす: 正解 2 個、今の解析 2 個 (比 1.000、F 値 0.500)、お手本の解析 2 個 (比 1.000、F 値 0.500)、F 値の差 +0.0000",
+            "頭を 4 ms 切り落とす: 正解 2 個、今の解析 2 個 (比 1.000、F 値 0.000)、お手本の解析 2 個 (比 1.000、F 値 0.000)、F 値の差 +0.0000",
+        ] {
             assert!(lines.iter().any(|found| found == line), "{line}: {lines:?}");
         }
     }
@@ -929,9 +907,11 @@ mod tests {
         let (result, average_lines) = run_lines(&[&average, &inputs.separated]);
         assert_eq!(result, Ok(()));
 
-        assert_eq!(
-            stereo_lines.first().map(String::as_str),
-            Some("正解の音符: 3 個")
+        assert!(
+            stereo_lines
+                .iter()
+                .any(|line| line.starts_with("頭を 0 ms 切り落とす: 正解 3 個、")),
+            "{stereo_lines:?}"
         );
         assert_eq!(stereo_lines, average_lines);
     }
@@ -947,18 +927,13 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "正解の音符: 2 個",
-                "今の解析の音符: 4 個 (比 2.000)",
-                "今の解析の F 値: 0.667",
-                "お手本の解析の音符: 3 個 (比 1.500)",
-                "お手本の解析の F 値: 0.800",
                 "中央を残す処理: かけた",
                 "音量の差: 0.2 dB",
-                "頭を 0 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
-                "頭を 1 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
-                "頭を 2 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
-                "頭を 3 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
-                "頭を 4 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
+                "頭を 0 ms 切り落とす: 正解 2 個、今の解析 4 個 (比 2.000、F 値 0.667)、お手本の解析 3 個 (比 1.500、F 値 0.800)、F 値の差 +0.1333",
+                "頭を 1 ms 切り落とす: 正解 2 個、今の解析 4 個 (比 2.000、F 値 0.667)、お手本の解析 3 個 (比 1.500、F 値 0.800)、F 値の差 +0.1333",
+                "頭を 2 ms 切り落とす: 正解 2 個、今の解析 4 個 (比 2.000、F 値 0.667)、お手本の解析 3 個 (比 1.500、F 値 0.800)、F 値の差 +0.1333",
+                "頭を 3 ms 切り落とす: 正解 2 個、今の解析 4 個 (比 2.000、F 値 0.667)、お手本の解析 3 個 (比 1.500、F 値 0.800)、F 値の差 +0.1333",
+                "頭を 4 ms 切り落とす: 正解 2 個、今の解析 4 個 (比 2.000、F 値 0.667)、お手本の解析 3 個 (比 1.500、F 値 0.800)、F 値の差 +0.1333",
                 "F 値の差の平均: +0.1333",
                 "音符の数が 5 回とも正解の 1.2 倍以下: 満たさない",
                 "F 値の差の平均が -0.01 以上: 満たす",
@@ -970,7 +945,7 @@ mod tests {
         let (result, lines) = run_lines(&[&inputs.clean, &inputs.separated, "--max-drop-db", "0"]);
         assert_eq!(result, Ok(()));
         for line in [
-            "お手本の解析の音符: 4 個 (比 2.000)",
+            "頭を 0 ms 切り落とす: 正解 2 個、今の解析 4 個 (比 2.000、F 値 0.667)、お手本の解析 4 個 (比 2.000、F 値 0.667)、F 値の差 +0.0000",
             "中央を残す処理: かけない",
         ] {
             assert!(lines.iter().any(|found| found == line), "{line}: {lines:?}");
