@@ -1468,23 +1468,27 @@ mod tests {
         synth_voice(VOICE_RATE, 22_400, 8, |_| 6900.0, amplitude)
     }
 
-    /// 正解は、きれいな声にまとめをかけた音符で、内訳は、まとめる前の音符と突き合わせる。
-    #[test]
-    fn the_truth_is_merged_and_the_breakdown_uses_the_unmerged_truth() {
-        let clean = reattacked();
-        let settings = ReferenceSettings {
+    /// 発音位置の候補のある境目もまとめる数値。
+    fn merging_every_onset() -> ReferenceSettings {
+        ReferenceSettings {
             merge: MergeRules {
                 // 強さは 1.0 以下なので、候補の境目もまとまる
                 min_onset_strength: 2.0,
                 ..MergeRules::default()
             },
             ..ReferenceSettings::default()
-        };
+        }
+    }
+
+    /// 正解は、きれいな声にまとめをかけた音符で、内訳は、まとめる前の音符と突き合わせる。
+    #[test]
+    fn the_truth_is_merged_and_the_breakdown_uses_the_unmerged_truth() {
+        let clean = reattacked();
 
         let measured = measure(
             input(&clean, VOICE_RATE, 1),
             input(&clean, VOICE_RATE, 1),
-            &settings,
+            &merging_every_onset(),
         );
         assert!(measured.is_ok(), "{measured:?}");
         let Ok(measured) = measured else { return };
@@ -1505,6 +1509,73 @@ mod tests {
             "{:?}",
             measured.lost
         );
+    }
+
+    /// `voice` の前に、`ms` ミリ秒の無音 (`VOICE_RATE` の 1 ms は 16 サンプル) を足す。
+    fn delayed(voice: &[f32], ms: usize) -> Vec<f32> {
+        let mut samples = vec![0.0; ms * 16];
+        samples.extend_from_slice(voice);
+        samples
+    }
+
+    /// 分離した声を 54 ms 遅らせると、開始の差は、解析のフレームの間隔 (5 ms) の単位で 50 ms か 55 ms になる。
+    /// どちらになるかは頭を切り落とす長さで変わるので、合う組の数が回ごとに変わる。 今の行は、切り落とさない回の
+    /// 値 (4 ms の回なら F 値が 0.000)。
+    #[test]
+    fn each_run_is_analyzed_after_its_cut_and_the_lines_use_the_uncut_run() {
+        let clean = sung(&[(0.2, 1.2, 6000.0), (1.5, 2.3, 6400.0)]);
+        let separated = delayed(&clean, 54);
+
+        let measured = measure(
+            input(&clean, VOICE_RATE, 1),
+            input(&separated, VOICE_RATE, 1),
+            &ReferenceSettings::default(),
+        );
+        assert!(measured.is_ok(), "{measured:?}");
+        let Ok(measured) = measured else { return };
+
+        let run = |matched| trial(2, score(matched, 2), score(matched, 2));
+        assert_eq!(measured.trials, [run(1), run(1), run(0), run(0), run(0)]);
+        assert_eq!(measured.unmerged, score(1, 2));
+        let lines = report_lines(&measured);
+        for line in [
+            "今の解析の F 値: 0.500",
+            "まとめる前の F 値: 0.500",
+            "お手本の解析の F 値: 0.500",
+        ] {
+            assert!(lines.iter().any(|found| found == line), "{line}: {lines:?}");
+        }
+    }
+
+    /// 消えた境目の時刻は、切り落とさずに別に解析した、まとめる前の 2 つ目の音符の開始と同じになる (頭を 4 ms
+    /// 切り落とすと、時刻が変わる入力)。
+    #[test]
+    fn the_lost_boundaries_come_from_the_uncut_run() {
+        let settings = merging_every_onset();
+        let clean = reattacked();
+        let separated = delayed(&clean, 49);
+        let uncut = analyze_reference_vocal_with(
+            &separated,
+            1,
+            VOICE_RATE,
+            &Pyin::new(),
+            &settings,
+            &NoProgress,
+        );
+        let start = uncut.and_then(|details| details.unmerged.get(1).map(|note| note.src.start.0));
+        assert!(start.is_some(), "まとめる前は 2 音");
+        let expected: Vec<f64> = start
+            .into_iter()
+            .map(|frame| frame as f64 / 16_000.0)
+            .collect();
+
+        let measured = measure(
+            input(&clean, VOICE_RATE, 1),
+            input(&separated, VOICE_RATE, 1),
+            &settings,
+        );
+
+        assert_eq!(measured.map(|measured| measured.lost), Ok(expected));
     }
 
     /// 左右の違うステレオのきれいな声は、モノラルにしてから解析し、中央を残す処理をかけない。
