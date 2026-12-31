@@ -94,6 +94,7 @@ mod pointer_and_zoom;
 mod project;
 mod recent;
 mod reference_analysis;
+mod reference_guide;
 mod relink_slider_frame;
 mod remaining_text;
 mod return_button_guard;

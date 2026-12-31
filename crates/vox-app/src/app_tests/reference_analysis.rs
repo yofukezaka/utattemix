@@ -33,7 +33,7 @@ impl Fixture {
 
     /// 「解析」>「お手本の音符を解析し直す」の (有効か, ホバーの行)。
     #[track_caller]
-    fn reference_shown(&mut self) -> Shown {
+    pub(super) fn reference_shown(&mut self) -> Shown {
         self.open_analysis_menu();
         assert!(self.menu_item(ITEM).is_some(), "「{ITEM}」の項目がある");
         let shown = self.item_shown(ITEM);

@@ -16,9 +16,9 @@ use vox_core::test_doubles::separation::{
 };
 use vox_core::test_doubles::stop::StopPoint;
 use vox_core::{
-    AutosaveFs, AutosaveSession, Clock, Command, JobKind, RealAutosaveFs, SeparationError,
-    SeparationFailure, SeparationModel, SessionEvent, SourceHash, TrackId, TransportError,
-    ViewSettings,
+    AutosaveFs, AutosaveSession, Clock, Command, F0Estimator, JobKind, RealAutosaveFs,
+    SeparationError, SeparationFailure, SeparationModel, SessionEvent, SourceHash, TrackId,
+    TransportError, ViewSettings,
 };
 
 use super::audio::{numbered_signal_wav, read_left, speakers};
@@ -32,7 +32,7 @@ const WINDOW: &str = "ボーカル分離のモデル";
 const ITEM: &str = "ボーカルを分離し直す";
 const NO_ORIGINAL: &str = "オリジナル音源を読み込むと使えます";
 const SEPARATING: &str = "ボーカルの分離が終わると使えます";
-const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
+pub(super) const MISSING: &str = "音源が見つからないか、読み込めません。 トラックを選んで「詳細」の「再リンク」で元のファイルを選び直してください";
 const UNSUPPORTED: &str = "Windows 11 か Windows 10（22H2）で使えます";
 /// `SMALL_MODELS` の本家版のラジオボタンの名前。
 const FULL_RADIO: &str = "本家版（2 MB）";
@@ -124,6 +124,8 @@ pub(super) struct Setup {
     separator: Arc<FakeSeparator>,
     autosave_fs: Arc<dyn AutosaveFs>,
     output: Option<FakeOutput>,
+    /// 差し込む F0 推定器 (`None` は `Pyin`)。
+    estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
     /// セッションを作る前の準備。
     before: Option<Before>,
 }
@@ -138,6 +140,7 @@ impl Setup {
             separator: FakeSeparator::with_gpu(GPU_BYTES),
             autosave_fs: Arc::new(RealAutosaveFs),
             output: None,
+            estimator: None,
             before: None,
         }
     }
@@ -148,7 +151,7 @@ impl Setup {
     }
 
     /// モデルを 1 つもダウンロードしていない。
-    fn no_model(self) -> Setup {
+    pub(super) fn no_model(self) -> Setup {
         self.installed(&[])
     }
 
@@ -159,6 +162,24 @@ impl Setup {
 
     pub(super) fn manual_only(mut self) -> Setup {
         self.auto = false;
+        self
+    }
+
+    /// 解析に使う F0 推定器を差し込む。
+    pub(super) fn estimator(mut self, estimator: Arc<dyn F0Estimator + Send + Sync>) -> Setup {
+        self.estimator = Some(estimator);
+        self
+    }
+
+    /// 偽物の分離のボーカルの出力を `samples` にする。
+    pub(super) fn vocals(self, samples: Vec<f32>) -> Setup {
+        self.separator.set_vocals(samples);
+        self
+    }
+
+    /// 自動保存のファイル操作を差し替える。
+    pub(super) fn autosave(mut self, fs: Arc<dyn AutosaveFs>) -> Setup {
+        self.autosave_fs = fs;
         self
     }
 
@@ -192,6 +213,7 @@ impl Setup {
                 config.model_transport = shared_transport;
                 config.vocal_separator = self.separator;
                 config.auto_analyze = self.auto;
+                config.analysis_estimator = self.estimator;
                 if let Some(output) = self.output {
                     config.output = Arc::new(output);
                 }
@@ -270,7 +292,7 @@ impl Scene {
     }
 
     /// ジョブの終わりを待たずに、`name` のトラックが加わるまで描く (分離や GPU の調べを止めているとき)。
-    fn load_without_waiting(&mut self, item: &str, name: &str) {
+    pub(super) fn load_without_waiting(&mut self, item: &str, name: &str) {
         let path = self.file(name);
         let count = self.track_count();
         self.start_load(item, &path);
@@ -281,7 +303,11 @@ impl Scene {
 
     /// 次の分離を割合 `fraction` で止めて、`start` で分離を始め、止まるまで待つ。 分離は GPU の調べの結果を
     /// 描画で受け取ってから始まることがあるので、呼ばれるまでは描きながら待つ。
-    fn start_held(&mut self, fraction: f64, start: impl FnOnce(&mut Scene)) -> Arc<StopHandle> {
+    pub(super) fn start_held(
+        &mut self,
+        fraction: f64,
+        start: impl FnOnce(&mut Scene),
+    ) -> Arc<StopHandle> {
         let stop = self.guard(Arc::new(self.separator.hold_separation_at(fraction)));
         let count = self.calls().len();
         start(self);
@@ -292,7 +318,7 @@ impl Scene {
     }
 
     /// 次の分離を止めて、オリジナル音源 `name` を読み込み、分離が止まるまで待つ。
-    fn load_original_held(&mut self, name: &str) -> Arc<StopHandle> {
+    pub(super) fn load_original_held(&mut self, name: &str) -> Arc<StopHandle> {
         self.start_held(0.5, |scene| {
             scene.load_without_waiting("オリジナル音源", name)
         })
@@ -326,7 +352,7 @@ impl Scene {
     }
 
     /// (名前、役割、ミュート) を、ドキュメントの順に。
-    fn rows(&self) -> Vec<(String, TrackRole, bool)> {
+    pub(super) fn rows(&self) -> Vec<(String, TrackRole, bool)> {
         self.session()
             .document()
             .tracks()
@@ -385,7 +411,7 @@ impl Scene {
         self.menu_shown("解析", ITEM)
     }
 
-    fn undo(&mut self) {
+    pub(super) fn undo(&mut self) {
         self.harness.key_press_modifiers(CTRL, Key::Z);
         self.harness.run_steps(3);
     }
@@ -402,12 +428,12 @@ impl Scene {
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic_pass(ctx, None));
     }
 
-    fn waits(&self, index: usize) -> bool {
+    pub(super) fn waits(&self, index: usize) -> bool {
         self.app().waits_for_model_for_test(index)
     }
 
     /// 「新規プロジェクト」(残った変更は捨てる)。
-    fn new_project(&mut self) {
+    pub(super) fn new_project(&mut self) {
         self.file_item("新規プロジェクト");
         self.harness.run_steps(3);
         if self.has_label(CONFIRM) {
@@ -416,19 +442,19 @@ impl Scene {
         self.wait_jobs_and_reopen();
     }
 
-    fn open_project_folder(&mut self, folder: PathBuf) {
+    pub(super) fn open_project_folder(&mut self, folder: PathBuf) {
         self.dialog.push_folder(Some(folder));
         self.file_item("開く…");
         self.wait_jobs_and_reopen();
     }
 }
 
-fn row(name: &str, role: TrackRole) -> (String, TrackRole, bool) {
+pub(super) fn row(name: &str, role: TrackRole) -> (String, TrackRole, bool) {
     (name.to_string(), role, true)
 }
 
 /// 分離し終えた `name` の 3 本。
-fn separated(name: &str) -> Vec<(String, TrackRole, bool)> {
+pub(super) fn separated(name: &str) -> Vec<(String, TrackRole, bool)> {
     vec![
         row(name, TrackRole::OriginalMix),
         row(&format!("{name}（ボーカル）"), TrackRole::OriginalVocal),
@@ -1430,8 +1456,8 @@ fn t15_windows_10_22h2_starts_the_separation() {
 // ---- T5・T9・T12・T15: ガイドの ②-1 ----
 
 const LOAD: &str = "読み込む…";
-const SEPARATE: &str = "ボーカルを分離する";
-const DONE_SENTENCE: &str = "歌声と伴奏に分けました";
+pub(super) const SEPARATE: &str = "ボーカルを分離する";
+pub(super) const DONE_SENTENCE: &str = "歌声と伴奏に分けました";
 const HINT: &str = "読み込むと、歌声と伴奏に分けます";
 const UNSUPPORTED_HINT: &str =
     "読み込んで聴けます。 歌声と伴奏に分けられるのは、Windows 11 か Windows 10（22H2）です";
@@ -1439,30 +1465,40 @@ const STEP_1: &str = "オリジナル音源を読み込む";
 const STEP_2: &str = "オリジナル基準で補正";
 
 /// ②-1 の題の下の 1 つの部品か文の (役割、文言、無効か)。
-type Part = (Role, String, bool);
+pub(super) type Part = (Role, String, bool);
 
-fn load_button() -> Part {
+pub(super) fn load_button() -> Part {
     (Role::Button, LOAD.to_string(), false)
 }
 
-fn sentence(text: &str) -> Part {
+pub(super) fn sentence(text: &str) -> Part {
     (Role::Label, text.to_string(), false)
 }
 
-fn separate_button(disabled: bool) -> Part {
+pub(super) fn separate_button(disabled: bool) -> Part {
     (Role::Button, SEPARATE.to_string(), disabled)
+}
+
+/// 偽物の 4 フレームの声を解析した、お手本の行。
+fn no_notes() -> Part {
+    sentence("お手本の音符数 0")
+}
+
+/// 解析していないお手本の行。
+fn analyze_notes_button() -> Part {
+    (Role::Button, "音符に分ける".to_string(), false)
 }
 
 impl Scene {
     /// ガイドの ② を開く。
-    fn open_more(&mut self) {
+    pub(super) fn open_more(&mut self) {
         self.open_guide();
         self.click_button("⏵ ② もっと補正");
     }
 
     /// ②-1 の題の下の部品と文を、上から順に。
     #[track_caller]
-    fn original_step(&self) -> Vec<Part> {
+    pub(super) fn original_step(&self) -> Vec<Part> {
         let top = |title| must_part(self.guide_part(Role::Label, title)).0.center().y - 14.0;
         let range = top(STEP_1)..top(STEP_2);
         self.guide_nodes()
@@ -1473,15 +1509,21 @@ impl Scene {
     }
 
     /// ②-1 の済みの印の数。
-    fn done_count(&self) -> usize {
+    pub(super) fn done_count(&self) -> usize {
         self.done_marks().len()
     }
 
     /// ②-1 の `ボーカルを分離する` を押す (無効でも位置を押す)。
     #[track_caller]
-    fn click_separate(&mut self) {
-        let part = self.guide_part(Role::Button, SEPARATE);
-        assert!(part.is_some(), "「{SEPARATE}」のボタンがある");
+    pub(super) fn click_separate(&mut self) {
+        self.click_guide(SEPARATE);
+    }
+
+    /// ガイドのボタン `label` を押す (無効でも位置を押す)。
+    #[track_caller]
+    pub(super) fn click_guide(&mut self, label: &str) {
+        let part = self.guide_part(Role::Button, label);
+        assert!(part.is_some(), "「{label}」のボタンがある");
         if let Some((rect, _)) = part {
             self.click_at(rect.center());
             self.harness.run_steps(3);
@@ -1489,7 +1531,7 @@ impl Scene {
     }
 
     /// トラック一覧の `index` の行のトラックを削除する。
-    fn delete_row(&mut self, index: usize) {
+    pub(super) fn delete_row(&mut self, index: usize) {
         self.click_row(index);
         self.track_menu("トラックを削除");
         self.harness.run_steps(3);
@@ -1503,11 +1545,11 @@ fn t12_guide_without_an_original_shows_only_the_load_button() {
     assert_eq!(scene.original_step(), [load_button()]);
     assert_eq!(scene.done_count(), 0);
 
-    // カラオケ音源と、別に用意したオリジナルボーカルがあっても、対象はないままである
+    // カラオケ音源と、別に用意したオリジナルボーカルがあっても対象はなく、お手本の行だけが加わる
     scene.load_as("カラオケ音源", "karaoke");
     scene.load_as("オリジナルボーカル", "prepared");
-    assert_eq!(scene.original_step(), [load_button()]);
-    assert_eq!(scene.done_count(), 0);
+    assert_eq!(scene.original_step(), [load_button(), no_notes()]);
+    assert_eq!(scene.done_count(), 1);
 }
 
 #[test]
@@ -1523,7 +1565,7 @@ fn t12_guide_load_button_loads_an_original_and_separates_it() {
     assert_eq!(scene.rows(), separated("song"));
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence(DONE_SENTENCE)]
+        [load_button(), sentence(DONE_SENTENCE), no_notes()]
     );
     assert_eq!(scene.done_count(), 1);
 }
@@ -1547,7 +1589,7 @@ fn t5_the_same_percent_in_the_status_and_the_guide() {
         scene.wait_jobs();
         assert_eq!(
             scene.original_step(),
-            [load_button(), sentence(DONE_SENTENCE)]
+            [load_button(), sentence(DONE_SENTENCE), no_notes()]
         );
         assert_eq!(scene.done_count(), 1);
     }
@@ -1628,7 +1670,7 @@ fn t12_guide_shows_the_download_percent_only_for_the_waiting_target() {
     scene.wait_jobs();
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence(DONE_SENTENCE)]
+        [load_button(), sentence(DONE_SENTENCE), no_notes()]
     );
 }
 
@@ -1647,11 +1689,16 @@ fn t12_guide_button_starts_the_separation() {
     scene.wait_jobs();
 
     assert_eq!(scene.calls(), [(DISTILLED_ID, scene.source_of("song"))]);
+    // 自動の解析を切っているので、お手本は解析していない
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence(DONE_SENTENCE)]
+        [
+            load_button(),
+            sentence(DONE_SENTENCE),
+            analyze_notes_button()
+        ]
     );
-    assert_eq!(scene.done_count(), 1);
+    assert_eq!(scene.done_count(), 0);
 }
 
 #[test]
@@ -1701,31 +1748,37 @@ fn t12_guide_button_is_disabled_with_the_reason() {
     // 選んでいないので、対象は最も上の song
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence(DONE_SENTENCE)]
+        [load_button(), sentence(DONE_SENTENCE), no_notes()]
     );
     assert_eq!(scene.done_count(), 1);
     // 一覧は song、ボーカル、カラオケ、second、third の順
     scene.click_row(4);
     assert_eq!(
         scene.original_step(),
-        [load_button(), separate_button(true)]
+        [load_button(), separate_button(true), no_notes()]
     );
     assert_eq!(
         scene.guide_shown(Role::Button, SEPARATE),
         (false, vec![SEPARATING.to_string()])
     );
-    assert_eq!(scene.done_count(), 0);
+    // 対象の third は分離も待ちもしていないので、使うお手本が解析済みなら済み
+    assert_eq!(scene.done_count(), 1);
     scene.click_row(3);
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence("ボーカルを分離しています… 48%")]
+        [
+            load_button(),
+            sentence("ボーカルを分離しています… 48%"),
+            no_notes()
+        ]
     );
+    assert_eq!(scene.done_count(), 0);
     stop.release();
     scene.wait_jobs();
 }
 
 #[test]
-fn t12_guide_one_result_left_is_enough() {
+fn t12_guide_only_the_separated_vocal_counts_as_the_result() {
     let mut scene = Setup::new().launch("f226-t12-guide-results");
     scene.open_more();
     scene.load_original("song");
@@ -1734,17 +1787,18 @@ fn t12_guide_one_result_left_is_enough() {
     scene.delete_row(2);
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence(DONE_SENTENCE)]
+        [load_button(), sentence(DONE_SENTENCE), no_notes()]
     );
     assert_eq!(scene.done_count(), 1);
-    // ボーカルだけを消しても、カラオケが残る
+    // ボーカルだけを消すと、カラオケが残っていてもボタンに戻る
     scene.undo();
     scene.delete_row(1);
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence(DONE_SENTENCE)]
+        [load_button(), separate_button(false)]
     );
-    // 両方を消すと、ボタンに戻る
+    assert_eq!(scene.done_count(), 0);
+    // 両方を消しても、ボタンのまま
     scene.delete_row(1);
     assert_eq!(scene.rows(), [row("song", TrackRole::OriginalMix)]);
     assert_eq!(
@@ -1766,7 +1820,7 @@ fn t12_guide_a_prepared_vocal_is_done_unless_separating_or_waiting() {
         scene.load_original("song");
         assert_eq!(
             scene.original_step(),
-            [load_button(), separate_button(false)],
+            [load_button(), separate_button(false), no_notes()],
             "{count}"
         );
         assert_eq!(scene.done_count(), 1, "{count}: 別に用意したもので済み");
@@ -1852,7 +1906,7 @@ fn t15_guide_loading_and_a_prepared_vocal_work_on_unsupported_windows() {
     assert_eq!(scene.done_count(), 1);
     assert_eq!(
         scene.original_step(),
-        [load_button(), separate_button(true)]
+        [load_button(), separate_button(true), no_notes()]
     );
 }
 
@@ -1899,7 +1953,7 @@ fn t15_guide_a_separated_project_stays_done_on_unsupported_windows() {
 
     assert_eq!(
         scene.original_step(),
-        [load_button(), sentence(DONE_SENTENCE)]
+        [load_button(), sentence(DONE_SENTENCE), no_notes()]
     );
     assert_eq!(scene.done_count(), 1);
 
@@ -1921,7 +1975,7 @@ fn t15_guide_a_separated_project_stays_done_on_unsupported_windows() {
 
 // ---- T11: 分離した音源の参照切れの説明 ----
 
-const SEPARATED_MISSING: &str = "分離した音声が見つからないか、読み込めません。 「解析」→「ボーカルを分離し直す」で作り直してください";
+pub(super) const SEPARATED_MISSING: &str = "分離した音声が見つからないか、読み込めません。 「解析」→「ボーカルを分離し直す」で作り直してください";
 
 impl Scene {
     /// オリジナル音源 `song` を分離して保存し、分離した音声を消してから開き直す。
@@ -2011,7 +2065,7 @@ fn t15_the_missing_hint_is_the_usual_one_on_unsupported_windows() {
 
 impl Scene {
     /// 以後の Windows の版を、ビルド番号 `build` の Windows 10 にする。
-    fn use_windows_10(&self, build: u32) {
+    pub(super) fn use_windows_10(&self, build: u32) {
         *self.os.version.lock().unwrap() = Some(WindowsVersion {
             major: 10,
             minor: 0,
@@ -2020,7 +2074,7 @@ impl Scene {
     }
 
     /// 保存してから自動保存の書き込みを止め、閉じる要求を出して、終了の待ちにする。
-    fn stop_the_shutdown(&mut self, fs: &Arc<ScriptAutosaveFs>) -> Arc<StopHandle> {
+    pub(super) fn stop_the_shutdown(&mut self, fs: &Arc<ScriptAutosaveFs>) -> Arc<StopHandle> {
         self.save_as("p");
         let stop = self.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
         self.clock.set(s(60));
