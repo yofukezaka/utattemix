@@ -439,6 +439,7 @@ impl VoxApp {
     ///   ときだけ有効
     /// - `音符を解析し直す` は、表示対象のトラックを解析できる (`Session::can_start_analysis`) ときだけ有効
     /// - `ボーカルを分離し直す` は、分離を始められる (`separation_availability`) ときだけ有効
+    /// - `お手本の音符を解析し直す` は、`reference_target` のトラックを解析できる (`Session::can_start_analysis`) ときだけ有効
     fn analysis_menu(&self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         if menu_items::item(ui, "テンポと拍子…", Availability::ENABLED, None) {
             outcome.open_tempo_window = true;

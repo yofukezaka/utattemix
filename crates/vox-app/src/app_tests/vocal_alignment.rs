@@ -1089,7 +1089,7 @@ fn a11_closing_does_not_start_a_reanalysis() {
             AnalysisAction::ReanalyzeTempoAndKey => [true, false, false],
             AnalysisAction::ReanalyzeVocalPosition(_) => [false, true, false],
             AnalysisAction::ReanalyzeNotes(_) => [false, false, true],
-            // 分離し直しは vocal_separation で確かめる
+            // 分離し直しは vocal_separation で、お手本は reference_analysis で確かめる
             AnalysisAction::SeparateVocals | AnalysisAction::ReanalyzeReference(_) => [false; 3],
         };
         assert_eq!(running, expected, "{name}: その操作のジョブだけが動く");

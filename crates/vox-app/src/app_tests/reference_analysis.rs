@@ -294,7 +294,10 @@ fn t3_the_status_row_shows_the_reference_analysis_and_cancel_ends_it_without_an_
     fixture.click_button("キャンセル");
     fixture.wait_jobs();
 
-    assert!(!fixture.has_label("解析しています: guide 10%"));
+    assert_eq!(
+        fixture.labels_starting_with("解析しています"),
+        Vec::<String>::new()
+    );
     assert_eq!(fixture.error_messages(), Vec::<String>::new());
     assert_eq!(fixture.analysis_named("guide"), None);
     assert_eq!(fixture.track_count(), 1);

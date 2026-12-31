@@ -20,7 +20,7 @@ use crate::analysis_job_tests::{
     vocal_wav, voice_samples, wait_started,
 };
 use crate::analysis_result::base_timing;
-use crate::analyze_job::{AnalysisFailure, AnalyzeJob, to_mono};
+use crate::analyze_job::{AnalysisFailure, AnalyzeJob};
 use crate::autosave_tests::{AutosaveRig, s};
 use crate::project_tests::{Rig, RigOptions, device, opened, project_events, rewrite_json, saved};
 use crate::recovery_tests::{App, Writer, recovered, recovery_events};
@@ -55,6 +55,12 @@ fn stereo_samples() -> Vec<f32> {
         .map(|(a, b)| (a + b) * 0.5)
         .collect();
     interleave(&left, &right)
+}
+
+/// チャンネルを交互に並べたステレオの、左右の平均。 期待値が本番のモノラル化の誤りに追随しないように、ここで書く。
+fn mean_of_left_and_right(stereo: &[f32]) -> Vec<f32> {
+    let (frames, _) = stereo.as_chunks::<2>();
+    frames.iter().map(|[l, r]| (l + r) * 0.5).collect()
 }
 
 fn frames_hash(output: &VocalAnalysisOutput) -> [u8; 32] {
@@ -171,9 +177,14 @@ fn t1_a_stereo_original_vocal_gets_the_reference_result_of_the_interleaved_pcm()
     let expected = analyze_reference_vocal(&stereo, 2, 48000, &Pyin::new(), &NoProgress)
         .expect("キャンセルしない解析は結果を返す");
     // 前提: 左右の平均をモノラルとして渡した結果とは違う
-    let averaged =
-        analyze_reference_vocal(&to_mono(&stereo, 2), 1, 48000, &Pyin::new(), &NoProgress)
-            .expect("キャンセルしない解析は結果を返す");
+    let averaged = analyze_reference_vocal(
+        &mean_of_left_and_right(&stereo),
+        1,
+        48000,
+        &Pyin::new(),
+        &NoProgress,
+    )
+    .expect("キャンセルしない解析は結果を返す");
     assert_ne!(frames_hash(&expected), frames_hash(&averaged));
     let mut fx = AutoFixture::new();
     fx.load(ORIGINAL, "stereo.wav", &wav_f32(2, 48000, &stereo));
@@ -195,8 +206,13 @@ fn t1_the_same_file_in_both_roles_gets_the_method_of_each_role() {
     let stereo = stereo_samples();
     let reference = analyze_reference_vocal(&stereo, 2, 48000, &Pyin::new(), &NoProgress)
         .expect("キャンセルしない解析は結果を返す");
-    let cover = analyze_vocal(&to_mono(&stereo, 2), 48000, &Pyin::new(), &NoProgress)
-        .expect("キャンセルしない解析は結果を返す");
+    let cover = analyze_vocal(
+        &mean_of_left_and_right(&stereo),
+        48000,
+        &Pyin::new(),
+        &NoProgress,
+    )
+    .expect("キャンセルしない解析は結果を返す");
     let mut fx = AutoFixture::new();
     let bytes = wav_f32(2, 48000, &stereo);
     fx.load(ORIGINAL, "original.wav", &bytes);
