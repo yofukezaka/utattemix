@@ -706,6 +706,7 @@ fn t4_a_result_is_not_applied_to_a_cover_vocal_that_reuses_the_id() {
     wait_started(&gate);
 
     assert!(session.undo());
+    assert_eq!(session.active_analyses_for_test().len(), 1);
     let cover = load_track(
         &mut session,
         &tmp,
@@ -784,6 +785,7 @@ fn t4_loading_another_original_vocal_after_undo_cancels_the_previous_analysis() 
     let first = fx.session.active_analyses_for_test();
     assert_eq!(first.len(), 1);
     assert!(fx.session.undo());
+    assert_eq!(fx.session.active_analyses_for_test(), first);
 
     fx.load(ORIGINAL, "other.wav", &wav_f32(1, 48000, &other_samples()));
 
@@ -962,10 +964,25 @@ fn t7_a_hand_edited_result_of_an_original_vocal_changes_nothing_else() {
         track: original,
         centers: vec![(note, Cents(6000.0))],
     }));
+    // 分ける相手は、手の開始位置がなく、歌ってみたボーカルなら分けられる 2 つ目の音符
+    let second = analysis_of(&rig.session, 1)
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .nth(1)
+        .expect("音符が 2 つ以上")
+        .clone();
+    let at = SourceFrame(33600);
+    assert!(second.timing.manual.is_none() && second.timing.quantize.is_none());
+    assert!(
+        second.src.start < at && at < second.src.end,
+        "前提: 分ける時刻が音符の中にある: {:?}",
+        second.src
+    );
     assert!(!rig.session.apply(Command::SplitNote {
         track: original,
-        note,
-        at: SourceFrame(12000),
+        note: second.id,
+        at,
         timings: None,
         quantizes: None,
         settled: Vec::new(),

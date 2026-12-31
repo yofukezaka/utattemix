@@ -28,7 +28,10 @@ mod tests {
     use std::sync::Arc;
 
     use vox_io::{PcmMap, PcmPins};
-    use vox_model::{Document, FrameCount, GeneratedFrom, Source, SourceHash, TrackId, TrackRole};
+    use vox_model::{
+        AnalysisHash, Document, FrameCount, GeneratedFrom, NoteId, Source, SourceHash, TrackId,
+        TrackRole, VocalAnalysis,
+    };
 
     use super::used_reference_vocal;
     use crate::peaks::WaveformPeaks;
@@ -153,14 +156,31 @@ mod tests {
             MissingKind::NotFound { path: gone },
             Arc::new(PcmPins::new()).pin(&tmp.cache_dir(), SourceHash([8; 32])),
         );
-        // 使う 1 本は、ミュート (追加した時点)、非表示、参照切れ、未解析
-        let mut tracks = document(&[(VOCAL, 8), (VOCAL, 4)]);
-        let mut first = (**tracks.tracks().first().expect("2 本")).clone();
-        first.visible = false;
-        tracks = tracks.with_track_replaced(first).expect("置き換える");
-        let first = &tracks.tracks()[0];
-        assert!(first.mute && !first.visible && first.analysis.is_none());
+        // 2 本目は、ミュートなし、表示、参照できる、解析済み。 1 本目はそこから 1 つの条件だけを悪くする
+        let analyzed = VocalAnalysis {
+            frames: AnalysisHash([1; 32]),
+            phrases: Vec::new(),
+            next_note_id: NoteId(1),
+        };
+        for (case, byte, mute, visible, analysis) in [
+            ("ミュート", 3, true, true, Some(&analyzed)),
+            ("非表示", 3, false, false, Some(&analyzed)),
+            ("参照切れ", 8, false, true, Some(&analyzed)),
+            ("未解析", 3, false, true, None),
+        ] {
+            let mut tracks = document(&[(VOCAL, byte), (VOCAL, 4)]);
+            for (index, mute, visible, analysis) in [
+                (0, mute, visible, analysis),
+                (1, false, true, Some(&analyzed)),
+            ] {
+                let mut track = (*tracks.tracks()[index]).clone();
+                track.mute = mute;
+                track.visible = visible;
+                track.analysis = analysis.cloned();
+                tracks = tracks.with_track_replaced(track).expect("置き換える");
+            }
 
-        assert_eq!(used(&tracks, &registry), Some(TrackId(1)));
+            assert_eq!(used(&tracks, &registry), Some(TrackId(1)), "{case}");
+        }
     }
 }
