@@ -25,14 +25,19 @@ pub fn separated_tracks<'d>(
         .collect()
 }
 
-/// 分離で作ったものではないオリジナルボーカルのトラックがあるか。 印のない音源を別に用意したものとする。
+/// 分離で作ったものではないオリジナルボーカルのトラックがあるか。
 pub fn has_prepared_original_vocal(document: &Document, registry: &SourceRegistry) -> bool {
-    document.tracks().iter().any(|track| {
-        track.role == TrackRole::OriginalVocal
-            && registry
-                .get(&track.source)
-                .is_none_or(|source| source.generated.is_none())
-    })
+    document
+        .tracks()
+        .iter()
+        .any(|track| track.role == TrackRole::OriginalVocal && is_prepared(track, registry))
+}
+
+/// トラックの音源が、分離で作ったものではないか。 印のない音源 (登録のない音源を含む) を別に用意したものとする。
+pub(crate) fn is_prepared(track: &Track, registry: &SourceRegistry) -> bool {
+    registry
+        .get(&track.source)
+        .is_none_or(|source| source.generated.is_none())
 }
 
 /// `Command::ApplySeparation` の適用。 変わるトラックがなければ `None`。

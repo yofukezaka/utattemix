@@ -421,11 +421,12 @@ impl VoxApp {
             // 画面の状態は、フレームごとにセッションから読む
             SessionEvent::ProjectOpenedWithoutHistory | SessionEvent::RelinkCompleted { .. } => {}
             SessionEvent::AnalysisFailed {
+                role,
                 track_name,
                 failure,
             } => {
                 self.errors
-                    .push(analysis_failed_message(&track_name, failure));
+                    .push(analysis_failed_message(role, &track_name, failure));
             }
             SessionEvent::KaraokeAnalysisFailed {
                 track_name,

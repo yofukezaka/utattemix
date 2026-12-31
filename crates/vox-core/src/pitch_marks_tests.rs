@@ -1066,10 +1066,13 @@ mod analysis_job {
 
         // 狭義に増えない列 (起きないはずの入力)
         fx.session.complete_analysis(
-            fx.track,
-            source,
+            crate::analyze_job::AnalysisSubject {
+                track: fx.track,
+                source,
+                role: crate::TrackRole::CoverVocal,
+            },
             output,
-            vec![SourceFrame(10), SourceFrame(10)],
+            Some(vec![SourceFrame(10), SourceFrame(10)]),
         );
 
         assert_eq!(fx.session.history_len(), 2, "解析は反映する");
