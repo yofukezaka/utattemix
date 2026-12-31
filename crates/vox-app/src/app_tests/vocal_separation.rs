@@ -17,7 +17,8 @@ use vox_core::test_doubles::separation::{
 use vox_core::test_doubles::stop::StopPoint;
 use vox_core::{
     AutosaveFs, AutosaveSession, Clock, Command, JobKind, RealAutosaveFs, SeparationError,
-    SeparationFailure, SeparationModel, SessionEvent, SourceHash, TransportError, ViewSettings,
+    SeparationFailure, SeparationModel, SessionEvent, SourceHash, TrackId, TransportError,
+    ViewSettings,
 };
 
 use super::audio::{numbered_signal_wav, read_left, speakers};
@@ -425,6 +426,40 @@ fn separated(name: &str) -> Vec<(String, TrackRole, bool)> {
         row(&format!("{name}（ボーカル）"), TrackRole::OriginalVocal),
         row(&format!("{name}（カラオケ）"), TrackRole::OriginalKaraoke),
     ]
+}
+
+// ---- T1: 選択は変わらない ----
+
+#[test]
+fn t1_nothing_stays_selected_when_the_separation_ends() {
+    let mut scene = Setup::new().launch("f226-t1-none");
+    let stop = scene.load_original_held("song");
+    assert_eq!(scene.app().selected_track(), None, "前提: 何も選んでいない");
+
+    stop.release();
+    scene.wait_jobs();
+
+    assert_eq!(scene.rows(), separated("song"));
+    assert_eq!(scene.app().selected_track(), None);
+}
+
+#[test]
+fn t1_the_selected_track_stays_when_the_separation_ends() {
+    let mut scene = Setup::new().launch("f226-t1-selected");
+    scene.load_as("カラオケ音源", "karaoke");
+    let stop = scene.load_original_held("song");
+    scene.click_row(0);
+    assert_eq!(
+        scene.app().selected_track(),
+        Some(TrackId(1)),
+        "前提: カラオケ音源を選んでいる"
+    );
+
+    stop.release();
+    scene.wait_jobs();
+
+    assert_eq!(scene.track_count(), 4);
+    assert_eq!(scene.app().selected_track(), Some(TrackId(1)));
 }
 
 // ---- T2: 読み込みだけで始まる ----

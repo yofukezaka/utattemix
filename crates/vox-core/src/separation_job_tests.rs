@@ -539,6 +539,19 @@ fn t6_no_temporary_file_remains() {
     }
 }
 
+/// panic したジョブは順番の錠に壊れた印を付ける。 次のジョブはそのまま順番を取る。
+#[test]
+fn a_separation_after_a_panic_still_gets_its_turn() {
+    let mut h = Harness::new();
+    h.separator.plan_separations([SeparateStep::Panic]);
+    assert_eq!(h.separate(), [failed("song", SeparationFailure::Other)]);
+
+    assert_eq!(h.separate(), []);
+
+    assert_eq!(h.separator.separations().len(), 2);
+    assert_eq!(tracks(h.session()), separated("song", 0));
+}
+
 // ---- キャンセル ----
 
 #[test]
@@ -899,6 +912,32 @@ fn t7_a_result_during_a_drag_is_added_after_the_commit() {
         let path = h.session().registry().get(&hash).unwrap().path.clone();
         assert!(path.exists(), "{index}");
     }
+}
+
+#[test]
+fn t7_a_failure_during_a_drag_is_told_only_once() {
+    let mut h = Harness::new();
+    h.separator
+        .plan_separations([SeparateStep::Fail(SeparationError::Input)]);
+    let hold = start_and_hold(&mut h);
+    let track = h.original;
+    assert!(h.session().begin_transaction());
+    h.session()
+        .update_transaction(Command::SetVolume { track, db: -6.0 });
+    hold.release();
+
+    assert_eq!(
+        h.finish(),
+        [failed("song", SeparationFailure::SourceUnreadable)]
+    );
+    assert!(h.session().commit_transaction());
+
+    assert_eq!(h.session().poll(), []);
+    assert_eq!(h.session().separation_status(), None);
+    assert_eq!(
+        tracks(h.session()),
+        vec![row("song", TrackRole::OriginalMix, 0)]
+    );
 }
 
 #[test]
@@ -1434,6 +1473,47 @@ fn t8_two_silent_songs_do_not_mix() {
         .collect();
     assert_eq!(again, separated);
     assert_eq!(h.session().history_len(), history);
+}
+
+#[test]
+fn t8_one_undo_after_separating_again_returns_the_previous_sound() {
+    let mut h = Harness::new();
+    h.separate();
+    let results = |session: &Session| -> Vec<SourceHash> {
+        session.document().tracks()[1..]
+            .iter()
+            .map(|track| track.source)
+            .collect()
+    };
+    let previous = results(h.session());
+    assert_eq!(previous.len(), 2);
+    h.session().select_separation_model(&SMALL_MODELS[1]);
+    h.separate();
+    let replaced = results(h.session());
+    assert_ne!(replaced[0], previous[0]);
+    assert_ne!(replaced[1], previous[1]);
+    // 前の結果は、編集履歴だけが参照する状態で掃除を受ける
+    let stray = h
+        .auto
+        .folder()
+        .join("sources")
+        .join("separation-999999.wav");
+    std::fs::write(&stray, b"stray").unwrap();
+    h.auto.tick_at(s(60));
+    assert!(!stray.exists(), "掃除が走る");
+
+    assert!(h.session().undo());
+
+    assert_eq!(results(h.session()), previous);
+    assert_eq!(tracks(h.session()), separated("song", 0));
+    for (hash, samples) in previous
+        .iter()
+        .zip([[0.25, -0.25, 0.125, 0.0], [0.5, -0.5, 0.25, 0.0]])
+    {
+        assert_eq!(h.session().source_samples(hash), Some(&samples[..]));
+        let path = h.session().registry().get(hash).unwrap().path.clone();
+        assert!(path.exists(), "前の音源のファイルが残る");
+    }
 }
 
 /// `dir` の下にある、名前が `name` のファイルをすべて消す。

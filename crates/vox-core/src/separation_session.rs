@@ -44,6 +44,7 @@ impl Session {
 
     /// 最後に commit した版の、オリジナル音源 `track` の分離を、今使うモデルで始める。 分離が動いているか、
     /// そのトラックがないか、GPU を調べ終わっていなければ始めない。 始める前に分かる失敗は `SeparationFailed` で知らせる。
+    /// モデルがダウンロード済みかは見ないので、呼ぶ側が `separation_model_is_downloaded` で確かめる。
     pub fn start_separation(&mut self, track: TrackId) -> Option<JobId> {
         if self.separation_status().is_some() {
             return None;
@@ -107,7 +108,7 @@ impl Session {
         })
     }
 
-    /// 順番を待っている分離のジョブの数 (テスト用)。
+    /// 分離のジョブが順番を待って空振りした回数の累計 (テスト用)。
     #[cfg(test)]
     pub(crate) fn separation_waiting_for_test(&self) -> usize {
         self.separation_order.blocked.load(Ordering::SeqCst)

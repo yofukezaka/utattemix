@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use vox_io::{PcmMap, PcmPins};
 use vox_model::{
-    Document, FrameCount, FrameOffset, GeneratedFrom, Source, SourceHash, Track, TrackId, TrackKey,
-    TrackRole,
+    Document, FrameCount, FrameOffset, GeneratedFrom, KeyChoice, Source, SourceHash, Track,
+    TrackId, TrackKey, TrackRole,
 };
 use vox_testkit::wav_f32;
 
@@ -179,6 +179,8 @@ fn t8_replaces_only_the_source_and_keeps_the_settings() {
             t.solo = true;
             t.visible = false;
             t.offset = FrameOffset(960);
+            t.offset_by_hand = true;
+            t.key = TrackKey::Own(KeyChoice::NoKey);
         });
     }
 
@@ -382,21 +384,33 @@ fn separated_tracks_are_those_of_the_origin_and_the_role() {
 fn prepared_vocal_is_seen_even_when_muted_hidden_or_missing() {
     let mut registry = registry("sep-prepared");
     let tmp = TempDir::new("sep-prepared-missing");
-    let missing = hash(8);
-    registry.registry.register_missing(
-        Source {
-            hash: missing,
-            path: tmp.path().join("gone.wav"),
-            sample_rate: 48000,
-            channels: 1,
-            frames: FrameCount(1000),
-            generated: None,
-        },
-        MissingKind::NotFound {
-            path: tmp.path().join("gone.wav"),
-        },
-        Arc::new(PcmPins::new()).pin(&tmp.cache_dir(), missing),
-    );
+    // 8 は印のない参照切れ、10 は印のある (分離でできた) 参照切れ
+    for (byte, generated) in [
+        (8, None),
+        (
+            10,
+            Some(GeneratedFrom {
+                from: hash(SONG),
+                model: "test-model".to_string(),
+            }),
+        ),
+    ] {
+        registry.registry.register_missing(
+            Source {
+                hash: hash(byte),
+                path: tmp.path().join("gone.wav"),
+                sample_rate: 48000,
+                channels: 1,
+                frames: FrameCount(1000),
+                generated,
+            },
+            MissingKind::NotFound {
+                path: tmp.path().join("gone.wav"),
+            },
+            Arc::new(PcmPins::new()).pin(&tmp.cache_dir(), hash(byte)),
+        );
+        assert!(registry.registry.missing(&hash(byte)).is_some());
+    }
     let seen = |doc: &Document| has_prepared_original_vocal(doc, &registry.registry);
 
     let muted = added(song_document(), TrackRole::OriginalVocal, OTHER_A, "p");
@@ -415,6 +429,11 @@ fn prepared_vocal_is_seen_even_when_muted_hidden_or_missing() {
     assert!(seen(&both), "分離したものと用意したもの");
 
     assert!(!seen(&separated_document(&registry)), "印のあるものだけ");
+    let gone_separated = added(song_document(), TrackRole::OriginalVocal, 10, "v");
+    assert!(
+        !seen(&gone_separated),
+        "印のあるものは、参照切れでも数えない"
+    );
     let others = added(song_document(), TrackRole::OriginalKaraoke, OTHER_A, "k");
     let others = added(others, TrackRole::CoverVocal, OTHER_B, "c");
     assert!(!seen(&others), "ほかの役割");
