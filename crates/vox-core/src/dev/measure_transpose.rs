@@ -390,6 +390,95 @@ mod tests {
         }
     }
 
+    /// 旋律の後に別の声を足すときの、全体の長さと、別の声の始まりと終わり (秒)。 旋律との間は、中央を
+    /// 残す処理の窓より十分に長い。
+    const EXTENDED_SECONDS: f64 = 8.5;
+    const EXTRA_START: f64 = 7.75;
+    const EXTRA_END: f64 = 8.25;
+
+    /// `EXTENDED_SECONDS` に延ばした旋律と、旋律の後だけで鳴る別の声。
+    fn melody_and_extra(sample_rate: u32, shift: f64) -> (Vec<f32>, Vec<f32>) {
+        let extra = note_sequence(
+            sample_rate,
+            EXTENDED_SECONDS,
+            &[SynthNote {
+                start: EXTRA_START,
+                end: EXTRA_END,
+                cents: 6700.0 + shift,
+            }],
+        );
+        let mut voice = melody(sample_rate, shift);
+        voice.resize(extra.len(), 0.0);
+        (voice, extra)
+    }
+
+    /// 左に `voice` と `left_only`、右に `voice` だけがあるステレオ。
+    fn with_left_only(voice: &[f32], left_only: &[f32]) -> Vec<f32> {
+        voice
+            .iter()
+            .zip(left_only)
+            .flat_map(|(&sample, &side)| [sample + side, sample])
+            .collect()
+    }
+
+    /// 左右の違うステレオの自分の歌は、全チャンネルの平均のモノラルにしてから解析する。
+    #[test]
+    fn a_stereo_own_song_is_analyzed_as_its_average() {
+        let inputs = inputs(&melody(REFERENCE_RATE, 0.0), &melody(OWN_RATE, -300.0));
+        let (voice, left_only) = melody_and_extra(OWN_RATE, -300.0);
+        let average: Vec<f32> = voice
+            .iter()
+            .zip(&left_only)
+            .map(|(&sample, &side)| sample + side / 2.0)
+            .collect();
+        let stereo = write_wav(
+            &inputs.dir.path().join("stereo.wav"),
+            2,
+            OWN_RATE,
+            &with_left_only(&voice, &left_only),
+        );
+        let average = write_wav(
+            &inputs.dir.path().join("average.wav"),
+            1,
+            OWN_RATE,
+            &average,
+        );
+
+        let (result, stereo_lines) = run_lines(&[&inputs.reference, &stereo]);
+        assert_eq!(result, Ok(()));
+        let (result, average_lines) = run_lines(&[&inputs.reference, &average]);
+        assert_eq!(result, Ok(()));
+
+        assert_eq!(
+            stereo_lines.get(1).map(String::as_str),
+            Some("自分の歌の音符: 25 個"),
+            "{stereo_lines:?}"
+        );
+        assert_eq!(stereo_lines, average_lines);
+    }
+
+    /// お手本の片側だけにある声は、お手本の解析の中央を残す処理で消えるので、数えない。
+    #[test]
+    fn a_voice_on_one_side_of_the_reference_is_not_counted() {
+        let inputs = inputs(&melody(REFERENCE_RATE, 0.0), &melody(OWN_RATE, -300.0));
+        let (voice, left_only) = melody_and_extra(REFERENCE_RATE, 0.0);
+        let reference = write_wav(
+            &inputs.dir.path().join("one-side.wav"),
+            2,
+            REFERENCE_RATE,
+            &with_left_only(&voice, &left_only),
+        );
+
+        let (result, lines) = run_lines(&[&reference, &inputs.own]);
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("お手本の音符: 24 個"),
+            "{lines:?}"
+        );
+    }
+
     #[test]
     fn silent_files_are_reported_without_failing() {
         let inputs = inputs(

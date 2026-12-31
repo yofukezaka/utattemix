@@ -151,7 +151,7 @@ fn weighted_median(notes: &[TransposeNote]) -> f64 {
     0.0
 }
 
-/// 音符の高さを 1 周に畳んで長さで重み付けし、ガウス窓でならした分布。 平均を引いて長さ 1 に
+/// 音符の高さを 1 周に畳んで長さで重み付けし、ガウス窓でならした分布。 平均を引いて二乗和を 1 に
 /// そろえる (内積が相関係数になる)。 平らな分布はすべて 0。
 fn distribution(notes: &[TransposeNote]) -> Vec<f64> {
     let mut weights = vec![0.0; BINS];
