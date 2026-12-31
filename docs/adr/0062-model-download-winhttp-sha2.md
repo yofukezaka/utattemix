@@ -14,7 +14,7 @@
 - sha2 は x86 と x86_64 では、実行時に cpufeatures で SHA 拡張命令 (SHA-NI) の有無を調べ、あれば `src/sha256/x86_sha.rs` を、なければソフトウェアの実装を使う (確認したファイル: `src/sha256.rs`)。 SHA-NI の呼び出しには、クレートの中で `unsafe` を使う。 本アプリのコードに `unsafe` は要らない。
 - windows-sys 0.61.2 の feature `Win32_Networking_WinHttp` (依存は `Win32_Networking` → `Win32`) に、使う宣言がある (確認したファイル: windows-sys 0.61.2 の `Cargo.toml`、`src\Windows\Win32\Networking\WinHttp\mod.rs`)。 `WinHttpOpen`、`WinHttpConnect`、`WinHttpOpenRequest`、`WinHttpSetTimeouts`、`WinHttpSetOption`、`WinHttpSendRequest`、`WinHttpReceiveResponse`、`WinHttpQueryHeaders`、`WinHttpReadData`、`WinHttpCloseHandle` (いずれも `winhttp.dll`)。
 - プロキシの指定の `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` は、Windows 8.1 以降で使える (確認した文書: [WinHttpOpen](https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpopen)、2026-12-30)。
-- `winhttp.dll` は `scripts/check-package.ps1` の許す一覧になかったので、[ADR 0052](0052-release-distribution.md) の足し方で加えた。
+- `winhttp.dll` は `scripts/check-package.ps1` の許す一覧になかったので、[ADR 0052](0052-release-distribution.md) の足し方で加えた。 許すのは `utattemix.exe` だけである ([ADR 0064](0064-separator-package.md))。
 
 ### メンテナンス状況
 

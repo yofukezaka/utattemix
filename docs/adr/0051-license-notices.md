@@ -43,6 +43,8 @@
 
 ## 決定
 
+2026-12-30: 配布物に `vox-separator.exe` と DLL を足したので、一覧の作り方を [ADR 0064](0064-separator-package.md) の `### 許諾文の集め方` で広げた。
+
 ### 一覧の作り方
 
 - リポジトリ直下の `THIRD-PARTY-NOTICES.txt` を、`pwsh scripts/update-license-notices.ps1` で作る。 手では直さない。 このファイルを実行ファイルに埋め込む

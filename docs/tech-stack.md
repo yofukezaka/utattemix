@@ -38,7 +38,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | 実行ファイルへのアイコン・版の埋め込み | winresource | ビルド用の依存 (`build.rs`)。 アイコン、製品名、版、著作権を Windows の資源として実行ファイルに入れる。 [ADR 0053](adr/0053-winresource.md) |
 | テスト | cargo test、proptest、criterion、egui_kittest、assert_no_alloc | |
 | ライセンス検査 | cargo-deny | 依存ライブラリのライセンスを CI で検査する |
-| 配布 | ZIP (自作のスクリプトと GitHub Actions) | MSI インストーラーは後で決める。 コード署名は付けない。 [ADR 0052](adr/0052-release-distribution.md) |
+| 配布 | ZIP (自作のスクリプトと GitHub Actions) | MSI インストーラーは後で決める。 コード署名は付けない。 [ADR 0052](adr/0052-release-distribution.md)。 分離の実行ファイルと DLL は [ADR 0064](adr/0064-separator-package.md) |
 
 ## ライブラリ選定基準
 
@@ -58,7 +58,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | 区分 | 例 | 扱い |
 | --- | --- | --- |
 | 使ってよい | MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、Zlib、Unicode-3.0 | そのまま使える。配布物にライセンス表記を含める |
-| 個別に判断 | MPL-2.0、LGPL、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause、NCSA、BSL-1.0 | 採用前に ADR で、配布形態と義務を整理してから決める。MPL-2.0、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause は ADR で許可した（MPL-2.0 は [ADR 0003](adr/0003-decoder-symphonia.md)、OFL-1.1 と Ubuntu-font-1.0 は [ADR 0001](adr/0001-gui-eframe-egui.md)、BSD-1-Clause は [ADR 0010](adr/0010-engine-realtime.md)）。 W3C-20150513 と SunPro は、ソースの中の表示に限り [ADR 0051](adr/0051-license-notices.md) で認めた。 配る DLL に入る部品の MPL-2.0 (Eigen)、NCSA、BSL-1.0 は [ADR 0058](adr/0058-onnxruntime-webgpu.md) で許可した |
+| 個別に判断 | MPL-2.0、LGPL、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause、NCSA、BSL-1.0 | 採用前に ADR で、配布形態と義務を整理してから決める。MPL-2.0、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause は ADR で許可した（MPL-2.0 は [ADR 0003](adr/0003-decoder-symphonia.md)、OFL-1.1 と Ubuntu-font-1.0 は [ADR 0001](adr/0001-gui-eframe-egui.md)、BSD-1-Clause は [ADR 0010](adr/0010-engine-realtime.md)）。 W3C-20150513 と SunPro は、ソースの中の表示に限り [ADR 0051](adr/0051-license-notices.md) で認めた。 配る DLL に入る部品の MPL-2.0 (Eigen)、NCSA、BSL-1.0 は [ADR 0058](adr/0058-onnxruntime-webgpu.md) で許可した。 同じく配る DLL の、ONNX Runtime 本体の MPL-2.0 のファイル、独自の許諾文 (Lucent、Xerox、University of Florida、Intel、Fabian Giesen)、HPND、作者の許可で Eigen に取り込まれた Cephes は [ADR 0064](adr/0064-separator-package.md) で認めた |
 | 使わない | GPL、AGPL（例：Rubber Band）、非商用限定、ライセンス不明 | 採用しない |
 
 - cargo-deny で許可するライセンスの一覧を設定し、CI で検査する。
@@ -77,6 +77,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 - `rust-toolchain.toml` の版を変えるときは、その版の配布物の文書 (`share/doc/rust/COPYRIGHT-library.html`) と上流の文を確かめて `licenses/rust-std.txt` を直し、作り直す。 直すまで検査は失敗する。
 - `LICENSE.md` を変えるときは、同じ変更で作り直す。 `LICENSE.md` だけの変更では CI が動かないためである。
 - Microsoft の C ランタイムの文は `licenses/ms-c-runtime.txt` に置く。 この文は版を持たず、条件を確かめた場所と日付を残す。
+- `onnxruntime.dll` と `dxcompiler.dll` に含まれる部品の文は `licenses/dll-*.txt` に置く。 集め方は [ADR 0064](adr/0064-separator-package.md) による。
 
 ## 学習済みモデルの扱い
 
