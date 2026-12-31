@@ -36,7 +36,7 @@
 | 解析信頼度 | `confidence` | 解析結果の確からしさ（0.0〜1.0） |
 | 移調量 | `transpose_semitones` | オリジナルと歌ってみたのキーの差（半音） |
 | 音符の識別子 | `NoteId` | トラックの中で一意に音符を指す整数。 次に振る番号は `VocalAnalysis` が持ち、再利用しない |
-| トラックの解析結果 | `VocalAnalysis` | 歌ってみたボーカルのトラックが持つ解析結果。 解析のフレームの値のファイルのハッシュ (`AnalysisHash`)、フレーズの塊の列、次に振る音符の識別子を持つ。 `Track::analysis` は `Option<VocalAnalysis>` で、解析していないトラックは `None`。 解析して音符が 0 個だったトラックは、空のフレーズの列を持つ `Some` で、`None` と区別する |
+| トラックの解析結果 | `VocalAnalysis` | 歌ってみたボーカルとオリジナルボーカルのトラックが持つ解析結果 (持てる役割かは `TrackRole::holds_analysis`)。 解析のフレームの値のファイルのハッシュ (`AnalysisHash`)、フレーズの塊の列、次に振る音符の識別子を持つ。 `Track::analysis` は `Option<VocalAnalysis>` で、解析していないトラックは `None`。 解析して音符が 0 個だったトラックは、空のフレーズの列を持つ `Some` で、`None` と区別する |
 | 解析のフレームの値 | `AnalysisFrames` | 解析のフレーム (一定のホップで並べた、F0 などを求める単位。 i 番目は元音源時刻 i × ホップ) ごとの F0、有声確率、音量、`FrameClass`、ドリフトと、ホップ、解析の手法の版。 `analysis\` のファイルに置き、ドキュメントには入れない |
 | フレームの区別 | `FrameClass` | 解析のフレームの区別。 有声 (`Voiced`。 F0 推定器が有声と判定)、無声 (`Unvoiced`。 子音・ブレス)、無音 (`Silence`。 有声でなく、音量が無音の閾値 (-50 dBFS) 未満) |
 | 解析結果のハッシュ | `AnalysisHash` | 解析結果のファイルの内容の blake3 ハッシュ (32 バイト)。 ドキュメントが解析のフレームの値を参照するときの名前 |
@@ -213,7 +213,7 @@
 | ボーカルの解析 | `analyze_vocal` | モノラルの PCM・サンプルレート・推定器・`AnalysisProgress` を受け取り、`VocalAnalysisOutput` を返す関数。 キャンセルされたら結果を返さない |
 | ボーカルの解析の出力 | `VocalAnalysisOutput` | `analyze_vocal` の結果。 解析のフレームの値 (`AnalysisFrames`) と、音符の列 (`AnalyzedNote`) |
 | 解析の手法の版 | `METHOD_VERSION` | 解析の結果が変わる変更をするたびに 1 増やす整数 (`u32`)。 `AnalysisFrames` の解析の手法の版に入る。 初版は 1 |
-| お手本の解析 | `analyze_reference_vocal`、`analyze_reference_vocal_with` | オリジナルボーカル (分離した歌声など) を音符に分ける vox-analysis の関数。 中央を残す「弱」をかけ、ボーカルの解析と同じ解析をする (音符はまとめない)。 結果は `VocalAnalysisOutput` で、キャンセルされたら結果を返さない。 `_with` は、数値 (`ReferenceSettings`) を指定して内訳 (`ReferenceDetails`。 「弱」をかけたかどうか) も返す測定用。 アプリからはまだ呼ばない |
+| お手本の解析 | `analyze_reference_vocal`、`analyze_reference_vocal_with` | オリジナルボーカル (分離した歌声など) を音符に分ける vox-analysis の関数。 中央を残す「弱」をかけ、ボーカルの解析と同じ解析をする (音符はまとめない)。 結果は `VocalAnalysisOutput` で、キャンセルされたら結果を返さない。 `_with` は、数値 (`ReferenceSettings`) を指定して内訳 (`ReferenceDetails`。 「弱」をかけたかどうか) も返す測定用。 アプリでは解析のジョブがオリジナルボーカルに使う |
 | お手本の解析の手法の版 | `REFERENCE_METHOD_VERSION` | お手本の解析の結果が変わる変更をするたびに 1 増やす整数 (`u32`)。 `AnalysisFrames` の解析の手法の版に入る。 ボーカルの解析の版 (`METHOD_VERSION`) と重ならないように、1,000,001 から数える。 `METHOD_VERSION` を上げる変更がお手本の結果も変えるなら、両方を上げる |
 | 中央を残す「弱」 | `focus_center`、`CenterFocus` | ステレオの声から、左右で同じ成分を残してモノラルにする、お手本の解析の前処理。 左右に広がったコーラスが小さくなる。 `focus_center` は vox-analysis の内部の関数で公開しない。 `CenterFocus` は、かけたかどうか (`applied`) と、RMS の下がり方 (`drop_db`) |
 | ピッチマークを求める関数 | `estimate_pitch_marks` | モノラルの PCM・サンプルレート・解析のフレームの値 (`AnalysisFrames`)・`AnalysisProgress` を受け取り、ピッチマーク (`SourceFrame` の列) を返す vox-analysis の関数。 有声の区間ごとに、F0 から決まる周期ごとにマークを置く。 最初は波形の正の極大の位置、2 つ目以降は直前の 1 周期の波形と形がいちばん揃う位置 (正規化相関が最大の位置。 隣り合う周期の間でそろった位置で、長い区間では端数ぶんずつ動く) に置く。 キャンセルされたら結果を返さない |
@@ -307,6 +307,8 @@
 | 競合 | `Competitor` | 選んだ続きと同じ原曲の区間を、カラオケの 1 拍以上離れた位置に当てる別の続き。 重なる区間の度合いの和が、選んだ続きのほうが 10% 以上高くなければ、その続きは選ばない (残る続きがなければ「合わない」) |
 | 頭合わせ | `align_original_vocal` | 別に用意したボーカルが原曲のどこに当たるかを、相互相関で求める vox-analysis の関数。 相対の位置は「ボーカルの開始位置 − 組の開始位置」の秒 (組は、同じ曲のオリジナルのトラックのまとまり。 [設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`) |
 | 頭合わせの結果 | `VocalPlacement`、`VocalPlacementDetails` | `Placed(Seconds)` (合った) か `NotPlaced` (合わない。 誤りではない)。 内訳は、一番高い山と 2 番目の山の位置と、高さの比 |
+| お手本 | `reference` (`analyze_reference_vocal`、`VoxApp::reference_target`) | 歌ってみたボーカルと比べる相手にする、オリジナルボーカルの歌声とその音符。 UI の文言は「お手本」 |
+| 使うお手本 | `used_reference_vocal` | 後の機能がお手本として読むオリジナルボーカル 1 本。 分離の印がない音源のトラックを先にし、同じ種類ではドキュメントの順で先頭を選ぶ。 ミュート、非表示、参照切れ、解析の有無は見ない。 保存せず、使うたびに求める |
 | 時間軸の同期 | `Alignment` | オリジナルボーカルと歌ってみたボーカルの、フレーズ・音符の対応付け |
 | 同期アンカー | `AlignmentAnchor` | ユーザーが置く「こことここが対応する」という固定点 |
 | オニオンスキン | `OnionSkin` | オリジナルのピッチを歌ってみたのピッチに重ねて表示すること |
@@ -490,8 +492,8 @@
 | 保存先の同じ名前の解析結果のファイルの確かめ | `check_existing_analysis_file` | 保存と自動保存で、保存先の `analysis\` に同じ名前のものがあるとき、名前と中身が一致するか (`Matching`)・一致しないか (`Mismatched`)・読めないか (`Unreadable`) を決める vox-io の関数 (ない場合は `Absent`)。 解析結果のファイルとピッチマークのファイルで共用し、全バイトの blake3 を、名前のハッシュ (`&[u8; 32]` の期待値) と比べる。 一致すれば書かず、一致しなければ置き換え、読めなければ書かない |
 | 解析結果のファイルの名前・フォルダ | `analysis_file_name`、`ANALYSIS_DIR` | ハッシュから `<64 桁の小文字の 16 進>.bin` の名前を作る vox-io の関数と、プロジェクトのフォルダの中の解析結果のファイルのフォルダの名前 (`analysis`) |
 | 自動保存で解析結果のファイルを書く | `SessionDir::write_with_analysis` | 自動保存のセッションのフォルダの `analysis\` に解析結果のファイルを書いてから `history.bin`・`session.json`・`project.json` を書き、どの版も参照しないファイルを消す vox-io の操作。 `AutosaveSnapshot::analysis` (vox-core の内部) がワーカーに渡す解析結果を持つ |
-| 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルのトラックを解析するジョブの種類。 定義は `AnalyzeJob`、本体のスレッド名の接頭辞は `analysis-job`、ログの種類の名前は `analyze`。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む。 相手のトラックは `TrackId` と音源の内容のハッシュ (`SourceHash`) の組が同じ歌ってみたボーカルに限る。 編集履歴のどの版にも相手のないジョブは、歌ってみたボーカルを加えて解析を新しく始めるときにキャンセルする |
-| 解析の開始・動作中・開始できるか | `Session::start_analysis`、`Session::analysis_running`、`Session::can_start_analysis` | セッションの、トラックの解析のジョブを始める・動いているか (キャンセルを要求したジョブは数えない)・始める条件を満たすかを返す操作。 ジョブは、最後に commit した版のトラックと `TrackId`・`SourceHash` の組が同じで、そのトラックが歌ってみたボーカルのときだけ、そのトラックのものとみなす。 「解析」>「音符を解析し直す」と自動の解析が `start_analysis` を使う |
+| 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルかオリジナルボーカルのトラックを解析するジョブの種類。 役割で計算を選ぶ (歌ってみたボーカルは `analyze_vocal` とピッチマーク、オリジナルボーカルは `analyze_reference_vocal`)。 定義は `AnalyzeJob`、本体のスレッド名の接頭辞は `analysis-job`、ログの種類の名前は `analyze`。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む。 相手のトラックは `TrackId`、音源の内容のハッシュ (`SourceHash`)、役割の 3 つ (`AnalysisSubject`) が同じものに限る。 編集履歴のどの版にも相手のないジョブは、歌ってみたボーカルかオリジナルボーカルを加えて解析を新しく始めるときにキャンセルする |
+| 解析の開始・動作中・開始できるか | `Session::start_analysis`、`Session::analysis_running`、`Session::can_start_analysis` | セッションの、トラックの解析のジョブを始める・動いているか (キャンセルを要求したジョブは数えない)・始める条件を満たすかを返す操作。 ジョブは、最後に commit した版のトラックと `TrackId`・`SourceHash`・役割が同じで、その役割が解析結果を持てるときだけ、そのトラックのものとみなす。 「解析」>「音符を解析し直す」と「お手本の音符を解析し直す」と自動の解析が `start_analysis` を使う |
 | 解析結果を入れるコマンド | `Command::ApplyAnalysis` | 解析のジョブの結果 (解析のフレームの値のハッシュと音符) をトラックに入れるコマンド。 手で直した値を持つフレーズは残して合わせ、残すフレーズの描いたカーブを持たない音符の `center.auto` と、すべての音符の `timing.quantize` を消す (`merge_analysis`。 消したら補正の記録の `reanalyzed` を真にする。 ADR 0039)。 設定の変更ではない (`setting_target()` は `None`) |
 | 音符の中心音高を設定するコマンド | `Command::SetNoteCenters` | `{ track, centers: Vec<(NoteId, Cents)> }`。 音符ごとに `center.manual` を値にする。 値は `center.base` から上下 1200 セントに寄せる。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (ドラッグ) |
 | 音符の中心音高を元に戻すコマンド | `Command::ResetNoteCenters` | `{ track, notes: Vec<NoteId> }`。 音符の `center.manual` を `None` にする。 手動値のない音符は飛ばす。 `setting_target()` は `None` で、トランザクションで受けない (右クリックメニューの「音高を元に戻す」) |
@@ -533,11 +535,11 @@
 | 無音の音符の表示 | `MUTED_NOTE_COLOR`、`MUTED_NOTE_FILL_ALPHA`、`MUTED_CURVE_ALPHA` (`vocal_editor_view.rs`) | 無音の音符を薄く描く表示。 本体は灰色 `#8A8A8A` の alpha 89 の塗りと 1 px の灰色の実線の輪郭 (選んだときは 2 px の `SELECTED_NOTE_STROKE`)。 範囲のピッチカーブは `CURVE_COLOR` の alpha 77。 信頼度の低い音符でもあるときは、無音の表示を優先する |
 | 目標のピッチカーブの塊 | `blocks`、`same_target_values` (`crates/vox-render/src/target.rs`) | 同じフレーズの中で接していて、`center.base`・`center.effective()`・`modulation_scale.effective()`・`drift_scale.effective()` がすべて等しい音符の列。 塊の中の音符の境界では変化量のつなぎをかけず、つなぎの幅・外側の有声の判定・基準の時刻は塊の端で決める。 分割しても目標が変わらないための仕組み |
 | 無音の範囲 | `muted_ranges` (`crates/vox-render/src/renderer.rs`) | 接して並ぶ無音化した音符の列を 1 つにまとめた範囲。 外側の両端にだけ、フェード (`min(5 ms, 範囲の長さ / 2)`) を入れ、音符の境界にはフェードを入れない |
-| 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことを、トラックの名前 (`track_name`) と原因 (`failure`) つきで知らせるセッションのイベント。 vox-app は原因で文を選び、「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない。 最後に commit した版に、ジョブと `TrackId`・`SourceHash` の組が同じ歌ってみたボーカルのトラックがないときも出ない |
+| 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことを、役割 (`role`)、トラックの名前 (`track_name`)、原因 (`failure`) つきで知らせるセッションのイベント。 vox-app は原因で文を、役割で案内するメニューの名前を選び、「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない。 最後に commit した版に、ジョブと `TrackId`・`SourceHash`・役割が同じトラックがないときも出ない |
 | 解析の失敗の原因 | `AnalysisFailure` | 解析のジョブとテンポとキーの判定のジョブが失敗した原因の型 (vox-core の `analyze_job.rs`)。 `SourceUnreadable` (音源のデータを読めない。 ジョブがデコード済み PCM を持たない)、`UnsupportedSampleRate { sample_rate }` (ソースのサンプルレートが 8000 Hz 以上 384000 Hz 以下の外)、`Internal` (それ以外。 ワーカープールを作れない、本体の panic、ジョブのスレッドを作れない) の 3 種。 ジョブの本体は PCM の有無、サンプルレートの範囲、ワーカープールの有無の順に確かめ、最初に当たった原因で失敗する。 `AnalyzeOutput::Failed` と `SessionEvent::AnalysisFailed` が運ぶ |
-| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかと、オリジナル音源の読み込みで分離を自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
+| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルとオリジナルボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかと、オリジナル音源の読み込みで分離を自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
 | ワーカープール | `WorkerPool` | vox-core が持つ rayon のスレッドプール 1 つ (`worker_pool.rs`)。 `Session` と `Playback` が `Arc<WorkerPool>` で共有し、解析・テンポとキーの判定のジョブ・ピッチマークだけを求めるジョブ・レンダリング・書き出しの音を作る計算 (`ExportContent::render`) が使う。 ジョブの本体は 1 ジョブ 1 スレッドのまま動き、解析のフレームの計算やレンダリングのような重い計算だけをここに出す。 最初に要るとき (`get` の最初の呼び出し) に 1 回だけ作り、スレッドの数は `max(1, available_parallelism − 1)`、スレッドの名前は `analysis-pool-{index}` |
-| 解析し直す | `reanalyze`、`AnalysisAction` | 「解析」>「音符を解析し直す」の操作。 手で直した値を持つ音符を含むフレーズは分け直さず、残りの区間だけ新しく音符に分ける。 同じ「解析」メニューの `テンポとキーを解析し直す` (`AnalysisAction::ReanalyzeTempoAndKey`) は使うカラオケの判定を、`歌い出しの位置を解析し直す` (`AnalysisAction::ReanalyzeVocalPosition`) は表示対象のボーカルの探索を始める (音符は `AnalysisAction::ReanalyzeNotes`。 f191) |
+| 解析し直す | `reanalyze`、`AnalysisAction` | 「解析」>「音符を解析し直す」(歌ってみたボーカル) と「お手本の音符を解析し直す」(オリジナルボーカル。 `AnalysisAction::ReanalyzeReference`) の操作。 手で直した値を持つ音符を含むフレーズは分け直さず、残りの区間だけ新しく音符に分ける。 同じ「解析」メニューの `テンポとキーを解析し直す` (`AnalysisAction::ReanalyzeTempoAndKey`) は使うカラオケの判定を、`歌い出しの位置を解析し直す` (`AnalysisAction::ReanalyzeVocalPosition`) は表示対象のボーカルの探索を始める (音符は `AnalysisAction::ReanalyzeNotes`。 f191) |
 | テンポとキーの判定のジョブ | `JobKind::AnalyzeKaraoke`、`KaraokeAnalysisJob` | 使うカラオケのテンポとキーを続けて判定するジョブ (f134)。 同時に動くのは 1 つ。 本体のスレッド名の接頭辞は `karaoke-analysis-job` |
 | 判定の開始と状態 | `Session::start_karaoke_analysis`、`can_start_karaoke_analysis`、`karaoke_analysis_percent`、`karaoke_analysis_run` | セッションの、使うカラオケの判定を始める操作、始められるか、動いている判定の進捗、この起動で最後まで動いた結果を読む関数 |
 | 最後まで動いた判定の結果 | `KaraokeAnalysisRun` | `Detected` (テンポとキーの少なくとも一方を判定できた) か `Undetectable` (どちらも判定できなかった)。 カラオケのトラックと音源の組ごとに、起動中だけ覚える |
