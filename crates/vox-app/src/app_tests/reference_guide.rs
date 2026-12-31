@@ -26,6 +26,8 @@ use super::*;
 const ANALYZE: &str = "音符に分ける";
 const ITEM: &str = "お手本の音符を解析し直す";
 const LOAD: &str = "読み込む…";
+/// 部品の位置の丸めの許容差 (px)。
+const PIXEL_ROUNDING: f32 = 0.5;
 const PROGRESS: &str = "お手本を音符に分けています… ";
 
 fn analyzing(percent: u8) -> Part {
@@ -63,6 +65,15 @@ fn two_note_file() -> Vec<u8> {
 fn three_note_file() -> Vec<u8> {
     let notes = [(0.1, 0.5, 6000.0), (0.8, 1.2, 6400.0), (1.5, 1.9, 6700.0)];
     wav_f32(1, 44100, &voice(44100, 2.0, &notes))
+}
+
+/// 部品の間 `gap` が `expected` px である。
+#[track_caller]
+fn assert_gap(gap: f32, expected: f32) {
+    assert!(
+        (gap - expected).abs() <= PIXEL_ROUNDING,
+        "間は {expected} px のはずが {gap} px"
+    );
 }
 
 impl Scene {
@@ -514,7 +525,7 @@ fn t7_the_button_has_a_gap_above_only_when_it_comes_first() {
     );
     let load = scene.guide_rect(Role::Button, LOAD);
     let analyze = scene.guide_rect(Role::Button, ANALYZE);
-    assert_eq!(analyze.top() - load.bottom(), 6.0);
+    assert_gap(analyze.top() - load.bottom(), 6.0);
 
     // 分離の文の下: 文の上には間を空けず、文とボタンの間だけを空ける
     let mut scene = Setup::new().manual_only().launch("f229-t7-gap-second");
@@ -533,8 +544,8 @@ fn t7_the_button_has_a_gap_above_only_when_it_comes_first() {
     let load = scene.guide_rect(Role::Button, LOAD);
     let done = scene.guide_rect(Role::Label, DONE_SENTENCE);
     let analyze = scene.guide_rect(Role::Button, ANALYZE);
-    assert_eq!(done.top() - load.bottom(), 0.0);
-    assert_eq!(analyze.top() - done.bottom(), 6.0);
+    assert_gap(done.top() - load.bottom(), 0.0);
+    assert_gap(analyze.top() - done.bottom(), 6.0);
 }
 
 /// ②-1 の `音符に分ける` とメニューの項目の両方が、理由 `reason` で押せない。
