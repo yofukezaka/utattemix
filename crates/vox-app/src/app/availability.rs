@@ -9,8 +9,10 @@ use vox_core::{Document, NoteId, SourceFrame, Track, TrackId, TrackRole, overwri
 use super::{VoxApp, has_notes};
 use crate::availability::{
     ANALYSIS_NOT_LOADED, ANALYZING, Availability, BOTH_STRENGTHS_OFF, KARAOKE_SOURCE_MISSING,
-    NO_KARAOKE, NO_NOTES, NO_SELECTION, NO_VOCAL, NOT_ANALYZED, SOURCE_MISSING,
+    NO_KARAOKE, NO_NOTES, NO_ORIGINAL, NO_SELECTION, NO_VOCAL, NOT_ANALYZED, SEPARATING,
+    SOURCE_MISSING,
 };
+use crate::separation_support::UNSUPPORTED_WINDOWS;
 use crate::vocal_editor::vocal_editor_target;
 
 /// まとめられる列がないときの、結合の理由。
@@ -365,6 +367,20 @@ impl VoxApp {
                 self.session.analysis_running(track.id).then_some(ANALYZING)
             },
         )
+    }
+
+    /// 「ボーカルを分離し直す」。 理由は、対応しない Windows、対象なし、参照切れ、分離中の順に見る (f226)。
+    pub(super) fn separation_availability(&self) -> Availability {
+        let reason = if !self.separation_supported() {
+            Some(UNSUPPORTED_WINDOWS)
+        } else {
+            match self.separation_target() {
+                None => Some(NO_ORIGINAL),
+                Some(track) if self.is_missing(track) => Some(SOURCE_MISSING),
+                Some(_) => self.session.separation_status().map(|_| SEPARATING),
+            }
+        };
+        Availability::when(reason.is_none(), || reason)
     }
 
     /// 「歌い出しの位置を解析し直す」と ①-2 の `歌い出しを合わせる`・`もう一度試す`。 `target` は、探索するボーカル。

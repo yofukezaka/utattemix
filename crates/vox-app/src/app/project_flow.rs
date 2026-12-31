@@ -197,6 +197,7 @@ impl VoxApp {
     fn reset_for_replacement(&mut self, ctx: &egui::Context, view: ViewSettings) {
         // ドロップの待ち行列の残りは、差し替える前のドキュメントのもの (差し替えで読み込みのジョブはキャンセルされる)
         self.drop_queue.clear();
+        self.separation_wait = None;
         self.selection.track = None;
         self.inspector.discard_edit();
         self.tempo_window.close_and_discard();

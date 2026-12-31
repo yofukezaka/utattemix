@@ -132,6 +132,7 @@ mod usage_window;
 mod version_window;
 mod vocal_alignment;
 mod vocal_editor;
+mod vocal_separation;
 
 use ui_actions::text_in;
 

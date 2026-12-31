@@ -21,6 +21,7 @@ mod menu;
 mod note_ops;
 mod percent_press;
 mod project_flow;
+mod separation_flow;
 mod slider_focus;
 mod timing_nudge;
 
@@ -71,8 +72,6 @@ use crate::playback_paging::PagingInput;
 use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
-#[cfg(test)]
-use crate::separation_models_window::ModelWaitOutcome;
 use crate::separation_models_window::SeparationModelsWindow;
 use crate::separation_support::supports_separation;
 use crate::shortcut_window::ShortcutWindow;
@@ -316,6 +315,8 @@ pub struct VoxApp {
     audio_settings: AudioSettingsWindow,
     cache_settings: CacheSettingsWindow,
     separation_models: SeparationModelsWindow,
+    /// モデルか GPU の調べを待っている分離。
+    separation_wait: Option<separation_flow::SeparationWait>,
     tempo_window: TempoWindow,
     license_window: LicenseWindow,
     usage_window: UsageWindow,
@@ -457,6 +458,7 @@ impl VoxApp {
             audio_settings: AudioSettingsWindow::default(),
             cache_settings: CacheSettingsWindow::default(),
             separation_models: SeparationModelsWindow::default(),
+            separation_wait: None,
             tempo_window: TempoWindow::default(),
             license_window: LicenseWindow::default(),
             usage_window: UsageWindow::default(),
@@ -521,7 +523,7 @@ impl VoxApp {
                 SessionEvent::OutputUnusable { name } => {
                     self.errors.push(output_unusable_message(&name));
                 }
-                SessionEvent::TrackAdded(_) => {}
+                SessionEvent::TrackAdded(track) => self.separate_loaded_track(track),
                 other => self.on_project_event(other, env),
             }
         }
@@ -534,6 +536,7 @@ impl VoxApp {
             self.session.autosave_tick();
         }
         self.flow.closing = passing || self.shutting_down();
+        self.advance_separation_wait();
         self.run_drop_queue(ctx);
         // ← / → で出した吹き出しの残り時間は使わない。 描画しない間は egui の時刻が進まず、吹き出しを消す処理も
         // 動かないので、残り時間で縮めると短い間隔が続く
@@ -2297,17 +2300,14 @@ impl VoxApp {
         self.on_project_event(event, Env { ctx, frame: None });
     }
 
-    /// f226 の代わりに、分離を待つ形でモデルのウィンドウを開く。
+    /// テストが、トラック `index` が分離を待っているかを確かめる。
     #[cfg(test)]
-    pub fn open_separation_models_for_separation(&mut self) {
-        let supported = self.separation_supported();
-        self.separation_models
-            .open_for_separation(&mut self.session, supported);
-    }
-
-    #[cfg(test)]
-    pub fn take_model_wait_outcome(&mut self) -> Option<ModelWaitOutcome> {
-        self.separation_models.take_wait_outcome()
+    pub fn waits_for_model_for_test(&self, index: usize) -> bool {
+        self.session
+            .document()
+            .tracks()
+            .get(index)
+            .is_some_and(|track| self.waits_for_model(track))
     }
 
     /// テストが、画面の操作を通さずにセッションを操作する (偽のデバイスの待ちなど)。

@@ -1,6 +1,7 @@
 //! 「ボーカル分離のモデル」ウィンドウ (f225)。 分離に使うモデルを、選び、ダウンロードし、消す。
 //!
-//! 選択、GPU の調べの結果、ダウンロード済みか、進み具合はセッションが持つ。 ここは開閉と、分離を待つ形だけを持つ。
+//! 選択、GPU の調べの結果、ダウンロード済みか、進み具合はセッションが持つ。 ここは開閉だけを持つ。 分離を待つ流れは
+//! `app/separation_flow.rs`。
 
 use eframe::egui;
 use vox_core::{ModelUsability, RemoveModelError, SeparationModel, Session, model_usability};
@@ -32,19 +33,8 @@ const ALREADY_DOWNLOADED_REASON: &str = "ダウンロード済みです";
 #[derive(Default)]
 pub struct SeparationModelsWindow {
     open: bool,
-    /// 分離を待つ形で開いている。
-    waiting: bool,
-    /// 待つ形の終わり方。 `take_wait_outcome` で取り出すまで持つ。
-    outcome: Option<ModelWaitOutcome>,
-}
-
-/// 分離を待つ形で開いたウィンドウの終わり方。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelWaitOutcome {
-    /// 今使うモデルがダウンロード済みになった。
-    Ready,
-    /// 使う人が閉じた。
-    ClosedByUser,
+    /// 次に描くときに、最前面に出す。
+    raise: bool,
 }
 
 impl SeparationModelsWindow {
@@ -58,12 +48,19 @@ impl SeparationModelsWindow {
         }
     }
 
-    /// 分離を待つ形で開く。 すでに開いていれば、待つ形に変える。
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
-    pub fn open_for_separation(&mut self, session: &mut Session, supported: bool) {
-        self.open(session, supported);
-        self.waiting = true;
-        self.outcome = None;
+    /// 分離を待つ形で開く。 すでに開いていれば、最前面に出す。 分離に対応する Windows でだけ呼ぶ。
+    pub fn open_for_separation(&mut self, session: &mut Session) {
+        self.open(session, true);
+        self.raise = true;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.raise = false;
     }
 
     /// ウィンドウを描く。 `enabled` は終了の待ちでないか、`supported` は分離に対応する Windows か。 モデルを
@@ -86,42 +83,23 @@ impl SeparationModelsWindow {
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center());
-        theme::show_window(window, ctx, |ui| {
+        let shown = theme::show_window(window, ctx, |ui| {
             ui.set_width(CONTENT_WIDTH);
             if !enabled {
                 ui.disable();
             }
             message = show_contents(ui, session, supported);
         });
+        if let Some(shown) = shown
+            && std::mem::take(&mut self.raise)
+        {
+            ctx.move_to_top(shown.response.layer_id);
+        }
         if !open {
-            self.close(ModelWaitOutcome::ClosedByUser);
-        } else if self.waiting && active_model_is_downloaded(session) {
-            self.close(ModelWaitOutcome::Ready);
-            // このフレームでは描いた後なので、次のフレームを描いて消す
-            ctx.request_repaint();
+            self.close();
         }
         message
     }
-
-    #[cfg_attr(not(test), expect(dead_code, reason = "f226 (#468) が使う"))]
-    pub fn take_wait_outcome(&mut self) -> Option<ModelWaitOutcome> {
-        self.outcome.take()
-    }
-
-    /// 閉じる。 待つ形だったときは、終わり方を覚える。
-    fn close(&mut self, outcome: ModelWaitOutcome) {
-        self.open = false;
-        if std::mem::take(&mut self.waiting) {
-            self.outcome = Some(outcome);
-        }
-    }
-}
-
-/// 今使うモデルがダウンロード済みか。 GPU を調べ終わるまでは、偽。
-fn active_model_is_downloaded(session: &Session) -> bool {
-    session
-        .active_separation_model()
-        .is_some_and(|active| session.separation_model_is_downloaded(active.model))
 }
 
 /// 中身を上から描く。 モデルを消せなかったときは、その文を返す。
