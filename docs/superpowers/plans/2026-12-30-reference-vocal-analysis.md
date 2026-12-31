@@ -347,32 +347,32 @@ F 値の差の平均が -0.01 以上: 満たす
 
 **Steps:**
 
-- [ ] **Step 1: 変更前の出力を控える。** 一時のテスト (コミットしない) で、Task 1 の Step 1 と同じ入力の `analyze_vocal` の出力のハッシュと、`analyze_reference_vocal_with` の `unmerged` のハッシュを控える
-- [ ] **Step 2: テストを先に直す** (`tests/reference_vocal.rs`)
+- [x] **Step 1: 変更前の出力を控える。** 一時のテスト (コミットしない) で、Task 1 の Step 1 と同じ入力の `analyze_vocal` の出力のハッシュと、`analyze_reference_vocal_with` の `unmerged` のハッシュを控える
+- [x] **Step 2: テストを先に直す** (`tests/reference_vocal.rs`)
   - T1: モノラルの声では、結果が `analyze_vocal` と、版のほかはビット単位で同じ。 まとめない設定を渡していた所は、既定の設定にする
   - T1: 版が 1,000,001 で、スレッドの数で結果が変わらない (残す)
   - 新しいテスト `every_frame_in_a_note_is_voiced`: 接する同じ高さの音と、短い無声の隙間のある音 (今の `gapped_estimator` の並び) で、`assert_output_invariants` を通り、`analyze_vocal` に「弱」の後の音を渡したのと同じ数の音符になる
   - T2、T3、T4、T8、T9 は残す。 T9 のキャンセルの段からまとめの段を外す。 T6 と T7 は消す
-- [ ] **Step 3: RED を確かめる。** 新しいテストが、まとめのある今のコードで落ちること
-- [ ] **Step 4: vox-analysis を直す。** 終わりに `git diff origin/main -- crates/vox-analysis/src/expression.rs crates/vox-analysis/tests/common/mod.rs` が空になり、`vocal.rs` の差分が上のとおりであることを確かめる
-- [ ] **Step 5: 変更の前後を比べる。** `analyze_vocal` のハッシュが同じで、お手本の解析の音符が、Step 1 の `unmerged` と同じ
-- [ ] **Step 6: 測定の道具のテストを直し、RED を確かめてから、道具を直す**
+- [x] **Step 3: RED を確かめる。** 新しいテストが、まとめのある今のコードで落ちること
+- [x] **Step 4: vox-analysis を直す。** 終わりに `git diff origin/main -- crates/vox-analysis/src/expression.rs crates/vox-analysis/tests/common/mod.rs` が空になり、`vocal.rs` の差分が上のとおりであることを確かめる
+- [x] **Step 5: 変更の前後を比べる。** `analyze_vocal` のハッシュが同じで、お手本の解析の音符が、Step 1 の `unmerged` と同じ
+- [x] **Step 6: 測定の道具のテストを直し、RED を確かめてから、道具を直す**
   - 正解は、きれいな声をモノラルにして `analyze_vocal` にかけたもの。 お手本の解析は通さない
   - 出すもの: 正解の音符の数、今の解析とお手本の解析の音符の数、比、F 値、「弱」をかけたかと音量の差、頭を 0〜4 ms 切り落とした 5 回の比と F 値の差、差の平均、2 つの条件の判定
   - 外すもの: まとめる前の行、余分な境目の内訳、消えた境目、`--same-cents`・`--short-ms`・`--gap-ms`・`--onset-min`。 引数は `--max-drop-db` だけを残す
   - 使われなくなった定数、型、テストの部品を残さない
-- [ ] **Step 7: 文書を直す**
+- [x] **Step 7: 文書を直す**
   - tech-spec: 解析の手法の表の「お手本の解析」と「発音検出」の行、発音検出の段落、`お手本の音符のまとめ` の項目。 発音検出の 2 か所は origin/main と同じに戻す
   - glossary: 「お手本の解析」と「お手本の解析の測定のコマンド」を直し、「音符のまとめ」を消す
   - ADR 0063: 決定を「弱」だけにする。 まとめは「採らなかった案」に移し、試した規則、消えた歌い直しの数 (31 か所中 9)、見落としの原因、7 案の試算をまとめて書く。 `### 数値` の表から、まとめの 4 つの値を外す。 `## 合否の直し` を最後の形にする。 「弱」の根拠 (左右に広いコーラスの合成の曲での測定) と、実際の曲では確かめられていないこと (3 曲とコーラス入りの 1 曲) を書く
   - test-audio.md: `#### 消えた境目の聴き比べ` を消し、出力と引数の表を直す
-- [ ] **Step 8: `cargo test -p vox-analysis`、`cargo test -p vox-core dev::`、clippy、fmt、`check-adr.ps1` を通す。** `grep -rn "まとめる前\|merge_fragments\|MergeRules\|has_onset_between\|note_merge" crates` に、お手本の解析の残りがない
-- [ ] **Step 9: コミット** (vox-analysis、道具、文書で分ける): `refactor: お手本の解析から音符のまとめを外す (#491)`、`refactor: 測定の道具からまとめの内訳を外す (#491)`、`docs: お手本の解析の文書から音符のまとめを外す (#491)`
+- [x] **Step 8: `cargo test -p vox-analysis`、`cargo test -p vox-core dev::`、clippy、fmt、`check-adr.ps1` を通す。** `grep -rn "まとめる前\|merge_fragments\|MergeRules\|has_onset_between\|note_merge" crates` に、お手本の解析の残りがない
+- [x] **Step 9: コミット** (vox-analysis、道具、文書で分ける): `refactor: お手本の解析から音符のまとめを外す (#491)`、`refactor: 測定の道具からまとめの内訳を外す (#491)`、`docs: お手本の解析の文書から音符のまとめを外す (#491)`
 
 ### Task 11: 測り直しと仕上げ (オーケストレーター)
 
-- [ ] 測る前に、手順と「1 回だけ測り、結果で規則も基準も動かさない」ことを記録に書いてコミットする
-- [ ] 直した道具で、3 曲を蒸留版と本家版で 1 回ずつ測る。 合否は蒸留版で、数の比が 5 回とも 1.2 以下と、F 値の差の平均が −0.01 以上。 1 曲でも満たさなければ、マージせずにユーザーに相談する
-- [ ] 結果を記録、ADR、PR 本文に書く。 同じ 3 曲は案を選ぶときにも見たので、新しい曲での確かめではないことも書く
-- [ ] origin/main を取り込み、ADR の番号と検査一式を確かめ直す。 最終ブランチレビューを受ける
+- [x] 測る前に、手順と「1 回だけ測り、結果で規則も基準も動かさない」ことを記録に書いてコミットする
+- [x] 直した道具で、3 曲を蒸留版と本家版で 1 回ずつ測る。 合否は蒸留版で、数の比が 5 回とも 1.2 以下と、F 値の差の平均が −0.01 以上。 1 曲でも満たさなければ、マージせずにユーザーに相談する
+- [x] 結果を記録、ADR、PR 本文に書く。 同じ 3 曲は案を選ぶときにも見たので、新しい曲での確かめではないことも書く
+- [x] origin/main を取り込み、ADR の番号と検査一式を確かめ直す。 最終ブランチレビューを受ける
 - [ ] 下書きを外し、CI を確かめてからマージし、後始末をする (worktree の lock を外す、規約の手順 8〜10)
