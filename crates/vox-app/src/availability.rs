@@ -20,6 +20,9 @@ pub const SAVING: &str = "保存が終わると使えます";
 pub const OPENING: &str = "プロジェクトを開き終わると使えます";
 pub const NO_ORIGINAL: &str = "オリジナル音源を読み込むと使えます";
 pub const SEPARATING: &str = "ボーカルの分離が終わると使えます";
+pub const NO_SEPARATED_VOCAL: &str = "ボーカルを分離すると使えます";
+pub const NO_ORIGINAL_OR_VOCAL: &str = "オリジナル音源かオリジナルボーカルを読み込むと使えます";
+pub const NO_ORIGINAL_VOCAL: &str = "オリジナルボーカルを読み込むと使えます";
 /// 分離で作った音源が参照切れで、作り直せるときの説明。
 pub const SEPARATED_SOURCE_MISSING: &str = "分離した音声が見つからないか、読み込めません。 「解析」→「ボーカルを分離し直す」で作り直してください";
 pub const ANALYSIS_NOT_LOADED: &str = "このトラックの解析の結果を読み込めていません。 「解析」→「音符を解析し直す」でやり直してください";
@@ -129,6 +132,12 @@ mod tests {
             (NO_KARAOKE, "カラオケ音源を読み込むと使えます"),
             (NO_ORIGINAL, "オリジナル音源を読み込むと使えます"),
             (SEPARATING, "ボーカルの分離が終わると使えます"),
+            (NO_SEPARATED_VOCAL, "ボーカルを分離すると使えます"),
+            (
+                NO_ORIGINAL_OR_VOCAL,
+                "オリジナル音源かオリジナルボーカルを読み込むと使えます",
+            ),
+            (NO_ORIGINAL_VOCAL, "オリジナルボーカルを読み込むと使えます"),
             (
                 SEPARATED_SOURCE_MISSING,
                 "分離した音声が見つからないか、読み込めません。 「解析」→「ボーカルを分離し直す」で作り直してください",
