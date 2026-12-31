@@ -1836,12 +1836,19 @@ fn t15_guide_a_missing_original_has_the_unsupported_reason() {
 
 #[test]
 fn t15_guide_a_separated_project_stays_done_on_unsupported_windows() {
-    let mut scene = Setup::new().launch("f226-t15-guide-separated");
-    scene.load_original("song");
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut setup = Setup::new();
+    setup.output = Some(fake.clone());
+    let mut scene = setup.launch("f226-t15-guide-separated");
+    // 出力と同じ 48000 Hz の曲。 偽物の分離の出力は、長さに依らず先頭の数フレームだけを持つ
+    let path = scene.tmp.write("song.wav", &numbered_signal_wav());
+    scene.start_load("オリジナル音源", &path);
+    scene.wait_jobs_and_reopen();
     let saved = scene.save_as("separated");
     scene.new_project();
     scene.use_windows_10(19044);
     scene.open_more();
+    assert_eq!(scene.calls().len(), 1);
     scene.open_project_folder(saved);
 
     assert_eq!(
@@ -1849,6 +1856,21 @@ fn t15_guide_a_separated_project_stays_done_on_unsupported_windows() {
         [load_button(), sentence(DONE_SENTENCE)]
     );
     assert_eq!(scene.done_count(), 1);
+
+    // 分離したボーカルだけのミュートを外して再生する。 オリジナル音源はミュートのまま
+    scene
+        .harness
+        .get_by_label("「song（ボーカル）」をミュート")
+        .click();
+    scene.harness.run_steps(3);
+    scene.press("再生");
+    scene.settle();
+    assert!(
+        read_left(&fake, 1024).iter().any(|&sample| sample != 0.0),
+        "分離した音声が鳴る"
+    );
+    assert!(scene.track_at(0).mute);
+    assert_eq!(scene.calls().len(), 1);
 }
 
 // ---- T11: 分離した音源の参照切れの説明 ----

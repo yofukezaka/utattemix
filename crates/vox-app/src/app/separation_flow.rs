@@ -1,4 +1,5 @@
-//! 分離を始める流れ (f226)。 オリジナル音源の読み込みと「解析」>「ボーカルを分離し直す」から始め、モデルがないか
+//! 分離を始める流れ (f226)。 オリジナル音源の読み込み、「解析」>「ボーカルを分離し直す」、ガイドの ②-1 の
+//! `ボーカルを分離する` から始め、モデルがないか
 //! GPU を調べ終わるまでは、対象と分離元の音源の組を覚えて待つ。 トラックは、最後に commit した版で見る。
 
 use vox_core::{SourceHash, Track, TrackId, TrackRole, has_prepared_original_vocal};
@@ -11,7 +12,7 @@ use crate::guide_original_step::{self, OriginalStep};
 pub(super) struct SeparationWait {
     track: TrackId,
     source: SourceHash,
-    /// 「ボーカルを分離し直す」で始めた。 別に用意したオリジナルボーカルがあっても始める。
+    /// 「ボーカルを分離し直す」か ②-1 の `ボーカルを分離する` で始めた。 別に用意したオリジナルボーカルがあっても始める。
     by_hand: bool,
     /// モデルのウィンドウを、分離を待つ形で開いた。
     window_shown: bool,
@@ -53,7 +54,7 @@ impl VoxApp {
             .is_some_and(|wait| (wait.track, wait.source) == (track.id, track.source))
     }
 
-    /// 「ボーカルを分離し直す」。 待っている分離があれば、今の対象に置き換える。
+    /// 「ボーカルを分離し直す」と ②-1 の `ボーカルを分離する`。 待っている分離があれば、今の対象に置き換える。
     pub(super) fn separate_by_hand(&mut self) {
         if self.separation_closing() || !self.separation_availability().enabled() {
             return;

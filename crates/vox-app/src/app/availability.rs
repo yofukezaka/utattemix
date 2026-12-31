@@ -394,7 +394,7 @@ impl VoxApp {
         )
     }
 
-    /// 「ボーカルを分離し直す」。 理由は、対応しない Windows、対象なし、参照切れ、分離中の順に見る (f226)。
+    /// 「ボーカルを分離し直す」と ②-1 の `ボーカルを分離する`。 理由は、対応しない Windows、対象なし、参照切れ、分離中の順に見る (f226)。
     pub(super) fn separation_availability(&self) -> Availability {
         let reason = if !self.separation_supported() {
             Some(UNSUPPORTED_WINDOWS)
