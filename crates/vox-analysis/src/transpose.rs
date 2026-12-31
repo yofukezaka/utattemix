@@ -615,6 +615,30 @@ mod tests {
     }
 
     #[test]
+    fn the_distance_limit_has_a_small_slack() {
+        assert!(is_confident(0.10, 400.000_000_5));
+        assert!(!is_confident(0.10, 400.000_002));
+    }
+
+    #[test]
+    fn the_kernel_width_sets_the_score_of_the_neighboring_semitones() {
+        // 手計算: 窓の自己相関は 50 セント離れて e^(−1) = 0.368、平均を引く補正で約 0.317
+        // (標準偏差 20 セントなら約 0.160)。
+        let notes = vec![note(6000.0, 0.5); 20];
+        let candidates = details(&notes, &notes).candidates;
+        for semitones in [1, -1] {
+            let score = candidates
+                .iter()
+                .find(|found| found.semitones == semitones)
+                .map(|found| found.score);
+            assert!(
+                score.is_some_and(|score| (score - 0.317).abs() <= 0.001),
+                "{semitones}: {score:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_unclear_octave_is_not_confident() {
         for (highest_raised, semitones, confident, median) in
             [(6000.0, 0, false, 500.0), (6200.0, 12, true, 850.0)]
@@ -655,6 +679,22 @@ mod tests {
     fn huge_pitches_do_not_overflow_the_median() {
         let notes = [note(1e308, 1.0), note(1e308, 1.0)];
         assert_eq!(weighted_median(&notes), 1e308);
+    }
+
+    #[test]
+    fn the_half_weight_has_a_slack_relative_to_the_total() {
+        // 余裕は合計の 1e-9 倍。 半分からのずれは、2 つの長さの差の半分。
+        for (first, second, expected) in [
+            (1.0, 1.000_000_002, 50.0),
+            (1.000_000_002, 1.0, 50.0),
+            (1.0, 1.000_000_008, 100.0),
+            (1.000_000_008, 1.0, 0.0),
+            // 合計が大きければ、余裕も大きい。
+            (1_000.0, 1_000.000_002, 50.0),
+        ] {
+            let notes = [note(0.0, first), note(100.0, second)];
+            assert_eq!(weighted_median(&notes), expected, "{first} {second}");
+        }
     }
 
     #[test]
