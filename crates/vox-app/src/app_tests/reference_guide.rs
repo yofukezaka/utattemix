@@ -16,6 +16,7 @@ use vox_core::{
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
 use super::disabled_reasons_notes::blocked;
+use super::guide::must_part;
 use super::vocal_separation::{
     DONE_SENTENCE, MISSING, Part, SEPARATE, SEPARATED_MISSING, Scene, Setup, load_button, row,
     sentence, separate_button,
@@ -24,6 +25,7 @@ use super::*;
 
 const ANALYZE: &str = "音符に分ける";
 const ITEM: &str = "お手本の音符を解析し直す";
+const LOAD: &str = "読み込む…";
 const PROGRESS: &str = "お手本を音符に分けています… ";
 
 fn analyzing(percent: u8) -> Part {
@@ -69,6 +71,12 @@ impl Scene {
         let path = self.tmp.write(&format!("{name}.wav"), bytes);
         self.start_load("オリジナルボーカル", &path);
         self.wait_jobs_and_reopen();
+    }
+
+    /// ガイドの部品か文の位置。
+    #[track_caller]
+    fn guide_rect(&self, role: Role, label: &str) -> egui::Rect {
+        must_part(self.guide_part(role, label)).0
     }
 
     /// トラック `name` (今の版)。
@@ -481,10 +489,7 @@ fn t7_the_button_is_disabled_while_closing() {
 
     assert_eq!(
         scene.original_step(),
-        [
-            (Role::Button, "読み込む…".to_string(), true),
-            analyze_button(true)
-        ]
+        [(Role::Button, LOAD.to_string(), true), analyze_button(true)]
     );
     assert_eq!(
         scene.guide_shown(Role::Button, ANALYZE),
@@ -495,6 +500,41 @@ fn t7_the_button_is_disabled_while_closing() {
     assert!(!scene.session().has_running_jobs());
     assert!(!scene.analysis_running("a"));
     stop.release();
+}
+
+#[test]
+fn t7_the_button_has_a_gap_above_only_when_it_comes_first() {
+    // オリジナル音源がなく未解析: 題の下の中身はボタンから始まるので、上に間を空ける
+    let mut scene = Setup::new().manual_only().launch("f229-t7-gap-first");
+    scene.open_more();
+    scene.load_prepared("a", &two_note_file());
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), analyze_button(false)]
+    );
+    let load = scene.guide_rect(Role::Button, LOAD);
+    let analyze = scene.guide_rect(Role::Button, ANALYZE);
+    assert_eq!(analyze.top() - load.bottom(), 6.0);
+
+    // 分離の文の下: 文の上には間を空けず、文とボタンの間だけを空ける
+    let mut scene = Setup::new().manual_only().launch("f229-t7-gap-second");
+    scene.open_more();
+    scene.load_original("song");
+    scene.click_separate();
+    scene.wait_jobs();
+    assert_eq!(
+        scene.original_step(),
+        [
+            load_button(),
+            sentence(DONE_SENTENCE),
+            analyze_button(false)
+        ]
+    );
+    let load = scene.guide_rect(Role::Button, LOAD);
+    let done = scene.guide_rect(Role::Label, DONE_SENTENCE);
+    let analyze = scene.guide_rect(Role::Button, ANALYZE);
+    assert_eq!(done.top() - load.bottom(), 0.0);
+    assert_eq!(analyze.top() - done.bottom(), 6.0);
 }
 
 /// ②-1 の `音符に分ける` とメニューの項目の両方が、理由 `reason` で押せない。

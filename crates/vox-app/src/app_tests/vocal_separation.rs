@@ -292,7 +292,7 @@ impl Scene {
     }
 
     /// ジョブの終わりを待たずに、`name` のトラックが加わるまで描く (分離や GPU の調べを止めているとき)。
-    pub(super) fn load_without_waiting(&mut self, item: &str, name: &str) {
+    fn load_without_waiting(&mut self, item: &str, name: &str) {
         let path = self.file(name);
         let count = self.track_count();
         self.start_load(item, &path);
@@ -454,7 +454,7 @@ pub(super) fn row(name: &str, role: TrackRole) -> (String, TrackRole, bool) {
 }
 
 /// 分離し終えた `name` の 3 本。
-pub(super) fn separated(name: &str) -> Vec<(String, TrackRole, bool)> {
+fn separated(name: &str) -> Vec<(String, TrackRole, bool)> {
     vec![
         row(name, TrackRole::OriginalMix),
         row(&format!("{name}（ボーカル）"), TrackRole::OriginalVocal),
