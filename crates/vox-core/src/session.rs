@@ -214,8 +214,9 @@ pub struct SessionConfig {
     pub engine_config: EngineConfig,
     /// プロジェクトのスキーマバージョンの移行関数の列 (既定は空。 現在の版は 1)。 テストが与える。
     pub migrations: Migrations,
-    /// 読み込み・プロジェクトを開く・再リンクの後に、解析結果を持てる役割 (`TrackRole::holds_analysis`) のトラックを自動で
-    /// 解析するか。 カラオケの読み込みでのテンポとキーの自動の判定と、歌い出しの自動の探索にも効く。 既定は `true`。
+    /// 読み込み・プロジェクトを開く・再リンク・分離の結果の反映の後に、解析結果を持てる役割 (`TrackRole::holds_analysis`) の
+    /// トラックを自動で解析するか。 カラオケの読み込みでのテンポとキーの自動の判定と、歌い出しの自動の探索にも
+    /// 効く。 既定は `true`。
     pub auto_analyze: bool,
     /// 解析に使う F0 推定器 (既定の `None` は `Pyin`)。 テストが止められる推定器を差し込む。
     pub analysis_estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,

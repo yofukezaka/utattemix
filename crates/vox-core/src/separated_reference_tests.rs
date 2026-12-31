@@ -509,10 +509,10 @@ fn t4_the_same_result_starts_only_an_unanalyzed_track() {
     assert_pitches(fx.session(), 1, &FIRST);
 
     // 参照切れにした結果を直す。 解析済みと未解析の両方
-    for analyzed in [true, false] {
+    for was_analyzed in [true, false] {
         let mut fx = Fixture::new();
         fx.separate_and_analyze();
-        if !analyzed {
+        if !was_analyzed {
             assert!(fx.session().undo());
         }
         fx.h.auto.rig.save(&fx.h.auto.rig.dir("m"));
@@ -530,7 +530,11 @@ fn t4_the_same_result_starts_only_an_unanalyzed_track() {
 
         fx.separate_and_analyze();
 
-        assert_eq!(fx.started(), started + usize::from(!analyzed), "{analyzed}");
+        assert_eq!(
+            fx.started(),
+            started + usize::from(!was_analyzed),
+            "{was_analyzed}"
+        );
         assert_pitches(fx.session(), 1, &FIRST);
     }
 }
