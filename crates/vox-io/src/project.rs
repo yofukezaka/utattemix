@@ -95,7 +95,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (10) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (11) までの移行関数を持つ。
 ///
 /// 版 6 → 版 7 の移行関数は恒等である。 版 7 は音符の時刻から開始位置補正を外した版で、その読み替えは JSON の移行ではなく、
 /// モデルへの変換 (`project_format` の `track_from_json`) が、ファイルの版が 7 未満のときに行う。 `history.bin` の JSON は
@@ -108,6 +108,10 @@ pub type MigrationFn = fn(Value) -> Value;
 ///
 /// 版 9 → 版 10 は、`project.json` の `sources[]` の各項目に、分離の印なし (`generated: null`) を足す。 トラックと
 /// `history.bin` の中身は変えない。
+///
+/// 版 10 → 版 11 は、`project.json` も `history.bin` も中身を変えない。 違うのは、`analysis` に値を持てる役割である
+/// (版 10 以下は歌ってみたボーカルだけ、版 11 はオリジナルボーカルも)。 判定は、モデルへの変換 (`project_format` の
+/// `track_from_json`) が、移行する前のファイルの版で行う。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -129,6 +133,7 @@ impl Default for Migrations {
                 migrate_project_v7_to_v8,
                 migrate_project_v8_to_v9,
                 migrate_project_v9_to_v10,
+                migrate_project_v10_to_v11,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
@@ -140,6 +145,7 @@ impl Default for Migrations {
                 migrate_history_v7_to_v8,
                 migrate_history_v8_to_v9,
                 migrate_history_v9_to_v10,
+                migrate_history_v10_to_v11,
             ],
         }
     }
@@ -476,6 +482,16 @@ pub fn migrate_project_v9_to_v10(mut value: Value) -> Value {
 
 /// `history.bin` の JSON の版 9 → 版 10。 中身を変えない (分離の印は音源の登録に付き、編集履歴にはない)。
 pub fn migrate_history_v9_to_v10(value: Value) -> Value {
+    value
+}
+
+/// `project.json` の版 10 → 版 11。 恒等 (版で違うのは `analysis` を持てる役割だけ。 `Migrations` の説明を参照)。
+pub fn migrate_project_v10_to_v11(value: Value) -> Value {
+    value
+}
+
+/// `history.bin` の JSON の版 10 → 版 11。 恒等 (`project.json` と同じ)。
+pub fn migrate_history_v10_to_v11(value: Value) -> Value {
     value
 }
 

@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use vox_model::{Document, TrackId, TrackRole};
+use vox_model::{Document, SourceHash, TrackId, TrackRole};
 
+use crate::analyze_job::{AnalysisSubject, AnalyzeJob};
 use crate::command::Command;
 use crate::job::JobId;
 use crate::separation_choice::ActiveModel;
@@ -12,6 +13,7 @@ use crate::separation_job::{
     HeldSeparation, SeparationFailure, SeparationJob, SeparationOutput, SeparationStatus,
     SeparationStop, SeparationTarget, input_failure,
 };
+use crate::separation_result::{SeparatedVocal, VocalChange, separated_vocals};
 use crate::session::{Session, SessionEvent};
 
 impl Session {
@@ -169,7 +171,8 @@ impl Session {
             .cancel_of::<SeparationJob>(|job| !has_target(document, &job.target));
     }
 
-    /// 対象が最後に commit した版にあれば、2 つの結果を登録して、1 回の操作でトラックにする。 なければ捨てる。
+    /// 対象が最後に commit した版にあれば、2 つの結果を登録して、1 回の操作でトラックにし、そのボーカルを使う
+    /// オリジナルボーカルの解析を始める (`analyze_separated_vocals`)。 なければ捨てる。
     fn apply_separated(&mut self, held: HeldSeparation) {
         let HeldSeparation {
             target, sources, ..
@@ -184,12 +187,50 @@ impl Session {
             tracing::warn!("a separated source is not registered");
             return;
         };
+        let before = Arc::clone(self.committed_document());
         self.apply_now(&Command::ApplySeparation {
             track: target.track,
             source: target.source,
             vocals: vocals.source.hash,
             instrumental: instrumental.source.hash,
         });
+        self.analyze_separated_vocals(&before, &vocals.source.hash);
+    }
+
+    /// 分離の反映の後、音源が `vocals` のオリジナルボーカルの解析を整える。 `before` は反映の前の版。 音源が替わった
+    /// トラックは、前の音源の解析をやめる (自動の解析の設定によらない)。 設定 `auto_analyze` が有効なら、加わった
+    /// トラックと音源が替わったトラックは解析済みでも、変わらないトラックは未解析のときだけ、解析を始める (参照切れと、
+    /// 同じ組の解析が動いているトラックは `launch_analysis` が始めない)。 待ちの確認は呼び出し元がする。
+    fn analyze_separated_vocals(&mut self, before: &Document, vocals: &SourceHash) {
+        let found = separated_vocals(before, self.committed_document(), vocals);
+        for &SeparatedVocal { track, change } in &found {
+            if let VocalChange::Replaced { from } = change {
+                let replaced = AnalysisSubject {
+                    track,
+                    source: from,
+                    role: TrackRole::OriginalVocal,
+                };
+                self.host
+                    .cancel_of::<AnalyzeJob>(|job| job.subject() == replaced);
+            }
+        }
+        if !self.config.auto_analyze {
+            return;
+        }
+        let mut started = false;
+        for SeparatedVocal { track, change } in found {
+            let analyzed = self
+                .committed_document()
+                .tracks()
+                .iter()
+                .any(|found| found.id == track && found.analysis.is_some());
+            if change != VocalChange::Unchanged || !analyzed {
+                started |= self.launch_analysis(track).is_some();
+            }
+        }
+        if started {
+            self.cancel_unreachable_analyses();
+        }
     }
 }
 

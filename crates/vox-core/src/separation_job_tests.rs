@@ -31,10 +31,10 @@ use crate::{
 
 // ---- 治具 ----
 
-const GPU_BYTES: u64 = 8_000_000_000;
+pub(crate) const GPU_BYTES: u64 = 8_000_000_000;
 
 /// 分離を偽物にした、小さなモデルのセッション。
-fn rig_with_separator(
+pub(crate) fn rig_with_separator(
     separator: &Arc<FakeSeparator>,
     edit: impl FnOnce(&mut SessionConfig),
 ) -> Rig {
@@ -83,10 +83,10 @@ fn load(
 }
 
 /// オリジナル音源 `song.wav` を読み込み、モデルを置いた、自動保存つきのセッション。
-struct Harness {
-    auto: AutosaveRig,
-    separator: Arc<FakeSeparator>,
-    original: TrackId,
+pub(crate) struct Harness {
+    pub(crate) auto: AutosaveRig,
+    pub(crate) separator: Arc<FakeSeparator>,
+    pub(crate) original: TrackId,
     source: SourceHash,
 }
 
@@ -99,7 +99,10 @@ impl Harness {
         Harness::configured(separator, |_| {})
     }
 
-    fn configured(separator: Arc<FakeSeparator>, edit: impl FnOnce(&mut SessionConfig)) -> Harness {
+    pub(crate) fn configured(
+        separator: Arc<FakeSeparator>,
+        edit: impl FnOnce(&mut SessionConfig),
+    ) -> Harness {
         let rig = rig_with_separator(&separator, edit);
         let mut auto = AutosaveRig::start(rig, ScriptAutosaveFs::new(), 0, "autosave");
         prepare_models(&mut auto.rig.session);
@@ -140,11 +143,11 @@ impl Harness {
         h
     }
 
-    fn session(&mut self) -> &mut Session {
+    pub(crate) fn session(&mut self) -> &mut Session {
         &mut self.auto.rig.session
     }
 
-    fn start(&mut self) -> JobId {
+    pub(crate) fn start(&mut self) -> JobId {
         let original = self.original;
         let started = self.session().start_separation(original);
         assert!(started.is_some(), "分離を始められる");
@@ -1517,7 +1520,7 @@ fn t8_one_undo_after_separating_again_returns_the_previous_sound() {
 }
 
 /// `dir` の下にある、名前が `name` のファイルをすべて消す。
-fn remove_files_named(dir: &std::path::Path, name: &str) {
+pub(crate) fn remove_files_named(dir: &std::path::Path, name: &str) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {

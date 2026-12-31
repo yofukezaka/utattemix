@@ -87,7 +87,7 @@ impl Fixture {
     }
 
     /// 半透明の音符の塗りの x の範囲を、右の領域の左端から測った px で返す。 描いた順。
-    fn overlay_x_ranges(&self) -> Vec<(f32, f32)> {
+    pub(super) fn overlay_x_ranges(&self) -> Vec<(f32, f32)> {
         let left = self.vocal_area().left();
         self.overlay_fills()
             .iter()

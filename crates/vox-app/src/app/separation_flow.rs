@@ -2,7 +2,9 @@
 //! `ボーカルを分離する` から始め、モデルがないか GPU を調べ終わるまでは、対象と分離元の音源の組を覚えて待つ。
 //! トラックは、最後に commit した版で見る。
 
-use vox_core::{SourceHash, Track, TrackId, TrackRole, has_prepared_original_vocal};
+use vox_core::{
+    SourceHash, Track, TrackId, TrackRole, has_prepared_original_vocal, used_reference_vocal,
+};
 
 use super::VoxApp;
 use crate::guide_original_step::{self, OriginalStep};
@@ -39,12 +41,18 @@ impl VoxApp {
         let waiting = target.is_some_and(|track| self.waits_for_model(track));
         // ほかの手順のボタンと同じく、閉じる処理の最中は押せない
         let separate = self.separation_availability().and_quiet(!self.flow.closing);
+        let reference =
+            used_reference_vocal(self.session.committed_document(), self.session.registry());
+        let analyze = self
+            .reference_availability(reference)
+            .and_quiet(!self.flow.closing);
         guide_original_step::original_step(
             &self.session,
             target,
             waiting,
             self.separation_supported(),
             separate,
+            analyze,
         )
     }
 

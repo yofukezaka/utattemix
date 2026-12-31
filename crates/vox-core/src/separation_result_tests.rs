@@ -13,6 +13,7 @@ use crate::autosave_tests::AutosaveRig;
 use crate::generated_intake_tests::{accept, intake_of, place_marked};
 use crate::peaks::WaveformPeaks;
 use crate::registry::MissingKind;
+use crate::separation_result::{SeparatedVocal, VocalChange, separated_vocals};
 use crate::test_support::{Silent, TempDir, TestRegistry, load_and_wait, registry_with};
 use crate::{Command, Seconds, has_prepared_original_vocal, separated_tracks};
 
@@ -355,6 +356,41 @@ fn the_command_is_not_a_setting_and_keeps_the_alignment_reports() {
 
     assert_eq!(command.setting_target(), None);
     assert!(!command.clears_alignment_reports());
+}
+
+#[test]
+fn separated_vocals_tells_added_replaced_and_unchanged() {
+    // 識別子 2 は音源が替わる、3 は変わらない、4 はほかの音源、5・6 はほかの役割
+    let doc = added(
+        song_document(),
+        TrackRole::OriginalVocal,
+        VOCALS,
+        "replaced",
+    );
+    let doc = added(doc, TrackRole::OriginalVocal, NEW_VOCALS, "unchanged");
+    let doc = added(doc, TrackRole::OriginalVocal, OTHER_A, "other");
+    let doc = added(doc, TrackRole::CoverVocal, NEW_VOCALS, "cover");
+    let before = added(doc, TrackRole::OriginalKaraoke, NEW_VOCALS, "karaoke");
+    let after = edited(&before, TrackId(2), |t| t.source = hash(NEW_VOCALS));
+    let after = added(after, TrackRole::OriginalVocal, NEW_VOCALS, "added");
+
+    assert_eq!(
+        separated_vocals(&before, &after, &hash(NEW_VOCALS)),
+        [
+            SeparatedVocal {
+                track: TrackId(2),
+                change: VocalChange::Replaced { from: hash(VOCALS) },
+            },
+            SeparatedVocal {
+                track: TrackId(3),
+                change: VocalChange::Unchanged,
+            },
+            SeparatedVocal {
+                track: TrackId(7),
+                change: VocalChange::Added,
+            },
+        ]
+    );
 }
 
 // ---- 前の結果と、別に用意したボーカル ----

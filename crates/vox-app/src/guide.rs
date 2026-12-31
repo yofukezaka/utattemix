@@ -21,7 +21,7 @@ use eframe::egui::{
 
 use vox_core::{
     AlignmentOutcome, Document, FrameOffset, KaraokeAnalysisRun, MusicalKey, NoteScaleKind,
-    Session, SnapUnit, TrackId, TrackRole, VocalPosition, VocalPositionKind,
+    Session, SnapUnit, TrackId, TrackRole, VocalAnalysis, VocalPosition, VocalPositionKind,
 };
 
 use crate::auto_correction::{
@@ -244,14 +244,19 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
         .and_then(|track| track.analysis.as_ref());
     match analysis {
         Some(analysis) => CoverVocalStep::Analyzed {
-            notes: analysis
-                .phrases
-                .iter()
-                .map(|phrase| phrase.notes().len())
-                .sum(),
+            notes: note_count(analysis),
         },
         None => CoverVocalStep::NotAnalyzed,
     }
+}
+
+/// `音符数` に出す数。 外した音符も数える。
+pub(crate) fn note_count(analysis: &VocalAnalysis) -> usize {
+    analysis
+        .phrases
+        .iter()
+        .map(|phrase| phrase.notes().len())
+        .sum()
 }
 
 /// ① の手順 1 「カラオケ音源を読み込む」の読み込みが済んでいるか。 役割がカラオケ音源のトラックが 1 つ以上あれば真。
@@ -526,6 +531,8 @@ pub struct GuideOutput {
     pub original_load_requested: bool,
     /// ② の手順 1 の `ボーカルを分離する` が押された。
     pub separation_requested: bool,
+    /// ② の手順 1 の `音符に分ける` が押された (対象は使うお手本)。
+    pub reference_analysis_requested: bool,
 }
 
 /// `show` が読む、ガイドに出す値。
@@ -598,7 +605,8 @@ pub struct CorrectionView<'a> {
 /// `correction` に返す (強さは `view.correction.strength` に読み書きする)。 ④ の手順 1 は `view.export` の値を出し、
 /// `MIX 音源を書き出す…` が押されたら `export_requested`、`フォルダを開く` が押されたら `open_export_folder` が真になる。
 /// ② の手順 1 は `view.original` の値を出し (`show_original_step`)、`読み込む…` が押されたら
-/// `original_load_requested`、`ボーカルを分離する` が押されたら `separation_requested` が真になる。
+/// `original_load_requested`、`ボーカルを分離する` が押されたら `separation_requested`、`音符に分ける` が押されたら
+/// `reference_analysis_requested` が真になる。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -635,6 +643,7 @@ pub fn show(
     let mut folder_pressed = false;
     let mut original_load_pressed = false;
     let mut separate_pressed = false;
+    let mut reference_pressed = false;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     let scroll_rect = Rect::from_min_max(
         Pos2::new((rect.left() + HANDLE_WIDTH).min(rect.right()), rect.top()),
@@ -707,6 +716,7 @@ pub fn show(
                                 let pressed = show_original_step(ui, step, &original, load_enabled);
                                 original_load_pressed |= pressed.load;
                                 separate_pressed |= pressed.separate;
+                                reference_pressed |= pressed.analyze;
                             }
                             GuideStepKind::Export => {
                                 let (export, folder) = show_export_step(ui, step, &export);
@@ -734,6 +744,7 @@ pub fn show(
         open_export_folder: folder_pressed,
         original_load_requested: original_load_pressed,
         separation_requested: separate_pressed,
+        reference_analysis_requested: reference_pressed,
     }
 }
 
@@ -908,10 +919,15 @@ fn show_notes_button(
     ui.add_space(MANUAL_ITEM_GAP);
     let top = ui.cursor().top();
     let mut body = status_body_ui(ui, row, center, "guide_notes_analysis");
-    let button = body.add_enabled(availability.enabled(), egui::Button::new("音符に分ける"));
-    let pressed = theme::hints(button, None, availability.reason()).clicked();
+    let pressed = notes_button(&mut body, availability);
     allocate_status_body(ui, row, top, &body);
     pressed
+}
+
+/// `音符に分ける` のボタン。 ①-2 と ②-1 で共用する。 押されたら `true`。
+pub(crate) fn notes_button(ui: &mut egui::Ui, availability: Availability) -> bool {
+    let button = ui.add_enabled(availability.enabled(), egui::Button::new("音符に分ける"));
+    theme::hints(button, None, availability.reason()).clicked()
 }
 
 /// ① の手順 1 の行と、その下のボタンの行と、判定の状態を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 カラオケ音源が
