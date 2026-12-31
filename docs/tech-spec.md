@@ -503,7 +503,7 @@ struct TimingLayers {
 
 - **ワーカープールの分け合い方**：足りない音のレンダリングは、再生と同じプールに、同時に `max(1, スレッド数 ÷ 2)` までを出し、残りを再生のジョブに空ける。ピッチマークは、1 組ずつ同じプールで求める。最大を測る処理と書く処理は、ジョブの本体のスレッドだけで動き、プールを使わない。
 - **キャンセルと完了**：キャンセルは、音を作る段では、プールの結果を待つ間は 10 ms ごと、計画を作る間はトラックごとに確かめる。測る間と書く間は 1 区切り（4096 フレーム）ごとに確かめる。名前の有無の問い合わせと 2 回の使用中の確認では、問い合わせの結果を待つ間は 20 ms ごとに確かめる（問い合わせのスレッドは、場所を 1 つ問い合わせるごとに、鍵を作る途中も、同じ旗を見て続きをやめる）。最後の使用中の確認で一覧のロックを取った後（置き換える直前）に、最後の 1 回を確かめる。ファイルの同期と置き換えは、途中で止めない。置き換える前のキャンセルは、書き出し先を変えず、完了も失敗も上書きの確認も返さず、一時ファイルがあれば消す。最後の使用中の確認の途中か直後にやめたときは、書き出し先が応答しないと削除も止まるので、一時ファイルを別のスレッドで消し、ジョブが待つのは 500 ms（`TMP_REMOVAL_WAIT`）までとする。過ぎたら置き去りにしてログに書き、削除のスレッドを作れなければ消さずにログに書く。一覧のロックは、削除を待つ前に手放している。置き換えた後は、キャンセルの旗が立っていても完了を返す（`JobDefinition::keeps_result_when_cancelled` を、完了の結果にだけ真にする。この口を使うのは、書き出し、分離モデルのダウンロード、ボーカルの分離（使う直前の検証でモデルが壊れていた結果だけ）である）。アプリの終了（`cancel_all_and_wait`）では、この口によらず結果を捨てる。動いている書き出しはキャンセルし、後始末が終わるのを待つ（置き換えた後なら、書き出したファイルは残る）。
-- **差し替えで続ける**：プロジェクトの新規・開く・復旧（`Session::install`）は、読み込み・再リンク・解析・ピッチマークだけを求める・ボーカルの分離のジョブをキャンセルするが、書き出しはキャンセルしない。始めた時点の内容と音源を持っているためである。
+- **差し替えで続ける**：プロジェクトの新規・開く・復旧（`Session::install`）は、読み込み、再リンク、解析、テンポとキーの判定、歌い出しの探索、ピッチマークだけを求めるジョブ、ボーカルの分離をキャンセルするが、書き出しはキャンセルしない。始めた時点の内容と音源を持っているためである。
 - **変えないもの**：書き出しは、ドキュメント、履歴、保存していない変更の印、保存形式、再生の状態を変えず、再生と編集を妨げない。
 - **結果**：完了は `SessionEvent::ExportCompleted { path, attenuation_tenths_db }`（下げた量は 0.1 dB 単位。下げなければ `None`）、失敗は `SessionEvent::ExportFailed { path, failure }` で、失敗では書き出し先のファイルは変わっていない。名前の有無の確認で書き出さずに終わったときは `SessionEvent::ExportOverwriteConfirmNeeded { path }` で、内容は `take_returned_export` で受け取る。`ExportFailure` は次の 6 つである。失敗が持つトラックの名前は内容を決めた時点のもので、位置は、書き出す範囲によらず曲の頭からの時刻である。ログには、トラックの名前を書かない。
 
@@ -744,9 +744,9 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
 
 | 要ること | 口 |
 | --- | --- |
-| 今使うモデルと動かす先 | `Session::active_separation_model`（`ActiveModel` の `model` と `device`）。GPU を調べ終わるまで `None`。`start_gpu_probe` を呼び、`SessionEvent::GpuProbeFinished` を待つ |
+| 今使うモデルと動かす先 | `Session::active_separation_model`（`ActiveModel` の `model` と `device`）。GPU を調べ終わるまで `None`。`start_gpu_probe` を呼び、`active_separation_model` が `Some` になるまで毎回読む（`GpuProbeFinished` は待ちに使わない） |
 | ダウンロード済みか、使う直前の検証 | `Session::separation_model_is_downloaded`。検証は `Session::separation_model_files().check_before_use` をワーカーで呼び、結果（`ModelCheck`）が `Removed` か `RemoveFailed` なら `Session::report_unusable_model` を呼ぶ（`SessionEvent::SeparationModelBroken` が出る） |
-| ダウンロードの終わり | `SessionEvent::ModelDownloadFinished`（成功、失敗、キャンセル）。キャンセルの知らせは、ジョブの行が消えた次の `poll` で届く |
+| ダウンロードの終わり | 待ちは `Session::separation_model_is_downloaded` と `Session::model_download` を毎回読む。`SessionEvent::ModelDownloadFinished`（成功、失敗、キャンセル）は、失敗の文を出すのに使う。キャンセルの知らせは、ジョブの行が消えた次の `poll` で届く |
 | 使っている間、消させない印 | `Session::hold_separation_model` が返す `ModelUse` を持つ。持つ間の削除は `RemoveModelError::InUse` |
 | 分離を待つ形のウィンドウ（vox-app） | `SeparationModelsWindow::open_for_separation`・`is_open`・`close`。ウィンドウは開閉だけを持ち、待ちと終わり方は `app/separation_flow.rs` が決める（下の「分離のジョブと結果の反映」） |
 
