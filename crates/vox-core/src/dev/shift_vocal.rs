@@ -1,6 +1,6 @@
 //! 試聴のコマンド `shift_vocal` の本体。 ボーカルのファイルを解析し、すべての音符の中心音高を `移調量` セント
 //! だけ動かして、アプリの再生と同じ計画 (`plan_segments`) と同じレンダラー (`PsolaRenderer`) で作った音を、
-//! 32-bit float の WAV に書く。 `examples/shift_vocal.rs` は `run` を呼ぶだけで、処理は `prepare` と `render` に
+//! 32-bit float の WAV に書く。 `examples/shift_vocal.rs` は `run` を呼ぶだけで、処理は `prepare_with` と `render` に
 //! 分けてテストする。
 //!
 //! 解析は、歌ってみたボーカルの解析とお手本の解析を `--analysis` で選べる (`AnalysisChoice`)。
@@ -78,7 +78,7 @@ pub(crate) struct BaseAnalysis {
     pub(crate) phrases: Vec<Arc<Phrase>>,
 }
 
-/// インターリーブの PCM を、歌ってみたボーカルの解析で解析して、フレーズとピッチマークを作る。 音符は変えない。
+/// インターリーブの PCM を歌ってみたボーカルの解析にかけて、フレーズとピッチマークを作る。 音符は変えない。
 ///
 /// `analyze_base_with` に `AnalysisChoice::Vocal` を渡す。
 ///
@@ -94,7 +94,7 @@ pub(crate) fn analyze_base(
     analyze_base_with(samples, channels, sample_rate, AnalysisChoice::Vocal)
 }
 
-/// インターリーブの PCM を `choice` の解析で解析して、フレーズとピッチマークを作る。 音符は変えない。
+/// インターリーブの PCM を `choice` で選んだ解析にかけて、フレーズとピッチマークを作る。 音符は変えない。
 ///
 /// 手順: 解析 (`Pyin`) → `estimate_pitch_marks` → 解析のジョブと同じ規則で音符とフレーズを作る
 /// (`merge_analysis`)。 解析は、`Vocal` ならモノラルにした PCM に `analyze_vocal`、`Reference` ならチャンネル
@@ -174,14 +174,14 @@ pub fn prepare(
     )
 }
 
-/// インターリーブの PCM を、`choice` の解析で解析してすべての音符の中心音高を `shift_cents` だけ動かす。
+/// インターリーブの PCM を `choice` で選んだ解析にかけて、すべての音符の中心音高を `shift_cents` だけ動かす。
 ///
 /// 手順: `analyze_base_with` → すべての音符の `center.manual` を `base + shift_cents` にする → `plan_segments`。
 /// `shift_cents` が 0 なら、`manual` は解析値と同じで、計画は音源の全体を参照する 1 つになる。
 ///
 /// # Errors
 ///
-/// `analyze_base` が返すとき。
+/// `analyze_base_with` が返すとき。
 pub fn prepare_with(
     samples: &[f32],
     channels: u16,

@@ -958,6 +958,7 @@ fn f250_reference_accepts_mono() {
     let result = prepare_with(&samples, 1, RATE, 200, AnalysisChoice::Reference);
     assert!(result.is_ok(), "{:?}", result.as_ref().err());
     let prepared = result.unwrap();
+    assert_eq!(prepared.frames, reference_frames(&samples, 1));
     assert!(
         prepared
             .segments
