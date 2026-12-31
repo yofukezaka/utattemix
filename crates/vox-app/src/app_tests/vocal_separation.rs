@@ -279,15 +279,23 @@ impl Scene {
         });
     }
 
-    /// 次の分離を止めて、オリジナル音源 `name` を読み込み、分離が止まるまで待つ。
-    fn load_original_held(&mut self, name: &str) -> Arc<StopHandle> {
-        let stop = self.guard(Arc::new(self.separator.hold_separation_at(0.5)));
+    /// 次の分離を割合 `fraction` で止めて、`start` で分離を始め、止まるまで待つ。 分離は GPU の調べの結果を
+    /// 描画で受け取ってから始まることがあるので、呼ばれるまでは描きながら待つ。
+    fn start_held(&mut self, fraction: f64, start: impl FnOnce(&mut Scene)) -> Arc<StopHandle> {
+        let stop = self.guard(Arc::new(self.separator.hold_separation_at(fraction)));
         let count = self.calls().len();
-        self.load_without_waiting("オリジナル音源", name);
+        start(self);
         self.wait_for_calls(count + 1);
         stop.wait_arrived();
         self.harness.run();
         stop
+    }
+
+    /// 次の分離を止めて、オリジナル音源 `name` を読み込み、分離が止まるまで待つ。
+    fn load_original_held(&mut self, name: &str) -> Arc<StopHandle> {
+        self.start_held(0.5, |scene| {
+            scene.load_without_waiting("オリジナル音源", name)
+        })
     }
 
     fn wait_for_calls(&mut self, count: usize) {
@@ -1519,10 +1527,9 @@ fn t5_the_same_percent_in_the_status_and_the_guide() {
     for (fraction, percent) in [(0.25, 25), (0.5, 48)] {
         let mut scene = Setup::new().launch("f226-t5-percent");
         scene.open_more();
-        let stop = scene.guard(Arc::new(scene.separator.hold_separation_at(fraction)));
-        scene.load_without_waiting("オリジナル音源", "song");
-        stop.wait_arrived();
-        scene.harness.run();
+        let stop = scene.start_held(fraction, |scene| {
+            scene.load_without_waiting("オリジナル音源", "song")
+        });
 
         let status = format!("ボーカルを分離しています: song {percent}%");
         assert!(scene.has_label(&status), "{status}");
@@ -1758,16 +1765,14 @@ fn t12_guide_a_prepared_vocal_is_done_unless_separating_or_waiting() {
         );
         assert_eq!(scene.done_count(), 1, "{count}: 別に用意したもので済み");
 
-        let stop = scene.guard(Arc::new(scene.separator.hold_separation_at(0.5)));
-        scene.click_separate();
         if count == 1 {
-            stop.wait_arrived();
-            scene.harness.run();
+            let stop = scene.start_held(0.5, Scene::click_separate);
             assert_eq!(scene.done_count(), 0, "分離の間は番号");
             stop.release();
             scene.wait_jobs();
             assert_eq!(scene.done_count(), 1);
         } else {
+            scene.click_separate();
             assert!(scene.waits(1));
             assert_eq!(scene.done_count(), 0, "待つ間は番号");
         }
