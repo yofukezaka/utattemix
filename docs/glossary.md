@@ -308,7 +308,7 @@
 | 頭合わせ | `align_original_vocal` | 別に用意したボーカルが原曲のどこに当たるかを、相互相関で求める vox-analysis の関数。 相対の位置は「ボーカルの開始位置 − 組の開始位置」の秒 (組は、同じ曲のオリジナルのトラックのまとまり。 [設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`) |
 | 頭合わせの結果 | `VocalPlacement`、`VocalPlacementDetails` | `Placed(Seconds)` (合った) か `NotPlaced` (合わない。 誤りではない)。 内訳は、一番高い山と 2 番目の山の位置と、高さの比 |
 | 時間軸の同期 | `Alignment` | オリジナルボーカルと歌ってみたボーカルの、フレーズ・音符の対応付け |
-| キーの差の推定 | `estimate_transpose_semitones`、`estimate_transpose_semitones_with_details`、`TransposeNote`、`TransposeEstimate` | お手本と自分の歌の音符の高さと長さから、移調量 (自分の歌 − お手本の半音の数。 −24〜＋24) を推定する vox-analysis の関数。 結果の `TransposeEstimate` は `Estimated` (移調量と、自信があるか) か `TooFewNotes` (音符が少なくて推定できない。 誤りではない)。 `TransposeEstimate::Estimated` は、判定値と手の値の 2 つの層の型 `Estimated` とは別のもの。 `_with_details` は、候補のずれと中央値の差 (`TransposeDetails`、`TransposeCandidate`) も返す測定用。 アプリからはまだ呼ばない (f231) ([ADR 0066](adr/0066-key-difference-estimation.md)) |
+| キーの差の推定 | `estimate_transpose_semitones`、`estimate_transpose_semitones_with_details`、`TransposeNote`、`TransposeEstimate` | お手本と自分の歌の音符の高さと長さから、移調量 (「自分の歌 − お手本」の半音の数。 −24〜＋24) を推定する vox-analysis の関数。 結果の `TransposeEstimate` は `Estimated` (移調量と、自信があるか) か `TooFewNotes` (音符が少なくて推定できない。 誤りではない)。 `TransposeEstimate::Estimated` は、判定値と手の値の 2 つの層の型 `Estimated` とは別のもの。 `_with_details` は、候補のずれと中央値の差 (`TransposeDetails`、`TransposeCandidate`) も返す測定用。 アプリからはまだ呼ばない (f231) ([ADR 0066](adr/0066-key-difference-estimation.md)) |
 | 同期アンカー | `AlignmentAnchor` | ユーザーが置く「こことここが対応する」という固定点 |
 | オニオンスキン | `OnionSkin` | オリジナルのピッチを歌ってみたのピッチに重ねて表示すること |
 | ボーカル分離 | `separation` | オリジナル音源からボーカルを取り出す処理 |
