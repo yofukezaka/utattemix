@@ -1,10 +1,9 @@
 //! 手元の曲でお手本の解析を測るコマンド `measure_reference_vocal` の本体 (f227)。
 //! `examples/measure_reference_vocal.rs` は `run` を呼ぶだけである。
 //!
-//! 分離する前のきれいな声をモノラルにして、今の解析にかけてお手本用のまとめをかけたものを正解とし、分離した声の、
-//! 今の解析、まとめる前の音符、お手本の解析を、音符の数と F 値で比べる。 あわせて、余分に切れた境目の内訳、
-//! 中央を残す処理、まとめで消えた境目を出す。 合否は、2 つの声の頭を 0〜4 ms 切り落として測った 5 回で決める
-//! (f227 の `### 合否`)。
+//! 分離する前のきれいな声をモノラルにして今の解析にかけたものを正解とし、分離した声の、今の解析とお手本の解析を、
+//! 音符の数と F 値で比べる。 あわせて、中央を残す処理をかけたかどうかを出す。 合否は、2 つの声の頭を 0〜4 ms
+//! 切り落として測った 5 回で決める (f227 の `### 合否`)。
 //!
 //! 結果は渡した出力にだけ書き、ファイルは作らず、入力のファイルも変えない。 出力と誤りの文に、ファイル名・
 //! パス・渡された引数の文字列を入れない。
@@ -13,8 +12,7 @@ use std::io::Write;
 use std::path::Path;
 
 use vox_analysis::{
-    AnalyzedNote, CenterFocus, Pyin, ReferenceDetails, ReferenceSettings,
-    analyze_reference_vocal_with, analyze_vocal,
+    AnalyzedNote, CenterFocus, Pyin, ReferenceSettings, analyze_reference_vocal_with, analyze_vocal,
 };
 use vox_io::AudioFormat;
 
@@ -26,26 +24,16 @@ use crate::analyze_job::to_mono;
 /// 使い方の文。
 const USAGE: &str = "使い方: measure_reference_vocal <きれいな声> <分離した声> [オプション]...";
 
-/// 合う組とみなすときと、消えた境目を正解の音符の開始と突き合わせるときの、開始の差の上限 (ms。 ちょうどを含む)。
+/// 合う組とみなす、開始の差の上限 (ms。 ちょうどを含む)。
 const MATCH_START_MS: i128 = 50;
 /// 合う組とみなす、中心音高の差の上限 (セント。 ちょうどを含む)。
 const MATCH_CENTS: f64 = 50.0;
-/// 内訳で、ほぼ同じ高さとみなす差の上限 (セント。 ちょうどを含む)。
-const SAME_PITCH_CENTS: f64 = 50.0;
-/// 内訳で、短いとみなす音符と隙間の長さの上限 (ms。 ちょうどを含む)。 まとめの規則より広くとり、規則の上限で
-/// 漏れたものも種類が分かるようにする。
-const SHORT_MS: u64 = 100;
 /// 頭を切り落とす長さ (ms)。 この順に測る。 最初の 0 が、切り落とさない回である。
 const CUT_MS: [u64; 5] = [0, 1, 2, 3, 4];
 /// F 値の差の平均の下限 (ちょうどを含む)。
 const MIN_MEAN_F_DIFFERENCE: f64 = -0.01;
 /// F 値の差の平均を下限と比べるときの、丸めの分の余裕。
 const MEAN_ROUNDING: f64 = 1e-12;
-/// 消えた境目を 1 か所と数える、すぐ前の境目との差の上限 (ms。 ちょうどを含む)。
-const SAME_PLACE_MS: u64 = 100;
-/// `--short-ms` と `--gap-ms` の上限 (ms)。 極端な値は、フレーム数に直す掛け算があふれる。
-const MAX_RULE_MS: u64 = 1000;
-
 /// 音符の列と、その時刻を数えるサンプルレート。
 #[derive(Debug, Clone, Copy)]
 struct Voice<'a> {
@@ -82,22 +70,6 @@ impl Verdict {
     }
 }
 
-/// 境目の数と、そのうち発音位置の候補がある数。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Tally {
-    count: usize,
-    with_onset: usize,
-}
-
-/// 余分な境目の内訳。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Breakdown {
-    same_touching: Tally,
-    different_touching: Tally,
-    short_gap: Tally,
-    other: Tally,
-}
-
 /// 読んだ音声。 インターリーブの PCM と形式。
 #[derive(Debug, Clone, Copy)]
 struct Input<'a> {
@@ -119,12 +91,14 @@ impl Input<'_> {
 
 /// 1 回分の解析の結果。 時刻は、切り落とした後の先頭からのフレーム番号。
 struct Analyses {
-    /// きれいな声をモノラルにして、お手本の解析にかけたもの。 `output` の音符が正解。
-    clean: ReferenceDetails,
+    /// きれいな声をモノラルにして、今の解析にかけた音符。 これが正解。
+    truth: Vec<AnalyzedNote>,
     /// 分離した声の、今の解析の音符。
     current: Vec<AnalyzedNote>,
-    /// 分離した声の、お手本の解析。
-    reference: ReferenceDetails,
+    /// 分離した声の、お手本の解析の音符。
+    reference: Vec<AnalyzedNote>,
+    /// 分離した声に、中央を残す処理をかけたかどうか。
+    center: CenterFocus,
 }
 
 /// 切り落とす長さ 1 回分の、正解の音符の数と、分離した声の結果。
@@ -140,13 +114,8 @@ struct Trial {
 struct Measurement {
     /// 切り落とす長さごとの結果 (`CUT_MS` の順)。
     trials: Vec<Trial>,
-    /// まとめる前の音符の結果 (切り落とさない回)。
-    unmerged: Score,
+    /// 中央を残す処理 (切り落とさない回)。
     center: CenterFocus,
-    unmerged_breakdown: Breakdown,
-    reference_breakdown: Breakdown,
-    /// まとめで消えた境目のか所の時刻 (秒。 切り落とさない回)。
-    lost: Vec<f64>,
 }
 
 /// 開始が 50 ms 以内で、中心音高が 50 セント以内か。 時刻は整数のまま比べる。
@@ -286,129 +255,6 @@ fn for_each_cut<T>(
         .collect()
 }
 
-/// まとめで消えた境目の時刻 (分離した声のフレーム番号)。 `unmerged` の境目 (2 つ目以降の音符の開始) のうち、
-/// `merged` のどの音符の開始でもなく、正解のまとめる前の音符 `truth` のどれかの開始から 50 ms 以内のもの。
-fn lost_boundaries(truth: Voice, unmerged: Voice, merged: &[AnalyzedNote]) -> Vec<u64> {
-    unmerged
-        .notes
-        .iter()
-        .skip(1)
-        .map(|note| note.src.start)
-        .filter(|&start| !merged.iter().any(|note| note.src.start == start))
-        .filter(|&start| {
-            truth.notes.iter().any(|note| {
-                starts_within(
-                    note.src.start.0,
-                    truth.sample_rate,
-                    start.0,
-                    unmerged.sample_rate,
-                )
-            })
-        })
-        .map(|start| start.0)
-        .collect()
-}
-
-/// 時刻の順の境目を、すぐ前の境目との差が 0.1 秒以内なら同じか所にまとめて、か所ごとの時刻 (入れた境目の平均。
-/// 秒) を返す。
-fn places(boundaries: &[u64], sample_rate: u32) -> Vec<f64> {
-    boundaries
-        .chunk_by(|&previous, &next| {
-            u128::from(next - previous) * 1000
-                <= u128::from(SAME_PLACE_MS) * u128::from(sample_rate)
-        })
-        .map(|place| {
-            let sum: f64 = place.iter().map(|&frame| frame as f64).sum();
-            sum / (place.len() as f64 * f64::from(sample_rate))
-        })
-        .collect()
-}
-
-/// `note` との重なりが最も長い正解の音符の位置 (同じ長さなら前のもの)。 重なるものがなければ `None`。
-fn assigned(truth: Voice, note: &AnalyzedNote, sample_rate: u32) -> Option<usize> {
-    let (truth_rate, rate) = (i128::from(truth.sample_rate), i128::from(sample_rate));
-    // 長さの単位は 1 ÷ (2 つのレートの積) 秒
-    let start = i128::from(note.src.start.0) * truth_rate;
-    let end = i128::from(note.src.end.0) * truth_rate;
-    let mut best = None;
-    let mut longest = 0;
-    for (index, other) in truth.notes.iter().enumerate() {
-        let overlap = end.min(i128::from(other.src.end.0) * rate)
-            - start.max(i128::from(other.src.start.0) * rate);
-        if overlap > longest {
-            (best, longest) = (Some(index), overlap);
-        }
-    }
-    best
-}
-
-/// `frames` が 100 ms 以下か。
-fn is_short(frames: u64, sample_rate: u32) -> bool {
-    u128::from(frames) * 1000 <= u128::from(SHORT_MS) * u128::from(sample_rate)
-}
-
-fn is_same_pitch(a: &AnalyzedNote, b: &AnalyzedNote) -> bool {
-    (a.center.0 - b.center.0).abs() <= SAME_PITCH_CENTS
-}
-
-fn touches(previous: &AnalyzedNote, next: &AnalyzedNote) -> bool {
-    previous.src.end == next.src.start
-}
-
-/// `notes[middle]` が短く、両側の音符と接していて、両側の音符どうしがほぼ同じ高さか。
-fn is_sandwiched(notes: &[AnalyzedNote], middle: usize, sample_rate: u32) -> bool {
-    let Some([before, note, after]) = middle
-        .checked_sub(1)
-        .and_then(|first| notes.get(first..first + 3))
-    else {
-        return false;
-    };
-    touches(before, note)
-        && touches(note, after)
-        && is_short(note.src.end.0 - note.src.start.0, sample_rate)
-        && is_same_pitch(before, after)
-}
-
-/// `result` の余分な境目 (続く 2 つの音符が同じ正解の音符に割り当てられた所) を、種類ごとに数える。
-fn breakdown(
-    truth: Voice,
-    result: Voice,
-    has_onset: &dyn Fn(&AnalyzedNote, &AnalyzedNote) -> bool,
-) -> Breakdown {
-    let owners: Vec<Option<usize>> = result
-        .notes
-        .iter()
-        .map(|note| assigned(truth, note, result.sample_rate))
-        .collect();
-    let mut breakdown = Breakdown::default();
-    for (index, pair) in result.notes.windows(2).enumerate() {
-        if owners[index].is_none() || owners[index] != owners[index + 1] {
-            continue;
-        }
-        let (previous, next) = (&pair[0], &pair[1]);
-        let close = is_same_pitch(previous, next);
-        let tally = if !touches(previous, next) {
-            let gap = next.src.start.0 - previous.src.end.0;
-            if close && is_short(gap, result.sample_rate) {
-                &mut breakdown.short_gap
-            } else {
-                &mut breakdown.other
-            }
-        } else if close {
-            &mut breakdown.same_touching
-        } else if is_sandwiched(result.notes, index, result.sample_rate)
-            || is_sandwiched(result.notes, index + 1, result.sample_rate)
-        {
-            &mut breakdown.different_touching
-        } else {
-            &mut breakdown.other
-        };
-        tally.count += 1;
-        tally.with_onset += usize::from(has_onset(previous, next));
-    }
-    breakdown
-}
-
 /// 音符の数と、正解との比の行。
 fn count_line(label: &str, truth: usize, notes: usize) -> String {
     format!(
@@ -443,25 +289,6 @@ fn center_lines(center: CenterFocus) -> [String; 2] {
     ]
 }
 
-/// 余分な境目の内訳の行。
-fn breakdown_lines(label: &str, breakdown: &Breakdown) -> Vec<String> {
-    let kinds = [
-        ("接する同じ高さ", breakdown.same_touching),
-        ("接する違う高さ", breakdown.different_touching),
-        ("短い無声の隙間", breakdown.short_gap),
-        ("その他", breakdown.other),
-    ];
-    let total: usize = kinds.iter().map(|(_, tally)| tally.count).sum();
-    let mut lines = vec![format!("{label}の余分な境目: {total} 個")];
-    lines.extend(kinds.iter().map(|(kind, tally)| {
-        format!(
-            "  {kind}: {} 個 (候補あり {} 個)",
-            tally.count, tally.with_onset
-        )
-    }));
-    lines
-}
-
 /// 切り落とす長さごとの結果と、合否の行。
 fn trial_lines(trials: &[Trial]) -> Vec<String> {
     let mut lines: Vec<String> = CUT_MS
@@ -488,13 +315,6 @@ fn trial_lines(trials: &[Trial]) -> Vec<String> {
     lines
 }
 
-/// まとめで消えた境目の行。
-fn lost_lines(lost: &[f64]) -> Vec<String> {
-    let mut lines = vec![format!("まとめで消えた境目: {} か所", lost.len())];
-    lines.extend(lost.iter().map(|seconds| format!("  {seconds:.2} 秒")));
-    lines
-}
-
 /// 測定の結果の行。 `trials` の最初が、切り落とさない回である。
 fn report_lines(measurement: &Measurement) -> Vec<String> {
     let uncut = measurement.trials.first().copied().unwrap_or_default();
@@ -502,111 +322,36 @@ fn report_lines(measurement: &Measurement) -> Vec<String> {
     let mut lines = vec![format!("正解の音符: {truth} 個")];
     for (label, score) in [
         ("今の解析", uncut.current),
-        ("まとめる前", measurement.unmerged),
         ("お手本の解析", uncut.reference),
     ] {
         lines.push(count_line(label, truth, score.notes));
         lines.push(format!("{label}の F 値: {}", f_value_text(truth, score)));
     }
     lines.extend(center_lines(measurement.center));
-    lines.extend(breakdown_lines(
-        "まとめる前",
-        &measurement.unmerged_breakdown,
-    ));
-    lines.extend(breakdown_lines(
-        "お手本の解析",
-        &measurement.reference_breakdown,
-    ));
     lines.extend(trial_lines(&measurement.trials));
-    lines.extend(lost_lines(&measurement.lost));
     lines
 }
 
-/// オプション 1 つ。
-struct RuleOption {
-    name: &'static str,
-    /// 値の誤りの文。
-    requirement: &'static str,
-    /// 値を読んで反映する。 値が誤っていれば `None`。
-    set: fn(&mut ReferenceSettings, &str) -> Option<()>,
-}
-
-const RULE_MS: &str = "0 以上 1000 以下の整数を指定してください";
-const NOT_NEGATIVE: &str = "0 以上の数を指定してください";
-
-const RULE_OPTIONS: [RuleOption; 5] = [
-    RuleOption {
-        name: "--same-cents",
-        requirement: NOT_NEGATIVE,
-        set: |settings, value| {
-            settings.merge.max_pitch_difference_cents = not_negative(value)?;
-            Some(())
-        },
-    },
-    RuleOption {
-        name: "--short-ms",
-        requirement: RULE_MS,
-        set: |settings, value| {
-            settings.merge.max_sandwiched_ms = rule_ms(value)?;
-            Some(())
-        },
-    },
-    RuleOption {
-        name: "--gap-ms",
-        requirement: RULE_MS,
-        set: |settings, value| {
-            settings.merge.max_gap_ms = rule_ms(value)?;
-            Some(())
-        },
-    },
-    RuleOption {
-        name: "--onset-min",
-        requirement: "0 以上 1 以下の数を指定してください",
-        set: |settings, value| {
-            settings.merge.min_onset_strength = not_negative(value).filter(|&x| x <= 1.0)?;
-            Some(())
-        },
-    },
-    RuleOption {
-        name: "--max-drop-db",
-        requirement: NOT_NEGATIVE,
-        set: |settings, value| {
-            settings.max_drop_db = not_negative(value)?;
-            Some(())
-        },
-    },
-];
-
-/// 0 以上の有限の数。
-fn not_negative(value: &str) -> Option<f64> {
-    finite(value).filter(|&x| x >= 0.0)
-}
-
-/// 0 以上 1000 以下の整数。
-fn rule_ms(value: &str) -> Option<u64> {
-    value.parse().ok().filter(|&ms| ms <= MAX_RULE_MS)
-}
-
-/// オプション (`--名前 値` の列) を、製品の値に反映する。
+/// オプション (`--max-drop-db 値`) を、製品の値に反映する。
 ///
 /// 前提: `options` は、コマンドの 3 番目以降の引数。
 fn parse_settings(options: &[String]) -> Result<ReferenceSettings, String> {
     let fail = |position: usize, reason: &str| format!("{position} 番目の引数: {reason}");
     let mut settings = ReferenceSettings::default();
-    let mut seen = Vec::new();
+    let mut seen = false;
     for (position, pair) in (3..).step_by(2).zip(options.chunks(2)) {
-        let option = RULE_OPTIONS
-            .iter()
-            .find(|option| option.name == pair[0])
-            .ok_or_else(|| fail(position, "オプションの名前ではありません"))?;
-        if seen.contains(&option.name) {
+        if pair[0] != "--max-drop-db" {
+            return Err(fail(position, "オプションの名前ではありません"));
+        }
+        if std::mem::replace(&mut seen, true) {
             return Err(fail(position, "同じオプションが 2 回指定されています"));
         }
-        seen.push(option.name);
         let value = pair
             .get(1)
             .ok_or_else(|| fail(position, "値がありません"))?;
-        (option.set)(&mut settings, value).ok_or_else(|| fail(position + 1, option.requirement))?;
+        settings.max_drop_db = finite(value)
+            .filter(|&db| db >= 0.0)
+            .ok_or_else(|| fail(position + 1, "0 以上の数を指定してください"))?;
     }
     Ok(settings)
 }
@@ -617,26 +362,28 @@ fn analyze(
     separated: Input,
     settings: &ReferenceSettings,
 ) -> Result<Analyses, String> {
-    let reference_of = |samples: &[f32], channels: u16, sample_rate: u32| {
-        analyze_reference_vocal_with(
-            samples,
-            channels,
-            sample_rate,
-            &Pyin::new(),
-            settings,
-            &NoProgress,
-        )
-        .ok_or_else(unfinished)
+    let vocal_notes = |input: Input| {
+        let mono = to_mono(input.samples, input.format.channels);
+        analyze_vocal(&mono, input.format.sample_rate, &Pyin::new(), &NoProgress)
+            .map(|output| output.notes)
+            .ok_or_else(unfinished)
     };
-    let clean_mono = to_mono(clean.samples, clean.format.channels);
-    let separated_mono = to_mono(separated.samples, separated.format.channels);
-    let rate = separated.format.sample_rate;
+    let truth = vocal_notes(clean)?;
+    let current = vocal_notes(separated)?;
+    let reference = analyze_reference_vocal_with(
+        separated.samples,
+        separated.format.channels,
+        separated.format.sample_rate,
+        &Pyin::new(),
+        settings,
+        &NoProgress,
+    )
+    .ok_or_else(unfinished)?;
     Ok(Analyses {
-        clean: reference_of(&clean_mono, 1, clean.format.sample_rate)?,
-        current: analyze_vocal(&separated_mono, rate, &Pyin::new(), &NoProgress)
-            .ok_or_else(unfinished)?
-            .notes,
-        reference: reference_of(separated.samples, separated.format.channels, rate)?,
+        truth,
+        current,
+        reference: reference.output.notes,
+        center: reference.center,
     })
 }
 
@@ -650,61 +397,22 @@ fn measure(
     let analyses = for_each_cut(clean, separated, |clean, separated| {
         analyze(clean, separated, settings)
     })?;
-    let truth_rate = clean.format.sample_rate;
-    let rate = separated.format.sample_rate;
     let voice = |notes, sample_rate| Voice { notes, sample_rate };
+    let rate = separated.format.sample_rate;
     let trials = analyses
         .iter()
         .map(|analyses| {
-            let truth = Voice {
-                notes: &analyses.clean.output.notes,
-                sample_rate: truth_rate,
-            };
+            let truth = voice(&analyses.truth, clean.format.sample_rate);
             Trial {
                 truth: truth.notes.len(),
                 current: scored(truth, voice(&analyses.current, rate)),
-                reference: scored(truth, voice(&analyses.reference.output.notes, rate)),
+                reference: scored(truth, voice(&analyses.reference, rate)),
             }
         })
         .collect();
-
-    // ここから後は、切り落とさない回 (`CUT_MS` の最初) で求める
-    let Analyses {
-        clean, reference, ..
-    } = analyses.first().ok_or_else(unfinished)?;
-    let truth = Voice {
-        notes: &clean.output.notes,
-        sample_rate: truth_rate,
-    };
-    // 内訳と、消えた境目を選ぶのには、正解のまとめる前の音符を使う
-    let truth_unmerged = Voice {
-        notes: &clean.unmerged,
-        sample_rate: truth_rate,
-    };
-    let unmerged = Voice {
-        notes: &reference.unmerged,
-        sample_rate: rate,
-    };
-    let merged = Voice {
-        notes: &reference.output.notes,
-        sample_rate: rate,
-    };
-    let breakdown_of = |result: Voice| {
-        breakdown(truth_unmerged, result, &|previous, next| {
-            reference.has_onset_between(previous, next)
-        })
-    };
-    Ok(Measurement {
-        trials,
-        unmerged: scored(truth, unmerged),
-        center: reference.center,
-        unmerged_breakdown: breakdown_of(unmerged),
-        reference_breakdown: breakdown_of(merged),
-        lost: places(
-            &lost_boundaries(truth_unmerged, unmerged, merged.notes),
-            rate,
-        ),
-    })
+    // 中央を残す処理は、切り落とさない回 (`CUT_MS` の最初) の値を出す
+    let center = analyses.first().ok_or_else(unfinished)?.center;
+    Ok(Measurement { trials, center })
 }
 
 /// 測定のコマンドを実行する。 `args` はプログラム名を除いた引数
@@ -744,9 +452,8 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use vox_analysis::MergeRules;
     use vox_model::{Cents, SourceFrame, SourceRange};
-    use vox_testkit::{SynthNote, TempDir, note_sequence, voice as synth_voice, wav_f32};
+    use vox_testkit::{SynthNote, TempDir, note_sequence, wav_f32};
 
     use super::*;
 
@@ -987,230 +694,6 @@ mod tests {
         );
     }
 
-    fn lost(truth: Voice, unmerged: &[AnalyzedNote], merged: &[AnalyzedNote]) -> Vec<u64> {
-        lost_boundaries(truth, voice(unmerged), merged)
-    }
-
-    #[test]
-    fn a_lost_boundary_is_within_fifty_milliseconds_of_a_truth_start() {
-        // 高さは違ってよい
-        let truth = [note(48_000, 60_000, 7000.0)];
-        for (start, expected) in [
-            (50_400, vec![50_400]),
-            (50_401, vec![]),
-            (45_600, vec![45_600]),
-            (45_599, vec![]),
-        ] {
-            let unmerged = [note(30_000, start, 6000.0), note(start, 70_000, 6000.0)];
-            let merged = [note(30_000, 70_000, 6000.0)];
-            assert_eq!(
-                lost(voice(&truth), &unmerged, &merged),
-                expected,
-                "開始 {start}"
-            );
-        }
-        // 正解が 96000 Hz でも、時間で比べる。 100800 は 1.05 秒
-        let truth = [note(100_800, 120_000, 6000.0)];
-        let truth = Voice {
-            notes: &truth,
-            sample_rate: 96_000,
-        };
-        let unmerged = [note(30_000, 48_000, 6000.0), note(48_000, 70_000, 6000.0)];
-        let merged = [note(30_000, 70_000, 6000.0)];
-        assert_eq!(lost(truth, &unmerged, &merged), [48_000]);
-    }
-
-    #[test]
-    fn a_boundary_kept_by_the_merge_is_not_lost() {
-        let truth = [at(1000, 2000, 6000.0), at(2000, 3000, 6000.0)];
-        let unmerged = [
-            at(1000, 1500, 6000.0),
-            at(1500, 2000, 6200.0),
-            // 隙間のある境目は、後ろの音符の開始で数える
-            at(2010, 3000, 6200.0),
-        ];
-        assert_eq!(lost(voice(&truth), &unmerged, &unmerged), Vec::<u64>::new());
-        let merged = [at(1000, 1500, 6000.0), at(1500, 3000, 6200.0)];
-        assert_eq!(lost(voice(&truth), &unmerged, &merged), [2010 * 48]);
-    }
-
-    /// 0.1 秒は、48000 Hz の 4800 フレーム。
-    #[test]
-    fn boundaries_up_to_a_tenth_of_a_second_apart_are_one_place() {
-        assert_eq!(places(&[], RATE), Vec::<f64>::new());
-        assert_eq!(places(&[48_000, 52_800], RATE), [1.05]);
-        assert_eq!(places(&[48_000, 52_801], RATE).len(), 2);
-        // 80 ms ずつ離れた 3 つは、端どうしが 160 ms でも 1 か所。 時刻は平均
-        assert_eq!(places(&[48_000, 51_840, 55_680], RATE), [1.08]);
-        // 44100 Hz では 4410 フレーム
-        assert_eq!(places(&[0, 4410], 44_100).len(), 1);
-        assert_eq!(places(&[0, 4411], 44_100).len(), 2);
-    }
-
-    fn tally(count: usize, with_onset: usize) -> Tally {
-        Tally { count, with_onset }
-    }
-
-    fn breakdown_of(truth: &[AnalyzedNote], result: &[AnalyzedNote]) -> Breakdown {
-        breakdown(voice(truth), voice(result), &|_, _| false)
-    }
-
-    /// 4 種を 1 つずつと、正解の音符の境目にある切れ目を含む列。
-    #[test]
-    fn the_breakdown_counts_each_kind_and_the_ones_with_an_onset() {
-        let truth = [
-            at(0, 1000, 6000.0),
-            at(1000, 1560, 6200.0),
-            at(1560, 2000, 6200.0),
-            at(2000, 2800, 6000.0),
-            at(2800, 3600, 6000.0),
-        ];
-        let result = [
-            // 接する同じ高さ
-            at(0, 500, 6000.0),
-            at(500, 1000, 6010.0),
-            // ここ (1000 ms) は正解の境目
-            at(1000, 1500, 6200.0),
-            // 接する違う高さ (60 ms の音符が、同じ高さの音符にはさまれる)。 後ろの境目は正解の境目
-            at(1500, 1560, 6500.0),
-            at(1560, 2000, 6200.0),
-            // 短い無声の隙間
-            at(2000, 2400, 6000.0),
-            at(2450, 2800, 6000.0),
-            // その他 (高さが違い、短い音符がはさまらない)
-            at(2800, 3200, 6000.0),
-            at(3200, 3600, 6700.0),
-        ];
-        // 後ろの音符の開始が `starts` にある境目に、候補がある
-        let with_onset_at = |starts: &'static [u64]| {
-            breakdown(voice(&truth), voice(&result), &move |previous, next| {
-                previous.src.start < next.src.start && starts.contains(&(next.src.start.0 / 48))
-            })
-        };
-        assert_eq!(
-            with_onset_at(&[500, 2450, 1000]),
-            Breakdown {
-                same_touching: tally(1, 1),
-                different_touching: tally(1, 0),
-                short_gap: tally(1, 1),
-                other: tally(1, 0),
-            }
-        );
-        assert_eq!(
-            with_onset_at(&[1500, 3200, 1560]),
-            Breakdown {
-                same_touching: tally(1, 0),
-                different_touching: tally(1, 1),
-                short_gap: tally(1, 0),
-                other: tally(1, 1),
-            }
-        );
-    }
-
-    #[test]
-    fn a_note_belongs_to_the_truth_note_with_the_longest_overlap() {
-        let truth = [at(0, 1000, 6000.0), at(1000, 2000, 6000.0)];
-        // 2 つ目は、後ろの正解との重なりが長いので、境目は余分でない
-        let result = [at(0, 900, 6000.0), at(900, 2000, 6000.0)];
-        assert_eq!(breakdown_of(&truth, &result), Breakdown::default());
-        // 2 つ目は、前の正解との重なりが長い
-        let result = [at(0, 500, 6000.0), at(500, 1400, 6000.0)];
-        assert_eq!(breakdown_of(&truth, &result).same_touching, tally(1, 0));
-    }
-
-    /// 正解が 96000 Hz でも、時間で重ねる。 フレーム番号のまま重ねると、3 つとも正解の 1 つ目に入る。
-    #[test]
-    fn the_overlap_is_measured_in_time_across_sample_rates() {
-        // 0-1 秒と 1-2 秒
-        let truth = [note(0, 96_000, 6000.0), note(96_000, 192_000, 6000.0)];
-        let truth = Voice {
-            notes: &truth,
-            sample_rate: 96_000,
-        };
-        let result = [
-            at(0, 500, 6000.0),
-            at(1000, 1500, 6000.0),
-            at(1500, 2000, 6000.0),
-        ];
-        assert_eq!(
-            breakdown(truth, voice(&result), &|_, _| false),
-            Breakdown {
-                same_touching: tally(1, 0),
-                ..Breakdown::default()
-            }
-        );
-    }
-
-    #[test]
-    fn notes_overlapping_no_truth_note_make_no_extra_boundary() {
-        let truth = [at(0, 1000, 6000.0)];
-        let result = [at(2000, 2100, 6000.0), at(2100, 2200, 6000.0)];
-        assert_eq!(breakdown_of(&truth, &result), Breakdown::default());
-    }
-
-    /// 正解の 1 つの音符の中の列の内訳。
-    fn inside_one_note(result: &[AnalyzedNote]) -> Breakdown {
-        breakdown_of(&[at(0, 3000, 6000.0)], result)
-    }
-
-    #[test]
-    fn the_same_pitch_is_within_fifty_cents() {
-        let touching = |cents| inside_one_note(&[at(0, 500, 6000.0), at(500, 1000, cents)]);
-        assert_eq!(touching(6050.0).same_touching, tally(1, 0));
-        assert_eq!(touching(6050.1).same_touching, tally(0, 0));
-        assert_eq!(touching(6050.1).other, tally(1, 0));
-
-        let apart = |cents| inside_one_note(&[at(0, 500, 6000.0), at(550, 1000, cents)]);
-        assert_eq!(apart(5950.0).short_gap, tally(1, 0));
-        assert_eq!(apart(5949.9).short_gap, tally(0, 0));
-        assert_eq!(apart(5949.9).other, tally(1, 0));
-    }
-
-    #[test]
-    fn a_short_gap_is_up_to_one_hundred_milliseconds() {
-        let apart = |next| inside_one_note(&[at(0, 500, 6000.0), at(next, 1000, 6000.0)]);
-        assert_eq!(apart(600).short_gap, tally(1, 0));
-        assert_eq!(apart(605).short_gap, tally(0, 0));
-        assert_eq!(apart(605).other, tally(1, 0));
-    }
-
-    #[test]
-    fn a_short_sandwiched_note_is_up_to_one_hundred_milliseconds() {
-        let sandwich = |end, after| {
-            inside_one_note(&[
-                at(0, 500, 6000.0),
-                at(500, end, 6500.0),
-                at(end, 1000, after),
-            ])
-        };
-        assert_eq!(sandwich(600, 6000.0).different_touching, tally(2, 0));
-        assert_eq!(sandwich(605, 6000.0).different_touching, tally(0, 0));
-        assert_eq!(sandwich(605, 6000.0).other, tally(2, 0));
-        // 両側の音符の高さの差
-        assert_eq!(sandwich(600, 6050.0).different_touching, tally(2, 0));
-        assert_eq!(sandwich(600, 6050.1).different_touching, tally(0, 0));
-    }
-
-    /// 短い音符でも、片側に接していなければ、はさまれていない。
-    #[test]
-    fn a_sandwiched_note_touches_both_sides() {
-        let gap_after = inside_one_note(&[
-            at(0, 500, 6000.0),
-            at(500, 560, 6500.0),
-            at(565, 1000, 6000.0),
-        ]);
-        assert_eq!(gap_after.different_touching, tally(0, 0));
-        assert_eq!(gap_after.other, tally(2, 0));
-
-        let gap_before = inside_one_note(&[
-            at(0, 495, 6000.0),
-            at(500, 560, 6500.0),
-            at(560, 1000, 6000.0),
-        ]);
-        assert_eq!(gap_before.different_touching, tally(0, 0));
-        assert_eq!(gap_before.other, tally(2, 0));
-    }
-
     #[test]
     fn the_lines_follow_the_given_order_and_words() {
         let measurement = Measurement {
@@ -1221,24 +704,10 @@ mod tests {
                 trial(100, score(80, 100), score(80, 100)),
                 trial(100, score(80, 100), score(63, 110)),
             ],
-            unmerged: score(78, 138),
             center: CenterFocus {
                 applied: true,
                 drop_db: Some(1.24),
             },
-            unmerged_breakdown: Breakdown {
-                same_touching: tally(10, 9),
-                different_touching: tally(12, 3),
-                short_gap: tally(8, 2),
-                other: tally(8, 4),
-            },
-            reference_breakdown: Breakdown {
-                same_touching: tally(5, 4),
-                different_touching: tally(4, 1),
-                short_gap: tally(3, 0),
-                other: tally(3, 2),
-            },
-            lost: vec![1.08, 34.8125],
         };
         assert_eq!(
             report_lines(&measurement),
@@ -1246,22 +715,10 @@ mod tests {
                 "正解の音符: 100 個",
                 "今の解析の音符: 140 個 (比 1.400)",
                 "今の解析の F 値: 0.650",
-                "まとめる前の音符: 138 個 (比 1.380)",
-                "まとめる前の F 値: 0.655",
                 "お手本の解析の音符: 115 個 (比 1.150)",
                 "お手本の解析の F 値: 0.726",
                 "中央を残す処理: かけた",
                 "音量の差: 1.2 dB",
-                "まとめる前の余分な境目: 38 個",
-                "  接する同じ高さ: 10 個 (候補あり 9 個)",
-                "  接する違う高さ: 12 個 (候補あり 3 個)",
-                "  短い無声の隙間: 8 個 (候補あり 2 個)",
-                "  その他: 8 個 (候補あり 4 個)",
-                "お手本の解析の余分な境目: 15 個",
-                "  接する同じ高さ: 5 個 (候補あり 4 個)",
-                "  接する違う高さ: 4 個 (候補あり 1 個)",
-                "  短い無声の隙間: 3 個 (候補あり 0 個)",
-                "  その他: 3 個 (候補あり 2 個)",
                 "頭を 0 ms 切り落とす: 数の比 1.150、F 値の差 +0.0756",
                 "頭を 1 ms 切り落とす: 数の比 1.000、F 値の差 -0.0100",
                 "頭を 2 ms 切り落とす: 数の比 1.000、F 値の差 +0.0200",
@@ -1270,23 +727,13 @@ mod tests {
                 "F 値の差の平均: -0.0229",
                 "音符の数が 5 回とも正解の 1.2 倍以下: 満たす",
                 "F 値の差の平均が -0.01 以上: 満たさない",
-                "まとめで消えた境目: 2 か所",
-                "  1.08 秒",
-                "  34.81 秒",
             ]
         );
     }
 
     #[test]
     fn the_lines_show_missing_values_and_failures() {
-        let measurement = |trials, center| Measurement {
-            trials,
-            unmerged: score(0, 0),
-            center,
-            unmerged_breakdown: Breakdown::default(),
-            reference_breakdown: Breakdown::default(),
-            lost: Vec::new(),
-        };
+        let measurement = |trials, center| Measurement { trials, center };
         let off = |drop_db| CenterFocus {
             applied: false,
             drop_db,
@@ -1304,11 +751,6 @@ mod tests {
         ] {
             assert!(empty.iter().any(|found| found == line), "{line}: {empty:?}");
         }
-        assert_eq!(
-            empty.last().map(String::as_str),
-            Some("まとめで消えた境目: 0 か所")
-        );
-
         let over = vec![trial(10, score(5, 10), score(5, 13)); 5];
         let lines = report_lines(&measurement(over, off(Some(f64::INFINITY))));
         for line in [
@@ -1326,55 +768,40 @@ mod tests {
     }
 
     #[test]
-    fn the_options_replace_the_values_of_the_product() {
+    fn the_option_replaces_the_value_of_the_product() {
         assert_eq!(settings(&[]), Ok(ReferenceSettings::default()));
         assert_eq!(
-            settings(&[
-                "--same-cents",
-                "70.5",
-                "--short-ms",
-                "80",
-                "--gap-ms",
-                "30",
-                "--onset-min",
-                "0.75",
-                "--max-drop-db",
-                "12",
-            ]),
-            Ok(ReferenceSettings {
-                merge: MergeRules {
-                    max_pitch_difference_cents: 70.5,
-                    max_sandwiched_ms: 80,
-                    max_gap_ms: 30,
-                    min_onset_strength: 0.75,
-                },
-                max_drop_db: 12.0,
-            })
+            settings(&["--max-drop-db", "12"]).map(|settings| settings.max_drop_db),
+            Ok(12.0)
         );
     }
 
     #[test]
-    fn the_options_are_checked_at_their_limits() {
-        for (name, accepted, rejected) in [
-            ("--same-cents", &["0"][..], &["-0.1", "inf", "NaN", "a"][..]),
-            ("--short-ms", &["0", "1000"], &["-1", "1001", "1.5"]),
-            ("--gap-ms", &["0", "1000"], &["-1", "1001", "1.5"]),
-            ("--onset-min", &["0", "1"], &["-0.1", "1.1", "NaN"]),
-            ("--max-drop-db", &["0"], &["-0.1", "inf"]),
-        ] {
-            for value in accepted {
-                let result = settings(&[name, value]);
-                assert!(result.is_ok(), "{name} {value}: {result:?}");
-            }
-            for value in rejected {
-                let result = settings(&[name, value]);
-                assert!(
-                    result
-                        .as_ref()
-                        .is_err_and(|message| message.starts_with("4 番目の引数")),
-                    "{name} {value}: {result:?}"
-                );
-            }
+    fn the_option_is_checked_at_its_limits() {
+        assert_eq!(
+            settings(&["--max-drop-db", "0"]).map(|settings| settings.max_drop_db),
+            Ok(0.0)
+        );
+        for value in ["-0.1", "inf", "NaN", "a"] {
+            let result = settings(&["--max-drop-db", value]);
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|message| message.starts_with("4 番目の引数")),
+                "{value}: {result:?}"
+            );
+        }
+    }
+
+    /// 音符のまとめの数値は、もう指定できない。
+    #[test]
+    fn the_options_of_the_merge_are_unknown() {
+        for name in ["--same-cents", "--short-ms", "--gap-ms", "--onset-min"] {
+            assert_eq!(
+                settings(&[name, "1"]),
+                Err("3 番目の引数: オプションの名前ではありません".to_string()),
+                "{name}"
+            );
         }
     }
 
@@ -1447,70 +874,6 @@ mod tests {
         files
     }
 
-    /// 同じ高さの音を接して 2 回歌う声。 2 音目の頭の 40 ms を 20 dB 下げて、5 ms で立ち上げ直す (0.7 秒)。
-    fn reattacked() -> Vec<f32> {
-        let rate = f64::from(VOICE_RATE);
-        let amplitude = |i: usize| {
-            let t = i as f64 / rate;
-            if !(0.1..1.3).contains(&t) {
-                return 0.0;
-            }
-            let since = t - 0.7;
-            let dip = if (0.0..0.040).contains(&since) {
-                0.1
-            } else if (0.040..0.045).contains(&since) {
-                0.1 + 0.9 * (since - 0.040) / 0.005
-            } else {
-                1.0
-            };
-            0.3 * dip
-        };
-        synth_voice(VOICE_RATE, 22_400, 8, |_| 6900.0, amplitude)
-    }
-
-    /// 発音位置の候補のある境目もまとめる数値。
-    fn merging_every_onset() -> ReferenceSettings {
-        ReferenceSettings {
-            merge: MergeRules {
-                // 強さは 1.0 以下なので、候補の境目もまとまる
-                min_onset_strength: 2.0,
-                ..MergeRules::default()
-            },
-            ..ReferenceSettings::default()
-        }
-    }
-
-    /// 正解は、きれいな声にまとめをかけた音符で、内訳は、まとめる前の音符と突き合わせる。
-    #[test]
-    fn the_truth_is_merged_and_the_breakdown_uses_the_unmerged_truth() {
-        let clean = reattacked();
-
-        let measured = measure(
-            input(&clean, VOICE_RATE, 1),
-            input(&clean, VOICE_RATE, 1),
-            &merging_every_onset(),
-        );
-        assert!(measured.is_ok(), "{measured:?}");
-        let Ok(measured) = measured else { return };
-
-        assert_eq!(measured.trials.len(), 5);
-        for (ms, trial) in measured.trials.iter().enumerate() {
-            assert_eq!(
-                (trial.truth, trial.current.notes, trial.reference),
-                (1, 2, score(1, 1)),
-                "{ms} ms"
-            );
-        }
-        assert_eq!(measured.unmerged.notes, 2);
-        assert_eq!(measured.unmerged_breakdown, Breakdown::default());
-        // まとめで消えた境目は、立ち上げ直した所の 1 か所
-        assert!(
-            matches!(measured.lost[..], [time] if (0.65..0.80).contains(&time)),
-            "{:?}",
-            measured.lost
-        );
-    }
-
     /// `voice` の前に、`ms` ミリ秒の無音 (`VOICE_RATE` の 1 ms は 16 サンプル) を足す。
     fn delayed(voice: &[f32], ms: usize) -> Vec<f32> {
         let mut samples = vec![0.0; ms * 16];
@@ -1536,46 +899,10 @@ mod tests {
 
         let run = |matched| trial(2, score(matched, 2), score(matched, 2));
         assert_eq!(measured.trials, [run(1), run(1), run(0), run(0), run(0)]);
-        assert_eq!(measured.unmerged, score(1, 2));
         let lines = report_lines(&measured);
-        for line in [
-            "今の解析の F 値: 0.500",
-            "まとめる前の F 値: 0.500",
-            "お手本の解析の F 値: 0.500",
-        ] {
+        for line in ["今の解析の F 値: 0.500", "お手本の解析の F 値: 0.500"] {
             assert!(lines.iter().any(|found| found == line), "{line}: {lines:?}");
         }
-    }
-
-    /// 消えた境目の時刻は、切り落とさずに別に解析した、まとめる前の 2 つ目の音符の開始と同じになる (頭を 4 ms
-    /// 切り落とすと、時刻が変わる入力)。
-    #[test]
-    fn the_lost_boundaries_come_from_the_uncut_run() {
-        let settings = merging_every_onset();
-        let clean = reattacked();
-        let separated = delayed(&clean, 49);
-        let uncut = analyze_reference_vocal_with(
-            &separated,
-            1,
-            VOICE_RATE,
-            &Pyin::new(),
-            &settings,
-            &NoProgress,
-        );
-        let start = uncut.and_then(|details| details.unmerged.get(1).map(|note| note.src.start.0));
-        assert!(start.is_some(), "まとめる前は 2 音");
-        let expected: Vec<f64> = start
-            .into_iter()
-            .map(|frame| frame as f64 / 16_000.0)
-            .collect();
-
-        let measured = measure(
-            input(&clean, VOICE_RATE, 1),
-            input(&separated, VOICE_RATE, 1),
-            &settings,
-        );
-
-        assert_eq!(measured.map(|measured| measured.lost), Ok(expected));
     }
 
     /// 左右の違うステレオのきれいな声は、モノラルにしてから解析し、中央を残す処理をかけない。
@@ -1614,7 +941,7 @@ mod tests {
         let inputs = inputs();
         let before = contents(inputs.dir.path());
 
-        let (result, lines) = run_lines(&[&inputs.clean, &inputs.separated, "--onset-min", "1"]);
+        let (result, lines) = run_lines(&[&inputs.clean, &inputs.separated]);
 
         assert_eq!(result, Ok(()));
         assert_eq!(
@@ -1623,43 +950,28 @@ mod tests {
                 "正解の音符: 2 個",
                 "今の解析の音符: 4 個 (比 2.000)",
                 "今の解析の F 値: 0.667",
-                "まとめる前の音符: 3 個 (比 1.500)",
-                "まとめる前の F 値: 0.800",
-                "お手本の解析の音符: 2 個 (比 1.000)",
-                "お手本の解析の F 値: 1.000",
+                "お手本の解析の音符: 3 個 (比 1.500)",
+                "お手本の解析の F 値: 0.800",
                 "中央を残す処理: かけた",
                 "音量の差: 0.2 dB",
-                "まとめる前の余分な境目: 1 個",
-                "  接する同じ高さ: 0 個 (候補あり 0 個)",
-                "  接する違う高さ: 0 個 (候補あり 0 個)",
-                "  短い無声の隙間: 1 個 (候補あり 0 個)",
-                "  その他: 0 個 (候補あり 0 個)",
-                "お手本の解析の余分な境目: 0 個",
-                "  接する同じ高さ: 0 個 (候補あり 0 個)",
-                "  接する違う高さ: 0 個 (候補あり 0 個)",
-                "  短い無声の隙間: 0 個 (候補あり 0 個)",
-                "  その他: 0 個 (候補あり 0 個)",
-                "頭を 0 ms 切り落とす: 数の比 1.000、F 値の差 +0.3333",
-                "頭を 1 ms 切り落とす: 数の比 1.000、F 値の差 +0.3333",
-                "頭を 2 ms 切り落とす: 数の比 1.000、F 値の差 +0.3333",
-                "頭を 3 ms 切り落とす: 数の比 1.000、F 値の差 +0.3333",
-                "頭を 4 ms 切り落とす: 数の比 1.000、F 値の差 +0.3333",
-                "F 値の差の平均: +0.3333",
-                "音符の数が 5 回とも正解の 1.2 倍以下: 満たす",
+                "頭を 0 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
+                "頭を 1 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
+                "頭を 2 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
+                "頭を 3 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
+                "頭を 4 ms 切り落とす: 数の比 1.500、F 値の差 +0.1333",
+                "F 値の差の平均: +0.1333",
+                "音符の数が 5 回とも正解の 1.2 倍以下: 満たさない",
                 "F 値の差の平均が -0.01 以上: 満たす",
-                // 消えた隙間の境目の近くに、正解の音符の開始はない
-                "まとめで消えた境目: 0 か所",
             ]
         );
         assert_eq!(contents(inputs.dir.path()), before);
 
-        // 引数なし (製品の値) では、隙間の境目に候補があり、まとまらない
-        let (result, lines) = run_lines(&[&inputs.clean, &inputs.separated]);
+        // かける上限を 0 dB にすると、中央を残す処理をかけず、左だけの音も音符になる
+        let (result, lines) = run_lines(&[&inputs.clean, &inputs.separated, "--max-drop-db", "0"]);
         assert_eq!(result, Ok(()));
         for line in [
-            "お手本の解析の音符: 3 個 (比 1.500)",
-            "  短い無声の隙間: 1 個 (候補あり 1 個)",
-            "音符の数が 5 回とも正解の 1.2 倍以下: 満たさない",
+            "お手本の解析の音符: 4 個 (比 2.000)",
+            "中央を残す処理: かけない",
         ] {
             assert!(lines.iter().any(|found| found == line), "{line}: {lines:?}");
         }
@@ -1678,12 +990,12 @@ mod tests {
             (vec![clean], usage),
             (vec![clean, separated, "--himitsu", "1"], "3 番目の引数"),
             (
-                vec![clean, separated, "--gap-ms", "1", "--gap-ms", "1"],
+                vec![clean, separated, "--max-drop-db", "1", "--max-drop-db", "1"],
                 "5 番目の引数",
             ),
-            (vec![clean, separated, "--gap-ms"], "3 番目の引数"),
+            (vec![clean, separated, "--max-drop-db"], "3 番目の引数"),
             (
-                vec![clean, separated, "--gap-ms", "himitsu"],
+                vec![clean, separated, "--max-drop-db", "himitsu"],
                 "4 番目の引数",
             ),
             (vec![missing.as_str(), separated], "1 番目の引数"),
