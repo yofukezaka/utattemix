@@ -86,10 +86,10 @@ ADR 0052 の `#### 中身` の 4 つに、3 つを足して 7 つにする。 �
 
 - 環境: `windows-2022` (Image Version 20261213.394.1)、Visual Studio Enterprise 2022 17.14.37930.15、MSVC 14.44.35207、Windows SDK 10.0.26100.0
 - 道具: CMake 3.31.10、Ninja 1.13.2、patch 2.8.1 (Git for Windows)
-- 時間: 全体で約 69 分 (ジョブの制限は 350 分)
+- 時間: DLL を作る段に約 69 分 (ジョブの制限は 350 分)
 - できた DLL: 29,346,816 バイト、SHA-256 `7e4ef8593f7b56f39203740c1b63493836afaeab380ca7066b2aea914ca448e7`。 公開した URL から取り直しても同じ値である
 - 読み込みの DLL は、通常が 44 個、遅延が 1 個。 リンクの指定にある `.lib` は 164 個。 どちらも、名前まで手元の確認用の DLL と同じ
-- フォルダの場所と、読み込んではいけない DLL の検査は合格。 DLL の中のドライブ名で始まる文字列は、ビルドしたフォルダ `D:\ort` の下のもののほかは、エラーの処理で使う仮の名前とみられる `C:\fakepath` と、バイナリが偶然その形になったもの 2 件で、`Users` の下の場所はない
+- フォルダの場所と、読み込んではいけない DLL の検査は合格。 DLL の中には、個人の名前と `Users` の下の場所はなく、ビルドしたフォルダ `D:\ort` のほかに、パソコンの場所を示すものはない
 - 開発用の PC (Visual C++ のランタイムがある) で、この DLL を ZIP の中身に置き換えて、10 秒の音で蒸留版の GPU と CPU、本家版の GPU が終了コード 0 で終わった
 
 先に流した実行 52743583063 (2026-12-30。 成果物なし) の DLL は、大きさ、読み込みの DLL の名前、`.lib` の数が同じで、SHA-256 は `ed85fe1ff8d2fe6a0652c9aa42e771fc7133c3c237d6d65f5e6f2a4a4441592b` だった。 作り直すと値は変わる。
@@ -117,9 +117,9 @@ ADR 0052 の `#### 中身` の 4 つに、3 つを足して 7 つにする。 �
 
 #### 次の版を置くときのコマンド
 
-DLL は、[release.md](../release.md) の「分離の DLL を作り直す、版を上げる」の手順で作って取る。 公開の了承は、版ごとにユーザーから得る。 了承の後、次のコマンドで置く。 `<版>-<番号>` はタグの版と番号、`<フォルダ>` は DLL を取ったフォルダ、`<commit>` は ONNX Runtime の commit (`build.ps1` の `$ortCommit`)、`<実行の ID>` はその DLL を作った実行の ID である。
+DLL は、[release.md](../release.md) の「分離の DLL を作り直す、版を上げる」の手順 1 から 4 で作って取り、手順 5 で許諾文の一覧を直してから置く (手順 6)。 公開の了承は、版ごとにユーザーから得る。 了承の後、次のコマンドで置く。 `<版>-<番号>` はタグの版と番号、`<フォルダ>` は DLL を取ったフォルダ、`<commit>` は ONNX Runtime の commit (`build.ps1` の `$ortCommit`)、`<実行の ID>` はその DLL を作った実行の ID である。
 
-新しい DLL の許諾文が入った、DLL を作り直す変更のブランチの作業ツリーのルートで実行する。 変更をマージする前の main の作業ツリーで実行すると、古い `THIRD-PARTY-NOTICES.txt` が付く。
+手順 5 で一覧を作り直して、新しい DLL の許諾文が入った、DLL を作り直す変更のブランチの作業ツリーのルートで実行する。 変更をマージする前の main の作業ツリーで実行すると、古い `THIRD-PARTY-NOTICES.txt` が付く。
 
 `--target` は付けない。 ブランチは squash でマージされて消えるためである。 タグは実行した時点の main の先頭に付き、DLL を作ったコミットではない。 どこから作ったかは、リリースの説明に書く、実行の ID、ONNX Runtime の commit、`build.ps1` のパスで示す。
 
@@ -127,7 +127,7 @@ DLL は、[release.md](../release.md) の「分離の DLL を作り直す、版�
 gh release create onnxruntime-<版>-<番号> '<フォルダ>\onnxruntime.dll' THIRD-PARTY-NOTICES.txt --prerelease --latest=false --title 'onnxruntime.dll <版>-<番号> (アプリではありません)' --notes 'Utattemix の配布物に入れる onnxruntime.dll です。 アプリではありません。 アプリは、v で始まる版のリリースから取ってください。 許諾文は添付の THIRD-PARTY-NOTICES.txt にあります。 ONNX Runtime の commit <commit> から、このリポジトリの packaging/onnxruntime/build.ps1 を使い、GitHub Actions の実行 <実行の ID> で作りました。'
 ```
 
-置いた後は、`separator-dlls.json` を直し、[release.md](../release.md) の同じ手順の 6 と 7 を行う。 この ADR の版と SHA-256 の記述も直す。 マージの前に、[release.md](../release.md) の「GitHub で作る (手での実行)」で、配布物を作れることを確かめる。
+置いた後は、[release.md](../release.md) の同じ手順の 7 (`separator-dlls.json` の `url` と `sha256` を直し、ZIP を作って確かめる) を行う。 この ADR の版と SHA-256 の記述も直す。 マージの前に、[release.md](../release.md) の「GitHub で作る (手での実行)」で、配布物を作れることを確かめる。
 
 ### 配布物の検査と、許す DLL の足し方の例外
 

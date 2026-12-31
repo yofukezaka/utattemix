@@ -160,12 +160,16 @@ cargo test --release -p vox-separator --test executable
    ```
 
    作るたびに SHA-256 が変わることがあるので、配るのは、この実行で取った DLL です。 中の `onnxruntime.dll.sha256` の値と、DLL の値が合うことを確かめます。 実行の記録は、手順 3 のとおりに確かめます。
-   取って値を確かめたら、成果物を消します。 コマンドは下の「試しの実行の成果物を消す」と同じですが、5 の確認を待たずに消します。
-5. [ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` のとおりに置き、`packaging/separator-dlls.json` の `version`、`url`、`sha256` を直します。
-6. 版を上げたときは、`licenses/dll-*.txt` の文を新しい版で確かめて、`含むもの:` の DLL の版を直します。 部品の版が変わったときは、`対象:` の版と `確かめた場所:` も直します。 [crates/vox-app/tests/license_notices.rs](../crates/vox-app/tests/license_notices.rs) の、版を書いた期待値も直します。
-7. ライセンスの一覧を作り直し (`pwsh scripts/update-license-notices.ps1`。 `licenses/` の文の版が JSON と違うと失敗します)、`cargo test -p vox-app --test license_notices` が通ることを確かめます。 ZIP を作って確かめ、5 の「ボーカルの分離の確認」をします。
+   取って値を確かめたら、成果物を消します。 コマンドは下の「試しの実行の成果物を消す」と同じですが、節 5 の確認を待たずに消します。
+5. DLL を置く前に、ライセンスの一覧を、置く DLL に合わせます。 置くときに、この一覧を一緒に付けるためです。
+   - 版を上げたときは、`packaging/separator-dlls.json` の `version` を直し、`licenses/dll-*.txt` の文を新しい版で確かめて、`含むもの:` の DLL の版を直します。 [crates/vox-app/tests/license_notices.rs](../crates/vox-app/tests/license_notices.rs) の、版を書いた期待値も直します。
+   - 部品が増えたか変わったときは、`licenses/dll-*.txt` の `対象:` の版と `確かめた場所:`、文も直します。
+   - 一覧を作り直し (`pwsh scripts/update-license-notices.ps1`。 `licenses/` の文の版が JSON の `version` と違うと失敗します)、`cargo test -p vox-app --test license_notices` が通ることを確かめます。
+   - `url` と `sha256` は、ここではまだ直しません。 このスクリプトが JSON と照らすのは DLL の名前と版だけなので、古いままでも作れます。
+6. DLL と、手順 5 の後の `THIRD-PARTY-NOTICES.txt` を、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` のとおりに置きます。
+7. `packaging/separator-dlls.json` の `url` と `sha256` を直し、ZIP を作って確かめ、節 5 の「ボーカルの分離の確認」をします。
 
-`dxcompiler.dll` の版を上げるときは、`separator-dlls.json` の `version`、`url`、`entry`、`sha256` を直し、読み込みの DLL を確かめてから、手順 6 と 7 をします。
+`dxcompiler.dll` の版を上げるときは、`separator-dlls.json` の `version`、`url`、`entry`、`sha256` を直し、読み込みの DLL を確かめてから、手順 5 の一覧の直しと、手順 7 の ZIP の確認をします。 Microsoft が配るものを取るので、手順 6 はありません。
 
 ### GitHub で作る (手での実行)
 
