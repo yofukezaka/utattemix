@@ -1,4 +1,5 @@
-//! 分離を始める流れ (オリジナル音源の読み込みと「解析」>「ボーカルを分離し直す」) の画面のテスト (f226)。
+//! 分離を始める流れ (オリジナル音源の読み込み、「解析」>「ボーカルを分離し直す」、ガイドの ②-1) と、分離した音源の
+//! 参照切れの説明の画面のテスト (f226)。
 //! 分離、通信、GPU の調べ、Windows の版は偽物。 同期は止める口と `poll` (描画) で取り、時間では待たない。
 //!
 //! モデルは `SMALL_MODELS`。 指定しなければ、蒸留版をダウンロード済みにして、自動の開始を有効にする。
@@ -20,6 +21,7 @@ use vox_core::{
 };
 
 use super::audio::{numbered_signal_wav, read_left, speakers};
+use super::guide::must_part;
 use super::project::{CONFIRM, accepts_close, poll_until};
 use super::*;
 use crate::app::AnalysisAction;
@@ -223,6 +225,7 @@ impl Setup {
             separator,
             transport,
             clock,
+            os,
         }
     }
 }
@@ -232,6 +235,7 @@ struct Scene {
     separator: Arc<FakeSeparator>,
     transport: Arc<FakeTransport>,
     clock: Arc<FakeClock>,
+    os: FakeOs,
 }
 
 impl Deref for Scene {
@@ -1374,9 +1378,579 @@ fn t15_windows_10_22h2_starts_the_separation() {
     assert_eq!(scene.calls().len(), 1);
 }
 
+// ---- T5・T9・T12・T15: ガイドの ②-1 ----
+
+const LOAD: &str = "読み込む…";
+const SEPARATE: &str = "ボーカルを分離する";
+const DONE_SENTENCE: &str = "歌声と伴奏に分けました";
+const HINT: &str = "読み込むと、歌声と伴奏に分けます";
+const UNSUPPORTED_HINT: &str =
+    "読み込んで聴けます。 歌声と伴奏に分けられるのは、Windows 11 か Windows 10（22H2）です";
+const STEP_1: &str = "オリジナル音源を読み込む";
+const STEP_2: &str = "オリジナル基準で補正";
+
+/// ②-1 の題の下の 1 つの部品か文の (役割、文言、無効か)。
+type Part = (Role, String, bool);
+
+fn load_button() -> Part {
+    (Role::Button, LOAD.to_string(), false)
+}
+
+fn sentence(text: &str) -> Part {
+    (Role::Label, text.to_string(), false)
+}
+
+fn separate_button(disabled: bool) -> Part {
+    (Role::Button, SEPARATE.to_string(), disabled)
+}
+
+impl Scene {
+    /// ガイドの ② を開く。
+    fn open_more(&mut self) {
+        self.open_guide();
+        self.click_button("⏵ ② もっと補正");
+    }
+
+    /// ②-1 の題の下の部品と文を、上から順に。
+    #[track_caller]
+    fn original_step(&self) -> Vec<Part> {
+        let top = |title| must_part(self.guide_part(Role::Label, title)).0.center().y - 14.0;
+        let range = top(STEP_1)..top(STEP_2);
+        self.guide_nodes()
+            .into_iter()
+            .filter(|(_, text, _, rect)| text != STEP_1 && range.contains(&rect.center().y))
+            .map(|(role, text, disabled, _)| (role, text, disabled))
+            .collect()
+    }
+
+    /// ②-1 の済みの印の数。
+    fn done_count(&self) -> usize {
+        self.done_marks().len()
+    }
+
+    /// ②-1 の `ボーカルを分離する` を押す (無効でも位置を押す)。
+    #[track_caller]
+    fn click_separate(&mut self) {
+        let part = self.guide_part(Role::Button, SEPARATE);
+        assert!(part.is_some(), "「{SEPARATE}」のボタンがある");
+        if let Some((rect, _)) = part {
+            self.click_at(rect.center());
+            self.harness.run_steps(3);
+        }
+    }
+
+    /// トラック一覧の `index` の行のトラックを削除する。
+    fn delete_row(&mut self, index: usize) {
+        self.click_row(index);
+        self.track_menu("トラックを削除");
+        self.harness.run_steps(3);
+    }
+}
+
+#[test]
+fn t12_guide_without_an_original_shows_only_the_load_button() {
+    let mut scene = Setup::new().launch("f226-t12-guide-none");
+    scene.open_more();
+    assert_eq!(scene.original_step(), [load_button()]);
+    assert_eq!(scene.done_count(), 0);
+
+    // カラオケ音源と、別に用意したオリジナルボーカルがあっても、対象はないままである
+    scene.load_as("カラオケ音源", "karaoke");
+    scene.load_as("オリジナルボーカル", "prepared");
+    assert_eq!(scene.original_step(), [load_button()]);
+    assert_eq!(scene.done_count(), 0);
+}
+
+#[test]
+fn t12_guide_load_button_loads_an_original_and_separates_it() {
+    let mut scene = Setup::new().launch("f226-t12-guide-load");
+    scene.open_more();
+    let path = scene.file("song");
+    scene.dialog.push(Some(path));
+
+    scene.click_button(LOAD);
+    scene.wait_jobs_and_reopen();
+
+    assert_eq!(scene.rows(), separated("song"));
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence(DONE_SENTENCE)]
+    );
+    assert_eq!(scene.done_count(), 1);
+}
+
+#[test]
+fn t5_the_same_percent_in_the_status_and_the_guide() {
+    for (fraction, percent) in [(0.25, 25), (0.5, 48)] {
+        let mut scene = Setup::new().launch("f226-t5-percent");
+        scene.open_more();
+        let stop = scene.guard(Arc::new(scene.separator.hold_separation_at(fraction)));
+        scene.load_without_waiting("オリジナル音源", "song");
+        stop.wait_arrived();
+        scene.harness.run();
+
+        let status = format!("ボーカルを分離しています: song {percent}%");
+        assert!(scene.has_label(&status), "{status}");
+        let guide = format!("ボーカルを分離しています… {percent}%");
+        assert_eq!(scene.original_step(), [load_button(), sentence(&guide)]);
+        assert_eq!(scene.done_count(), 0, "分離の間は番号");
+
+        stop.release();
+        scene.wait_jobs();
+        assert_eq!(
+            scene.original_step(),
+            [load_button(), sentence(DONE_SENTENCE)]
+        );
+        assert_eq!(scene.done_count(), 1);
+    }
+}
+
+#[test]
+fn t9_the_guide_says_it_continues_on_the_cpu() {
+    let mut scene = Setup::new().launch("f226-t9-guide");
+    scene
+        .separator
+        .plan_separations([SeparateStep::FailAfter(0.5, SeparationError::Gpu)]);
+    scene.open_more();
+    let first = scene.load_original_held("song");
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence("ボーカルを分離しています… 48%")]
+    );
+    // 1 回目が戻る前に、2 回目の止める口を置く
+    let second = scene.guard(Arc::new(scene.separator.hold_separation_at(0.5)));
+    first.release();
+    second.wait_arrived();
+    scene.harness.run();
+
+    assert_eq!(
+        scene.original_step(),
+        [
+            load_button(),
+            sentence("GPU で分離できなかったため、CPU で分離しています… 71%")
+        ]
+    );
+    assert!(scene.has_label("ボーカルを分離しています: song 71%"));
+    assert_eq!(scene.done_count(), 0);
+
+    scene.click_button("キャンセル");
+    scene.wait_jobs();
+
+    assert_eq!(scene.calls().len(), 2);
+    assert_eq!(scene.rows(), [row("song", TrackRole::OriginalMix)]);
+    assert!(scene.error_messages().is_empty());
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(false)]
+    );
+}
+
+#[test]
+fn t12_guide_shows_the_download_percent_only_for_the_waiting_target() {
+    let mut scene = Setup::new().no_model().launch("f226-t12-guide-download");
+    scene.open_more();
+    scene.load_original("song");
+    scene.load_original("second");
+    // 待っていてもダウンロードしていなければ、ボタンのまま
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(false)]
+    );
+    assert_eq!(scene.done_count(), 0);
+
+    let stop = scene.download_stopped();
+    scene.close_window();
+    assert_eq!(
+        scene.original_step(),
+        [
+            load_button(),
+            sentence("モデルをダウンロードしています… 42%")
+        ]
+    );
+    assert!(scene.has_label("モデルをダウンロードしています: 蒸留版 42%"));
+    // 待っていない方のオリジナル音源を選ぶと、ダウンロード中の文は出ない
+    scene.click_row(1);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(false)]
+    );
+    scene.click_row(0);
+
+    stop.release();
+    scene.wait_jobs();
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence(DONE_SENTENCE)]
+    );
+}
+
+#[test]
+fn t12_guide_button_starts_the_separation() {
+    let mut scene = Setup::new().manual_only().launch("f226-t12-guide-button");
+    scene.open_more();
+    scene.load_original("song");
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(false)]
+    );
+    assert_eq!(scene.done_count(), 0);
+
+    scene.click_separate();
+    scene.wait_jobs();
+
+    assert_eq!(scene.calls(), [(DISTILLED_ID, scene.source_of("song"))]);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence(DONE_SENTENCE)]
+    );
+    assert_eq!(scene.done_count(), 1);
+}
+
+#[test]
+fn t12_guide_button_without_a_model_opens_the_window_and_waits() {
+    let mut scene = Setup::new()
+        .manual_only()
+        .no_model()
+        .launch("f226-t12-guide-no-model");
+    scene.open_more();
+    scene.load_original("song");
+
+    scene.click_separate();
+
+    assert!(scene.window_open());
+    assert!(scene.waits(0));
+    scene.download();
+    assert_eq!(scene.calls().len(), 1);
+}
+
+#[test]
+fn t12_guide_button_is_disabled_with_the_reason() {
+    let mut scene = Setup::new()
+        .before(|tmp| {
+            let source = tmp.write("lost.wav", &song_wav("lost"));
+            make_original_project(tmp, "lost-project", &source);
+            std::fs::remove_file(source).unwrap();
+        })
+        .launch("f226-t12-guide-reason");
+    scene.open_more();
+    let folder = scene.tmp.path().join("lost-project.voxproj");
+    scene.open_project_folder(folder);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(true)]
+    );
+    assert_eq!(
+        scene.guide_shown(Role::Button, SEPARATE),
+        (false, vec![MISSING.to_string()])
+    );
+
+    // 別の曲が動いていると、前の結果がない対象は理由付きの無効、前の結果がある対象は完了の文
+    scene.new_project();
+    scene.load_original("song");
+    let stop = scene.load_original_held("second");
+    scene.load_without_waiting("オリジナル音源", "third");
+    scene.harness.run_steps(3);
+    // 選んでいないので、対象は最も上の song
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence(DONE_SENTENCE)]
+    );
+    assert_eq!(scene.done_count(), 1);
+    // 一覧は song、ボーカル、カラオケ、second、third の順
+    scene.click_row(4);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(true)]
+    );
+    assert_eq!(
+        scene.guide_shown(Role::Button, SEPARATE),
+        (false, vec![SEPARATING.to_string()])
+    );
+    assert_eq!(scene.done_count(), 0);
+    scene.click_row(3);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence("ボーカルを分離しています… 48%")]
+    );
+    stop.release();
+    scene.wait_jobs();
+}
+
+#[test]
+fn t12_guide_one_result_left_is_enough() {
+    let mut scene = Setup::new().launch("f226-t12-guide-results");
+    scene.open_more();
+    scene.load_original("song");
+
+    // カラオケだけを消しても、ボーカルが残る
+    scene.delete_row(2);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence(DONE_SENTENCE)]
+    );
+    assert_eq!(scene.done_count(), 1);
+    // ボーカルだけを消しても、カラオケが残る
+    scene.undo();
+    scene.delete_row(1);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence(DONE_SENTENCE)]
+    );
+    // 両方を消すと、ボタンに戻る
+    scene.delete_row(1);
+    assert_eq!(scene.rows(), [row("song", TrackRole::OriginalMix)]);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(false)]
+    );
+    assert_eq!(scene.done_count(), 0);
+}
+
+#[test]
+fn t12_guide_a_prepared_vocal_is_done_unless_separating_or_waiting() {
+    for installed in [&SMALL_MODELS[..1], &[]] {
+        let count = installed.len();
+        let mut scene = Setup::new()
+            .installed(installed)
+            .launch("f226-t12-guide-prepared");
+        scene.open_more();
+        scene.load_as("オリジナルボーカル", "prepared");
+        scene.load_original("song");
+        assert_eq!(
+            scene.original_step(),
+            [load_button(), separate_button(false)],
+            "{count}"
+        );
+        assert_eq!(scene.done_count(), 1, "{count}: 別に用意したもので済み");
+
+        let stop = scene.guard(Arc::new(scene.separator.hold_separation_at(0.5)));
+        scene.click_separate();
+        if count == 1 {
+            stop.wait_arrived();
+            scene.harness.run();
+            assert_eq!(scene.done_count(), 0, "分離の間は番号");
+            stop.release();
+            scene.wait_jobs();
+            assert_eq!(scene.done_count(), 1);
+        } else {
+            assert!(scene.waits(1));
+            assert_eq!(scene.done_count(), 0, "待つ間は番号");
+        }
+    }
+}
+
+#[test]
+fn t12_guide_button_does_not_start_while_the_app_is_closing() {
+    let fs = ScriptAutosaveFs::new();
+    let mut setup = Setup::new().manual_only();
+    setup.autosave_fs = Arc::clone(&fs) as Arc<dyn AutosaveFs>;
+    let mut scene = setup.launch("f226-t12-guide-closing");
+    scene.open_more();
+    scene.load_original("song");
+    let stop = scene.stop_the_shutdown(&fs);
+
+    assert_eq!(
+        scene.original_step(),
+        [
+            (Role::Button, LOAD.to_string(), true),
+            separate_button(true)
+        ]
+    );
+    scene.click_separate();
+
+    assert_eq!(scene.calls(), []);
+    assert!(!scene.session().has_running_jobs());
+    assert_eq!(scene.separator.probe_count(), 0);
+    stop.release();
+}
+
+#[test]
+fn t15_guide_the_load_hint_follows_the_windows() {
+    for (build, hint) in [(19044, UNSUPPORTED_HINT), (19045, HINT)] {
+        let mut scene = Setup::new().windows_10(build).launch("f226-t15-guide-hint");
+        scene.open_more();
+        assert_eq!(scene.original_step(), [load_button()], "{build}");
+        assert_eq!(
+            scene.guide_shown(Role::Button, LOAD),
+            (true, vec![hint.to_string()]),
+            "{build}"
+        );
+    }
+}
+
+#[test]
+fn t15_guide_loading_and_a_prepared_vocal_work_on_unsupported_windows() {
+    let mut scene = Setup::new().windows_10(19044).launch("f226-t15-guide-load");
+    scene.open_more();
+    let path = scene.file("song");
+    scene.dialog.push(Some(path));
+    scene.click_button(LOAD);
+    scene.wait_jobs_and_reopen();
+
+    assert_eq!(scene.rows(), [row("song", TrackRole::OriginalMix)]);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(true)]
+    );
+    assert_eq!(
+        scene.guide_shown(Role::Button, SEPARATE),
+        (false, vec![UNSUPPORTED.to_string()])
+    );
+    assert_eq!(scene.done_count(), 0);
+    scene.click_separate();
+    assert_eq!(scene.calls(), []);
+    assert_eq!(scene.separator.probe_count(), 0);
+    assert!(!scene.window_open());
+
+    scene.load_as("オリジナルボーカル", "prepared");
+    assert_eq!(scene.done_count(), 1);
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(true)]
+    );
+}
+
+#[test]
+fn t15_guide_a_missing_original_has_the_unsupported_reason() {
+    let mut scene = Setup::new()
+        .windows_10(19044)
+        .before(|tmp| {
+            let source = tmp.write("lost.wav", &song_wav("lost"));
+            make_original_project(tmp, "lost-project", &source);
+            std::fs::remove_file(source).unwrap();
+        })
+        .launch("f226-t15-guide-missing");
+    scene.open_more();
+    let folder = scene.tmp.path().join("lost-project.voxproj");
+    scene.open_project_folder(folder);
+
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), separate_button(true)]
+    );
+    assert_eq!(
+        scene.guide_shown(Role::Button, SEPARATE),
+        (false, vec![UNSUPPORTED.to_string()])
+    );
+}
+
+#[test]
+fn t15_guide_a_separated_project_stays_done_on_unsupported_windows() {
+    let mut scene = Setup::new().launch("f226-t15-guide-separated");
+    scene.load_original("song");
+    let saved = scene.save_as("separated");
+    scene.new_project();
+    scene.use_windows_10(19044);
+    scene.open_more();
+    scene.open_project_folder(saved);
+
+    assert_eq!(
+        scene.original_step(),
+        [load_button(), sentence(DONE_SENTENCE)]
+    );
+    assert_eq!(scene.done_count(), 1);
+}
+
+// ---- T11: 分離した音源の参照切れの説明 ----
+
+const SEPARATED_MISSING: &str = "分離した音声が見つからないか、読み込めません。 「解析」→「ボーカルを分離し直す」で作り直してください";
+
+impl Scene {
+    /// オリジナル音源 `song` を分離して保存し、分離した音声を消してから開き直す。
+    fn reopen_without_the_results(&mut self) {
+        self.load_original("song");
+        let saved = self.save_as("lost-results");
+        self.new_project();
+        std::fs::remove_dir_all(saved.join("sources")).unwrap();
+        self.open_project_folder(saved);
+    }
+
+    /// トラック一覧の `参照切れ` の説明を、上の行から順に。
+    fn missing_hints(&mut self) -> Vec<Vec<String>> {
+        let mut positions: Vec<egui::Pos2> = self
+            .harness
+            .query_all_by_label("参照切れ")
+            .map(|node| node.rect().center())
+            .collect();
+        positions.sort_by(|a, b| a.y.total_cmp(&b.y));
+        positions
+            .into_iter()
+            .map(|pos| self.tooltip_lines(pos))
+            .collect()
+    }
+}
+
+#[test]
+fn t11_the_missing_hint_says_how_to_separate_again_while_the_origin_is_there() {
+    let mut scene = Setup::new().launch("f226-t11-hint");
+    scene.reopen_without_the_results();
+
+    let hint = vec![SEPARATED_MISSING.to_string()];
+    assert_eq!(scene.missing_hints(), [hint.clone(), hint]);
+}
+
+#[test]
+fn t11_the_missing_hint_is_the_usual_one_without_the_origin_track() {
+    let mut scene = Setup::new().launch("f226-t11-no-origin");
+    scene.reopen_without_the_results();
+    scene.delete_row(0);
+
+    let usual = vec![MISSING.to_string()];
+    assert_eq!(scene.missing_hints(), [usual.clone(), usual.clone()]);
+
+    // 同じ音源でも、オリジナル音源でないトラックは分離元に数えない
+    scene.load_as("カラオケ音源", "song");
+    assert_eq!(scene.missing_hints(), [usual.clone(), usual]);
+
+    // 分離元のトラックが戻ると、作り直し方になる
+    scene.undo();
+    scene.undo();
+    let hint = vec![SEPARATED_MISSING.to_string()];
+    assert_eq!(scene.missing_hints(), [hint.clone(), hint]);
+}
+
+#[test]
+fn t11_the_missing_hint_is_the_usual_one_for_a_source_without_a_mark() {
+    let mut scene = Setup::new()
+        .manual_only()
+        .before(|tmp| {
+            let source = tmp.write("song.wav", &song_wav("song"));
+            make_original_project(tmp, "unmarked", &source);
+            std::fs::remove_file(source).unwrap();
+        })
+        .launch("f226-t11-unmarked");
+    let folder = scene.tmp.path().join("unmarked.voxproj");
+    scene.open_project_folder(folder);
+
+    assert_eq!(scene.missing_hints(), [vec![MISSING.to_string()]]);
+}
+
+#[test]
+fn t15_the_missing_hint_is_the_usual_one_on_unsupported_windows() {
+    let mut scene = Setup::new().launch("f226-t15-hint");
+    scene.load_original("song");
+    let saved = scene.save_as("lost-results");
+    scene.new_project();
+    std::fs::remove_dir_all(saved.join("sources")).unwrap();
+    scene.use_windows_10(19044);
+    scene.open_project_folder(saved);
+
+    let usual = vec![MISSING.to_string()];
+    assert_eq!(scene.missing_hints(), [usual.clone(), usual]);
+}
+
 // ---- 補助 ----
 
 impl Scene {
+    /// 以後の Windows の版を、ビルド番号 `build` の Windows 10 にする。
+    fn use_windows_10(&self, build: u32) {
+        *self.os.version.lock().unwrap() = Some(WindowsVersion {
+            major: 10,
+            minor: 0,
+            build,
+        });
+    }
+
     /// 保存してから自動保存の書き込みを止め、閉じる要求を出して、終了の待ちにする。
     fn stop_the_shutdown(&mut self, fs: &Arc<ScriptAutosaveFs>) -> Arc<StopHandle> {
         self.save_as("p");

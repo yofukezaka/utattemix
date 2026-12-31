@@ -2017,6 +2017,7 @@ fn guide_alone(
                             result: result.clone(),
                             enabled,
                         },
+                        original: Default::default(),
                         correction: crate::guide::CorrectionView {
                             strength: &mut strength,
                             timing_strength: &mut timing_strength,

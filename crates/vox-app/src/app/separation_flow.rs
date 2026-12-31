@@ -4,6 +4,7 @@
 use vox_core::{SourceHash, Track, TrackId, TrackRole, has_prepared_original_vocal};
 
 use super::VoxApp;
+use crate::guide_original_step::{self, OriginalStep};
 
 /// モデルか GPU の調べを待っている分離。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,8 +32,22 @@ impl VoxApp {
             .map(|track| track.as_ref())
     }
 
+    /// ガイドの ②-1 に出す値。
+    pub(super) fn original_step(&self) -> OriginalStep {
+        let target = self.separation_target();
+        let waiting = target.is_some_and(|track| self.waits_for_model(track));
+        // ほかの手順のボタンと同じく、閉じる処理の最中は押せない
+        let separate = self.separation_availability().and_quiet(!self.flow.closing);
+        guide_original_step::original_step(
+            &self.session,
+            target,
+            waiting,
+            self.separation_supported(),
+            separate,
+        )
+    }
+
     /// `track` の分離がモデルか GPU の調べを待っているか。
-    #[cfg_attr(not(test), expect(dead_code, reason = "ガイドの ②-1 (#468) が使う"))]
     pub(super) fn waits_for_model(&self, track: &Track) -> bool {
         self.separation_wait
             .is_some_and(|wait| (wait.track, wait.source) == (track.id, track.source))

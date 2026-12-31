@@ -4,13 +4,15 @@
 //! そのまま呼び、押せないときだけ、理由を表に書いた順に見る (`Availability::when`)。 理由を出さない条件 (閉じる処理、
 //! ドラッグ中) は `and_quiet` で重ねる。 `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読む。
 
-use vox_core::{Document, NoteId, SourceFrame, Track, TrackId, TrackRole, overwritable_note_count};
+use vox_core::{
+    Document, NoteId, SourceFrame, SourceHash, Track, TrackId, TrackRole, overwritable_note_count,
+};
 
 use super::{VoxApp, has_notes};
 use crate::availability::{
     ANALYSIS_NOT_LOADED, ANALYZING, Availability, BOTH_STRENGTHS_OFF, KARAOKE_SOURCE_MISSING,
-    NO_KARAOKE, NO_NOTES, NO_ORIGINAL, NO_SELECTION, NO_VOCAL, NOT_ANALYZED, SEPARATING,
-    SOURCE_MISSING,
+    NO_KARAOKE, NO_NOTES, NO_ORIGINAL, NO_SELECTION, NO_VOCAL, NOT_ANALYZED,
+    SEPARATED_SOURCE_MISSING, SEPARATING, SOURCE_MISSING,
 };
 use crate::separation_support::UNSUPPORTED_WINDOWS;
 use crate::vocal_editor::vocal_editor_target;
@@ -91,6 +93,29 @@ impl VoxApp {
     /// 「ループ範囲を消す」。
     pub(super) fn clear_loop_range_availability(&self) -> Availability {
         Availability::when(self.session.loop_range().is_some(), || Some(NO_LOOP_RANGE))
+    }
+
+    // ---- 参照切れ ----
+
+    /// 参照切れの音源 `source` の、`参照切れ` の説明。 分離で作った音源は、作り直せるとき (分離に対応する Windows で、
+    /// 分離元の音源を使うオリジナル音源のトラックが今の版にある) だけ、作り直し方の文にする。
+    pub(super) fn missing_hint(&self, source: &SourceHash) -> &'static str {
+        let origin = self
+            .session
+            .registry()
+            .get(source)
+            .and_then(|info| info.generated.as_ref())
+            .map(|mark| mark.from);
+        let can_remake =
+            self.separation_supported()
+                && self.session.document().tracks().iter().any(|track| {
+                    track.role == TrackRole::OriginalMix && Some(track.source) == origin
+                });
+        if can_remake {
+            SEPARATED_SOURCE_MISSING
+        } else {
+            SOURCE_MISSING
+        }
     }
 
     // ---- 音符の操作の対象 ----

@@ -23,6 +23,7 @@ mod file_dialog;
 mod fonts;
 mod grid_lines;
 mod guide;
+mod guide_original_step;
 mod help_frame;
 #[cfg(test)]
 mod icon_assets_tests;

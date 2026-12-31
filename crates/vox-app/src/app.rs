@@ -708,7 +708,7 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len, column_bottom_name_only, export_percent);
 
-        // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
+        // ガイドの読み込みのボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
         let guide_role = self.guide_load_requested.take();
         // 「テンポと拍子」の画面は、BPM のボタンの下で、開いたまま線を見られるように時間ルーラーの下に開く
         let above = self.layout.ruler.unwrap_or(toolbar_rect);
@@ -1067,7 +1067,11 @@ impl VoxApp {
                     .iter()
                     .map(|track| self.session.missing_source(&track.source))
                     .collect();
-                let missing_flags: Vec<bool> = missing.iter().map(Option::is_some).collect();
+                let missing_hints: Vec<Option<&'static str>> = tracks
+                    .iter()
+                    .zip(&missing)
+                    .map(|(track, kind)| kind.as_ref().map(|_| self.missing_hint(&track.source)))
+                    .collect();
                 let notes: Vec<Option<String>> = missing
                     .iter()
                     .map(|kind| kind.as_ref().map(missing_lane_text))
@@ -1087,7 +1091,7 @@ impl VoxApp {
                         tracks: &tracks,
                         lane_axis: &self.timeline.lane_axis,
                         selected: self.selection.track,
-                        missing: &missing_flags,
+                        missing: &missing_hints,
                     };
                     let output = track_list::show(ui, list_rect, &view);
                     self.layout.track_list_row_tops = output.row_tops;
@@ -1421,6 +1425,7 @@ impl VoxApp {
                     result: self.export_result_summary(),
                     enabled: !self.flow.closing,
                 };
+                let original = self.original_step();
                 let output = guide::show(
                     ui,
                     rects.content,
@@ -1439,6 +1444,7 @@ impl VoxApp {
                         snap_unit: &mut self.vocal_editor.snap_unit,
                         scale: &scales,
                         export,
+                        original,
                         correction: guide::CorrectionView {
                             strength: &mut self.correction_strength,
                             apply,
@@ -1482,12 +1488,18 @@ impl VoxApp {
                         self.session.apply(Command::SetOffset { track, samples });
                     }
                 }
-                // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
-                // ボタンが同じフレームに押されたら、手順 1 (カラオケ音源) を優先する
+                // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 同じフレームに
+                // 複数押されたら、①-1 (カラオケ音源)、①-2、②-1 の順に優先する
                 if output.karaoke_load_requested {
                     self.guide_load_requested = Some(TrackRole::Karaoke);
                 } else if output.load_requested {
                     self.guide_load_requested = Some(TrackRole::CoverVocal);
+                } else if output.original_load_requested {
+                    self.guide_load_requested = Some(TrackRole::OriginalMix);
+                }
+                // 「解析」>「ボーカルを分離し直す」と同じ操作。 閉じる処理の最中は始まらない
+                if output.separation_requested {
+                    self.separate_by_hand();
                 }
                 self.layout.modulation_slider =
                     output.modulation_slider.and_then(SliderLayout::visible);
