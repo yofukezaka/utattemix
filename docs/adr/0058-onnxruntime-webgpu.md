@@ -137,6 +137,8 @@ npm の DLL で、本家版の GPU の実行のうち 1 回だけ、出力を書
 
 ## 配る DLL の再配布
 
+ソースを調べて分かった、下の表への補足と、DLL の配り方の決定は [ADR 0064](0064-separator-package.md) にある。
+
 配布 ZIP に入れて配るのは `onnxruntime.dll` と `dxcompiler.dll` の 2 つである。 確認した日は、すべて 2026-12-30 である。 区分は [技術スタック](../tech-stack.md) の `## ライセンス` の表による。
 
 ### onnxruntime.dll

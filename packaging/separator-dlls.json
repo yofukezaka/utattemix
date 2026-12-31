@@ -1,0 +1,16 @@
+[
+  {
+    "name": "onnxruntime.dll",
+    "version": "1.31.1",
+    "url": "https://github.com/yofukezaka/utattemix/releases/download/onnxruntime-1.31.1-1/onnxruntime.dll",
+    "entry": null,
+    "sha256": "7e4ef8593f7b56f39203740c1b63493836afaeab380ca7066b2aea914ca448e7"
+  },
+  {
+    "name": "dxcompiler.dll",
+    "version": "1.8.2502.8",
+    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/1.8.2502.8/microsoft.direct3d.dxc.1.8.2502.8.nupkg",
+    "entry": "build/native/bin/x64/dxcompiler.dll",
+    "sha256": "f79943b02f73b621421b58a569fd6ee120d0023fb6bfa23844ecad6b00d6a295"
+  }
+]

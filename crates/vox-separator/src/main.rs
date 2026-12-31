@@ -1,5 +1,8 @@
 //! `vox-separator.exe`。
 
+// 黒い窓を出さない (Issue #512)。 debug とテストのビルドは、今いるコンソールに出力する
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 

@@ -1,14 +1,14 @@
 #Requires -Version 7
-# 実行ファイルに入る依存の許諾文を集めて、THIRD-PARTY-NOTICES.txt を作る。
+# 実行ファイルと、配布物に入れる DLL の部品の許諾文を集めて、THIRD-PARTY-NOTICES.txt を作る。
 # PowerShell 7 で `pwsh scripts/update-license-notices.ps1` として実行する。
 #
 # 読むのは Cargo.lock (cargo を通して)、rust-toolchain.toml、cargo が取得したクレートのソース、
-# licenses/ の手で置いた文、LICENSE.md、deny.toml だけ。
+# licenses/ の手で置いた文、packaging/separator-dlls.json、LICENSE.md、deny.toml だけ。
 # 失敗は対象の名前とすることをまとめて出し、終了コード 1 で終わる。 失敗があるときは文書を書かない。
 param(
     # 文書を書かずに、作り直した結果と置いてある文書を比べる。 改行の種類の違いは無視する
     [switch]$Check,
-    # LICENSE.md・deny.toml・rust-toolchain.toml・licenses/・THIRD-PARTY-NOTICES.txt のあるフォルダ
+    # LICENSE.md・deny.toml・rust-toolchain.toml・licenses/・packaging/・THIRD-PARTY-NOTICES.txt のあるフォルダ
     [string]$Root = (Split-Path -Parent $PSScriptRoot),
     # 確かめるためのもの。 [{ name, version, license, directory }] の JSON を読み、cargo を呼ばない
     [string]$PackagesFile
@@ -35,11 +35,14 @@ $fonts = @(
 # epaint_default_fonts の式のうち、フォントの行の文で満たすもの
 $fontLicenses = @('OFL-1.1', 'Ubuntu-font-1.0')
 # 中身を確かめる語句を持つ識別子 (Get-ContentLicense が見分けるもの)
-$phraseLicenses = @('MIT', 'Apache-2.0', 'BSD-1-Clause', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0', 'MPL-2.0', 'W3C-20150513', 'SunPro')
+$phraseLicenses = @('MIT', 'Apache-2.0', 'BSD-1-Clause', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0', 'MPL-2.0', 'W3C-20150513', 'SunPro', 'NCSA', 'BSL-1.0')
 # licenses/ の見出しの `種類:` の値。 この印のある文は、ソースの文に加えて載せる
 $additionalKind = '追加の表示'
+# 配布物に入れる DLL の部品の文。 `含むもの:` の DLL が、packaging/separator-dlls.json の名前と版に合うことを確かめる
+$dllKind = 'DLL'
+$dllListName = 'packaging/separator-dlls.json'
 # 大文字と小文字を区別して調べる識別子の、正式な書き方
-$canonicalIdentifiers = $phraseLicenses + $fontLicenses + @('MIT-0', '0BSD', 'CC0-1.0', 'Unlicense', 'BSL-1.0', 'GPL-2.0-only', 'GPL-3.0-only', 'LLVM-exception')
+$canonicalIdentifiers = $phraseLicenses + $fontLicenses + @('MIT-0', '0BSD', 'CC0-1.0', 'Unlicense', 'GPL-2.0-only', 'GPL-3.0-only', 'LLVM-exception')
 
 $failures = [System.Collections.Generic.List[string]]::new()
 
@@ -87,7 +90,7 @@ function Invoke-Cargo([string[]]$Arguments) {
     return , @($output)
 }
 
-# 実行ファイルに入る外部クレート。 name・version・license・directory を持つ
+# 2 つの実行ファイル (utattemix.exe と vox-separator.exe) に入る外部クレート。 name・version・license・directory を持つ
 function Get-RuntimePackages {
     if ($PackagesFile) {
         return , @(Get-Content -LiteralPath $PackagesFile -Raw -Encoding utf8 | ConvertFrom-Json)
@@ -95,7 +98,7 @@ function Get-RuntimePackages {
     $manifest = Join-Path $Root 'Cargo.toml'
     $target = 'x86_64-pc-windows-msvc'
     # 載せるクレートは cargo tree で決める。 cargo metadata の依存のグラフは、機能の指定をワークスペース全体でまとめる
-    $tree = Invoke-Cargo @('tree', '--locked', '--manifest-path', $manifest, '-p', 'vox-app', '-e', 'normal,no-proc-macro', '--target', $target, '--prefix', 'none', '-f', '{p}')
+    $tree = Invoke-Cargo @('tree', '--locked', '--manifest-path', $manifest, '-p', 'vox-app', '-p', 'vox-separator', '-e', 'normal,no-proc-macro', '--target', $target, '--prefix', 'none', '-f', '{p}')
     $json = Invoke-Cargo @('metadata', '--locked', '--manifest-path', $manifest, '--format-version', '1', '--filter-platform', $target)
     $metadata = ($json -join "`n") | ConvertFrom-Json
     $byKey = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
@@ -405,6 +408,13 @@ function Get-ContentLicense([string]$Text) {
     if ($flat.Contains('permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved')) {
         'SunPro'
     }
+    if ($flat.Contains('university of illinois/ncsa open source license') -and $flat.Contains('redistributions in binary form')) {
+        'NCSA'
+    }
+    if ($flat.Contains('boost software license - version 1.0') -and
+        $flat.Contains('permission is hereby granted, free of charge, to any person or organization')) {
+        'BSL-1.0'
+    }
 }
 
 # 文が識別子の許諾文でないときの理由と、すること。 許諾文なら $null
@@ -429,7 +439,7 @@ function Test-SourceText($Package, [string[]]$Names, [string]$License) {
     return $false
 }
 
-# licenses/ の 1 つのファイル。 `---` の行より前が見出し、後が文
+# licenses/ の 1 つのファイル。 `---` の行より前が見出し、後が文。 `注記:` の見出しだけは、何行でも書ける
 function Read-PlacedText([string]$Path, [string[]]$RequiredKeys) {
     $label = "licenses/$([System.IO.Path]::GetFileName($Path))"
     $content = Read-Utf8Text $Path $label
@@ -439,9 +449,13 @@ function Read-PlacedText([string]$Path, [string[]]$RequiredKeys) {
     $lines = $content.Split("`n")
     $separator = [array]::IndexOf($lines, '---')
     $headers = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    $notes = [System.Collections.Generic.List[string]]::new()
     for ($index = 0; $index -lt $separator; $index++) {
         if ($lines[$index] -match '^([^:]+):\s*(.*?)\s*$') {
             $headers[$Matches[1]] = $Matches[2]
+            if ($Matches[1] -ceq '注記') {
+                $notes.Add($Matches[2])
+            }
         }
     }
     $missing = @($RequiredKeys | Where-Object { -not $headers.ContainsKey($_) -or -not $headers[$_] })
@@ -453,7 +467,7 @@ function Read-PlacedText([string]$Path, [string[]]$RequiredKeys) {
         Add-Failure "$label の形式が違う。 見出し ($($RequiredKeys -join '、'))、`---` の行、文の順に書く"
         return $null
     }
-    return @{ Label = $label; Headers = $headers; Body = $body }
+    return @{ Label = $label; Headers = $headers; Body = $body; Notes = $notes.ToArray() }
 }
 
 # 許諾文を載せる。 同じ文は 1 つにまとめ、最初に使うものの順に並べる
@@ -623,21 +637,49 @@ $packageList.AddRange([object[]](Get-RuntimePackages))
 $packageList.Sort([System.Comparison[object]] { param($left, $right) Compare-Package $left $right })
 $allowList = Read-DenyAllowList
 
-# licenses/ のクレートの文。 標準ライブラリと C ランタイムの文は、別に扱う
+# 配布物に入れる DLL。 ファイルがなければ、DLL は配らない
+$dlls = @()
+$dllListPath = Join-Path $Root $dllListName
+if (Test-Path -LiteralPath $dllListPath -PathType Leaf) {
+    $dlls = @(Get-Content -LiteralPath $dllListPath -Raw -Encoding utf8 | ConvertFrom-Json)
+}
+
+# licenses/ のクレートと DLL の部品の文。 標準ライブラリと Microsoft の条件の文は、別に扱う
 $licensesDirectory = Join-Path $Root 'licenses'
 $standardLibraryFile = 'rust-std.txt'
 $runtimeFile = 'ms-c-runtime.txt'
+$dllRuntimeFile = 'ms-separator-dlls.txt'
 $placedTexts = [System.Collections.Generic.List[object]]::new()
+$dllTexts = [System.Collections.Generic.List[object]]::new()
 if (Test-Path -LiteralPath $licensesDirectory -PathType Container) {
     foreach ($directory in (Get-ChildItem -LiteralPath $licensesDirectory -Directory -Force)) {
         Add-Failure "licenses/$($directory.Name): licenses/ の下のフォルダは読まない。 文を licenses/ の直下に置く"
     }
     foreach ($name in (Get-SortedFileNames $licensesDirectory '.')) {
-        if ($name -eq $standardLibraryFile -or $name -eq $runtimeFile) {
+        if ($name -eq $standardLibraryFile -or $name -eq $runtimeFile -or $name -eq $dllRuntimeFile) {
             continue
         }
         $item = Read-PlacedText (Join-Path $licensesDirectory $name) @('対象', 'ライセンス', '確かめた場所')
         if ($null -ne $item) {
+            if ($item.Headers.ContainsKey('種類') -and $item.Headers['種類'] -ceq $dllKind) {
+                if (-not $item.Headers.ContainsKey('含むもの') -or $item.Headers['含むもの'] -notmatch '^(\S+) (\S+)$') {
+                    Add-Failure "$($item.Label) の形式が違う。 見出しに「含むもの: <DLL の名前> <DLL の版>」を書く"
+                    continue
+                }
+                $item.DllName = $Matches[1]
+                $item.DllVersion = $Matches[2]
+                $item.Target = $item.Headers['対象']
+                $item.License = $item.Headers['ライセンス']
+                # AND でつないだライセンスは、どれも文にあることを確かめる
+                foreach ($identifier in ($item.License -split ' AND ')) {
+                    $problem = Get-TextProblem $item.Body $identifier '見出しのライセンスと文を確かめて直す'
+                    if ($problem) {
+                        Add-Failure "$($item.Label) ($($item.Target)): $problem"
+                    }
+                }
+                $dllTexts.Add($item)
+                continue
+            }
             $item.License = $item.Headers['ライセンス']
             $item.Targets = @($item.Headers['対象'].Split(',') | ForEach-Object { $_.Trim() })
             $item.Additional = $false
@@ -645,7 +687,7 @@ if (Test-Path -LiteralPath $licensesDirectory -PathType Container) {
                 if ($item.Headers['種類'] -ceq $additionalKind) {
                     $item.Additional = $true
                 } else {
-                    Add-Failure "$($item.Label): 知らない種類「$($item.Headers['種類'])」。 見出しを「種類: $additionalKind」にするか、行を消す"
+                    Add-Failure "$($item.Label): 知らない種類「$($item.Headers['種類'])」。 見出しを「種類: $additionalKind」か「種類: $dllKind」にするか、行を消す"
                 }
             }
             $problem = Get-TextProblem $item.Body $item.License '見出しのライセンスと文を確かめて直す'
@@ -709,6 +751,28 @@ foreach ($package in @($packageList | Where-Object { $_.name -ceq $fontCrate }))
     }
 }
 
+# 配布物に入れる DLL の部品。 版は JSON と照らし、JSON の DLL の順に並べる
+foreach ($item in $dllTexts) {
+    $dll = @($dlls | Where-Object { $_.name -ceq $item.DllName })
+    if ($dll.Count -eq 0) {
+        Add-Failure "$($item.Label): $($item.DllName) は $dllListName にないので、この文は使われない。 ファイルを消すか、含むものを直す"
+    } elseif ($dll[0].version -cne $item.DllVersion) {
+        Add-Failure "$($item.Label): $($item.DllName) の版は $($item.DllVersion) だが、$dllListName の版は $($dll[0].version)。 その版の部品と文を上流で確かめて、licenses/ を直す"
+    }
+}
+foreach ($dll in $dlls) {
+    $parts = @($dllTexts | Where-Object { $_.DllName -ceq $dll.name })
+    if ($parts.Count -eq 0) {
+        Add-Failure "$($dll.name) $($dll.version) の許諾文がない。 DLL に入る部品を確かめて、licenses/ に「種類: $dllKind」の文を置く"
+    }
+    foreach ($part in $parts) {
+        $rows.Add("$($part.Target) ($($dll.name)) | $($part.License)")
+        foreach ($note in $(if ($part.Notes.Count -gt 0) { $part.Notes } else { '' })) {
+            Add-NoticeText $part.Body $part.Target $note
+        }
+    }
+}
+
 # 標準ライブラリ
 $toolchain = Get-Content -LiteralPath (Join-Path $Root 'rust-toolchain.toml') -Raw -Encoding utf8
 if ($toolchain -notmatch '(?m)^\s*channel\s*=\s*"([^"]+)"') {
@@ -740,6 +804,19 @@ if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
     $item = Read-PlacedText $path @('対象', '確かめた場所', '確かめた日')
     if ($null -ne $item) {
         $runtimeText = $item.Body
+    }
+}
+
+# DLL の中の Microsoft の部分の文。 DLL を配るときに、C ランタイムの文の後に続ける
+if ($dlls.Count -gt 0) {
+    $path = Join-Path $licensesDirectory $dllRuntimeFile
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Add-Failure "$($runtimeName): licenses/$dllRuntimeFile がない。 DLL に当たる Microsoft の条件の文を置く"
+    } else {
+        $item = Read-PlacedText $path @('対象', '確かめた場所', '確かめた日')
+        if ($null -ne $item) {
+            $runtimeText = "$runtimeText`n`n$($item.Body)"
+        }
     }
 }
 

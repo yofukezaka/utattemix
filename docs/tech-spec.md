@@ -781,18 +781,14 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
    cargo build -p vox-separator
    ```
 
-2. `dxcompiler.dll` を NuGet の `Microsoft.Direct3D.DXC` 1.8.2502.8 から取り出して置く。最後の行の値が、ADR 0058 の SHA-256（`f79943b02f73b621421b58a569fd6ee120d0023fb6bfa23844ecad6b00d6a295`）と同じことを確かめる。
+2. `onnxruntime.dll` と `dxcompiler.dll` を取り寄せて、同じ `target\debug` に写す。 名前、版、入手元、SHA-256 は `packaging/separator-dlls.json` にあり、SHA-256 が合わないと失敗する。
 
    ```powershell
-   $package = Join-Path $env:TEMP 'dxc-1.8.2502.8'
-   Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/1.8.2502.8 -OutFile "$package.zip"
-   Expand-Archive "$package.zip" $package
-   Copy-Item "$package\build\native\bin\x64\dxcompiler.dll" target\debug
-   (Get-FileHash target\debug\dxcompiler.dll -Algorithm SHA256).Hash.ToLower()
+   pwsh scripts/get-package-dlls.ps1 -Destination target\debug
    ```
 
-3. `onnxruntime.dll` は自前でビルドし、同じ `target\debug` に置く。指定と 2 か所の変更は、[ADR 0058](adr/0058-onnxruntime-webgpu.md) の `#### DLL の入手元とビルド` による。確認に使った DLL は、リポジトリにも公開の場所にもないので、各自で作る。
-4. モデルのファイルを、リポジトリの外の、モデルごとのフォルダに置く。URL は `https://huggingface.co/<配布元>/resolve/<版>/<ファイル名>` で、配布元、版、ファイル名、大きさ、SHA-256 は `SEPARATION_MODELS`（[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧` と同じ値）にある。蒸留版の例は次のとおり。本家版も、同じ形で別のフォルダに置く。
+   `onnxruntime.dll` の置き場所は、[ADR 0064](adr/0064-separator-package.md) の `### onnxruntime.dll の置き場所` にある。
+3. モデルのファイルを、リポジトリの外の、モデルごとのフォルダに置く。URL は `https://huggingface.co/<配布元>/resolve/<版>/<ファイル名>` で、配布元、版、ファイル名、大きさ、SHA-256 は `SEPARATION_MODELS`（[design doc](superpowers/specs/2026-12-28-vocal-separation-design.md) の `### 契約: モデルの一覧` と同じ値）にある。蒸留版の例は次のとおり。本家版も、同じ形で別のフォルダに置く。
 
    ```powershell
    $model = Join-Path $env:LOCALAPPDATA 'utattemix-dev\models\distilled'
@@ -803,7 +799,7 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
    }
    ```
 
-5. アプリを通さずに確かめるときは、直接呼ぶ。`probe` は使う GPU を 1 行の JSON で返す。`separate` の `--input` は分ける曲の WAV、`--origin` は出力のチャンクに入る 64 桁の 16 進で、手で呼ぶときは何でもよい。出力のフォルダは先に作っておく。
+4. アプリを通さずに確かめるときは、直接呼ぶ。`probe` は使う GPU を 1 行の JSON で返す。`separate` の `--input` は分ける曲の WAV、`--origin` は出力のチャンクに入る 64 桁の 16 進で、手で呼ぶときは何でもよい。出力のフォルダは先に作っておく。
 
    ```powershell
    target\debug\vox-separator.exe probe
@@ -1221,8 +1217,8 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
   - panic: vox-app の `main` が、購読者を設定した後に `vox_core::panic_log::install` で、プロセス全体の panic のフックを 1 つだけ入れる。 フックは、panic したスレッドの購読者に、内容 (`&str` か `String` のときだけ。 フィールド名は `panic_message`) と、位置 (ソースのファイル名と行) を ERROR の行 1 行で書き、前からあるフックを続けて呼ぶ (開発用のビルドでは、今までどおり標準エラーにも出る)。 ログの書き込み中に起きた panic でフックに入り直しても止まらないよう、スレッドごとの印で 2 回目を飛ばす。 ワーカーの panic は、ジョブの共通の部品が書く「捕まえた」という行と合わせて 2 行になり、ジョブの失敗の扱いは変わらない。
   - 待ち: フックが書き終えるのを待つのは、`install` を呼んだスレッド (UI スレッド) の panic だけで、最大 2 秒とする。 ワーカーとオーディオコールバックなどほかのスレッドでは待たない。 ログの書き込みが止まっていても、待ちは 2 秒で終わり、止まったままにならない。 ただし、UI スレッドの panic で書き込みが止まっているときは、フックの待ち (最大 2 秒) の後、panic が `main` まで巻き戻って `LogGuard` が drop されるときにもう一度待つので、最悪でおよそ 4 秒かかる。
 - オーディオコールバックの panic は、ただ 1 つの例外として、同じフックが ERROR の行を書く。 書き終えるのは待たない。 コールバックからログを出さない決まりは、再生中に音を途切れさせないためのものだが、panic した時点で、その再生はすでに続けられない。 panic の仕組みもメモリを確保するので、守るべき性質はもう失われていて、記録がなければ、突然音が止まった理由を知る方法がない。 正常な処理と、キューで知らせる異常では、これまでどおりコールバックからログを出さない。 開発用のビルドでは、コールバックの中の確保を assert_no_alloc が見つけると、その場でプロセスが止まるため、ログに残らないことがある。 配布する版ではこの検出は働かない ([ADR 0024](adr/0024-core-tracing.md))。
-- Windows 向けのビルド (`x86_64-pc-windows-msvc`) は、C ランタイムを静的に入れる。 リポジトリ直下の `.cargo/config.toml` の `rustflags = ["-C", "target-feature=+crt-static"]` の 1 か所で指定し、普段のビルド、テスト、CI、配布で同じ設定を使う。 リリースの `utattemix.exe` は、Visual C++ のランタイム (`VCRUNTIME*.dll`) と `api-ms-win-crt-*` を読み込まないので、追加の部品を入れていない Windows でも起動できる。 環境変数 `RUSTFLAGS` を設定すると、`.cargo/config.toml` の `rustflags` より優先され、この指定が黙って外れるので、配るものを作るときは `RUSTFLAGS` を設定しない。
-- リリースのビルドは、黒い窓 (コンソール) を出さない。 `crates/vox-app/src/main.rs` の先頭の `#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]` による。 条件は「`debug_assertions` がなく、`test` でもない」で、`test` を外すのは、`cargo test --release` の出力を消さないためである。 手元の `cargo run --release` でも、黒い窓と標準エラーの文は出なくなる。 開発用のビルドでは今までどおり出る。 リリースで出なくなる標準エラーの内容 (panic の文、起動の失敗) は、上のログに残る。
+- Windows 向けのビルド (`x86_64-pc-windows-msvc`) は、C ランタイムを静的に入れる。 リポジトリ直下の `.cargo/config.toml` の `rustflags = ["-C", "target-feature=+crt-static"]` の 1 か所で指定し、普段のビルド、テスト、CI、配布で同じ設定を使う。 リリースの `utattemix.exe` は、Visual C++ のランタイム (`VCRUNTIME*.dll`) と `api-ms-win-crt-*` を読み込まないので、追加の部品を入れていない Windows でも起動できる。 `vox-separator.exe` にも同じ設定が当たる。 `onnxruntime.dll` は、ビルドの指定 `--enable_msvc_static_runtime` で静的に入れる。 Microsoft が配る `dxcompiler.dll` は、Windows 10 から OS の一部である UCRT (`api-ms-win-crt-*`) を読み込むが、Visual C++ のランタイムは読み込まない ([ADR 0064](adr/0064-separator-package.md))。 環境変数 `RUSTFLAGS` を設定すると、`.cargo/config.toml` の `rustflags` より優先され、この指定が黙って外れるので、配るものを作るときは `RUSTFLAGS` を設定しない。
+- リリースのビルドは、黒い窓 (コンソール) を出さない。 `crates/vox-app/src/main.rs` の先頭の `#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]` による。 条件は「`debug_assertions` がなく、`test` でもない」で、`test` を外すのは、`cargo test --release` の出力を消さないためである。 `crates/vox-separator/src/main.rs` にも同じ指定がある。 手元の `cargo run --release` でも、黒い窓と標準エラーの文は出なくなる。 開発用のビルドでは今までどおり出る。 リリースで出なくなる標準エラーの内容 (panic の文、起動の失敗) は、上のログに残る。
 
 ## 性能と動作環境の要件
 
@@ -1265,6 +1261,7 @@ main への push では、`.github/workflows/main.yml` が `scripts/decide-main-
 - Windows (x64) 向けの ZIP で配布する。 展開して `utattemix.exe` を開けば使える。 MSI インストーラーは後で決める。 判断は [ADR 0052](adr/0052-release-distribution.md)、ツールは `docs/tech-stack.md` を参照。
 - ZIP は GitHub の上で作る。 版のタグを push すると、ワークフロー (`.github/workflows/release.yml`) が検査とビルドを行い、下書きのリリースを作るまでを自動で行う。 公開は人が行う。
 - `scripts/build-package.ps1` は、配布する実行ファイルをビルドして、`dist/` に ZIP と照合用の値 (SHA-256) を作る。 `scripts/check-package.ps1 <ZIP のパス>` は、ビルドをせずに、その ZIP が配ってよい中身か (中身の一覧、追加の部品が要らないこと、フォルダの場所が入っていないこと、黒い窓を出さない設定) を確かめる。 手元と GitHub の上で同じスクリプトを使う。
+- ZIP には、ボーカルの分離の `vox-separator.exe`、`onnxruntime.dll`、`dxcompiler.dll` も入れ、`utattemix.exe` と同じフォルダに置く。 モデルは入れない。 DLL は `build-package.ps1` が `scripts/get-package-dlls.ps1` で取り寄せ、普段のビルド、テスト、CI は取りに行かない。 配る `onnxruntime.dll` は、手で起動するワークフロー (`.github/workflows/build-onnxruntime.yml`) で作る ([ADR 0064](adr/0064-separator-package.md))。
 - 公開の準備から公開の後までの手順は [release.md](release.md) に書く。
 
 ## フェーズごとの実装の要点

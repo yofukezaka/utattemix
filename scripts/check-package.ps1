@@ -13,13 +13,21 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'package-paths.ps1')
 
 # ---- ZIP の中身の一覧と、許す DLL の一覧。 中身や読み込む DLL が増えるときは、ここを直す ----
-$executableName = 'utattemix.exe'
+$executableName = 'utattemix.exe'   # 版と、必ず入っている文字を確かめる実行ファイル
 $documentNames = 'はじめにお読みください.txt', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt'
 # 許すのは、Windows 10 に最初から入っているものだけ。 VCRUNTIME、MSVCP、api-ms-win-crt-*、ucrtbase は入れない。
+# 例外は 2 つ。 dxcompiler.dll の api-ms-win-crt-* (ADR 0058) と、$onnxruntimeDlls の終わりの 4 つである。
+# この 4 つは、Windows 10 の最初の版 (10.0.10240) にあることを文書から確かめられない。 分離を動かすのは
+# Windows 10 の 22H2 (10.0.19045) と Windows 11 だけなので、許す (ADR 0064)。
+# $allowedDlls はどのファイルにも許すので、実行ファイル (utattemix.exe、vox-separator.exe) が読み込むものだけを置く。
+# DLL だけが読み込むものは、$onnxruntimeDlls と $dxcompilerDlls に分け、その DLL にだけ許す。
+# 通信の DLL は、実行ファイルが読み込むものでも $allowedDlls に置かず、$utattemixDlls に分ける。
 # 足すときは、Windows 10 に入っていることを Microsoft の文書で確かめ、理由をここに書く。
 # 下の各行は、「推定」と書いた行を除き、確かめた文書 (https://learn.microsoft.com/en-us/ の下) と、そこに書かれた最初の版。
 #   関数の文書は、Requirements の表の DLL の行を見た
 #   「all devices」は、uwp/win32-and-com/win32-apis (Windows 10 のすべての端末にある API の一覧)
+#   「TP」は、previous-versions/dn764993(v=vs.85) (Windows 10 Technical Preview の API セットの一覧。 製品版より前の版)
+#   「Nano」は、previous-versions/windows/desktop/legacy/mt588480(v=vs.85) (Nano Server の API の一覧。 版の記載はない)
 $allowedDlls = @(
     'kernel32.dll'          # windows/win32/api/fileapi/nf-fileapi-createfilew (Windows XP)
     'ntdll.dll'             # windows/win32/api/winternl/nf-winternl-rtlntstatustodoserror (Windows XP)
@@ -36,7 +44,6 @@ $allowedDlls = @(
     'uxtheme.dll'           # windows/win32/api/uxtheme/nf-uxtheme-setwindowtheme (Windows Vista)
     'dxgi.dll'              # windows/win32/api/dxgi/nf-dxgi-createdxgifactory1 (Windows 7)
     'mmdevapi.dll'          # windows/win32/api/mmdeviceapi/nf-mmdeviceapi-activateaudiointerfaceasync (Windows 8)
-    'winhttp.dll'           # windows/win32/api/winhttp/nf-winhttp-winhttpopen (Windows XP)
     'bcryptprimitives.dll'  # windows/win32/seccng/processprng (Windows 8)
     # 次の 2 つは API セット。 C ランタイムの api-ms-win-crt-* とは別で、Windows そのものの一部
     'api-ms-win-core-synch-l1-2-0.dll'        # windows/win32/api/synchapi/nf-synchapi-waitonaddress (Windows 8)
@@ -46,10 +53,103 @@ $allowedDlls = @(
     #   Windows 10 の 1507〜1703 は、前後の版にあることからの推定 (all devices の一覧では、
     #   10.0.10240 で l1-1-1 に入り、10.0.16299 で l1-1-0 に移った)
     'api-ms-win-core-winrt-error-l1-1-0.dll'  # 8 と 8.1 の一覧にある。 1507〜1703 は推定
+    'd3d12.dll'             # all devices の D3D12CreateDevice (10.0.10240)
 )
 
-# 検査が壊れて、いつも合格になることを防ぐ。 実行ファイルに必ずあるものを、同じ読み方・探し方で見つけられること
-$requiredDll = 'KERNEL32.dll'
+# utattemix.exe だけに許すもの。 分離モデルをダウンロードする通信。 ほかの 3 つは通信しない (ADR 0058)
+$utattemixDlls = @(
+    'winhttp.dll'           # windows/win32/api/winhttp/nf-winhttp-winhttpopen (Windows XP)
+)
+
+# onnxruntime.dll だけに許すもの。 版は、出典がその名前を載せる最初の版。
+# 10.0.10240 が 1507、10.0.10586 が 1511、10.0.14393 が 1607、10.0.16299 が 1709
+$onnxruntimeDlls = @(
+    'dbghelp.dll'           # windows/win32/debug/dbghelp-versions (サポートされるすべての版の Windows にある。 版の記載はない)
+
+    # all devices が、この名前を 10.0.10240 で載せる
+    'api-ms-win-core-handle-l1-1-0.dll'                  # 10.0.10240
+    'api-ms-win-core-kernel32-legacy-l1-1-1.dll'         # 10.0.10240
+    'api-ms-win-core-libraryloader-l1-2-0.dll'           # 10.0.10240
+    'api-ms-win-core-profile-l1-1-0.dll'                 # 10.0.10240
+    'api-ms-win-core-string-l1-1-0.dll'                  # 10.0.10240
+    'api-ms-win-core-synch-l1-2-1.dll'                   # 10.0.10240
+    'api-ms-win-core-timezone-l1-1-0.dll'                # 10.0.10240
+    'api-ms-win-core-util-l1-1-0.dll'                    # 10.0.10240
+    'api-ms-win-eventing-provider-l1-1-0.dll'            # 10.0.10240
+
+    # all devices は、10.0.10240 では同じ系列の上の版 (括弧内) に関数を載せ、この名前は後の版から載せる。
+    # 上の版があるので、この名前も 1507 からあると推定する
+    'api-ms-win-core-datetime-l1-1-0.dll'                # この名前の記載はない (10.0.10240 は l1-1-1)。 推定
+    'api-ms-win-core-debug-l1-1-0.dll'                   # 10.0.16299 (10.0.10240 は l1-1-1)。 1507〜1703 は推定
+    'api-ms-win-core-errorhandling-l1-1-0.dll'           # 10.0.16299 (10.0.10240 は l1-1-1)。 1507〜1703 は推定
+    'api-ms-win-core-fibers-l1-1-0.dll'                  # 10.0.16299 (10.0.10240 は l1-1-1)。 1507〜1703 は推定
+    'api-ms-win-core-file-l1-1-0.dll'                    # 10.0.16299 (10.0.10240 は l1-2-1)。 1507〜1703 は推定
+    'api-ms-win-core-file-l1-2-0.dll'                    # 10.0.16299 (10.0.10240 は l1-2-1)。 1507〜1703 は推定
+    'api-ms-win-core-file-l2-1-0.dll'                    # 10.0.16299 (10.0.10240 は l2-1-1)。 1507〜1703 は推定
+    'api-ms-win-core-heap-l1-1-0.dll'                    # 10.0.16299 (10.0.10240 は l1-2-0)。 1507〜1703 は推定
+    'api-ms-win-core-interlocked-l1-1-0.dll'             # 10.0.16299 (10.0.10240 は l1-2-0)。 1507〜1703 は推定
+    'api-ms-win-core-io-l1-1-0.dll'                      # 10.0.16299 (10.0.10240 は l1-1-1)。 1507〜1703 は推定
+    'api-ms-win-core-kernel32-legacy-l1-1-0.dll'         # 10.0.16299 (10.0.10240 は l1-1-1)。 1507〜1703 は推定
+    'api-ms-win-core-localization-l1-2-0.dll'            # 10.0.16299 (10.0.10240 は l1-2-1)。 1507〜1703 は推定
+    'api-ms-win-core-memory-l1-1-0.dll'                  # 10.0.16299 (10.0.10240 は l1-1-2)。 1507〜1703 は推定
+    'api-ms-win-core-namedpipe-l1-1-0.dll'               # 10.0.16299 (TP は l1-2-0)。 1507〜1703 は推定
+    'api-ms-win-core-processenvironment-l1-1-0.dll'      # 10.0.16299 (10.0.10240 は l1-2-0)。 1507〜1703 は推定
+    'api-ms-win-core-processthreads-l1-1-0.dll'          # 10.0.16299 (10.0.10240 は l1-1-2)。 1507〜1703 は推定
+    'api-ms-win-core-processthreads-l1-1-1.dll'          # 10.0.16299 (10.0.10240 は l1-1-2)。 1507〜1703 は推定
+    'api-ms-win-core-rtlsupport-l1-1-0.dll'              # 10.0.16299 (10.0.10240 は l1-2-0)。 1507〜1703 は推定
+    'api-ms-win-core-synch-l1-1-0.dll'                   # 10.0.16299 (10.0.10240 は l1-2-0)。 1507〜1703 は推定
+    'api-ms-win-core-sysinfo-l1-1-0.dll'                 # 10.0.16299 (10.0.10240 は l1-2-1)。 1507〜1703 は推定
+    'api-ms-win-core-sysinfo-l1-2-0.dll'                 # 10.0.16299 (10.0.10240 は l1-2-1)。 1507〜1703 は推定
+
+    # TP がこの名前を載せる。 製品版にあることは、TP からの推定
+    'api-ms-win-core-console-l1-1-0.dll'                 # all devices は 10.0.16299 から。 1507〜1703 は推定
+    'api-ms-win-core-console-l2-1-0.dll'                 # all devices は 10.0.16299 から。 1507〜1703 は推定
+    'api-ms-win-core-path-l1-1-0.dll'                    # all devices は 10.0.16299 から。 1507〜1703 は推定
+    'api-ms-win-core-registry-l1-1-0.dll'                # 製品版の版の記載はない。 推定
+
+    # Nano がこの名前を載せ、TP は上の版の l1-2-0 を載せる
+    'api-ms-win-core-processtopology-l1-1-0.dll'         # 版の記載はない。 推定
+
+    # 次の 4 つは、1507 (10.0.10240) にあることを、文書から推定できない。 古い Windows 10 では onnxruntime.dll を
+    # 読み込めないおそれがあるが、10.0.19045 より古い Windows では分離を動かさない (ADR 0064。 判定は #468 が作る)。
+    # 確かめた実物の Windows 10 は 10.0.19045 (ADR 0058)
+    'api-ms-win-core-file-l1-2-2.dll'                    # all devices で 10.0.10586 から
+    'api-ms-win-core-libraryloader-l1-2-1.dll'           # all devices で 10.0.10586 から
+    'api-ms-win-core-heap-l2-1-0.dll'                    # all devices で 10.0.14393 から
+    # 版の記載はない。 Windows SDK 10.0.26100 の App Certification Kit の SupportedAPIs-x64.xml に名前がある。
+    # Windows 10 にあることは推定
+    'api-ms-win-core-kernel32-legacy-l1-1-6.dll'
+)
+
+# dxcompiler.dll だけに許すもの
+$dxcompilerDlls = @(
+    'advapi32.dll'          # windows/win32/api/evntprov/nf-evntprov-eventregister (Windows Vista)
+    # ここから UCRT。 cpp/windows/universal-crt-deployment: Windows 10 からは OS の一部 (10.0.10240)
+    'api-ms-win-crt-convert-l1-1-0.dll'
+    'api-ms-win-crt-environment-l1-1-0.dll'
+    'api-ms-win-crt-filesystem-l1-1-0.dll'
+    'api-ms-win-crt-heap-l1-1-0.dll'
+    'api-ms-win-crt-locale-l1-1-0.dll'
+    'api-ms-win-crt-math-l1-1-0.dll'
+    'api-ms-win-crt-runtime-l1-1-0.dll'
+    'api-ms-win-crt-stdio-l1-1-0.dll'
+    'api-ms-win-crt-string-l1-1-0.dll'
+    'api-ms-win-crt-time-l1-1-0.dll'
+    'api-ms-win-crt-utility-l1-1-0.dll'
+)
+
+# ZIP に入れる実行ファイルと DLL。 中身が増えるときは、ここに行を足す
+#   CheckSubsystem: 黒い窓が出ない形かを見るか。 DLL は見ない
+#   ExtraAllowed:   このファイルだけに、追加で許す DLL
+#   Required:       検査が壊れて、いつも合格になることを防ぐ。 必ず読み込むので、同じ読み方で見つけられること
+$binaries = [ordered]@{
+    'utattemix.exe'     = @{ CheckSubsystem = $true; ExtraAllowed = $utattemixDlls; Required = 'KERNEL32.dll' }
+    'vox-separator.exe' = @{ CheckSubsystem = $true; ExtraAllowed = @(); Required = 'KERNEL32.dll' }
+    'onnxruntime.dll'   = @{ CheckSubsystem = $false; ExtraAllowed = $onnxruntimeDlls; Required = 'KERNEL32.dll' }
+    'dxcompiler.dll'    = @{ CheckSubsystem = $false; ExtraAllowed = $dxcompilerDlls; Required = 'KERNEL32.dll' }
+}
+
+# 検査が壊れて、いつも合格になることを防ぐ。 utattemix.exe に必ずある文字を、同じ探し方で見つけられること
 $requiredUtf8Text = 'C:\Windows\Fonts'   # フォントを探す場所 (crates/vox-app/src/fonts.rs)
 $requiredUtf16Text = 'Utattemix'         # 版の情報の製品名 (crates/vox-app/build.rs)
 
@@ -203,7 +303,7 @@ function Test-Checksum([string]$Path, [string]$Name) {
     }
 }
 
-# フォルダが 1 つで、名前が ZIP と同じで、決めた 4 つが過不足なくあること。 中身を確かめるフォルダを返す
+# フォルダが 1 つで、名前が ZIP と同じで、決めたものが過不足なくあること。 中身を確かめるフォルダを返す
 function Test-Layout([string]$Directory, [string]$FolderName) {
     $top = @(Get-ChildItem -LiteralPath $Directory -Force)
     if ($top.Count -ne 1 -or -not $top[0].PSIsContainer -or $top[0].Name -cne $FolderName) {
@@ -216,7 +316,7 @@ function Test-Layout([string]$Directory, [string]$FolderName) {
     if (-not $folder) { return $null }
 
     $items = @(Get-ChildItem -LiteralPath $folder.FullName -Force)
-    $allowed = @($executableName) + $documentNames
+    $allowed = @($binaries.Keys) + $documentNames
     foreach ($name in $allowed) {
         $item = $items | Where-Object { $_.Name -ceq $name -and -not $_.PSIsContainer }
         if (-not $item) {
@@ -251,24 +351,25 @@ function Test-Document([string]$Path, [string]$Name) {
     if ($text.Contains('{{VERSION}}')) { Add-Failure '中身' "$Name に {{VERSION}} が残っている" }
 }
 
-# 実行ファイルの版、黒い窓の設定、読み込む DLL
-function Test-Executable([string]$Path, [byte[]]$Bytes, [string]$Version) {
-    if ($Version) {
+# 実行ファイルと DLL の版、黒い窓の設定、読み込む DLL。 見るものは $binaries の $Name の行で決める
+function Test-Binary([string]$Path, [byte[]]$Bytes, [string]$Name, [string]$Version) {
+    $rule = $binaries[$Name]
+    if ($Version -and $Name -ceq $executableName) {
         $productVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path).ProductVersion
         if ($productVersion -cne $Version) {
-            Add-Failure '中身' "$executableName の製品バージョン ($productVersion) が、ZIP の名前の版 ($Version) と違う"
+            Add-Failure '中身' "$Name の製品バージョン ($productVersion) が、ZIP の名前の版 ($Version) と違う"
         }
     }
 
     try {
         $header = Read-PeHeader $Bytes
     } catch {
-        Add-Failure '追加の部品' "読み込みの表を読めない: $($_.Exception.Message)"
-        Add-Failure '黒い窓' "サブシステムを読めない: $($_.Exception.Message)"
+        Add-Failure '追加の部品' "${Name}: 読み込みの表を読めない: $($_.Exception.Message)"
+        if ($rule.CheckSubsystem) { Add-Failure '黒い窓' "${Name}: サブシステムを読めない: $($_.Exception.Message)" }
         return
     }
-    if ($header.Subsystem -ne 2) {
-        Add-Failure '黒い窓' "サブシステムが $($header.Subsystem) である (2 = windows でない)"
+    if ($rule.CheckSubsystem -and $header.Subsystem -ne 2) {
+        Add-Failure '黒い窓' "$Name のサブシステムが $($header.Subsystem) である (2 = windows でない)"
     }
 
     try {
@@ -276,14 +377,15 @@ function Test-Executable([string]$Path, [byte[]]$Bytes, [string]$Version) {
         if ($null -eq $imported) { throw '通常の読み込みの表がない' }
         $delayed = Get-ImportedDlls $Bytes $header 13 32 4 $true
     } catch {
-        Add-Failure '追加の部品' "読み込みの表を読めない: $($_.Exception.Message)"
+        Add-Failure '追加の部品' "${Name}: 読み込みの表を読めない: $($_.Exception.Message)"
         return
     }
+    $allowed = $allowedDlls + $rule.ExtraAllowed
     foreach ($dll in @($imported) + @($delayed) | Where-Object { $_ }) {
-        if ($dll -notin $allowedDlls) { Add-Failure '追加の部品' "許した一覧にない DLL を読み込む: $dll" }
+        if ($dll -notin $allowed) { Add-Failure '追加の部品' "${Name}: 許した一覧にない DLL を読み込む: $dll" }
     }
-    if ($requiredDll -notin $imported) {
-        Add-Failure '検査が壊れている' "$requiredDll の読み込みを読み取れない"
+    if ($rule.Required -notin $imported) {
+        Add-Failure '検査が壊れている' "${Name}: $($rule.Required) の読み込みを読み取れない"
     }
 }
 
@@ -346,11 +448,12 @@ function Test-Package {
 
         # ないものは Test-Layout が落としている
         if ($folder) {
-            $executable = Join-Path $folder $executableName
-            if ([System.IO.File]::Exists($executable)) {
-                $bytes = [System.IO.File]::ReadAllBytes($executable)
-                Test-Executable $executable $bytes $version
-                Test-RequiredText (Get-TextViews $bytes)
+            foreach ($binaryName in $binaries.Keys) {
+                $binary = Join-Path $folder $binaryName
+                if (-not [System.IO.File]::Exists($binary)) { continue }
+                $bytes = [System.IO.File]::ReadAllBytes($binary)
+                Test-Binary $binary $bytes $binaryName $version
+                if ($binaryName -ceq $executableName) { Test-RequiredText (Get-TextViews $bytes) }
             }
             foreach ($documentName in $documentNames) {
                 $document = Join-Path $folder $documentName
