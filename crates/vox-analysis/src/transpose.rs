@@ -2,7 +2,8 @@
 //!
 //! 歌ごとに、音符の高さを 1200 セントを 1 周とする輪に畳んで長さで重み付けした分布を作り、ガウス窓で
 //! ならす。 お手本の分布をずらしながら自分の歌の分布との相関係数を求め、半音ごとの最大を点数にする。
-//! オクターブは、長さで重み付けした高さの中央値の差に最も近いものにする。
+//! オクターブは、長さで重み付けした高さの中央値の差に最も近いものにする。 自信がなく、隣の半音との間で迷うときは、
+//! 相手の値と、歌の高さがどちらに近いかの割合を付ける。
 
 use vox_model::{Cents, TransposeSemitones};
 
@@ -41,10 +42,23 @@ pub struct TransposeNote {
     pub seconds: f64,
 }
 
-/// 移調量 (自分の歌 − お手本) の推定の結果。
+/// 自信がないときに迷う相手。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransposeRival {
+    /// 迷う相手の移調量。 1 位の隣の半音
+    pub semitones: i32,
+    /// 相手の割合 (%、1〜50)。 1 位の割合は 100 − percent。 歌の高さがどちらに近いかを表し、当たる確率ではない
+    pub percent: i32,
+}
+
+/// 移調量 (自分の歌 − お手本) の推定の結果。 `rival` は、自信がなく、隣の半音との間で迷うときだけ付く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransposeEstimate {
-    Estimated { semitones: i32, confident: bool },
+    Estimated {
+        semitones: i32,
+        confident: bool,
+        rival: Option<TransposeRival>,
+    },
     TooFewNotes,
 }
 
@@ -105,6 +119,7 @@ pub fn estimate_transpose_semitones_with_details(
         estimate: TransposeEstimate::Estimated {
             semitones: top.semitones,
             confident,
+            rival: rival_of(&candidates, difference),
         },
         candidates,
         median_difference: Some(Cents(difference)),
@@ -285,11 +300,42 @@ fn best_candidate(candidates: &[TransposeCandidate], difference: f64) -> Option<
     .map(|(index, _)| index)
 }
 
+/// 良い順の候補 `candidates` と中央値の差 `difference` (セント) から、迷う相手を決める。
+/// 付けるのは、自信がない理由が点数の差だけで、1 位の端数が 0 でなく、2 位が端数の符号の側の隣の半音 (範囲の中) のときだけ。
+fn rival_of(candidates: &[TransposeCandidate], difference: f64) -> Option<TransposeRival> {
+    let [top, second, ..] = candidates else {
+        return None;
+    };
+    let neighbor = if top.offset_cents > 0 {
+        top.semitones + 1
+    } else {
+        top.semitones - 1
+    };
+    let between_the_two = !has_clear_margin(top.score - second.score)
+        && is_near_median(distance_from(top.semitones, difference))
+        && top.offset_cents != 0
+        && (MIN_SEMITONES..=MAX_SEMITONES).contains(&neighbor)
+        && second.semitones == neighbor;
+    between_the_two.then(|| TransposeRival {
+        semitones: neighbor,
+        percent: top.offset_cents.abs(),
+    })
+}
+
 /// 1 位と 2 位の点数の差 `margin` と、答えと中央値の差との離れ方 `distance` (セント) が、
 /// どちらも条件を満たすか。
 fn is_confident(margin: f64, distance: f64) -> bool {
+    has_clear_margin(margin) && is_near_median(distance)
+}
+
+/// 1 位と 2 位の点数の差が、「自信がある」とできるほどあるか。
+fn has_clear_margin(margin: f64) -> bool {
     margin >= MIN_SCORE_MARGIN - SCORE_TOLERANCE
-        && distance <= MAX_MEDIAN_DISTANCE_CENTS + DISTANCE_TOLERANCE_CENTS
+}
+
+/// 答えと中央値の差との離れ方が、「自信がある」とできるほど小さいか。
+fn is_near_median(distance: f64) -> bool {
+    distance <= MAX_MEDIAN_DISTANCE_CENTS + DISTANCE_TOLERANCE_CENTS
 }
 
 #[cfg(test)]
@@ -331,9 +377,32 @@ mod tests {
         TransposeEstimate::Estimated {
             semitones,
             confident,
+            rival: None,
         }
     }
 
+    fn rival(semitones: i32, percent: i32) -> Option<TransposeRival> {
+        Some(TransposeRival { semitones, percent })
+    }
+
+    /// 自信がなく、迷う相手がある推定値。
+    fn unsure(semitones: i32, other: i32, percent: i32) -> TransposeEstimate {
+        TransposeEstimate::Estimated {
+            semitones,
+            confident: false,
+            rival: rival(other, percent),
+        }
+    }
+
+    /// 1 位 (`top` 半音、点数 0.9、端数 `offset`) と、2 位 (`second` 半音、点数 `score`)。
+    fn top_two(top: i32, offset: i32, second: i32, score: f64) -> [TransposeCandidate; 2] {
+        let first = TransposeCandidate {
+            semitones: top,
+            score: 0.9,
+            offset_cents: offset,
+        };
+        [first, candidate(second, score)]
+    }
     fn details(reference: &[TransposeNote], own: &[TransposeNote]) -> TransposeDetails {
         estimate_transpose_semitones_with_details(reference, own)
     }
@@ -432,16 +501,16 @@ mod tests {
 
     #[test]
     fn a_shift_near_the_middle_of_two_semitones_is_not_confident() {
-        for (cents, confident) in [
-            (0.0, true),
-            (20.0, true),
-            (-20.0, true),
-            (45.0, false),
-            (-45.0, false),
+        for (cents, expected) in [
+            (0.0, estimated(0, true)),
+            (20.0, estimated(0, true)),
+            (-20.0, estimated(0, true)),
+            (45.0, unsure(0, 1, 45)),
+            (-45.0, unsure(0, -1, 45)),
         ] {
             assert_eq!(
                 estimate_transpose_semitones(&melody(), &shifted(cents)),
-                estimated(0, confident),
+                expected,
                 "{cents}"
             );
         }
@@ -498,10 +567,21 @@ mod tests {
 
     #[test]
     fn equal_scores_are_decided_by_the_fixed_order() {
-        for (cents, semitones) in [(0.0, 0), (300.0, 3), (-300.0, -3), (250.0, 2), (-250.0, -2)] {
+        for (cents, semitones, other) in [
+            (0.0, 0, None),
+            (300.0, 3, None),
+            (-300.0, -3, None),
+            // 端数はどちらも −50。 2 位が端数の側の隣になるのは、−250 のときだけ
+            (250.0, 2, None),
+            (-250.0, -2, rival(-3, 50)),
+        ] {
             assert_eq!(
                 estimate_transpose_semitones(&chromatic(0.0), &chromatic(cents)),
-                estimated(semitones, false),
+                TransposeEstimate::Estimated {
+                    semitones,
+                    confident: false,
+                    rival: other,
+                },
                 "{cents}"
             );
         }
@@ -619,6 +699,113 @@ mod tests {
     fn the_distance_limit_has_a_small_slack() {
         assert!(is_confident(0.10, 400.000_000_5));
         assert!(!is_confident(0.10, 400.000_002));
+    }
+
+    #[test]
+    fn the_rival_needs_only_the_margin_to_be_short() {
+        // (2 位の点数, 中央値の差, 相手)。 1 位は 0 半音 (点数 0.9、端数 +30)、2 位は +1 半音
+        for (score, difference, expected) in [
+            // 点数の差が 0.0999 と 0.10
+            (0.8001, 0.0, rival(1, 30)),
+            (0.8, 0.0, None),
+            // 中央値の差との離れ方が 400 と 400.1 セント
+            (0.8001, 400.0, rival(1, 30)),
+            (0.8001, 400.1, None),
+            (0.8001, -400.0, rival(1, 30)),
+            (0.8001, -400.1, None),
+            // 点数の差は足りていて、離れ方だけが外れる
+            (0.5, 400.1, None),
+        ] {
+            assert_eq!(
+                rival_of(&top_two(0, 30, 1, score), difference),
+                expected,
+                "{score} {difference}"
+            );
+        }
+        assert_eq!(rival_of(&[], 0.0), None);
+    }
+
+    #[test]
+    fn the_rival_share_is_the_size_of_the_offset() {
+        // (端数, 2 位の値, 相手)。 1 位は 0 半音
+        for (offset, second, expected) in [
+            (1, 1, rival(1, 1)),
+            (-1, -1, rival(-1, 1)),
+            (30, 1, rival(1, 30)),
+            (-30, -1, rival(-1, 30)),
+            (50, 1, rival(1, 50)),
+            (-50, -1, rival(-1, 50)),
+            (0, 1, None),
+            (0, -1, None),
+        ] {
+            assert_eq!(
+                rival_of(&top_two(0, offset, second, 0.8001), 0.0),
+                expected,
+                "{offset} {second}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rival_is_the_neighbor_on_the_side_of_the_offset() {
+        // (端数, 2 位の値)。 1 位は 0 半音
+        for (offset, second) in [
+            // 5 度違い
+            (30, 7),
+            (-30, -5),
+            // 端数と反対の側の隣
+            (30, -1),
+            (-30, 1),
+            // 隣と同じ音名で、オクターブが違う
+            (30, 13),
+            (30, -11),
+            (-30, 11),
+        ] {
+            assert_eq!(
+                rival_of(&top_two(0, offset, second, 0.8001), 0.0),
+                None,
+                "{offset} {second}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_neighbor_outside_the_range_is_not_a_rival() {
+        // (1 位の値, 端数, 2 位の値, 相手)
+        for (top, offset, second, expected) in [
+            (-24, -30, -25, None),
+            (-24, 30, -23, rival(-23, 30)),
+            (24, 30, 25, None),
+            (24, -30, 23, rival(23, 30)),
+        ] {
+            let difference = f64::from(top) * 100.0;
+            assert_eq!(
+                rival_of(&top_two(top, offset, second, 0.8001), difference),
+                expected,
+                "{top} {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_song_between_two_semitones_has_the_rival_of_its_side() {
+        for (cents, expected) in [
+            (45.0, unsure(0, 1, 45)),
+            (-45.0, unsure(0, -1, 45)),
+            (245.0, unsure(2, 3, 45)),
+            (-255.0, unsure(-3, -2, 45)),
+            (-300.0, estimated(-3, true)),
+        ] {
+            assert_eq!(
+                estimate_transpose_semitones(&melody(), &shifted(cents)),
+                expected,
+                "{cents}"
+            );
+        }
+        assert_eq!(
+            estimate_transpose_semitones(&melody()[..19], &shifted(45.0)),
+            TransposeEstimate::TooFewNotes
+        );
     }
 
     #[test]

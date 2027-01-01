@@ -25,8 +25,11 @@ const DOWN: &str = "半音下げる";
 const UP: &str = "半音上げる";
 const RESET: &str = "自動に戻す";
 const ESTIMATED: &str = "推定";
+/// 自信がないときの文。 迷う相手がないもの。
 const LOW_CONFIDENCE: &str =
     "キーの差をはっきり推定できませんでした。合わないときは − と ＋ で直してください";
+/// 迷う相手があるもの。 歌ってみたがお手本より 245 セント高いとき。
+const LOW_CONFIDENCE_245: &str = "キーの差をはっきり推定できませんでした（＋2: 55%、＋3: 45%）。合わないときは − と ＋ で直してください";
 const LABEL_HINT: &str = "自分の歌がオリジナルの歌より何半音高いか（＋）、低いか（−）を表します";
 const UNKNOWN_HINT: &str =
     "お手本か歌ってみたボーカルの音符が少ないため、推定できません。 − と ＋ で決められます";
@@ -118,9 +121,10 @@ fn confident(number: &str) -> Vec<Part> {
     key_row(number, Some(estimated()))
 }
 
-fn low_confidence(number: &str) -> Vec<Part> {
+/// 数字が `number` で、下に自信がないときの文 `text` を出す行。
+fn low_confidence(number: &str, text: &str) -> Vec<Part> {
     let mut parts = confident(number);
-    parts.push(sentence(LOW_CONFIDENCE));
+    parts.push(sentence(text));
     parts
 }
 
@@ -313,13 +317,97 @@ fn t1_a_cover_above_the_reference_has_a_plus_number() {
 #[test]
 fn t9_a_low_confidence_estimate_has_the_sentence_until_a_manual_value_is_set() {
     let mut scene = scene_of("f231-t9-low", melody(), shifted(245.0));
-    assert_eq!(scene.key_parts(), low_confidence("\u{FF0B}2"));
+    assert_eq!(
+        scene.key_parts(),
+        low_confidence("\u{FF0B}2", LOW_CONFIDENCE_245)
+    );
 
     scene.click_guide(UP);
     assert_eq!(scene.key_parts(), manual("\u{FF0B}3"));
 
     scene.click_guide(RESET);
-    assert_eq!(scene.key_parts(), low_confidence("\u{FF0B}2"));
+    assert_eq!(
+        scene.key_parts(),
+        low_confidence("\u{FF0B}2", LOW_CONFIDENCE_245)
+    );
+}
+
+/// 割合の付いた文は、1 位の値が数字の欄と同じで先にあり、符号も同じ書き方である。
+#[test]
+fn t9_the_sentence_has_the_two_values_with_the_number_first() {
+    let mut scene = scene_of("f231-t9-rival", melody(), shifted(-345.0));
+    for (cents, number, text) in [
+        (
+            -345.0,
+            "\u{2212}3",
+            "キーの差をはっきり推定できませんでした（−3: 55%、−4: 45%）。合わないときは − と ＋ で直してください",
+        ),
+        (
+            -255.0,
+            "\u{2212}3",
+            "キーの差をはっきり推定できませんでした（−3: 55%、−2: 45%）。合わないときは − と ＋ で直してください",
+        ),
+        (
+            45.0,
+            "0",
+            "キーの差をはっきり推定できませんでした（0: 55%、＋1: 45%）。合わないときは − と ＋ で直してください",
+        ),
+    ] {
+        scene.set_analysis("cover", Some(shifted(cents)));
+        assert_eq!(scene.key_parts(), low_confidence(number, text), "{cents}");
+    }
+
+    // `−` を押しても文は消え、`自動に戻す` で戻る
+    scene.set_analysis("cover", Some(shifted(-345.0)));
+    scene.click_guide(DOWN);
+    assert_eq!(scene.key_parts(), manual("\u{2212}4"));
+    scene.click_guide(RESET);
+    assert_eq!(
+        scene.key_parts(),
+        low_confidence(
+            "\u{2212}3",
+            "キーの差をはっきり推定できませんでした（−3: 55%、−4: 45%）。合わないときは − と ＋ で直してください"
+        )
+    );
+}
+
+/// 隣の半音と迷うのでなければ、割合を入れない。 歌ってみたがお手本より 2500 セント高いと、中央値の差から離れた
+/// ＋13 になる。
+#[test]
+fn t9_the_sentence_without_a_rival_has_no_shares() {
+    let scene = scene_of("f231-t9-no-rival", melody(), shifted(2500.0));
+    assert_eq!(
+        scene.key_parts(),
+        low_confidence("\u{FF0B}13", LOW_CONFIDENCE)
+    );
+}
+
+#[test]
+fn t9_the_sentence_with_shares_wraps_inside_a_narrow_side_pane() {
+    let mut scene = scene_of("f231-t9-rival-narrow", melody(), shifted(245.0));
+    for width in [280.0, 200.0] {
+        scene.drag_side_pane_to(width);
+        let right_edge = scene.guide_area().right() - 8.0;
+        // (行の数, 省略したか, 描いた範囲の右端)
+        let drawn: Vec<(usize, bool, f32)> = scene
+            .shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == LOW_CONFIDENCE_245 => Some((
+                    text.galley.rows.len(),
+                    text.galley.elided,
+                    text.visual_bounding_rect().right(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn.len(), 1, "幅 {width}: 全文を 1 回描く");
+        let (rows, elided, right) = drawn[0];
+        assert!(
+            rows >= 2 && !elided && right <= right_edge + PIXEL_ROUNDING,
+            "幅 {width}: {rows} 行、省略 {elided}、右端 {right} は {right_edge} の内側"
+        );
+    }
 }
 
 #[test]
@@ -655,8 +743,12 @@ fn t10_a_button_held_while_closing_starts_has_the_normal_colors_faded_once() {
 #[test]
 fn t9_the_estimated_mark_and_the_sentence_are_small_text() {
     let scene = scene_of("f231-t9-small", melody(), shifted(245.0));
-    assert_eq!(scene.key_parts(), low_confidence("\u{FF0B}2"), "前提");
-    for text in [ESTIMATED, LOW_CONFIDENCE] {
+    assert_eq!(
+        scene.key_parts(),
+        low_confidence("\u{FF0B}2", LOW_CONFIDENCE_245),
+        "前提"
+    );
+    for text in [ESTIMATED, LOW_CONFIDENCE_245] {
         let sizes: Vec<f32> = text_styles(&scene.harness, text)
             .into_iter()
             .map(|(size, _)| size)
@@ -914,7 +1006,10 @@ fn t10_the_buttons_do_not_move_and_nothing_overflows() {
             }
             let what = format!("幅 {width}、{number}");
             let mut texts = scene.key_texts();
-            if texts.last().is_some_and(|line| line[0] == LOW_CONFIDENCE) {
+            if texts
+                .last()
+                .is_some_and(|line| line[0] == LOW_CONFIDENCE_245)
+            {
                 texts.pop();
             }
             assert_eq!(

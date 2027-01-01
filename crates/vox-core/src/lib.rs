@@ -242,7 +242,7 @@ pub use compare::CompareTarget;
 pub use correction_plan::{
     CorrectionPlan, OverwritePlan, TimingSettings, TimingStatus, TrackTimingResult,
 };
-pub use effective_transpose::EffectiveTranspose;
+pub use effective_transpose::{EffectiveRival, EffectiveTranspose};
 pub use export_job::{ExistingDest, ExportFailure, StartExportError};
 pub use export_request::{
     ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,

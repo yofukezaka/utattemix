@@ -28,8 +28,9 @@ const AT_MIN: &str = "−24 より下げられません";
 const AT_MAX: &str = "＋24 より上げられません";
 const ESTIMATED: &str = "推定";
 const RESET: &str = "自動に戻す";
-const LOW_CONFIDENCE: &str =
-    "キーの差をはっきり推定できませんでした。合わないときは − と ＋ で直してください";
+/// 自信がないときの文の前と後ろ。 迷う 2 つの値と割合は、あれば間に入る。
+const LOW_CONFIDENCE_HEAD: &str = "キーの差をはっきり推定できませんでした";
+const LOW_CONFIDENCE_TAIL: &str = "合わないときは − と ＋ で直してください";
 /// `−` と `＋` の一辺 (px)。 ふつうのボタンの高さと同じ。
 const BUTTON_SIZE: f32 = 32.0;
 /// 数字の欄の幅 (px)。 どの値でも同じにして、ボタンの位置を動かさない。
@@ -42,8 +43,12 @@ pub enum KeyDifferenceStep {
     Hidden,
     /// 手で決めた値がある。
     Manual(i32),
-    /// 推定した値がある。 `confident` は自信があるか。
-    Estimated { semitones: i32, confident: bool },
+    /// 推定した値がある。 `confident` は自信があるか。 `rival` は、迷う相手の (値, 割合 (%))。
+    Estimated {
+        semitones: i32,
+        confident: bool,
+        rival: Option<(i32, i32)>,
+    },
     /// 推定できない。
     Unknown,
 }
@@ -78,9 +83,11 @@ pub fn key_difference_step(session: &Session, reference: ReferenceStep) -> KeyDi
         Some(EffectiveTranspose::Estimated {
             semitones,
             confident,
+            rival,
         }) => KeyDifferenceStep::Estimated {
             semitones: semitones.get(),
             confident,
+            rival: rival.map(|rival| (rival.semitones.get(), rival.percent)),
         },
         None => KeyDifferenceStep::Unknown,
     }
@@ -158,14 +165,13 @@ pub fn show_key_difference(
             }
         }
     }
-    if matches!(
-        step,
-        KeyDifferenceStep::Estimated {
-            confident: false,
-            ..
-        }
-    ) {
-        add_small_sentence(ui, LOW_CONFIDENCE);
+    if let KeyDifferenceStep::Estimated {
+        semitones,
+        confident: false,
+        rival,
+    } = step
+    {
+        add_small_sentence(ui, &low_confidence_sentence(semitones, rival));
     }
     press
 }
@@ -234,6 +240,19 @@ fn show_side(ui: &mut egui::Ui, side: Side, enabled: bool, press: &mut Option<Ke
             }
         }
     }
+}
+
+/// 自信がないときの文。 迷う相手 `rival` (値と割合) があれば、推定値 `semitones`、相手の順に、値と割合を入れる。
+fn low_confidence_sentence(semitones: i32, rival: Option<(i32, i32)>) -> String {
+    let shares = rival.map_or_else(String::new, |(other, percent)| {
+        format!(
+            "（{}: {}%、{}: {percent}%）",
+            semitones_text(semitones),
+            100 - percent,
+            semitones_text(other)
+        )
+    });
+    format!("{LOW_CONFIDENCE_HEAD}{shares}。{LOW_CONFIDENCE_TAIL}")
 }
 
 /// 数字の書き方。 正は全角の `＋`、負は `−` (U+2212) を付ける。

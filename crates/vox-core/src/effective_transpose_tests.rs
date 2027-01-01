@@ -14,9 +14,10 @@ use crate::test_support::{
 };
 use crate::timed_playback_tests::{marked, show_and_wait};
 use crate::{
-    AnalysisHash, Cents, Command, Document, EffectiveTranspose, ExistingDest, ExportChannels,
-    ExportFormat, ExportSettings, FrameCount, MissingKind, Note, NoteId, Phrase, RateChoice,
-    ReportOutcome, Session, SourceHash, TrackId, TrackRole, TransposeSemitones, VocalAnalysis,
+    AnalysisHash, Cents, Command, Document, EffectiveRival, EffectiveTranspose, ExistingDest,
+    ExportChannels, ExportFormat, ExportSettings, FrameCount, MissingKind, Note, NoteId, Phrase,
+    RateChoice, ReportOutcome, Session, SourceHash, TrackId, TrackRole, TransposeSemitones,
+    VocalAnalysis,
 };
 
 // ---- 治具 ----
@@ -199,6 +200,19 @@ fn estimated(value: i32) -> Option<EffectiveTranspose> {
     Some(EffectiveTranspose::Estimated {
         semitones: semitones(value),
         confident: true,
+        rival: None,
+    })
+}
+
+/// 自信がなく、迷う相手がある推定値。
+fn unsure(value: i32, other: i32, percent: i32) -> Option<EffectiveTranspose> {
+    Some(EffectiveTranspose::Estimated {
+        semitones: semitones(value),
+        confident: false,
+        rival: Some(EffectiveRival {
+            semitones: semitones(other),
+            percent,
+        }),
     })
 }
 
@@ -217,6 +231,7 @@ fn the_semitones_of_both_kinds_are_returned() {
     let estimated_value = EffectiveTranspose::Estimated {
         semitones: semitones(7),
         confident: false,
+        rival: None,
     };
     assert_eq!(estimated_value.semitones().get(), 7);
 }
@@ -229,13 +244,22 @@ fn t1_the_value_is_own_minus_reference() {
     assert_eq!(fx.value_of(pair(melody(), shifted(-300.0))), estimated(-3));
     assert_eq!(fx.value_of(pair(melody(), shifted(200.0))), estimated(2));
     // 半音の間の歌は、自信がない
+    assert_eq!(fx.value_of(pair(melody(), shifted(45.0))), unsure(0, 1, 45));
+}
+
+#[test]
+fn t13_the_rival_is_passed_on_with_the_estimate() {
+    let mut fx = Fixture::new("transpose-t13-rival");
     assert_eq!(
-        fx.value_of(pair(melody(), shifted(45.0))),
-        Some(EffectiveTranspose::Estimated {
-            semitones: semitones(0),
-            confident: false,
-        })
+        fx.value_of(pair(melody(), shifted(-255.0))),
+        unsure(-3, -2, 45)
     );
+    assert_eq!(
+        fx.value_of(pair(melody(), shifted(245.0))),
+        unsure(2, 3, 45)
+    );
+    // 使い回した値にも、相手が付く
+    assert_eq!(fx.value(), unsure(2, 3, 45));
 }
 
 #[test]

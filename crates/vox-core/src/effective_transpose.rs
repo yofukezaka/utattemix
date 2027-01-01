@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use vox_analysis::{TransposeEstimate, TransposeNote, estimate_transpose_semitones};
+use vox_analysis::{
+    TransposeEstimate, TransposeNote, TransposeRival, estimate_transpose_semitones,
+};
 use vox_model::{
     Cents, Document, Note, Track, TrackId, TrackRole, TransposeSemitones, VocalAnalysis,
 };
@@ -13,15 +15,25 @@ use vox_model::{
 use crate::reference_vocal::used_reference_vocal;
 use crate::registry::SourceRegistry;
 
+/// 自信がないときに迷う相手。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveRival {
+    /// 迷う相手の移調量。
+    pub semitones: TransposeSemitones,
+    /// 相手の割合 (%、1〜50)。 推定値の割合は 100 − percent。
+    pub percent: i32,
+}
+
 /// 移調量の有効な値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectiveTranspose {
     /// 手で決めた値。
     Manual(TransposeSemitones),
-    /// 音符から推定した値。 `confident` は自信があるか。
+    /// 音符から推定した値。 `confident` は自信があるか。 `rival` は、自信がなく、隣の半音との間で迷うときの相手。
     Estimated {
         semitones: TransposeSemitones,
         confident: bool,
+        rival: Option<EffectiveRival>,
     },
 }
 
@@ -123,15 +135,25 @@ impl TransposeMemo {
             TransposeEstimate::Estimated {
                 semitones,
                 confident,
+                rival,
             } => {
                 TransposeSemitones::new(semitones).map(|semitones| EffectiveTranspose::Estimated {
                     semitones,
                     confident,
+                    rival: rival.and_then(effective_rival),
                 })
             }
             TransposeEstimate::TooFewNotes => None,
         }
     }
+}
+
+/// 推定の迷う相手。 値が移調量の範囲に入らなければ `None`。
+fn effective_rival(rival: TransposeRival) -> Option<EffectiveRival> {
+    TransposeSemitones::new(rival.semitones).map(|semitones| EffectiveRival {
+        semitones,
+        percent: rival.percent,
+    })
 }
 
 /// 推定に使う音符。 お手本の高さは手で直した値を含む有効な値、自分の歌の高さは解析した値。 お手本が未解析か
