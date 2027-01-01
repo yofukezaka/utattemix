@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::{
     AutoPitchRecord, Estimated, FrameCount, FrameOffset, KeyChoice, MusicalKey, Phrase, Seconds,
-    SongKey, SongTempo, SourceHash, TempoMap, TempoOrigin, TempoSections, Track, TrackId, TrackKey,
-    TrackRole, TransposeSemitones, VocalAnalysis,
+    SongKey, SongMap, SongTempo, SourceHash, TempoMap, TempoOrigin, TempoSections, Track, TrackId,
+    TrackKey, TrackRole, TransposeSemitones, VocalAnalysis,
 };
 
 #[cfg(test)]
@@ -27,6 +27,8 @@ pub struct Document {
     analyzed_karaoke: Option<TrackId>,
     /// 移調量の手の値。 自動の値は持たない。
     transpose_semitones: Option<TransposeSemitones>,
+    /// 曲の時間の対応。 曲のハッシュの順で、曲ごとに高々 1 つ。
+    song_maps: Vec<SongMap>,
 }
 
 impl Document {
@@ -39,13 +41,14 @@ impl Document {
             tempo: SongTempo::default(),
             analyzed_karaoke: None,
             transpose_semitones: None,
+            song_maps: Vec::new(),
         }
     }
 
     /// 保存したプロジェクトを読み込むときの組み立て。 トラックの並びと次に振る識別子をそのまま持つ。
     /// 呼び出し側が、識別子が 1 以上で重ならないこと、`next_track_id` が最大の識別子より大きいことを確かめておく。
-    /// テンポの起点は使うカラオケ (なければ固定の 0 秒)、キー・テンポ・判定に使ったカラオケ・補正の記録・移調量の手の値は
-    /// 既定値にする。
+    /// テンポの起点は使うカラオケ (なければ固定の 0 秒)、キー・テンポ・判定に使ったカラオケ・補正の記録・移調量の手の値・
+    /// 曲の時間の対応は既定値にする。
     pub fn from_parts(tracks: Vec<Arc<Track>>, next_track_id: TrackId) -> Document {
         let mut doc = Document {
             tracks,
@@ -160,6 +163,39 @@ impl Document {
         }
     }
 
+    /// 曲の時間の対応。 曲のハッシュの順で、曲ごとに高々 1 つ。
+    pub fn song_maps(&self) -> &[SongMap] {
+        &self.song_maps
+    }
+
+    /// 曲 `song` の対応。 なければ `None`。
+    pub fn song_map(&self, song: &SourceHash) -> Option<&SongMap> {
+        self.song_maps.iter().find(|map| map.song() == *song)
+    }
+
+    /// `map` を置いた新しい版を返す。 同じ曲の対応があれば置き換える。
+    pub fn with_song_map(&self, map: SongMap) -> Document {
+        let mut song_maps = self.song_maps.clone();
+        match song_maps.binary_search_by_key(&map.song(), SongMap::song) {
+            Ok(position) => song_maps[position] = map,
+            Err(position) => song_maps.insert(position, map),
+        }
+        Document {
+            song_maps,
+            ..self.clone()
+        }
+    }
+
+    /// 曲 `song` の対応を取り除いた新しい版を返す。 なければ同じ内容の版になる。
+    pub fn without_song_map(&self, song: &SourceHash) -> Document {
+        let mut song_maps = self.song_maps.clone();
+        song_maps.retain(|map| map.song() != *song);
+        Document {
+            song_maps,
+            ..self.clone()
+        }
+    }
+
     /// トラックを末尾に加えた新しい版を返す。既存のトラックの `Arc` は共有する。
     /// ほかにカラオケがない状態でカラオケを加えると、テンポの起点をそのトラックにする (出力上の時刻は変えない)。
     /// オリジナルのトラック (`TrackRole::is_original`) はミュートを ON にして加える。 ミュートを当てるのは新しく
@@ -179,6 +215,7 @@ impl Document {
             visible: true,
             offset: FrameOffset(0),
             offset_by_hand: false,
+            follows_original: true,
             key: TrackKey::default(),
             analysis: None,
         };
@@ -282,6 +319,7 @@ impl Document {
             tempo,
             analyzed_karaoke,
             transpose_semitones,
+            song_maps,
         } = self;
         *next_track_id == other.next_track_id
             && *song_key == other.song_key
@@ -289,6 +327,7 @@ impl Document {
             && *tempo == other.tempo
             && *analyzed_karaoke == other.analyzed_karaoke
             && *transpose_semitones == other.transpose_semitones
+            && *song_maps == other.song_maps
             && tracks.len() == other.tracks.len()
             && tracks
                 .iter()
@@ -329,6 +368,7 @@ fn same_track_content(left: &Track, right: &Track) -> bool {
         visible,
         offset,
         offset_by_hand,
+        follows_original,
         key,
         analysis,
     } = left;
@@ -345,6 +385,7 @@ fn same_track_content(left: &Track, right: &Track) -> bool {
         && *visible == right.visible
         && *offset == right.offset
         && *offset_by_hand == right.offset_by_hand
+        && *follows_original == right.follows_original
         && *key == right.key
         && match (analysis, &right.analysis) {
             (Some(left), Some(right)) => same_analysis_content(left, right),
@@ -390,8 +431,8 @@ mod tests {
     use super::*;
     use crate::analysis::fixtures;
     use crate::{
-        AnalysisHash, Estimated, KeyChoice, KeyMode, NoteId, Phrase, TempoOrigin, TempoSection,
-        TempoSections, TimeSignature, TrackCorrection,
+        AnalysisHash, Estimated, KeyChoice, KeyMode, NoteId, Phrase, SongMapPoint, TempoOrigin,
+        TempoSection, TempoSections, TimeSignature, TrackCorrection,
     };
 
     fn hash(byte: u8) -> SourceHash {
@@ -753,12 +794,99 @@ mod tests {
                 Arc::new(copy)
             })
             .collect();
-        Document::from_parts(tracks, doc.next_track_id())
+        let copy = Document::from_parts(tracks, doc.next_track_id())
             .with_song_key(*doc.song_key())
             .with_tempo(doc.tempo().clone())
             .with_analyzed_karaoke(doc.analyzed_karaoke())
             .with_auto_pitch(doc.auto_pitch().cloned())
-            .with_transpose_semitones(doc.transpose_semitones())
+            .with_transpose_semitones(doc.transpose_semitones());
+        doc.song_maps()
+            .iter()
+            .fold(copy, |copy, map| copy.with_song_map(map.clone()))
+    }
+
+    fn song_map_of(song: u8, karaoke: u8, shift: f64) -> SongMap {
+        let points = vec![
+            SongMapPoint {
+                source: Seconds(0.0),
+                mapped: Seconds(shift),
+            },
+            SongMapPoint {
+                source: Seconds(1.0),
+                mapped: Seconds(shift + 1.0),
+            },
+        ];
+        fixtures::expect_some(
+            SongMap::new(hash(song), hash(karaoke), points),
+            "対応を作れる",
+        )
+    }
+
+    #[test]
+    fn document_holds_one_map_per_song() {
+        let base = three_tracks();
+        assert!(base.song_maps().is_empty());
+        assert_eq!(base.song_map(&hash(1)), None);
+
+        // 曲のハッシュの順に持つので、先に曲 2 を入れても曲 1 が前になる。
+        let two = base
+            .with_song_map(song_map_of(2, 9, 0.5))
+            .with_song_map(song_map_of(1, 9, 0.25));
+        assert_eq!(
+            two.song_maps(),
+            [song_map_of(1, 9, 0.25), song_map_of(2, 9, 0.5)]
+        );
+        assert_eq!(two.song_map(&hash(1)), Some(&song_map_of(1, 9, 0.25)));
+        assert_eq!(two.song_map(&hash(3)), None);
+        assert!(base.song_maps().is_empty(), "元の版は変わらない");
+
+        let replaced = two.with_song_map(song_map_of(1, 8, 2.0));
+        assert_eq!(
+            replaced.song_maps(),
+            [song_map_of(1, 8, 2.0), song_map_of(2, 9, 0.5)]
+        );
+
+        let removed = replaced.without_song_map(&hash(1));
+        assert_eq!(removed.song_maps(), [song_map_of(2, 9, 0.5)]);
+        assert_eq!(
+            removed.without_song_map(&hash(7)).song_maps(),
+            [song_map_of(2, 9, 0.5)],
+            "ない曲を消しても変わらない"
+        );
+
+        // トラックの設定の変更、追加、削除、解析結果の置き換えで、対応は変わらない。
+        let mut changed = (*two.tracks()[1]).clone();
+        changed.name = "w".to_string();
+        changed.offset = FrameOffset(441);
+        for (label, doc) in [
+            ("設定の変更", two.with_track_replaced(changed)),
+            (
+                "追加",
+                Some(two.with_track_added(TrackRole::OriginalMix, hash(4), "n".to_string())),
+            ),
+            ("削除", two.with_track_removed(TrackId(3), offsets)),
+            (
+                "解析結果",
+                two.with_track_analysis(TrackId(2), Some(sample_analysis())),
+            ),
+        ] {
+            let doc = fixtures::expect_some(doc, label);
+            assert_eq!(doc.song_maps(), two.song_maps(), "{label}");
+        }
+    }
+
+    #[test]
+    fn new_tracks_follow_the_original_in_every_role() {
+        for role in [
+            TrackRole::Karaoke,
+            TrackRole::OriginalMix,
+            TrackRole::OriginalVocal,
+            TrackRole::OriginalKaraoke,
+            TrackRole::CoverVocal,
+        ] {
+            let doc = Document::new().with_track_added(role, hash(1), "a".to_string());
+            assert!(doc.tracks()[0].follows_original, "{role:?}");
+        }
     }
 
     /// 2 番目のトラックを `edit` で変えて新しい `Arc` に置いた版 (ほかのトラックの `Arc` は共有する)。
@@ -826,6 +954,10 @@ mod tests {
             }
         });
         assert_same_content_matches_eq(&doc, &other_next_note, false);
+        let not_following = with_second_track_edited(&doc, |track| {
+            track.follows_original = !track.follows_original
+        });
+        assert_same_content_matches_eq(&doc, &not_following, false);
     }
 
     #[test]
@@ -872,6 +1004,7 @@ mod tests {
         let doc = analyzed_document();
         assert_same_content_matches_eq(&doc, &doc.with_key(None), false);
         assert_same_content_matches_eq(&doc, &doc.with_auto_pitch(None), false);
+        assert_same_content_matches_eq(&doc, &doc.with_song_map(song_map_of(1, 2, 0.5)), false);
         let other_next_id = Document::from_parts(doc.tracks().to_vec(), TrackId(9));
         let same_next_id = Document::from_parts(doc.tracks().to_vec(), doc.next_track_id());
         assert_same_content_matches_eq(&doc, &other_next_id.with_key(doc.key()), false);

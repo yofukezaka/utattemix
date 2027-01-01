@@ -68,6 +68,8 @@ pub struct Track {
     pub offset: FrameOffset,
     /// 開始位置を手で決めたか (手の印)。
     pub offset_by_hand: bool,
+    /// `オリジナルと一緒に動かす`。 どの役割のトラックも持ち、分離の印のないオリジナルボーカルでだけ使う。
+    pub follows_original: bool,
     /// このトラックのキー。
     pub key: TrackKey,
     /// ボーカルの解析結果。 解析していないトラックと、解析結果を持てない役割 (`TrackRole::holds_analysis`) の

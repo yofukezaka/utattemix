@@ -246,6 +246,15 @@ fn t1_the_result_uses_the_name_and_the_offset_at_the_end() {
 
     assert_eq!(events, []);
     assert_eq!(tracks(h.session()), separated("new", 100));
+    // 原曲は手で動かしたので、加わる 2 本にも手の印が付く
+    let marks: Vec<bool> = h
+        .session()
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| track.offset_by_hand)
+        .collect();
+    assert_eq!(marks, [true; 3]);
     let calls = h.separator.separations();
     assert_eq!(calls.len(), 1);
     assert_eq!(

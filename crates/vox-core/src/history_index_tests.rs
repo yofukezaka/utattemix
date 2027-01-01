@@ -45,6 +45,7 @@ fn track_with(id: u64, phrases: Option<Vec<Arc<Phrase>>>) -> Arc<Track> {
         visible: true,
         offset: FrameOffset(0),
         offset_by_hand: false,
+        follows_original: true,
         key: TrackKey::default(),
         analysis: phrases.map(|phrases| VocalAnalysis {
             frames: AnalysisHash([0xab; 32]),

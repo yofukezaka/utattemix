@@ -21,9 +21,12 @@ use crate::recovery_tests::downgrade_to_v9;
 use crate::render_playback_tests::{
     RATE, Rig, TOTAL, analysis_frames_with, equal_manuals, phrases_with, raise,
 };
-use crate::test_support::{Capture, TempDir, load_and_wait};
+use crate::test_support::{Capture, TempDir, config, load_and_wait, wait_idle};
 use crate::timed_playback_tests::{expected_timed, marked, moved, moved_b, show_and_wait};
-use crate::{Command, CompareTarget, RateChoice, Session};
+use crate::{
+    Command, CompareTarget, ExistingDest, ExportChannels, ExportFormat, ExportSettings, RateChoice,
+    Session,
+};
 
 // ---- 治具 ----
 
@@ -852,4 +855,62 @@ fn t6_solo_on_an_original_track_does_not_silence_the_export() {
         0.25,
         "歌ってみたをミュートし、オリジナルをソロ",
     );
+}
+
+// ---- オリジナルの組を動かす (#497) ----
+
+#[test]
+fn t8_moving_the_group_does_not_change_the_export() {
+    let tmp = TempDir::new("export-mix-group");
+    let mut session = Session::new(config(tmp.cache_dir()));
+    for (role, value) in [
+        (TrackRole::Karaoke, 0.125),
+        (TrackRole::CoverVocal, 0.25),
+        (TrackRole::OriginalMix, 0.375),
+        (TrackRole::OriginalVocal, 0.5),
+    ] {
+        let path = tmp.write(&format!("{value}.wav"), &wav_f32(1, RATE, &[value; 1_000]));
+        load_and_wait(&mut session, role, &path);
+    }
+    let ids: Vec<TrackId> = session.document().tracks().iter().map(|t| t.id).collect();
+    for &track in &ids[2..] {
+        apply(&mut session, Command::SetMute { track, on: false });
+    }
+    let before = exported(&mut session, &tmp, "before.wav");
+
+    apply(
+        &mut session,
+        Command::SetOffset {
+            track: ids[2],
+            samples: FrameOffset(480),
+        },
+    );
+    let offsets: Vec<i64> = session
+        .document()
+        .tracks()
+        .iter()
+        .map(|t| t.offset.0)
+        .collect();
+    assert_eq!(offsets, [0, 0, 480, 480], "前提: 組の 2 本が動く");
+
+    let after = exported(&mut session, &tmp, "after.wav");
+    assert!(before == after, "書き出した WAV のバイト列が違う");
+}
+
+/// 書き出した WAV のバイト列。
+#[track_caller]
+fn exported(session: &mut Session, tmp: &TempDir, name: &str) -> Vec<u8> {
+    let settings = ExportSettings {
+        rate: RateChoice::MatchCoverVocal,
+        format: ExportFormat::Float32,
+        channels: ExportChannels::Stereo,
+    };
+    let prepared = session
+        .prepare_export(&settings, None)
+        .expect("内容を決められる");
+    let dest = tmp.path().join(name);
+    let started = session.start_export(prepared, dest.clone(), ExistingDest::Overwrite);
+    assert!(started.is_ok(), "書き出しを始められる");
+    wait_idle(session);
+    std::fs::read(dest).expect("書き出したファイルを読める")
 }

@@ -124,6 +124,7 @@ fn new_result(id: u64, role: TrackRole, byte: u8, name: &str, offset: i64) -> Tr
         visible: true,
         offset: FrameOffset(offset),
         offset_by_hand: false,
+        follows_original: true,
         key: TrackKey::default(),
         analysis: None,
     }
@@ -162,6 +163,77 @@ fn t1_adds_the_two_tracks_in_order_muted_at_the_same_offset() {
         "song（カラオケ）",
         480,
     ));
+    assert_eq!(tracks(&next), expected);
+}
+
+#[test]
+fn the_added_tracks_take_the_start_of_the_topmost_mix_even_when_separated_from_the_lower_one() {
+    let registry = registry("sep-top-mix");
+    let doc = added(song_document(), TrackRole::OriginalMix, SONG, "lower");
+    let doc = edited(&doc, TrackId(2), |t| t.offset = FrameOffset(960));
+    let command = Command::ApplySeparation {
+        track: TrackId(2),
+        source: hash(SONG),
+        vocals: hash(VOCALS),
+        instrumental: hash(INSTRUMENTAL),
+    };
+
+    let next = applied(&command, &doc, &registry);
+
+    let mut expected = tracks(&doc);
+    expected.push(new_result(
+        3,
+        TrackRole::OriginalVocal,
+        VOCALS,
+        "lower（ボーカル）",
+        480,
+    ));
+    expected.push(new_result(
+        4,
+        TrackRole::OriginalKaraoke,
+        INSTRUMENTAL,
+        "lower（カラオケ）",
+        480,
+    ));
+    assert_eq!(tracks(&next), expected);
+}
+
+#[test]
+fn the_added_tracks_take_the_hand_mark_of_the_mix_and_replaced_tracks_keep_theirs() {
+    let registry = registry("sep-mark");
+    let marked = |doc: &Document| {
+        edited(doc, TrackId(1), |t| {
+            t.offset = FrameOffset(960);
+            t.offset_by_hand = true;
+        })
+    };
+    let doc = marked(&song_document());
+
+    let next = applied(&command(VOCALS, INSTRUMENTAL), &doc, &registry);
+
+    let mut expected = tracks(&doc);
+    for (id, role, byte, name) in [
+        (2, TrackRole::OriginalVocal, VOCALS, "song（ボーカル）"),
+        (
+            3,
+            TrackRole::OriginalKaraoke,
+            INSTRUMENTAL,
+            "song（カラオケ）",
+        ),
+    ] {
+        expected.push(Track {
+            offset_by_hand: true,
+            ..new_result(id, role, byte, name, 960)
+        });
+    }
+    assert_eq!(tracks(&next), expected);
+
+    // 音源だけを替える反映では、位置も印も変わらない
+    let doc = marked(&separated_document(&registry));
+    let next = applied(&command(NEW_VOCALS, NEW_INSTRUMENTAL), &doc, &registry);
+    let mut expected = tracks(&doc);
+    expected[1].source = hash(NEW_VOCALS);
+    expected[2].source = hash(NEW_INSTRUMENTAL);
     assert_eq!(tracks(&next), expected);
 }
 

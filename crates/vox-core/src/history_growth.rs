@@ -24,11 +24,12 @@ use crate::history::History;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::project_session::build_project_data;
 use crate::registry::SourceRegistry;
+use crate::song_alignment_store::SongAlignmentStore;
 use crate::test_support::{TestRegistry, base_note, key_of, registry_with};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::{
     AlignmentOutcome, Command, Document, KeyMode, Migrations, NoteScaleKind, Seconds,
-    TimingCorrection, TimingRecordChange, VocalAlignment,
+    SongAlignmentRecord, TimingCorrection, TimingRecordChange, VocalAlignment,
 };
 
 // ---- 筋書きの文書 ----
@@ -304,6 +305,7 @@ pub(crate) struct GrowthRun {
     registry: TestRegistry,
     pitch_marks: PitchMarkStore,
     vocal_alignments: VocalAlignmentStore,
+    song_alignments: SongAlignmentStore,
     rng: u64,
     pushed: usize,
     counts: OperationCounts,
@@ -324,6 +326,7 @@ impl GrowthRun {
             scenario,
             pitch_marks: growth_pitch_mark_store(&document),
             vocal_alignments: growth_vocal_alignment_store(&document),
+            song_alignments: growth_song_alignment_store(&document),
             history: History::new(Arc::new(document)),
             registry,
             rng: SEED,
@@ -573,6 +576,7 @@ pub(crate) struct UiSnapshot {
     pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
     pub(crate) sources: Vec<Source>,
     pub(crate) vocal_alignments: Vec<VocalAlignment>,
+    pub(crate) song_alignments: Vec<SongAlignmentRecord>,
 }
 
 /// 本番と同じ呼び出しで写しを作る (`history.versions().to_vec()`、`AnalysisStore::referenced_by`、
@@ -583,11 +587,14 @@ pub(crate) struct UiSnapshot {
 /// 重複を除いた後のハッシュ (筋書きでは 2 つ) の `get` と `Arc` の複製にしか効かないので、版の数に比例する時間は変わらない。
 /// `VocalAlignmentStore::referenced_by` は持っている結果ごとに版のトラックを走査するので、結果を持つストア
 /// (`growth_vocal_alignment_store`) を渡す。
+/// `SongAlignmentStore::referenced_by` は、結果があれば版の全部のトラックの曲を 1 回集めるので、結果を持つストア
+/// (`growth_song_alignment_store`) を渡す。
 pub(crate) fn ui_snapshot(
     history: &History,
     registry: &SourceRegistry,
     pitch_marks: &PitchMarkStore,
     vocal_alignments: &VocalAlignmentStore,
+    song_alignments: &SongAlignmentStore,
 ) -> UiSnapshot {
     let versions = history.versions();
     UiSnapshot {
@@ -596,6 +603,7 @@ pub(crate) fn ui_snapshot(
         pitch_marks: pitch_marks.referenced_by(versions),
         sources: registry.all_sources(),
         vocal_alignments: vocal_alignments.referenced_by(versions),
+        song_alignments: song_alignments.referenced_by(versions, registry),
     }
 }
 
@@ -616,6 +624,23 @@ pub(crate) fn growth_vocal_alignment_store(doc: &Document) -> VocalAlignmentStor
         });
     }
     store
+}
+
+/// 曲の位置合わせを試した結果を 1 つ持つ保持の場所。 筋書きの版にオリジナルのトラックはないので写しには入らないが、
+/// 結果があるので版の走査は本番と同じに行う。
+pub(crate) fn growth_song_alignment_store(doc: &Document) -> SongAlignmentStore {
+    SongAlignmentStore::from_load(
+        doc.tracks()
+            .first()
+            .map(|track| SongAlignmentRecord {
+                song: track.source,
+                karaoke: track.source,
+                original: Seconds(0.0),
+                found: None,
+            })
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// 解析を持つトラックごとの組 (トラックのソースと解析のフレームの値のハッシュ) のピッチマークを持つ保持の場所。
@@ -680,6 +705,9 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
     let sources = run.registry.registry.all_sources();
     let referenced_pitch_marks = run.pitch_marks.referenced_by(versions);
     let referenced_vocal_alignments = run.vocal_alignments.referenced_by(versions);
+    let referenced_song_alignments = run
+        .song_alignments
+        .referenced_by(versions, &run.registry.registry);
     let schema_version = Migrations::default().current_version();
     let mut ui_snapshot_times = Vec::with_capacity(TIMING_RUNS);
     let mut build_times = Vec::with_capacity(TIMING_RUNS);
@@ -692,6 +720,7 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
             &run.registry.registry,
             &run.pitch_marks,
             &run.vocal_alignments,
+            &run.song_alignments,
         );
         ui_snapshot_times.push(start.elapsed());
         drop(std::hint::black_box(snapshot));
@@ -702,6 +731,7 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
             &sources,
             &referenced_pitch_marks,
             &referenced_vocal_alignments,
+            &referenced_song_alignments,
             ViewSettings::default(),
             Path::new("."),
         );
@@ -808,6 +838,7 @@ pub(crate) fn run_scenario(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vox_model::{SongMap, SongMapPoint};
 
     const MAIN: TrackId = TrackId(2);
     const HARMONY: TrackId = TrackId(3);
@@ -836,12 +867,15 @@ mod tests {
                 Arc::new(copy)
             })
             .collect();
-        Document::from_parts(tracks, doc.next_track_id())
+        let copy = Document::from_parts(tracks, doc.next_track_id())
             .with_song_key(*doc.song_key())
             .with_tempo(doc.tempo().clone())
             .with_analyzed_karaoke(doc.analyzed_karaoke())
             .with_auto_pitch(doc.auto_pitch().cloned())
-            .with_transpose_semitones(doc.transpose_semitones())
+            .with_transpose_semitones(doc.transpose_semitones());
+        doc.song_maps()
+            .iter()
+            .fold(copy, |copy, map| copy.with_song_map(map.clone()))
     }
 
     fn counts(doc: &Document, id: TrackId) -> (usize, usize) {
@@ -889,9 +923,17 @@ mod tests {
 
     #[test]
     fn history_memory_counts_unshared_copies_twice() {
-        let original = growth_document();
+        let points = [0.0, 1.0]
+            .map(|seconds| SongMapPoint {
+                source: Seconds(seconds),
+                mapped: Seconds(seconds * 2.0),
+            })
+            .to_vec();
+        let map = SongMap::new(SourceHash([1; 32]), SourceHash([2; 32]), points).expect("対応");
+        let original = growth_document().with_song_map(map);
         let first = Arc::new(deep_copy(&original));
         let second = Arc::new(deep_copy(&original));
+        assert_eq!(*first, original, "複製は中身が同じ");
         // 内容が等しくても、共有していなければ別々に数える
         assert_eq!(*first, *second);
         let one = history_memory(std::slice::from_ref(&first));
@@ -1104,6 +1146,7 @@ mod tests {
             &run.registry.registry,
             &run.pitch_marks,
             &run.vocal_alignments,
+            &run.song_alignments,
         );
         assert_eq!(snapshot.versions.len(), 6);
         for (copy, original) in snapshot.versions.iter().zip(run.history().versions()) {
@@ -1115,6 +1158,8 @@ mod tests {
         assert!(snapshot.analysis.is_empty());
         // 歌ってみたボーカルの 2 つのトラックの、試した結果を含む
         assert_eq!(snapshot.vocal_alignments.len(), 2);
+        // 版にオリジナルのトラックはないので、曲の試した結果は含まない
+        assert!(snapshot.song_alignments.is_empty());
     }
 
     #[test]

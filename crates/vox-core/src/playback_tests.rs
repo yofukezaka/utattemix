@@ -19,7 +19,9 @@ use crate::audio_settings::{BufferChoice, DeviceChoice, RateChoice, RateFallback
 use crate::playback::Notice;
 use crate::session::{Session, SessionEvent};
 use crate::settings_store::SettingsFs;
-use crate::test_support::{FakeSettingsFs, TempDir, config, load_and_wait, settings_dir_beside};
+use crate::test_support::{
+    FakeSettingsFs, TempDir, config, load_and_wait, mark_hash_from, settings_dir_beside,
+};
 use crate::{Command, FrameOffset, ObserverHook, Seconds, TrackId, TrackRole};
 use vox_testkit::wav_f32;
 
@@ -3627,4 +3629,56 @@ fn a2_playback_after_release_matches_always_building() {
         assert!(reused.iter().any(|value| value.abs() > 0.1), "{dragged}");
         assert_eq!(bit_patterns(&reused), bit_patterns(&fresh), "{dragged}");
     }
+}
+
+// ---- オリジナルの組のドラッグ (#497) ----
+
+#[test]
+fn t8_dragging_a_group_while_playing_reuses_every_resampler() {
+    let mut rig = Rig::new();
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+    // 長さを変えて別の音源にする (重なる所の値は同じ)
+    let mix = rig.load(TrackRole::OriginalMix, 48000, &numbered(48000));
+    let vocal = rig.load(TrackRole::OriginalVocal, 48000, &numbered(48001));
+    let instrumental = rig.load(TrackRole::OriginalKaraoke, 48000, &numbered(48002));
+    let tracks = [mix, vocal, instrumental];
+    let sources: Vec<_> = rig
+        .session
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| track.source)
+        .collect();
+    for separated in &sources[1..] {
+        mark_hash_from(rig.session.registry_mut_for_test(), *separated, sources[0]);
+    }
+    for track in tracks {
+        assert!(rig.session.apply(Command::SetMute { track, on: false }));
+    }
+    rig.session.play();
+    frames(&mut rig, 4);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 3);
+    let baseline = built(&rig);
+
+    assert!(rig.session.begin_transaction());
+    for samples in [441, 882, 1323] {
+        let sent = pushed(&rig);
+        rig.session
+            .update_transaction_from_base(set_offset(mix, samples));
+        // 更新が送るのは、1 本につき使い回しの指示 1 つ。 予備の補充は、この後の毎フレームの処理が送る
+        assert_eq!(pushed(&rig), sent + 3, "{samples}");
+        frames(&mut rig, 3);
+        assert_eq!(built(&rig), baseline, "{samples}");
+    }
+    assert!(rig.session.commit_transaction());
+    frames(&mut rig, 3);
+    assert_eq!(built(&rig), baseline);
+
+    // 出力の 0.25 秒 (フレーム 11025) から 768 フレーム後は、48000 Hz の時刻で 12835.92。 1323 サンプル後ろへ
+    // 動いた 3 本は、どれも元音源の 11512.92 フレーム目 (値は 11513.92 / 65536) を鳴らし、和は 0.52706。
+    // 1 本でも動いていなければ、和は 0.02 大きい
+    rig.session.seek(Seconds(0.25));
+    let out = frames(&mut rig, 4);
+    assert!((out[768] - 0.52706).abs() < 0.002, "{}", out[768]);
 }

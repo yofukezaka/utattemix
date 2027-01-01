@@ -35,7 +35,10 @@ use crate::{
     ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent, TrackId, TrackRole,
     ViewSettings,
 };
-use vox_model::{GeneratedFrom, SourceHash};
+use vox_model::{
+    Document, FrameOffset, GeneratedFrom, SongAlignmentFound, SongAlignmentRecord, SongMap,
+    SongMapPoint, SourceHash, Track,
+};
 use vox_testkit::{wav_f32, wav_pcm16};
 
 // ---- 治具 ----
@@ -386,6 +389,120 @@ pub(crate) fn save_failed(path: &Path, error: SaveError) -> SessionEvent {
         path: path.to_path_buf(),
         error,
     }
+}
+
+// ---- T11: 組の開始位置、連動、曲の時間の対応、試した結果の保存 ----
+
+/// 原曲 2 曲 (T1、T3)、別に用意したボーカル (T2)、カラオケ (T4) の 4 本を読み込んだ音源で持つ 2 つの版
+/// (開始位置と曲 1 の対応が違う。 後の版は連動がオフ) と、試した結果 (曲 1 は合った、曲 3 の原曲は合わない、
+/// 3 つ目はどの版にもない曲)。
+pub(crate) fn song_project(rig: &mut Rig) -> (Document, Document, [SongAlignmentRecord; 3]) {
+    for (index, name) in ["mix.wav", "vocal.wav", "mix2.wav", "karaoke.wav"]
+        .into_iter()
+        .enumerate()
+    {
+        let value = 0.125 * (index + 1) as f32;
+        rig.add_file(name, &wav_f32(1, 48000, &[value; 480]));
+    }
+    let loaded = (**rig.session.document()).clone();
+    let sources: Vec<SourceHash> = loaded.tracks().iter().map(|track| track.source).collect();
+    let version = |offsets: [i64; 4], follows: bool, shift: f64| {
+        let roles = [
+            TrackRole::OriginalMix,
+            TrackRole::OriginalVocal,
+            TrackRole::OriginalMix,
+            TrackRole::Karaoke,
+        ];
+        let tracks = loaded
+            .tracks()
+            .iter()
+            .zip(roles)
+            .zip(offsets)
+            .map(|((track, role), offset)| {
+                Arc::new(Track {
+                    role,
+                    offset: FrameOffset(offset),
+                    follows_original: role != TrackRole::OriginalVocal || follows,
+                    ..(**track).clone()
+                })
+            })
+            .collect();
+        let points = [(0.0, 0.0), (1.0, 1.0 + shift)]
+            .map(|(source, mapped)| SongMapPoint {
+                source: Seconds(source),
+                mapped: Seconds(mapped),
+            })
+            .to_vec();
+        let map = SongMap::new(sources[0], sources[3], points).expect("対応");
+        Document::from_parts(tracks, loaded.next_track_id()).with_song_map(map)
+    };
+    let before = version([10, 20, 30, 40], true, 0.25);
+    let after = version([480, 960, -240, 24000], false, 0.5);
+    let record = |song, original, found| SongAlignmentRecord {
+        song,
+        karaoke: sources[3],
+        original: Seconds(original),
+        found,
+    };
+    let records = [
+        record(
+            sources[0],
+            -1.25,
+            Some(SongAlignmentFound {
+                position: Seconds(0.1),
+                partial: true,
+                tempo_differs: false,
+            }),
+        ),
+        record(sources[2], 0.5, None),
+        record(SourceHash([0xee; 32]), 1.0, None),
+    ];
+    (before, after, records)
+}
+
+/// 曲 `records` の結果。
+pub(crate) fn song_results(
+    session: &Session,
+    records: &[SongAlignmentRecord; 3],
+) -> [Option<SongAlignmentRecord>; 3] {
+    records
+        .each_ref()
+        .map(|record| session.song_alignment(&record.song).cloned())
+}
+
+#[test]
+fn t11_song_results_are_saved_for_the_songs_of_the_history_and_do_not_make_it_unsaved() {
+    let mut rig = Rig::new();
+    let (before, after, records) = song_project(&mut rig);
+    rig.session.reset_for_test(before.clone());
+    rig.session.push_version_for_test(after.clone());
+    let dir = rig.dir("song.voxproj");
+    assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+    assert!(!rig.session.is_dirty());
+
+    for record in &records {
+        rig.session.set_song_alignment(record.clone());
+    }
+    assert!(
+        !rig.session.is_dirty(),
+        "結果を入れただけでは未保存にならない"
+    );
+    let all = records.clone().map(Some);
+    assert_eq!(song_results(&rig.session, &records), all);
+    assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+    let written = read_json(&dir, "project.json");
+    assert_eq!(written["song_alignments"].as_array().map(Vec::len), Some(2));
+
+    assert!(rig.session.new_project());
+    assert_eq!(song_results(&rig.session, &records), [None, None, None]);
+
+    assert_eq!(project_events(&rig.open(&dir)), vec![opened(&dir)]);
+    let stored = [Some(records[0].clone()), Some(records[1].clone()), None];
+    assert_eq!(**rig.session.document(), after);
+    assert_eq!(song_results(&rig.session, &records), stored);
+    assert!(rig.session.undo());
+    assert_eq!(**rig.session.document(), before);
+    assert_eq!(song_results(&rig.session, &records), stored);
 }
 
 // ---- 保存: S1、S10、S5、S44、S24、S39 ----
@@ -1181,7 +1298,7 @@ fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
     rewrite_json(&s4, "project.json", |json| {
-        json["schema_version"] = 13.into()
+        json["schema_version"] = 14.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();
@@ -2495,11 +2612,11 @@ fn identity_migration(value: Value) -> Value {
     value
 }
 
-/// 既定の移行より 1 つ新しい版 (版 13) を持つ移行関数 (`project.json` と `history.bin` に 12 個ずつ。 既定の現在の版は 12)。
+/// 既定の移行より 1 つ新しい版 (版 14) を持つ移行関数 (`project.json` と `history.bin` に 13 個ずつ。 既定の現在の版は 13)。
 pub(crate) fn newer_than_default_migrations() -> Migrations {
     Migrations {
-        project: vec![identity_migration; 12],
-        history: vec![identity_migration; 12],
+        project: vec![identity_migration; 13],
+        history: vec![identity_migration; 13],
     }
 }
 
@@ -2520,7 +2637,7 @@ fn rewrite_version(dir: &Path, version: u32) {
 }
 
 #[test]
-fn p1_the_default_session_saves_schema_version_12_in_both_files() {
+fn p1_the_default_session_saves_schema_version_13_in_both_files() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
 
@@ -2528,15 +2645,15 @@ fn p1_the_default_session_saves_schema_version_12_in_both_files() {
 
     assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
     let dir = rig.dir("song.voxproj");
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], 12);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 13);
     assert_eq!(
         history_header(&dir),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 12, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 13, 0, 0, 0]
     );
 }
 
 #[test]
-fn p2_a_session_with_migrations_newer_than_the_default_saves_version_13_and_opens_it_again() {
+fn p2_a_session_with_migrations_newer_than_the_default_saves_version_14_and_opens_it_again() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2544,10 +2661,10 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_13_and_open
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    assert_eq!(read_json(&s4, "project.json")["schema_version"], 13);
+    assert_eq!(read_json(&s4, "project.json")["schema_version"], 14);
     assert_eq!(
         history_header(&s4),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 13, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
     );
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
@@ -2559,7 +2676,7 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_13_and_open
 }
 
 #[test]
-fn p2_version_12_is_migrated_and_version_14_is_newer() {
+fn p2_version_13_is_migrated_and_version_15_is_newer() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2567,7 +2684,7 @@ fn p2_version_12_is_migrated_and_version_14_is_newer() {
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    rewrite_version(&s4, 12);
+    rewrite_version(&s4, 13);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(project_events(&events), vec![opened(&s4)]);
@@ -2575,7 +2692,7 @@ fn p2_version_12_is_migrated_and_version_14_is_newer() {
     assert!(rig.session.undo());
     assert_eq!(rig.volume(), 2.0);
 
-    rewrite_version(&s4, 14);
+    rewrite_version(&s4, 15);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(
@@ -3092,8 +3209,8 @@ pub(crate) mod f030 {
         let dir = rig.dir("timing.voxproj");
         assert_eq!(rig.save(&dir), vec![saved(&dir)]);
 
-        assert_eq!(read_json(&dir, "project.json")["schema_version"], 12);
-        assert_eq!(history_header(&dir)[8..], [12, 0, 0, 0]);
+        assert_eq!(read_json(&dir, "project.json")["schema_version"], 13);
+        assert_eq!(history_header(&dir)[8..], [13, 0, 0, 0]);
         let reader = opened_in_new_session(&dir);
         assert_eq!(spans(&reader), written);
     }

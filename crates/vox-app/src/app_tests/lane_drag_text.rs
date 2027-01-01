@@ -25,7 +25,7 @@ fn lane_text_shapes(fixture: &Fixture) -> Vec<TextShape> {
         .collect()
 }
 
-fn lane_texts(fixture: &Fixture) -> Vec<String> {
+pub(super) fn lane_texts(fixture: &Fixture) -> Vec<String> {
     lane_text_shapes(fixture)
         .iter()
         .map(|shape| shape.galley.text().to_string())

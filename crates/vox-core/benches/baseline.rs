@@ -186,6 +186,7 @@ fn project_of(versions: usize, tracks: usize) -> (ProjectData, HistoryData) {
                 visible: true,
                 offset: FrameOffset(0),
                 offset_by_hand: false,
+                follows_original: true,
                 key: TrackKey::default(),
                 analysis: None,
             })
@@ -205,6 +206,7 @@ fn project_of(versions: usize, tracks: usize) -> (ProjectData, HistoryData) {
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
         vocal_alignments: Vec::new(),
+        song_alignments: Vec::new(),
     };
     let history = HistoryData {
         versions: history_versions,

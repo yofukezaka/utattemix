@@ -25,9 +25,10 @@ use vox_io::{
 };
 use vox_model::{
     AlignmentOutcome, AnalysisFrames, AnalysisHash, Document, FrameOffset, Grid, NoteId,
-    PitchMarks, PitchMarksHash, SEPARATION_MODELS, Seconds, SeparationModel, SourceFrame,
-    SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole, TrackTimebase,
-    ViewSettings, VocalAlignment, VocalAnalysis, settle_quantizes, track_name_from_file_name,
+    PitchMarks, PitchMarksHash, SEPARATION_MODELS, Seconds, SeparationModel, SongAlignmentRecord,
+    SourceFrame, SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole,
+    TrackTimebase, ViewSettings, VocalAlignment, VocalAnalysis, settle_quantizes,
+    track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -56,6 +57,7 @@ use crate::model_download_job::ModelDownloadResult;
 use crate::model_transport::ModelTransport;
 use crate::note_edit::without_quantizes;
 use crate::onset_plan::{OnsetPlan, plan_onset};
+use crate::original_group::started_song;
 use crate::peaks::WaveformPeaks;
 use crate::pitch_correction::PitchStrength;
 use crate::pitch_mark_job::PitchMarkJob;
@@ -76,6 +78,7 @@ use crate::segment_planner::RenderStores;
 use crate::separation_job::{HeldSeparation, SeparationFailure, SeparationOrder};
 use crate::separation_models::SeparationState;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
+use crate::song_alignment_store::SongAlignmentStore;
 use crate::source_cleanup::{CleanupThread, SourceCleanup};
 use crate::source_holds::{RegisteredPlaces, SourceHold, SourceHolds};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
@@ -325,6 +328,7 @@ fn autosave_snapshot(
     analysis: &AnalysisStore,
     pitch_marks: &PitchMarkStore,
     vocal_alignments: &VocalAlignmentStore,
+    song_alignments: &SongAlignmentStore,
     view: ViewSettings,
     project_path: Option<&Path>,
     relink_count: u64,
@@ -341,6 +345,7 @@ fn autosave_snapshot(
         analysis: analysis.referenced_by(history.versions()),
         pitch_marks: pitch_marks.referenced_by(history.versions()),
         vocal_alignments: vocal_alignments.referenced_by(history.versions()),
+        song_alignments: song_alignments.referenced_by(history.versions(), registry),
         registry_sources: registry.all_sources(),
         sources: autosave_sources(history, registry, origin),
         source_fs: Arc::clone(source_fs),
@@ -420,6 +425,9 @@ pub struct Session {
     /// 「未保存の変更あり」・自動保存の契機は変わらない。 `install` が差し替え、歌ってみたボーカルの追加が
     /// 同じ識別子の結果を消す。
     vocal_alignments: VocalAlignmentStore,
+    /// 曲の位置合わせを試した結果の保持の場所。 `vocal_alignments` と同じ扱いで、`install` が差し替え、その曲が始まる
+    /// トラックの追加が前の結果を消す。
+    song_alignments: SongAlignmentStore,
     /// ステータス表示の、歌い出しの探索の結果の行 (トラックごとに 1 つ、出た順)。 ユーザーがドキュメントを変える操作
     /// (元に戻す・やり直すを含む) と差し替えで空にし、読み込み・解析・判定・探索の反映では消さない。
     alignment_reports: Vec<AlignmentReport>,
@@ -625,6 +633,7 @@ impl Session {
             render_stores: RenderStores::default(),
             transpose_memo: RefCell::default(),
             vocal_alignments: VocalAlignmentStore::default(),
+            song_alignments: SongAlignmentStore::default(),
             alignment_reports: Vec::new(),
             held_alignments: Vec::new(),
             waiting_alignments: HashSet::new(),
@@ -1054,6 +1063,16 @@ impl Session {
         self.vocal_alignments.get(track, source)
     }
 
+    /// 曲の位置合わせを試した結果を持つ。 同じ曲の結果は置き換える。 版は増えず、「未保存の変更あり」も変わらない。
+    pub fn set_song_alignment(&mut self, record: SongAlignmentRecord) {
+        self.song_alignments.set(record);
+    }
+
+    /// 曲 `song` の位置合わせを試した結果。
+    pub fn song_alignment(&self, song: &SourceHash) -> Option<&SongAlignmentRecord> {
+        self.song_alignments.get(song)
+    }
+
     /// コマンドを適用して、新しい版を履歴に積む。 ドキュメントが変わらなければ (拒んだ場合と、同じ値の設定)
     /// 版を変えず `false` を返す。 新しいコマンドを積むと、Redo の履歴は捨てる。
     ///
@@ -1105,6 +1124,12 @@ impl Session {
         if let Command::AddTrack { role, source, .. } = cmd {
             let added = old.next_track_id();
             self.deferred_events.push(SessionEvent::TrackAdded(added));
+            // 曲が始まるトラックを加えたら、その曲の前の試した結果を消す (元に戻す・やり直すは、ここを通らない)
+            if let Some(track) = new.tracks().iter().find(|track| track.id == added)
+                && let Some(song) = started_song(&old, &self.registry, track)
+            {
+                self.song_alignments.remove(&song);
+            }
             // 解析結果を持てる役割のトラックを加えたら、そのトラックを自動で解析する
             if role.holds_analysis() {
                 // 追加を元に戻した後は同じ識別子が使われるので、前のトラックの試した結果を消す
@@ -2724,6 +2749,9 @@ impl Session {
                 .pitch_marks
                 .referenced_by(self.history.versions()),
             vocal_alignments: self.vocal_alignments.referenced_by(self.history.versions()),
+            song_alignments: self
+                .song_alignments
+                .referenced_by(self.history.versions(), &self.registry),
             sources,
             view,
             base_dir,
@@ -3087,6 +3115,7 @@ impl Session {
             AnalysisStore::default(),
             PitchMarkStore::default(),
             VocalAlignmentStore::default(),
+            SongAlignmentStore::default(),
             None,
         );
         true
@@ -3150,6 +3179,7 @@ impl Session {
             analysis,
             pitch_marks,
             vocal_alignments,
+            song_alignments,
             reading,
             unread_in_first_dir,
         } = *bundle;
@@ -3165,6 +3195,7 @@ impl Session {
                     analysis,
                     pitch_marks,
                     vocal_alignments,
+                    song_alignments,
                     project_path.clone(),
                 );
                 self.recovered_dirty = true;
@@ -3191,6 +3222,7 @@ impl Session {
                     analysis,
                     pitch_marks,
                     vocal_alignments,
+                    song_alignments,
                     Some(dir.clone()),
                 );
                 self.add_recent_project(&dir);
@@ -3224,6 +3256,7 @@ impl Session {
         analysis: AnalysisStore,
         pitch_marks: PitchMarkStore,
         vocal_alignments: VocalAlignmentStore,
+        song_alignments: SongAlignmentStore,
         project_path: Option<PathBuf>,
     ) {
         // 読み込み・再リンク・解析・判定・歌い出しの探索・分離のジョブはキャンセルする (差し替えた後のドキュメントに
@@ -3281,6 +3314,7 @@ impl Session {
         self.render_stores.analysis = analysis;
         self.render_stores.pitch_marks = pitch_marks;
         self.vocal_alignments = vocal_alignments;
+        self.song_alignments = song_alignments;
         // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
         self.pitch_marks_failed.clear();
         // 判定が最後まで動いたことは、開き直したら忘れる
@@ -3322,6 +3356,7 @@ impl Session {
             registry,
             render_stores,
             vocal_alignments,
+            song_alignments,
             project_path,
             autosave_view,
             relink_count,
@@ -3339,6 +3374,7 @@ impl Session {
                 &render_stores.analysis,
                 &render_stores.pitch_marks,
                 vocal_alignments,
+                song_alignments,
                 *autosave_view,
                 project_path.as_deref(),
                 relinks,
@@ -3633,6 +3669,7 @@ impl Session {
             registry,
             render_stores,
             vocal_alignments,
+            song_alignments,
             project_path,
             autosave_view,
             relink_count,
@@ -3652,6 +3689,7 @@ impl Session {
                 &render_stores.analysis,
                 &render_stores.pitch_marks,
                 vocal_alignments,
+                song_alignments,
                 *autosave_view,
                 project_path.as_deref(),
                 *relink_count,

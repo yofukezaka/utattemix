@@ -13,6 +13,8 @@ use vox_model::{
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
+use crate::original_group::{add_track, is_prepared_original_vocal, move_group, original_group};
+use crate::originals_placement::{OriginalsPlacement, place_originals};
 use crate::pitch_correction::{self, ManualEdits, PitchStrength};
 use crate::registry::SourceRegistry;
 use crate::separation_result;
@@ -52,6 +54,9 @@ pub struct TimingCorrection {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// トラックを一覧の末尾に加える。 読み込みの完了で使う最初のコマンド。
+    ///
+    /// 入る組 (`original_group`) の曲のトラックがすでにあれば、組の開始位置に加え、曲が決まるトラックには手の印を写す。
+    /// なければ開始位置 0 で、曲が始まるときはその曲の前の対応を消す (`add_track`)。
     AddTrack {
         role: TrackRole,
         source: SourceHash,
@@ -96,8 +101,22 @@ pub enum Command {
         track: TrackId,
         visible: bool,
     },
-    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。 値が変わるときは、手の印を付ける
-    /// (歌ってみたボーカルはそのトラック、使うカラオケはすべての歌ってみたボーカル)。
+    /// 別に用意したボーカル (分離の印のないオリジナルボーカル) を、オリジナル音源と一緒に動かすか。 位置と手の印は
+    /// 変えない。 別に用意したボーカル以外のトラックと、今と同じ値では、何も変えない。
+    SetFollowsOriginal {
+        track: TrackId,
+        on: bool,
+    },
+    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。 渡したトラックの値が変わらなければ、何も
+    /// 変えない。 値が変わるときは、手の印を付ける。
+    ///
+    /// 歌ってみたボーカルとカラオケは、そのトラックだけを動かす。 手の印は、歌ってみたボーカルはそのトラックに、
+    /// 使うカラオケはすべての歌ってみたボーカルに付ける。
+    ///
+    /// オリジナルのトラックは、組 (`original_group`) の全部を、秒で同じ量だけ動かす。 各トラックは自分のレートで
+    /// 最も近いサンプルに丸め、組の 1 本が限度に当たる量で組の全部を止める。 組のどれかの音源が登録簿になければ、
+    /// 何も変えない。 手の印は、組のオリジナル音源と分離の印のあるものの全部と、渡したトラックに付ける
+    /// (丸めで位置が動かないトラックを含む)。
     SetOffset {
         track: TrackId,
         samples: FrameOffset,
@@ -380,12 +399,18 @@ pub enum Command {
         key: TrackKey,
     },
     /// 分離の結果を反映する。 `track` と `source` は分離を始めたときのオリジナル音源のトラックと音源で、組が版になければ
-    /// 拒む。 役割ごとに、前の結果のトラックは音源だけを替え、なければオリジナル音源と同じ開始位置のトラックを加える。
+    /// 拒む。 役割ごとに、前の結果のトラックは音源だけを替え (位置も手の印も変えない)、なければトラックを加える。 加える
+    /// トラックの開始位置と手の印は、読み込みで加えるときと同じ規則 (`AddTrack`) で、2 本とも反映の前の版で決める。
     ApplySeparation {
         track: TrackId,
         source: SourceHash,
         vocals: SourceHash,
         instrumental: SourceHash,
+    },
+    /// 曲の組の開始位置と曲の時間の対応を、まとめて入れる (`place_originals`)。 入れられないときは何も変えない
+    /// (理由は、適用の前に `place_originals` で分かる)。 手の印は変えない。
+    AlignOriginals {
+        placement: OriginalsPlacement,
     },
 }
 
@@ -394,7 +419,8 @@ impl Command {
     /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドと上書きの 2 つのコマンド、
     /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、移調量の手の値の 2 つのコマンド、判定の反映、
     /// トラックのキーの変更、開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動
-    /// (`AlignVocalOffset`)、分離の結果の反映 (`ApplySeparation`) は `None` (トランザクションが受けない)。
+    /// (`AlignVocalOffset`)、分離の結果の反映 (`ApplySeparation`)、位置と対応を入れる (`AlignOriginals`) は `None`
+    /// (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -426,7 +452,8 @@ impl Command {
             | Command::AlignVocalOffset { .. }
             | Command::ResetNoteTimings { .. }
             | Command::ResetNotesToAnalysis { .. }
-            | Command::ApplySeparation { .. } => None,
+            | Command::ApplySeparation { .. }
+            | Command::AlignOriginals { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -435,6 +462,7 @@ impl Command {
             | Command::SetMute { track, .. }
             | Command::SetSolo { track, .. }
             | Command::SetVisible { track, .. }
+            | Command::SetFollowsOriginal { track, .. }
             | Command::SetOffset { track, .. }
             | Command::SetNoteCenters { track, .. }
             | Command::SetNoteScale { track, .. }
@@ -445,14 +473,15 @@ impl Command {
     }
 
     /// このコマンドで版が変わったときに、ステータス表示の歌い出しの結果の行を消すか。 ユーザーの操作は消し、
-    /// 読み込みと、解析・判定・探索・分離の反映では残す。 種類を足したら、どちらかをここで決める (すべての種類を並べる)。
+    /// 読み込みと、解析・判定・探索・分離・位置合わせの反映では残す。 種類を足したら、どちらかをここで決める (すべての種類を並べる)。
     pub(crate) fn clears_alignment_reports(&self) -> bool {
         match self {
             Command::AddTrack { .. }
             | Command::ApplyAnalysis { .. }
             | Command::ApplyKaraokeAnalysis { .. }
             | Command::AlignVocalOffset { .. }
-            | Command::ApplySeparation { .. } => false,
+            | Command::ApplySeparation { .. }
+            | Command::AlignOriginals { .. } => false,
             Command::RemoveTrack { .. }
             | Command::SetName { .. }
             | Command::SetVolume { .. }
@@ -462,6 +491,7 @@ impl Command {
             | Command::SetMute { .. }
             | Command::SetSolo { .. }
             | Command::SetVisible { .. }
+            | Command::SetFollowsOriginal { .. }
             | Command::SetOffset { .. }
             | Command::SetNoteCenters { .. }
             | Command::ResetNoteCenters { .. }
@@ -503,7 +533,7 @@ impl Command {
                 if name.is_empty() || registry.get(source).is_none() {
                     return None;
                 }
-                Some(doc.with_track_added(*role, *source, name.clone()))
+                add_track(doc, doc, registry, *role, *source, name.clone())
             }
             Command::RemoveTrack { track } => doc.with_track_removed(*track, |target| {
                 tempo_edit::track_offset_seconds(target, registry)
@@ -542,6 +572,14 @@ impl Command {
             Command::SetSolo { track, on } => change(doc, *track, |t| t.solo = *on),
             Command::SetVisible { track, visible } => change(doc, *track, |t| t.visible = *visible),
             Command::SetOffset { track, samples } => set_offset(doc, registry, *track, *samples),
+            Command::AlignOriginals { placement } => place_originals(doc, registry, placement).ok(),
+            Command::SetFollowsOriginal { track, on } => {
+                let target = doc.tracks().iter().find(|t| t.id == *track)?;
+                if !is_prepared_original_vocal(target, registry) {
+                    return None;
+                }
+                change(doc, *track, |t| t.follows_original = *on)
+            }
             Command::AlignVocalOffset {
                 track,
                 source,
@@ -1104,7 +1142,8 @@ fn change(doc: &Document, id: TrackId, edit: impl FnOnce(&mut Track)) -> Option<
     doc.with_track_replaced(new)
 }
 
-/// 開始位置補正を手で変える。 範囲に収めた後の値が今と同じなら何も変えない (`None`)。
+/// 開始位置補正を手で変える。 オリジナルのトラックは組の全部を動かす (`move_group`)。 ほかは、範囲に収めた後の値が
+/// 今と同じなら何も変えない (`None`)。
 /// 値が変わるときは、歌ってみたボーカルならそのトラックに、使うカラオケならすべての歌ってみたボーカルに手の印を付ける
 /// (ボーカルとの位置の関係を手で決めたことになる)。
 fn set_offset(
@@ -1114,8 +1153,11 @@ fn set_offset(
     samples: FrameOffset,
 ) -> Option<Document> {
     let limit = offset_limit(doc, registry, id)?;
-    let samples = samples.clamp(FrameOffset(-limit.0), limit);
     let target = doc.tracks().iter().find(|track| track.id == id)?;
+    if let Some(group) = original_group(doc, registry, target) {
+        return move_group(doc, registry, group, target, samples);
+    }
+    let samples = samples.clamp(FrameOffset(-limit.0), limit);
     if target.offset == samples {
         return None;
     }
@@ -1532,13 +1574,11 @@ mod tests {
     }
 
     #[test]
-    fn m9_the_other_karaoke_and_the_original_tracks_mark_nothing() {
+    fn m9_the_other_karaoke_marks_nothing() {
         let reg = registry_with("m9-others", &[(1, 48000, 10)]);
         let doc = mark_document(hash(1));
-        for track in [TrackId(4), TrackId(5), TrackId(6), TrackId(7)] {
-            let new = applied(&offset_of(track, 1), &doc, &reg);
-            assert_eq!(marks(&new), [false; 7], "{track:?}");
-        }
+        let new = applied(&offset_of(TrackId(4), 1), &doc, &reg);
+        assert_eq!(marks(&new), [false; 7]);
     }
 
     #[test]
