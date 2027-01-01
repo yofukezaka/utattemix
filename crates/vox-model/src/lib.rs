@@ -19,6 +19,7 @@ mod tempo;
 mod time;
 mod time_map;
 mod track;
+mod transpose;
 mod view;
 mod vocal_alignment;
 
@@ -57,6 +58,7 @@ pub use track::{
     OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Track, TrackId, TrackRole, VOLUME_DB_MAX,
     VOLUME_DB_MIN, track_name_from_file_name,
 };
+pub use transpose::TransposeSemitones;
 pub use view::{
     INSPECTOR_WIDTH_MAX, INSPECTOR_WIDTH_MIN, PIXELS_PER_SECOND_MAX, PIXELS_PER_SECOND_MIN,
     PanelVisibility, TRACK_LIST_WIDTH_MAX, TRACK_LIST_WIDTH_MIN, ViewSettings,

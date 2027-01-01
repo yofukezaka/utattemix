@@ -95,7 +95,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (11) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (12) までの移行関数を持つ。
 ///
 /// 版 6 → 版 7 の移行関数は恒等である。 版 7 は音符の時刻から開始位置補正を外した版で、その読み替えは JSON の移行ではなく、
 /// モデルへの変換 (`project_format` の `track_from_json`) が、ファイルの版が 7 未満のときに行う。 `history.bin` の JSON は
@@ -112,6 +112,9 @@ pub type MigrationFn = fn(Value) -> Value;
 /// 版 10 → 版 11 は、`project.json` も `history.bin` も中身を変えない。 違うのは、`analysis` に値を持てる役割である
 /// (版 10 以下は歌ってみたボーカルだけ、版 11 はオリジナルボーカルも)。 判定は、モデルへの変換 (`project_format` の
 /// `track_from_json`) が、移行する前のファイルの版で行う。
+///
+/// 版 11 → 版 12 は、`project.json` の `document` と `history.bin` の `versions[]` の各項目に、移調量の手の値なし
+/// (`transpose_semitones: null`) を足す。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -134,6 +137,7 @@ impl Default for Migrations {
                 migrate_project_v8_to_v9,
                 migrate_project_v9_to_v10,
                 migrate_project_v10_to_v11,
+                migrate_project_v11_to_v12,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
@@ -146,6 +150,7 @@ impl Default for Migrations {
                 migrate_history_v8_to_v9,
                 migrate_history_v9_to_v10,
                 migrate_history_v10_to_v11,
+                migrate_history_v11_to_v12,
             ],
         }
     }
@@ -492,6 +497,31 @@ pub fn migrate_project_v10_to_v11(value: Value) -> Value {
 
 /// `history.bin` の JSON の版 10 → 版 11。 恒等 (`project.json` と同じ)。
 pub fn migrate_history_v10_to_v11(value: Value) -> Value {
+    value
+}
+
+/// 版の項目 (`project.json` の `document` と `history.bin` の `versions[]`) に、移調量の手の値なし
+/// (`transpose_semitones: null`) を置く (版 11 では未知のキーだった `transpose_semitones` があれば `null` に置き換える)。
+/// オブジェクト以外は変えない (読む側が不正として扱う)。
+fn set_transpose_semitones_null(version: &mut Value) {
+    if let Some(object) = version.as_object_mut() {
+        object.insert("transpose_semitones".to_string(), Value::Null);
+    }
+}
+
+/// `project.json` の版 11 → 版 12。
+pub fn migrate_project_v11_to_v12(mut value: Value) -> Value {
+    if let Some(document) = value.get_mut("document") {
+        set_transpose_semitones_null(document);
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 11 → 版 12。 フレーズとトラックは変えない。
+pub fn migrate_history_v11_to_v12(mut value: Value) -> Value {
+    if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
+        versions.iter_mut().for_each(set_transpose_semitones_null);
+    }
     value
 }
 

@@ -841,6 +841,7 @@ mod tests {
             .with_tempo(doc.tempo().clone())
             .with_analyzed_karaoke(doc.analyzed_karaoke())
             .with_auto_pitch(doc.auto_pitch().cloned())
+            .with_transpose_semitones(doc.transpose_semitones())
     }
 
     fn counts(doc: &Document, id: TrackId) -> (usize, usize) {
