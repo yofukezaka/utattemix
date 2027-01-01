@@ -62,7 +62,7 @@
 
 決まりは design doc の `### 契約: 保存形式の版 12` を正本とする。
 
-- 版 11 からの移行では、`project.json` の `document` と `history.bin` の `versions[]` の各項目に `"transpose_semitones": null` を置く。 今の `set_key_and_auto_pitch_null` (`crates/vox-io/src/project.rs` 459 行) と同じ形である。 トラックとフレーズは変えない
+- 版 11 からの移行では、`project.json` の `document` と `history.bin` の `versions[]` の各項目に `"transpose_semitones": null` を置く。 今の `set_key_and_auto_pitch_null` (`crates/vox-io/src/project.rs`) と同じ形である。 トラックとフレーズは変えない
 - 自動保存と復旧も、同じ形式と移行を使う
 
 ### ②-1 の行
