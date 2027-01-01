@@ -13,6 +13,7 @@ use vox_model::{
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
+use crate::original_group::{is_prepared_original_vocal, move_group, original_group};
 use crate::pitch_correction::{self, ManualEdits, PitchStrength};
 use crate::registry::SourceRegistry;
 use crate::separation_result;
@@ -96,8 +97,22 @@ pub enum Command {
         track: TrackId,
         visible: bool,
     },
-    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。 値が変わるときは、手の印を付ける
-    /// (歌ってみたボーカルはそのトラック、使うカラオケはすべての歌ってみたボーカル)。
+    /// 別に用意したボーカル (分離の印のないオリジナルボーカル) を、オリジナル音源と一緒に動かすか。 位置と手の印は
+    /// 変えない。 別に用意したボーカル以外のトラックと、今と同じ値では、何も変えない。
+    SetFollowsOriginal {
+        track: TrackId,
+        on: bool,
+    },
+    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。 渡したトラックの値が変わらなければ、何も
+    /// 変えない。 値が変わるときは、手の印を付ける。
+    ///
+    /// 歌ってみたボーカルとカラオケは、そのトラックだけを動かす。 手の印は、歌ってみたボーカルはそのトラックに、
+    /// 使うカラオケはすべての歌ってみたボーカルに付ける。
+    ///
+    /// オリジナルのトラックは、組 (`original_group`) の全部を、秒で同じ量だけ動かす。 各トラックは自分のレートで
+    /// 最も近いサンプルに丸め、組の 1 本が限度に当たる量で組の全部を止める。 組のどれかの音源が登録簿になければ、
+    /// 何も変えない。 手の印は、組のオリジナル音源と分離の印のあるものの全部と、渡したトラックに付ける
+    /// (丸めで位置が動かないトラックを含む)。
     SetOffset {
         track: TrackId,
         samples: FrameOffset,
@@ -435,6 +450,7 @@ impl Command {
             | Command::SetMute { track, .. }
             | Command::SetSolo { track, .. }
             | Command::SetVisible { track, .. }
+            | Command::SetFollowsOriginal { track, .. }
             | Command::SetOffset { track, .. }
             | Command::SetNoteCenters { track, .. }
             | Command::SetNoteScale { track, .. }
@@ -462,6 +478,7 @@ impl Command {
             | Command::SetMute { .. }
             | Command::SetSolo { .. }
             | Command::SetVisible { .. }
+            | Command::SetFollowsOriginal { .. }
             | Command::SetOffset { .. }
             | Command::SetNoteCenters { .. }
             | Command::ResetNoteCenters { .. }
@@ -542,6 +559,13 @@ impl Command {
             Command::SetSolo { track, on } => change(doc, *track, |t| t.solo = *on),
             Command::SetVisible { track, visible } => change(doc, *track, |t| t.visible = *visible),
             Command::SetOffset { track, samples } => set_offset(doc, registry, *track, *samples),
+            Command::SetFollowsOriginal { track, on } => {
+                let target = doc.tracks().iter().find(|t| t.id == *track)?;
+                if !is_prepared_original_vocal(target, registry) {
+                    return None;
+                }
+                change(doc, *track, |t| t.follows_original = *on)
+            }
             Command::AlignVocalOffset {
                 track,
                 source,
@@ -1104,7 +1128,8 @@ fn change(doc: &Document, id: TrackId, edit: impl FnOnce(&mut Track)) -> Option<
     doc.with_track_replaced(new)
 }
 
-/// 開始位置補正を手で変える。 範囲に収めた後の値が今と同じなら何も変えない (`None`)。
+/// 開始位置補正を手で変える。 オリジナルのトラックは組の全部を動かす (`move_group`)。 ほかは、範囲に収めた後の値が
+/// 今と同じなら何も変えない (`None`)。
 /// 値が変わるときは、歌ってみたボーカルならそのトラックに、使うカラオケならすべての歌ってみたボーカルに手の印を付ける
 /// (ボーカルとの位置の関係を手で決めたことになる)。
 fn set_offset(
@@ -1114,8 +1139,11 @@ fn set_offset(
     samples: FrameOffset,
 ) -> Option<Document> {
     let limit = offset_limit(doc, registry, id)?;
-    let samples = samples.clamp(FrameOffset(-limit.0), limit);
     let target = doc.tracks().iter().find(|track| track.id == id)?;
+    if let Some(group) = original_group(doc, registry, target) {
+        return move_group(doc, registry, group, target, samples);
+    }
+    let samples = samples.clamp(FrameOffset(-limit.0), limit);
     if target.offset == samples {
         return None;
     }
@@ -1532,13 +1560,11 @@ mod tests {
     }
 
     #[test]
-    fn m9_the_other_karaoke_and_the_original_tracks_mark_nothing() {
+    fn m9_the_other_karaoke_marks_nothing() {
         let reg = registry_with("m9-others", &[(1, 48000, 10)]);
         let doc = mark_document(hash(1));
-        for track in [TrackId(4), TrackId(5), TrackId(6), TrackId(7)] {
-            let new = applied(&offset_of(track, 1), &doc, &reg);
-            assert_eq!(marks(&new), [false; 7], "{track:?}");
-        }
+        let new = applied(&offset_of(TrackId(4), 1), &doc, &reg);
+        assert_eq!(marks(&new), [false; 7]);
     }
 
     #[test]

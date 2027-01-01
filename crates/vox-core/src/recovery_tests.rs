@@ -3396,6 +3396,11 @@ fn writer_with_unmuted_originals() -> Writer {
         let path = rig.rig.tmp.write(name, &wav_f32(1, 48000, &[sample; 4]));
         load_and_wait(rig.session(), role, &path);
     }
+    // 2 本の開始位置を別々の値にするので、ボーカルの連動を外す (オンのままだと、組として一緒に動く)
+    assert!(rig.session().apply(Command::SetFollowsOriginal {
+        track: TrackId(2),
+        on: false
+    }));
     for (id, db, offset) in [(1, -3.0, 1200), (2, -6.0, -2400)] {
         let track = TrackId(id);
         // オリジナルはミュートして加わるので外す

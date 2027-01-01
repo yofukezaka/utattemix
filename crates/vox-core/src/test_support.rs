@@ -244,17 +244,28 @@ pub(crate) fn silent_source(
     (source, pcm, peaks)
 }
 
-/// 登録済みの音源 `byte` に、分離の印を直に付ける (版は変えない)。
+/// 登録済みの音源 `byte` に、分離の印を直に付ける (版は変えない)。 分離元は、登録していない音源 99。
 pub(crate) fn mark_source(registry: &mut SourceRegistry, byte: u8) {
-    let mut source = registry
-        .get(&SourceHash([byte; 32]))
-        .expect("登録済み")
-        .clone();
-    // 登録済みのサンプルはメモリマップ中なので、同じファイルを開き直す
-    let pcm = PcmMap::open(&source.path).expect("PCM のキャッシュファイルを開ける");
-    let peaks = WaveformPeaks::build(pcm.samples(), 1, &Silent).expect("ピークを作れる");
+    mark_source_from(registry, byte, 99);
+}
+
+/// `mark_source` の、分離元の曲を `[from; 32]` にする形。
+pub(crate) fn mark_source_from(registry: &mut SourceRegistry, byte: u8, from: u8) {
+    mark_hash_from(registry, SourceHash([byte; 32]), SourceHash([from; 32]));
+}
+
+/// `mark_source_from` の、ハッシュを直に指定する形 (読み込んだ音源に印を付ける)。
+pub(crate) fn mark_hash_from(registry: &mut SourceRegistry, hash: SourceHash, from: SourceHash) {
+    let mut source = registry.get(&hash).expect("登録済み").clone();
+    assert!(
+        registry.missing(&hash).is_none(),
+        "参照切れの音源には付けない"
+    );
+    // 読めている音源には印だけが取り込まれ、渡すサンプルは捨てられるので、仮のものでよい
+    let tmp = TempDir::new("mark-source");
+    let (_, pcm, peaks) = silent_source(&tmp, 0, 48000, 1);
     source.generated = Some(GeneratedFrom {
-        from: SourceHash([99; 32]),
+        from,
         model: "test-model".to_string(),
     });
     registry.adopt_generated(source, pcm, peaks);

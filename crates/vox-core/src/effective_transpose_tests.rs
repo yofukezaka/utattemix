@@ -15,9 +15,9 @@ use crate::test_support::{
 use crate::timed_playback_tests::{marked, show_and_wait};
 use crate::{
     AnalysisHash, Cents, Command, Document, EffectiveRival, EffectiveTranspose, ExistingDest,
-    ExportChannels, ExportFormat, ExportSettings, FrameCount, MissingKind, Note, NoteId, Phrase,
-    RateChoice, ReportOutcome, Session, SourceHash, TrackId, TrackRole, TransposeSemitones,
-    VocalAnalysis,
+    ExportChannels, ExportFormat, ExportSettings, FrameCount, FrameOffset, MissingKind, Note,
+    NoteId, Phrase, RateChoice, ReportOutcome, Session, SourceHash, TrackId, TrackRole,
+    TransposeSemitones, VocalAnalysis,
 };
 
 // ---- 治具 ----
@@ -814,6 +814,30 @@ fn t11_the_manual_value_changes_neither_playback_nor_export() {
             "書き出し: {command:?}"
         );
     }
+}
+
+// ---- オリジナルの組を動かす (#497) ----
+
+#[test]
+fn moving_the_group_does_not_change_the_value() {
+    let mut fx = Fixture::new("transpose-group-move");
+    // お手本は別に用意したボーカルで、原曲 (T3) の組に入る
+    fx.reset(document(&[
+        (REFERENCE, 2, Some(melody())),
+        (OWN, 1, Some(shifted(-300.0))),
+        (TrackRole::OriginalMix, 3, None),
+    ]));
+    assert_eq!(fx.value(), estimated(-3));
+    assert_eq!(fx.estimations(), 1);
+
+    fx.apply(Command::SetOffset {
+        track: T3,
+        samples: FrameOffset(48_000),
+    });
+    let reference = fx.current().tracks()[0].offset;
+    assert_eq!(reference, FrameOffset(48_000), "前提: お手本も動く");
+    assert_eq!(fx.value(), estimated(-3));
+    assert_eq!(fx.estimations(), 1);
 }
 
 // ---- 使い回し ----

@@ -88,6 +88,9 @@ mod null_tests;
 mod onset_plan;
 #[cfg(test)]
 mod onset_plan_tests;
+mod original_group;
+#[cfg(test)]
+mod original_group_tests;
 mod output_worker;
 #[cfg(test)]
 mod overwrite_tests;
@@ -255,6 +258,7 @@ pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
 pub use model_download_job::{ModelDownload, ModelDownloadFailure, ModelDownloadResult};
 pub use model_transport::{ModelTransport, TransportError, TransportResponse};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
+pub use original_group::{OriginalGroup, group_start, is_prepared_original_vocal, original_group};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
 };

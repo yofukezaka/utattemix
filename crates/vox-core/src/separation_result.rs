@@ -2,6 +2,7 @@
 
 use vox_model::{Document, SourceHash, Track, TrackId, TrackRole};
 
+use crate::original_group::is_prepared_original_vocal;
 use crate::registry::SourceRegistry;
 
 /// 音源の印の分離元が `original` で、役割が `role` のトラック。
@@ -75,7 +76,7 @@ pub fn has_prepared_original_vocal(document: &Document, registry: &SourceRegistr
     document
         .tracks()
         .iter()
-        .any(|track| track.role == TrackRole::OriginalVocal && is_prepared(track, registry))
+        .any(|track| is_prepared_original_vocal(track, registry))
 }
 
 /// トラックの音源が、分離で作ったものではないか。 印のない音源 (登録のない音源を含む) を別に用意したものとする。
