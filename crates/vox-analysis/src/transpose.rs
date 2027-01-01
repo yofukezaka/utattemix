@@ -14,7 +14,8 @@ const KERNEL_SIGMA_CENTS: f64 = 25.0;
 const KERNEL_REACH_CENTS: usize = 10 * KERNEL_SIGMA_CENTS as usize;
 /// 半音の点数に使うずれの、片側の幅 (セント、両端を含む)。
 const SEMITONE_REACH_CENTS: i32 = 50;
-/// 返す移調量の大きさの上限 (半音)。
+/// 返す移調量の範囲 (半音)。
+const MIN_SEMITONES: i32 = TransposeSemitones::MIN;
 const MAX_SEMITONES: i32 = TransposeSemitones::MAX;
 /// 「自信がある」とする、1 位と 2 位の点数の差の下限。
 const MIN_SCORE_MARGIN: f64 = 0.10;
@@ -247,7 +248,7 @@ fn distance_from(semitones: i32, difference: f64) -> f64 {
 /// `class` (0〜11) の半音のずれになる移調量のうち、中央値の差に最も近いもの。
 /// 同じ近さなら、0 に近いほう、負のほう。
 fn nearest_octave(class: i32, difference: f64) -> i32 {
-    let octaves = (-MAX_SEMITONES..=MAX_SEMITONES)
+    let octaves = (MIN_SEMITONES..=MAX_SEMITONES)
         .filter(|semitones| semitones.rem_euclid(SEMITONE_CLASSES) == class);
     let nearest = octaves
         .clone()
