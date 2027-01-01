@@ -219,3 +219,29 @@ pub fn semitones_text(semitones: i32) -> String;
 - [ ] **Step 3:** `t10_a_disabled_button_is_drawn_as_the_enabled_one_at_half_opacity` と `t10_the_buttons_are_faded_only_once_while_closing` が、期待値を変えずに通ることを確かめる
 - [ ] **Step 4:** `docs/design-system.md` の、押せないときに `step_button` が描くという記述を消す。 32 px、記号、名前の記述は残す
 - [ ] **Step 5:** キーの差の範囲 24 の重複をなくし、tech-spec の「使うお手本の音源がないとき」を「`SourceRegistry` にないとき」に直す。 推定の結果は変えない
+
+### Task 7: 自信がないときの文に、迷う 2 つの値と割合を入れる
+
+要件は f231 の `#### 自信がないときの文`、T9、T13。 推定の答え、自信、点数の計算と、測定の道具の出力は変えない。
+
+**Files:**
+- Modify: `crates/vox-analysis/src/transpose.rs`、`crates/vox-analysis/src/lib.rs`、`crates/vox-core/src/effective_transpose.rs`、`crates/vox-core/src/lib.rs`、`crates/vox-core/src/dev/measure_transpose.rs` (型を合わせるだけ)、`crates/vox-app/src/guide_key_difference.rs`
+- Test: `transpose.rs` の単体テスト、`effective_transpose_tests.rs`、`app_tests/key_difference_guide.rs`
+
+**Interfaces:**
+- vox-analysis: `pub struct TransposeRival { pub semitones: i32, pub percent: i32 }` (迷う相手の値と、その割合。 1〜50)。 `TransposeEstimate::Estimated { semitones: i32, confident: bool, rival: Option<TransposeRival> }`。 1 位の割合は 100 − `percent`
+- vox-core: `pub struct EffectiveRival { pub semitones: TransposeSemitones, pub percent: i32 }`。 `EffectiveTranspose::Estimated { semitones, confident, rival: Option<EffectiveRival> }`
+- vox-app: `KeyDifferenceStep::Estimated { semitones: i32, confident: bool, rival: Option<(i32, i32)> }` (値と割合)
+
+- [ ] **Step 1:** T13 のテストを書く。 `rival` を決める部分は、候補の列と中央値の差を受ける小さな関数に分け、作った候補で境界を literal で確かめる: 点数の差 0.10 の両側、離れ方 400 セントの両側、端数 0・±1・±50、1 位 −24 で端数が負、＋24 で端数が正、2 位が 5 度違い、2 位が端数と反対の側の隣、2 位が 1 位の隣の音名でもオクターブが違う、両方の条件が外れる。 音符の列からは、＋45 と −45 セントずらした旋律、自信がある旋律、音符が少ない列を確かめる
+- [ ] **Step 2:** 落ちることを確かめ、実装する。 `is_confident` の 2 つの条件を別々に読めるようにし、答え、自信、点数を変えない
+- [ ] **Step 3:** vox-core と vox-app に渡す。 割合付きの文は `キーの差をはっきり推定できませんでした（<1 位>: <割合>%、<2 位>: <割合>%）。合わないときは − と ＋ で直してください` で、値は `semitones_text` で書く
+- [ ] **Step 4:** T9 のテスト: 割合付きと割合なしの文の全文 (literal)、1 位の値が数字の欄と同じこと、幅 200 で折り返して全文が出てはみ出さないこと、`−` か `＋` を押すと消えて `自動に戻す` で戻ること
+- [ ] **Step 5:** 範囲の下限を `TransposeSemitones::MIN` から取る (推定の結果は変えない)
+
+### Task 8: 測定の記録と文書を、改めた条件に合わせる
+
+- [ ] **Step 1:** `docs/thoughts/2027-01-02-key-difference-measurement.md` に、組ごとのずれ、対象かどうか、改めた条件での合否、数えない組と理由を足し、幅を寄せる推奨が採られなかったと分かるようにする (オーケストレーター)
+- [ ] **Step 2:** ADR 0066 の未測定の記述を改める。 測った結果、推定を直していないこと、採らなかった案、限界、割合の求め方と点数の比にしなかった理由、割合の高いほうが正しいとは限らないこと、組 6b のオクターブの経緯を書く。 「まだ呼ばない」「f231 で作る」も今の形にする
+- [ ] **Step 3:** tech-spec、test-audio、spec、glossary を、design doc の `### 文書の更新` の f231 の欄のとおりに直す
+- [ ] **Step 4:** 最後のコミットの測定の道具で組 1〜5 と 6b を測り直し、出力が記録と同じことを確かめる (オーケストレーター)
