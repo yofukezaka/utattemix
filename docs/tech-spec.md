@@ -1163,7 +1163,7 @@ f226 は、次を使う。最後の行のほかは、vox-core にある。
   - 版9の読み込みで不正とするもの：鍵が欠けているか型が違う、長さが 0 の `timing` の範囲、`TempoSections::new` が拒む区切りの列、知らない細かさ、`original` が `null` でない。版9より古いファイルの `null` でない `quantize` も不正とする（[判断の記録](thoughts/2026-12-25-f137-quantize-in-old-files.md)）。音符どうしの重なりと限界の外の `quantize` は不正にせず、時間マップの 1 段目が限界に収める。
   - 長さ 0 の `timing` の範囲は書かず、保存は `WriteFailed` になる。
   - 移行：`migrate_project_v8_to_v9`・`migrate_history_v8_to_v9`（`crates/vox-io/src/project.rs`。`Migrations::default()` の2つの列の末尾に足す）で、`project.json` の `document` と `history.bin` の `versions[]` の `auto_pitch.keys` の各項目に `"timing": null` を加える。フレーズとトラックの鍵は変えないので、版どうしの共有は保つ。版1〜7は版8を経て版9にする。自動保存と復旧も同じ形式と移行を使う。
-  - 版9で保存したプロジェクトは、版8までのアプリでは今の版より新しい版として開けない（`OpenError::NewerVersion`）。版8までのプロジェクトは、新しいアプリで版9に移行して開ける。`project.json` の版が13のプロジェクトと、`project.json` は版12で `history.bin` のヘッダーの版が13のプロジェクトは、どちらも新しい版として開けない。
+  - 版9で保存したプロジェクトは、版8までのアプリでは今の版より新しい版として開けない（`OpenError::NewerVersion`）。版8までのプロジェクトは、新しいアプリで版9に移行して開ける。`project.json` の版が14のプロジェクトと、`project.json` は版13で `history.bin` のヘッダーの版が14のプロジェクトは、どちらも新しい版として開けない。
 - 保存形式の版10（f222）：`project.json` と `history.bin` のスキーマバージョンを10にする。加えた鍵は必須とする。
   - 役割の名前に `OriginalKaraoke` を加える。
   - `project.json` の `sources[]` の各項目に `generated` を加える（鍵の順は `hash`、`path`、`sample_rate`、`channels`、`frames`、`generated`）。`null` か `{"from": 分離元の音源のハッシュ（64 桁の小文字の 16 進）, "model": モデルの識別子}`。
