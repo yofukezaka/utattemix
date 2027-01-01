@@ -199,13 +199,15 @@ Expected: すべて成功
 - [ ] **Step 4: 確かめる** — Run: `pwsh scripts/check-adr.ps1`。 リンクが切れていないこと
 - [ ] **Step 5: コミットする** — `docs: キーの差の推定の手法を書く (#494)`
 
-### Task 4: 手元の曲での測定 (T8)
+### Task 4: 実際の曲では未測定であることの記録 (T8)
+
+2027-01-01 に、ユーザーの決定で、手元の曲での測定を f231 (#495) へ移した (design doc の `### 2027-01-01 の変更`)。 本 Issue では実際の曲で測らない。
 
 **Files:**
-- Create: `docs/thoughts/<測った日>-key-difference-measurement.md`
-- Modify: ADR 0066 (最後の数値、合否)。 数値を直したときは `transpose.rs` とテスト、tech-spec も
+- Create: `docs/thoughts/2027-01-01-key-difference-unmeasured.md`
+- Modify: `docs/adr/0066-key-difference-estimation.md`、`docs/tech-spec.md`、`docs/test-audio.md`
 
-- [ ] **Step 1:** 素材と、組ごとの正しいキーの差をユーザーに決めてもらう (AI は推定も下書きも示さない)。 決まるまで、その組を測らない
-- [ ] **Step 2:** 原曲を蒸留版で分離し、`measure_transpose` で 5 組以上を測る
-- [ ] **Step 3:** f230 の `### 合否` に当てる。 満たさなければ数値と形を直して測り直す。 届かなければマージせず、ユーザーに相談する
-- [ ] **Step 4:** 数値、所見、「自信がない」組の端数、数値を選ぶのに使った曲、測っていない条件を記録し、ADR を確定してコミットする
+- [ ] **Step 1:** 記録に、実際の曲では未測定であること、f231 と f237 のどちらのマージよりも前に測ること、作った音符の列で分かっていること、測るときの手順を書く
+- [ ] **Step 2:** ADR に、数値が実際の曲で確かめていない初期値であることと、測定を f231 が担当し、合格したら f231 がこの ADR を改めることを書く。 tech-spec と test-audio の測定の時期の記述も合わせる
+- [ ] **Step 3:** リンクと `pwsh scripts/check-adr.ps1` を確かめ、コミットする
+- [ ] **Step 4:** 完了の報告と PR の説明に、Step 1 の 2 つを書く
