@@ -89,7 +89,7 @@ vox-core に `VocalSeparator` を置く。 `probe` は使える GPU を調べ、
 
 ### 開発のときに分離を動かす手順
 
-`cargo run -p vox-app` だけでは `vox-separator` が作られない。 開発のときに分離を動かす手順 (vox-separator のビルド、DLL の入手と置き方、モデルの置き方) を文書に書く。 f227、f230、f237 の測定は、この手順で分離した声を作る。
+`cargo run -p vox-app` だけでは `vox-separator` が作られない。 開発のときに分離を動かす手順 (vox-separator のビルド、DLL の入手と置き方、モデルの置き方) を文書に書く。 f227、f231 (f230 の推定の測定)、f237 の測定は、この手順で分離した声を作る。
 
 ### 文書
 
