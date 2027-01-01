@@ -4,7 +4,7 @@
 //! 置き、それでも入らなければ右の部品を次の行に置く。 折り返すかは、広いほうの `自動に戻す` の幅で決めるので、状態が
 //! 替わっても `−` と `＋` の位置は動かない。
 
-use eframe::egui::{self, Align2, Direction, Layout, RichText, TextStyle, WidgetText, vec2};
+use eframe::egui::{self, Align2, Direction, Layout, RichText, TextStyle, vec2};
 
 use vox_core::{EffectiveTranspose, Session, TrackRole, TransposeSemitones};
 
@@ -13,6 +13,7 @@ use crate::guide::{MANUAL_ITEM_GAP, add_small_sentence};
 use crate::guide_original_step::ReferenceStep;
 use crate::named_button;
 use crate::theme;
+use crate::toolbar::text_width;
 
 const LABEL: &str = "原曲とのキーの差";
 const LABEL_HINT: &str = "自分の歌がオリジナルの歌より何半音高いか（＋）、低いか（−）を表します";
@@ -106,14 +107,8 @@ enum Arrangement {
 
 /// `ui` (上から並べる) の幅に入る並べ方。 右の部品が何でも、`自動に戻す` のボタンの幅で決める。
 fn arrangement(ui: &egui::Ui) -> Arrangement {
-    let width_of = |text: &str, style: TextStyle| {
-        let text = WidgetText::from(text);
-        text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
-            .size()
-            .x
-    };
-    let label = width_of(LABEL, TextStyle::Body);
-    let reset = width_of(RESET, TextStyle::Button) + 2.0 * ui.spacing().button_padding.x;
+    let label = text_width(ui, LABEL, TextStyle::Body);
+    let reset = text_width(ui, RESET, TextStyle::Button) + 2.0 * ui.spacing().button_padding.x;
     let controls = 2.0 * BUTTON_SIZE + NUMBER_WIDTH + 3.0 * MANUAL_ITEM_GAP + reset;
     let available = ui.available_width();
     if label + MANUAL_ITEM_GAP + controls <= available {
@@ -158,6 +153,7 @@ pub fn show_key_difference(
             show_label(ui);
             ui.horizontal(|ui| show_controls(ui, value, enabled, &mut press));
             if side != Side::Nothing {
+                // `推定` も高さ 32 px の行 (`horizontal`) に置き、`自動に戻す` に替わっても下の部品が動かないようにする
                 ui.horizontal(|ui| show_side(ui, side, enabled, &mut press));
             }
         }
@@ -213,6 +209,15 @@ fn show_controls(
 fn step_button(ui: &mut egui::Ui, name: &str, symbol: &str, availability: Availability) -> bool {
     let (_, rect) = ui.allocate_space(vec2(BUTTON_SIZE, BUTTON_SIZE));
     let font = TextStyle::Button.resolve(ui.style());
+    // 無効の部品は、色を変えず、全体を不透明度 0.5 で薄く描く (design-system.md)。 `named_button` は無効のときに色を替え、
+    // 画面の全体が無効のときは 2 回薄くするので、無効のときは、1 回だけ薄くする painter で描き直す
+    let faded = (!ui.is_enabled() || !availability.enabled()).then(|| {
+        let mut painter = ui.painter().clone();
+        if ui.is_enabled() {
+            painter.multiply_opacity(ui.visuals().disabled_alpha());
+        }
+        (painter, ui.visuals().widgets.inactive)
+    });
     let response = named_button::show(
         ui,
         rect,
@@ -220,6 +225,13 @@ fn step_button(ui: &mut egui::Ui, name: &str, symbol: &str, availability: Availa
         name,
         availability,
         |painter, rect, color, _| {
+            let (painter, color) = match &faded {
+                Some((faded, look)) => {
+                    faded.rect_filled(rect, look.corner_radius, look.weak_bg_fill);
+                    (faded, look.fg_stroke.color)
+                }
+                None => (painter, color),
+            };
             painter.text(rect.center(), Align2::CENTER_CENTER, symbol, font, color);
         },
     );

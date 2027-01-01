@@ -433,7 +433,7 @@ fn select_width<'a>(ui: &Ui, texts: impl Iterator<Item = &'a str>) -> f32 {
 }
 
 /// 今のフォント (`style` の書体) で、`text` を折り返さずに描くときの幅 (px)。
-fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
+pub(crate) fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
     let font = style.resolve(ui.style());
     ui.painter()
         .layout_no_wrap(text.to_string(), font, Color32::WHITE)

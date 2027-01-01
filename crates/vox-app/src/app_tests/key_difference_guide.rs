@@ -3,6 +3,7 @@
 //! 音符は解析せず、`push_version_for_test` で直に置く。 お手本は別に用意したオリジナルボーカル `prepared`、自分の歌は
 //! 歌ってみたボーカル `cover` である。 期待値は feature doc の literal。
 
+use egui::CornerRadius;
 use egui::accesskit::Role;
 use vox_core::test_doubles::autosave_fs::ScriptAutosaveFs;
 use vox_core::test_estimator::GatedEstimator;
@@ -11,10 +12,12 @@ use vox_core::{
     VocalAnalysis,
 };
 
+use super::guide::must_part;
 use super::vocal_separation::{Part, Scene, Setup, load_button, sentence};
 use super::*;
 use crate::guide_key_difference::KeyDifferencePress;
 use crate::test_notes::base_note;
+use crate::test_shapes::{corners_at, text_styles};
 
 const LABEL: &str = "原曲とのキーの差";
 const DOWN: &str = "半音下げる";
@@ -32,6 +35,14 @@ const DASH: &str = "—";
 const STEP_2: &str = "オリジナル基準で補正";
 /// 位置の丸めの許容差 (px)。
 const PIXEL_ROUNDING: f32 = 0.5;
+/// 押せる `−`・`＋` の背景と記号の色。
+const BUTTON_FILL: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
+const SYMBOL_COLOR: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
+/// 無効の `−`・`＋` の背景と記号の色 (上の 2 色を不透明度 0.5 にした色)。
+const FADED_FILL: Color32 = Color32::from_rgba_premultiplied(21, 24, 29, 128);
+const FADED_SYMBOL_COLOR: Color32 = Color32::from_rgba_premultiplied(115, 116, 119, 128);
+/// ボタンの角。
+const BUTTON_CORNER: CornerRadius = CornerRadius::same(18);
 
 /// `vox-analysis` の推定のテストの旋律と同じ高さ (6000 セントからの差)。
 const STEPS: [f64; 24] = [
@@ -228,6 +239,51 @@ impl Scene {
 
     fn history_len(&self) -> usize {
         self.session().history_len()
+    }
+
+    /// 読み上げの名前が `name` のガイドのボタンの、一番上に描いた背景の (塗り, 角)。
+    #[track_caller]
+    fn button_fill(&self, name: &str) -> (Color32, CornerRadius) {
+        let rect = must_part(self.guide_part(Role::Button, name)).0;
+        let fill = corners_at(&self.shapes(), rect).pop();
+        assert!(fill.is_some(), "「{name}」の背景を描く");
+        fill.unwrap()
+    }
+
+    /// 読み上げの名前が `name` のガイドのボタンの中に描いた、記号 `symbol` の色 (不透明度を掛けた後の色)。
+    #[track_caller]
+    fn symbol_color(&self, name: &str, symbol: &str) -> Color32 {
+        let rect = must_part(self.guide_part(Role::Button, name)).0;
+        let colors: Vec<Color32> = self
+            .shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text)
+                    if text.galley.text() == symbol
+                        && rect.contains(text.visual_bounding_rect().center()) =>
+                {
+                    Some(text.galley.rows[0].row.visuals.mesh.vertices[0].color)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colors.len(), 1, "「{name}」の記号は 1 つ");
+        colors[0]
+    }
+
+    /// `−` か `＋` の (背景の塗り, 角, 記号の色) が、無効なら薄い色、でなければふつうの色であること。
+    #[track_caller]
+    fn assert_step_button_look(&self, name: &str, symbol: &str, faded: bool, what: &str) {
+        let (fill, color) = if faded {
+            (FADED_FILL, FADED_SYMBOL_COLOR)
+        } else {
+            (BUTTON_FILL, SYMBOL_COLOR)
+        };
+        assert_eq!(
+            (self.button_fill(name), self.symbol_color(name, symbol)),
+            ((fill, BUTTON_CORNER), color),
+            "{what}: 「{name}」"
+        );
     }
 }
 
@@ -431,6 +487,59 @@ fn t10_only_the_button_toward_the_end_of_the_range_is_disabled() {
     scene.click_guide(UP);
     assert_eq!(scene.transpose(), Some((true, 24)));
     assert_eq!(scene.history_len(), history);
+}
+
+#[test]
+fn t10_a_disabled_button_is_drawn_as_the_enabled_one_at_half_opacity() {
+    let mut scene = scene_of("f231-t10-look", melody(), shifted(-300.0));
+    for (value, down_faded, up_faded) in [
+        (-24, true, false),
+        (-23, false, false),
+        (23, false, false),
+        (24, false, true),
+    ] {
+        scene.set_manual(value);
+        scene.harness.remove_cursor();
+        scene.harness.run_steps(3);
+        let what = format!("{value}");
+        scene.assert_step_button_look(DOWN, "\u{2212}", down_faded, &what);
+        scene.assert_step_button_look(UP, "\u{FF0B}", up_faded, &what);
+    }
+}
+
+/// 終了の待ちの間は画面の全体が無効になる。 薄くする不透明度は 1 回だけ掛かり、`自動に戻す` (ふつうのボタン) と
+/// 同じ背景になる。
+#[test]
+fn t10_the_buttons_are_faded_only_once_while_closing() {
+    let fs = ScriptAutosaveFs::new();
+    let setup = Setup::new()
+        .manual_only()
+        .autosave(Arc::clone(&fs) as Arc<dyn AutosaveFs>);
+    let mut scene = loaded(setup, "f231-t10-look-closing");
+    scene.set_analysis("prepared", Some(melody()));
+    scene.set_analysis("cover", Some(shifted(-300.0)));
+    scene.set_manual(-4);
+    let stop = scene.stop_the_shutdown(&fs);
+    scene.harness.remove_cursor();
+    scene.harness.run_steps(3);
+
+    assert_eq!(scene.button_fill(RESET).0, FADED_FILL, "ふつうのボタン");
+    scene.assert_step_button_look(DOWN, "\u{2212}", true, "終了の待ち");
+    scene.assert_step_button_look(UP, "\u{FF0B}", true, "終了の待ち");
+    stop.release();
+}
+
+#[test]
+fn t9_the_estimated_mark_and_the_sentence_are_small_text() {
+    let scene = scene_of("f231-t9-small", melody(), shifted(245.0));
+    assert_eq!(scene.key_parts(), low_confidence("\u{FF0B}2"), "前提");
+    for text in [ESTIMATED, LOW_CONFIDENCE] {
+        let sizes: Vec<f32> = text_styles(&scene.harness, text)
+            .into_iter()
+            .map(|(size, _)| size)
+            .collect();
+        assert_eq!(sizes, [12.0], "{text}");
+    }
 }
 
 #[test]
