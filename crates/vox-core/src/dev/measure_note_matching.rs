@@ -20,7 +20,7 @@ use vox_analysis::{
 };
 use vox_model::Seconds;
 
-use super::measure_analysis::{load_interleaved, seconds_text, timed, unfinished, write_lines};
+use super::measure_analysis::{load_interleaved, timed, unfinished, write_lines};
 use super::measure_transpose::{signed, transpose_notes, without_zero_sign};
 use super::shift_vocal::NoProgress;
 use crate::analyze_job::to_mono;
@@ -174,6 +174,11 @@ fn notes_to_match(notes: &[AnalyzedNote], sample_rate: u32, time: &TimeMap) -> V
         .collect()
 }
 
+/// 秒の小数第 3 位の文。 丸めて 0 になる負の時刻には、符号を付けない。
+fn time_text(seconds: f64) -> String {
+    without_zero_sign(format!("{seconds:.3}"))
+}
+
 /// 音符の数と、使う移調量の行。
 fn head_lines(reference_count: usize, own_count: usize, transpose: Transpose) -> Vec<String> {
     let used = match transpose {
@@ -203,9 +208,9 @@ fn head_lines(reference_count: usize, own_count: usize, transpose: Transpose) ->
 fn note_lines(reference: &[NoteToMatch], own: &[NoteToMatch], transpose: Transpose) -> Vec<String> {
     let line = |name: &str, (number, note): (usize, &NoteToMatch)| {
         format!(
-            "{name} {number}: {:.3} 〜 {}、{:.1} セント",
-            note.start.0,
-            seconds_text(note.end.0),
+            "{name} {number}: {} 〜 {} 秒、{:.1} セント",
+            time_text(note.start.0),
+            time_text(note.end.0),
             note.center.0
         )
     };
@@ -264,9 +269,9 @@ fn report_lines(
                 )
             });
         lines.push(format!(
-            "自分 {} ({}、{:.1} セント): {partner}",
+            "自分 {} ({} 秒、{:.1} セント): {partner}",
             index + 1,
-            seconds_text(note.start.0),
+            time_text(note.start.0),
             note.center.0
         ));
     }
@@ -291,9 +296,9 @@ fn partner_text(
     let own_start = own[group.own[0]].start.0;
     let reference_start = reference[group.reference[0]].start.0;
     let mut text = format!(
-        "お手本 {} ({})、時間の差 {} ms",
+        "お手本 {} ({} 秒)、時間の差 {} ms",
         numbers.join(", "),
-        seconds_text(reference_start),
+        time_text(reference_start),
         without_zero_sign(format!("{:+.0}", (own_start - reference_start) * 1000.0))
     );
     if let Some(semitones) = semitones {
@@ -402,12 +407,13 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::fs;
     use std::path::Path;
 
     use vox_analysis::MatchedGroup;
-    use vox_model::{Cents, Seconds};
+    use vox_model::{Cents, Seconds, SourceFrame, SourceRange};
     use vox_testkit::{SynthNote, TempDir, note_sequence, wav_f32};
 
     use super::*;
@@ -564,6 +570,101 @@ mod tests {
         };
         let moved = without_points.apply(10.0);
         assert!((moved - 8.5).abs() < 1e-9, "{moved}");
+    }
+
+    /// (始まり, 終わり, 高さ) の音符。
+    fn span(start: f64, end: f64, cents: f64) -> NoteToMatch {
+        NoteToMatch {
+            start: Seconds(start),
+            end: Seconds(end),
+            center: Cents(cents),
+        }
+    }
+
+    /// お手本の時刻は直した後の値をそのまま出し、高さは移調量を当てない。
+    #[test]
+    fn the_note_lines_show_each_note_before_transposing() {
+        let reference = [span(10.1, 10.5, 6000.0), span(10.6, 11.25, 6200.0)];
+        let own = [span(10.123, 10.52, 5712.0)];
+
+        assert_eq!(
+            note_lines(&reference, &own, Transpose::Given(Some(-3))),
+            [
+                "お手本の音符: 2 個",
+                "自分の歌の音符: 1 個",
+                "使った移調量: -3 半音 (指定)",
+                "お手本 1: 10.100 〜 10.500 秒、6000.0 セント",
+                "お手本 2: 10.600 〜 11.250 秒、6200.0 セント",
+                "自分 1: 10.123 〜 10.520 秒、5712.0 セント",
+            ]
+        );
+    }
+
+    /// 始まりと終わりの両方を、点の列で直してから、ずらす秒を足す。
+    #[test]
+    fn both_ends_of_a_note_are_moved() {
+        let analyzed = AnalyzedNote {
+            src: SourceRange {
+                start: SourceFrame(16_000),
+                end: SourceFrame(24_000),
+            },
+            center: Cents(6000.0),
+            confidence: 1.0,
+            tags: BTreeSet::new(),
+        };
+        let time = TimeMap {
+            shift: 0.5,
+            points: vec![(0.0, 0.0), (10.0, 20.0)],
+        };
+
+        assert_eq!(
+            notes_to_match(&[analyzed], 16_000, &time),
+            [span(2.5, 3.5, 6000.0)]
+        );
+    }
+
+    /// 丸めて 0 になる負の時刻には、符号を付けない。
+    #[test]
+    fn a_time_that_rounds_to_zero_has_no_sign() {
+        let reference = [span(-0.000_4, -0.000_1, 6000.0)];
+        let own = [span(-0.000_3, -0.000_2, 6000.0), span(-1.5, -0.25, 6100.0)];
+
+        assert_eq!(
+            note_lines(&reference, &own, Transpose::Given(None))
+                .iter()
+                .skip(3)
+                .collect::<Vec<_>>(),
+            [
+                "お手本 1: 0.000 〜 0.000 秒、6000.0 セント",
+                "自分 1: 0.000 〜 0.000 秒、6000.0 セント",
+                "自分 2: -1.500 〜 -0.250 秒、6100.0 セント",
+            ]
+        );
+
+        let sources = [TransposeNote {
+            center: Cents(6000.0),
+            seconds: 0.3,
+        }];
+        let matching = NoteMatching {
+            groups: vec![group(&[0], &[0])],
+        };
+        assert_eq!(
+            report_lines(
+                &own,
+                &reference,
+                &sources,
+                Transpose::Given(None),
+                &matching,
+                Duration::ZERO,
+            )
+            .iter()
+            .skip(9)
+            .collect::<Vec<_>>(),
+            [
+                "自分 1 (0.000 秒、6000.0 セント): お手本 1 (0.000 秒)、時間の差 0 ms",
+                "自分 2 (-1.500 秒、6100.0 セント): 対応なし",
+            ]
+        );
     }
 
     /// `STEPS` の旋律に `shift` セントを足し、`delay` 秒遅らせて歌ったモノラルの声。
