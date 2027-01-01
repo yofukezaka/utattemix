@@ -4,7 +4,7 @@
 //! ならす。 お手本の分布をずらしながら自分の歌の分布との相関係数を求め、半音ごとの最大を点数にする。
 //! オクターブは、長さで重み付けした高さの中央値の差に最も近いものにする。
 
-use vox_model::Cents;
+use vox_model::{Cents, TransposeSemitones};
 
 /// 推定に要る、歌ごとの使える音符の数。
 const MIN_NOTES: usize = 20;
@@ -15,7 +15,7 @@ const KERNEL_REACH_CENTS: usize = 10 * KERNEL_SIGMA_CENTS as usize;
 /// 半音の点数に使うずれの、片側の幅 (セント、両端を含む)。
 const SEMITONE_REACH_CENTS: i32 = 50;
 /// 返す移調量の大きさの上限 (半音)。
-const MAX_SEMITONES: i32 = 24;
+const MAX_SEMITONES: i32 = TransposeSemitones::MAX;
 /// 「自信がある」とする、1 位と 2 位の点数の差の下限。
 const MIN_SCORE_MARGIN: f64 = 0.10;
 /// 「自信がある」とする、答えと中央値の差との離れ方の上限 (セント)。
