@@ -235,6 +235,8 @@ pub(crate) fn build_project_data(
         view,
         pitch_marks: pitch_marks.iter().map(|(_, hash)| *hash).collect(),
         vocal_alignments: vocal_alignments.to_vec(),
+        // 試した結果の置き場所はまだない
+        song_alignments: Vec::new(),
     };
     // `write_project_with_files` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
     debug_assert!(history.current < history.versions.len());

@@ -124,6 +124,7 @@ fn new_result(id: u64, role: TrackRole, byte: u8, name: &str, offset: i64) -> Tr
         visible: true,
         offset: FrameOffset(offset),
         offset_by_hand: false,
+        follows_original: true,
         key: TrackKey::default(),
         analysis: None,
     }

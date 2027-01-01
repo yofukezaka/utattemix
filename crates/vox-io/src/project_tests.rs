@@ -80,6 +80,7 @@ fn track(id: u64, source: u8, name: &str, volume_db: f64) -> Track {
         visible: true,
         offset: FrameOffset(0),
         offset_by_hand: false,
+        follows_original: true,
         key: TrackKey::default(),
         analysis: None,
     }
@@ -100,6 +101,7 @@ fn project_with(document: Document) -> ProjectData {
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
         vocal_alignments: Vec::new(),
+        song_alignments: Vec::new(),
     }
 }
 
@@ -515,18 +517,18 @@ impl FileOps for FaultyFs {
 
 // ---- S1・S2: ファイルの構成と形式 ----
 
-const TRACK_JSON_TEXT: &str = r#"{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null}"#;
+const TRACK_JSON_TEXT: &str = r#"{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null}"#;
 
 fn track_json_value() -> Value {
     json!({
         "id": 1, "role": "CoverVocal", "source": HASH_AA, "name": "vocal",
         "volume_db": 0.0, "pan": 0.0, "fade_in": 0, "fade_out": 0,
         "mute": false, "solo": false, "visible": true, "offset": 0,
-        "offset_by_hand": false, "key": null, "analysis": null
+        "offset_by_hand": false, "follows_original": true, "key": null, "analysis": null
     })
 }
 
-/// 版 12 の、キーもテンポも未判定で補正の記録と移調量の手の値がないドキュメントの項目を、カラオケのない版に足す。
+/// 版 13 の、キーもテンポも未判定で補正の記録と移調量の手の値と曲の時間の対応がないドキュメントの項目を、カラオケのない版に足す。
 fn unestimated_fields(mut document: Value) -> Value {
     document["key"] = json!({ "detected": null, "manual": null });
     document["tempo"] = json!({
@@ -536,6 +538,7 @@ fn unestimated_fields(mut document: Value) -> Value {
     document["analyzed_karaoke"] = Value::Null;
     document["auto_pitch"] = Value::Null;
     document["transpose_semitones"] = Value::Null;
+    document["song_maps"] = json!([]);
     document
 }
 
@@ -563,7 +566,8 @@ fn s1_project_json_has_exactly_the_documented_keys_and_values() {
             "inspector_width": 280.0
         },
         "pitch_marks": [],
-        "vocal_alignments": []
+        "vocal_alignments": [],
+        "song_alignments": []
     });
     assert_eq!(read_json(&dir, "project.json"), expected);
 }
@@ -729,6 +733,7 @@ fn roundtrip_restores_the_document_every_version_the_current_position_and_the_vi
         view,
         pitch_marks: Vec::new(),
         vocal_alignments: Vec::new(),
+        song_alignments: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history, &RealFileOps),
@@ -825,6 +830,7 @@ fn roundtrip_restores_every_64_bit_float_bit_for_bit() {
             view,
             pitch_marks: Vec::new(),
             vocal_alignments: Vec::new(),
+            song_alignments: Vec::new(),
         };
         let history = HistoryData {
             versions: vec![document.clone()],
@@ -1317,8 +1323,8 @@ fn s7_history_migration_uses_its_own_list_and_adds_no_schema_version() {
 }
 
 #[test]
-fn t10_the_current_version_is_12() {
-    assert_eq!(Migrations::default().current_version(), 12);
+fn t10_the_current_version_is_13() {
+    assert_eq!(Migrations::default().current_version(), 13);
 }
 
 #[test]
@@ -1330,7 +1336,7 @@ fn s8_schema_version_1_opens() {
 #[test]
 fn s8_a_newer_schema_version_is_not_opened() {
     let (_tmp, dir) = saved("s8-newer", &[0.0], 0);
-    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(13));
+    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(14));
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 }
 
@@ -1375,7 +1381,7 @@ fn s8_an_invalid_project_json_wins_over_a_newer_history_header() {
     edit_json(&dir, "project.json", |v| {
         v["document"]["tracks"][0]["name"] = json!("")
     });
-    set_history_header_version(&dir, 13);
+    set_history_header_version(&dir, 14);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
 
@@ -1384,7 +1390,7 @@ fn s8_a_newer_project_json_wins_over_other_invalid_values() {
     // (2) は (3) より先
     let (_tmp, dir) = saved("s8-order-2", &[0.0], 0);
     edit_json(&dir, "project.json", |v| {
-        v["schema_version"] = json!(13);
+        v["schema_version"] = json!(14);
         v["document"]["tracks"][0]["name"] = json!("");
     });
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
@@ -1399,7 +1405,7 @@ fn set_history_header_version(dir: &Path, version: u32) {
 #[test]
 fn s8b_a_newer_history_header_does_not_open_the_whole_project() {
     let (_tmp, dir) = saved("s8b-a", &[0.0], 0);
-    set_history_header_version(&dir, 13);
+    set_history_header_version(&dir, 14);
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 }
 
@@ -2030,7 +2036,7 @@ fn s28c_j_an_invalid_project_json_wins_over_a_newer_history_header() {
     edit_json(&dir, "project.json", |v| {
         v["document"]["tracks"][0]["name"] = json!("")
     });
-    set_history_header_version(&dir, 13);
+    set_history_header_version(&dir, 14);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
 
@@ -2044,6 +2050,7 @@ fn saved_empty(label: &str) -> (TempDir, PathBuf) {
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
         vocal_alignments: Vec::new(),
+        song_alignments: Vec::new(),
     };
     let history = HistoryData {
         versions: vec![Document::new()],
@@ -2347,6 +2354,7 @@ fn the_source_values_of_project_json_are_returned_as_written() {
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
         vocal_alignments: Vec::new(),
+        song_alignments: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history_of(&[0.0], 0), &RealFileOps),
@@ -2374,6 +2382,7 @@ fn a_source_not_used_by_the_current_document_is_kept() {
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
         vocal_alignments: Vec::new(),
+        song_alignments: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history, &RealFileOps),
@@ -2475,13 +2484,13 @@ fn p2_write_project_writes_the_given_version_to_both_files() {
     );
 }
 
-// ---- P3: 保存形式 (版 12) のバイト列のゴールデン ----
+// ---- P3: 保存形式 (版 13) のバイト列のゴールデン ----
 // 期待値は、feature doc (f029) の表から手で書いた literal (トラックのハッシュは、literal のトラックの JSON の blake3)。
 // 型定義を変えても同じバイト列が出ることを確かめる。
 
-/// 版 12 の `history.bin` の先頭 12 バイト。
+/// 版 13 の `history.bin` の先頭 12 バイト。
 const GOLDEN_HISTORY_HEADER: [u8; 12] = [
-    0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x0C, 0x00, 0x00, 0x00,
+    0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x0D, 0x00, 0x00, 0x00,
 ];
 
 fn golden_project(sources: Vec<Source>, document: Document) -> (ProjectData, HistoryData) {
@@ -2496,6 +2505,7 @@ fn golden_project(sources: Vec<Source>, document: Document) -> (ProjectData, His
             view: ViewSettings::default(),
             pitch_marks: Vec::new(),
             vocal_alignments: Vec::new(),
+            song_alignments: Vec::new(),
         },
         history,
     )
@@ -2527,6 +2537,7 @@ fn golden_versions_sharing_a_track() -> (ProjectData, HistoryData) {
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
         vocal_alignments: Vec::new(),
+        song_alignments: Vec::new(),
     };
     (
         project,
@@ -2593,12 +2604,12 @@ fn assert_golden(
     expected_project: &str,
     expected_history_body: &str,
 ) {
-    let project_bytes = crate::project_format::encode_project(&project, 12).expect("直列化できる");
+    let project_bytes = crate::project_format::encode_project(&project, 13).expect("直列化できる");
     assert_eq!(
         String::from_utf8(project_bytes).expect("UTF-8"),
         expected_project
     );
-    let history_bytes = crate::project_format::encode_history(&history, 12).expect("直列化できる");
+    let history_bytes = crate::project_format::encode_history(&history, 13).expect("直列化できる");
     assert_eq!(history_bytes[..12], GOLDEN_HISTORY_HEADER);
     assert_eq!(
         String::from_utf8(history_bytes[12..].to_vec()).expect("UTF-8"),
@@ -2648,7 +2659,7 @@ fn p3_golden_bytes_of_extreme_floats() {
 }
 
 const GOLDEN_EMPTY_PROJECT: &str = r#"{
-  "schema_version": 12,
+  "schema_version": 13,
   "sources": [],
   "document": {
     "next_track_id": 1,
@@ -2668,7 +2679,8 @@ const GOLDEN_EMPTY_PROJECT: &str = r#"{
     },
     "analyzed_karaoke": null,
     "auto_pitch": null,
-    "transpose_semitones": null
+    "transpose_semitones": null,
+    "song_maps": []
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2684,13 +2696,14 @@ const GOLDEN_EMPTY_PROJECT: &str = r#"{
     "inspector_width": 280.0
   },
   "pitch_marks": [],
-  "vocal_alignments": []
+  "vocal_alignments": [],
+  "song_alignments": []
 }"#;
 
-const GOLDEN_EMPTY_HISTORY: &str = r#"{"phrases":{},"tracks":{},"versions":[{"next_track_id":1,"tracks":[],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null}],"current":0}"#;
+const GOLDEN_EMPTY_HISTORY: &str = r#"{"phrases":{},"tracks":{},"versions":[{"next_track_id":1,"tracks":[],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]}],"current":0}"#;
 
 const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
-  "schema_version": 12,
+  "schema_version": 13,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2718,6 +2731,7 @@ const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
         "visible": true,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       }
@@ -2737,7 +2751,8 @@ const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
     },
     "analyzed_karaoke": null,
     "auto_pitch": null,
-    "transpose_semitones": null
+    "transpose_semitones": null,
+    "song_maps": []
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2753,13 +2768,14 @@ const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
     "inspector_width": 280.0
   },
   "pitch_marks": [],
-  "vocal_alignments": []
+  "vocal_alignments": [],
+  "song_alignments": []
 }"#;
 
-const GOLDEN_ONE_MONO_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"1380cf07bbc3e2672da8a129154420a524f7e2e3fe35ddadb873b18590495c97":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["1380cf07bbc3e2672da8a129154420a524f7e2e3fe35ddadb873b18590495c97"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null}],"current":0}"#;
+const GOLDEN_ONE_MONO_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"fa0ac8700d9101c3512e5d38479cf67ede1f9bdf2019631e1a2aa0faccd22750":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["fa0ac8700d9101c3512e5d38479cf67ede1f9bdf2019631e1a2aa0faccd22750"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]}],"current":0}"#;
 
 const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
-  "schema_version": 12,
+  "schema_version": 13,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2787,6 +2803,7 @@ const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
         "visible": true,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       },
@@ -2804,6 +2821,7 @@ const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
         "visible": true,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       }
@@ -2823,7 +2841,8 @@ const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
     },
     "analyzed_karaoke": null,
     "auto_pitch": null,
-    "transpose_semitones": null
+    "transpose_semitones": null,
+    "song_maps": []
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2839,13 +2858,14 @@ const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
     "inspector_width": 280.0
   },
   "pitch_marks": [],
-  "vocal_alignments": []
+  "vocal_alignments": [],
+  "song_alignments": []
 }"#;
 
-const GOLDEN_VERSIONS_SHARING_A_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"05013da9ca2f9b6250fd981c46e3dc4d3d130db4153187c3ec77b6e2fbc723c7":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null},"1cfe32626f8a67323cfda0fb0aa9eee5050083899adef3a009480d2081a95b5c":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"b","volume_db":-3.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null},"71c2e14bb4c44968a4438006d6abb0f209a65d673d2d31edc42a37cb88c0775e":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":1.5,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["05013da9ca2f9b6250fd981c46e3dc4d3d130db4153187c3ec77b6e2fbc723c7"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null},{"next_track_id":3,"tracks":["05013da9ca2f9b6250fd981c46e3dc4d3d130db4153187c3ec77b6e2fbc723c7","1cfe32626f8a67323cfda0fb0aa9eee5050083899adef3a009480d2081a95b5c"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null},{"next_track_id":3,"tracks":["71c2e14bb4c44968a4438006d6abb0f209a65d673d2d31edc42a37cb88c0775e","1cfe32626f8a67323cfda0fb0aa9eee5050083899adef3a009480d2081a95b5c"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null}],"current":1}"#;
+const GOLDEN_VERSIONS_SHARING_A_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"457db075c74c02dfe6acd3263bddd178312ba2a6139ef396d95bd504993b6504":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null},"9dd0a44841ce0c72f137eefd625be5bb76079fce8fc7a2a3f9a64b7cc990417f":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"b","volume_db":-3.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null},"c39708431356ba3e89dde7c70652c4844d140878e6c49dc83bfa46420d1faa8b":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":1.5,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["457db075c74c02dfe6acd3263bddd178312ba2a6139ef396d95bd504993b6504"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]},{"next_track_id":3,"tracks":["457db075c74c02dfe6acd3263bddd178312ba2a6139ef396d95bd504993b6504","9dd0a44841ce0c72f137eefd625be5bb76079fce8fc7a2a3f9a64b7cc990417f"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]},{"next_track_id":3,"tracks":["c39708431356ba3e89dde7c70652c4844d140878e6c49dc83bfa46420d1faa8b","9dd0a44841ce0c72f137eefd625be5bb76079fce8fc7a2a3f9a64b7cc990417f"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]}],"current":1}"#;
 
 const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
-  "schema_version": 12,
+  "schema_version": 13,
   "sources": [
     {
       "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -2873,6 +2893,7 @@ const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
         "visible": true,
         "offset": -48000,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       }
@@ -2892,7 +2913,8 @@ const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
     },
     "analyzed_karaoke": null,
     "auto_pitch": null,
-    "transpose_semitones": null
+    "transpose_semitones": null,
+    "song_maps": []
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2908,13 +2930,14 @@ const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
     "inspector_width": 280.0
   },
   "pitch_marks": [],
-  "vocal_alignments": []
+  "vocal_alignments": [],
+  "song_alignments": []
 }"#;
 
-const GOLDEN_STEREO_NEGATIVE_OFFSET_HISTORY: &str = r#"{"phrases":{},"tracks":{"8a690b43124b99af42cd0938722d4d29ec91f77b38eaa759bfbeca2a7ad9025e":{"id":1,"role":"Karaoke","source":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"karaoke","volume_db":-12.5,"pan":0.25,"fade_in":4410,"fade_out":8820,"mute":true,"solo":false,"visible":true,"offset":-48000,"offset_by_hand":false,"key":null,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["8a690b43124b99af42cd0938722d4d29ec91f77b38eaa759bfbeca2a7ad9025e"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":1,"seconds":null},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null}],"current":0}"#;
+const GOLDEN_STEREO_NEGATIVE_OFFSET_HISTORY: &str = r#"{"phrases":{},"tracks":{"17b413e5a68fb2d8baaf960e08744ab9eca8b549f09ad96e811936a37e58a9c3":{"id":1,"role":"Karaoke","source":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"karaoke","volume_db":-12.5,"pan":0.25,"fade_in":4410,"fade_out":8820,"mute":true,"solo":false,"visible":true,"offset":-48000,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["17b413e5a68fb2d8baaf960e08744ab9eca8b549f09ad96e811936a37e58a9c3"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":1,"seconds":null},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]}],"current":0}"#;
 
 const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
-  "schema_version": 12,
+  "schema_version": 13,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2942,6 +2965,7 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
         "visible": true,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       },
@@ -2959,6 +2983,7 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
         "visible": true,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       },
@@ -2976,6 +3001,7 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
         "visible": false,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       },
@@ -2993,6 +3019,7 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
         "visible": true,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       }
@@ -3012,7 +3039,8 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
     },
     "analyzed_karaoke": null,
     "auto_pitch": null,
-    "transpose_semitones": null
+    "transpose_semitones": null,
+    "song_maps": []
   },
   "view": {
     "pixels_per_second": 33.333333333333336,
@@ -3028,10 +3056,11 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
     "inspector_width": 200.33333333333334
   },
   "pitch_marks": [],
-  "vocal_alignments": []
+  "vocal_alignments": [],
+  "song_alignments": []
 }"#;
 
-const GOLDEN_EXTREME_FLOATS_HISTORY: &str = r#"{"phrases":{},"tracks":{"60eff886d9ca2307d2765959995ef5b423926185ea987cdefdf99d2e0e531abe":{"id":3,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.30000000000000004,"pan":-0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":false,"offset":0,"offset_by_hand":false,"key":null,"analysis":null},"cc7147f23c8036a2b1fb49114c8a490bbb2f9cca1b03f5ebc4f007c8d68c65f8":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-60.0,"pan":-1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null},"d92f276f2c963a3db88d25f7db9ad4410498c4c5b96efbfb42751a45789202d4":{"id":4,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-0.0,"pan":0.3333333333333333,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null},"e507b1fb80266296cbab0114d9b161a1dfcc933cad64bdc22c1c8b911b46ecf7":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":6.0,"pan":1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":null}},"versions":[{"next_track_id":5,"tracks":["cc7147f23c8036a2b1fb49114c8a490bbb2f9cca1b03f5ebc4f007c8d68c65f8","e507b1fb80266296cbab0114d9b161a1dfcc933cad64bdc22c1c8b911b46ecf7","60eff886d9ca2307d2765959995ef5b423926185ea987cdefdf99d2e0e531abe","d92f276f2c963a3db88d25f7db9ad4410498c4c5b96efbfb42751a45789202d4"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null}],"current":0}"#;
+const GOLDEN_EXTREME_FLOATS_HISTORY: &str = r#"{"phrases":{},"tracks":{"6d5ef4d0dce65501cc9ecf400d363554feacbed1e1f6f8fc650b2bfdaf2a347d":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-60.0,"pan":-1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null},"ab445877bc617b0c596fd08852acca1af2e3dd5e2c8dae6eb5d0d564fae98d48":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":6.0,"pan":1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null},"c596d2ef6e8b647532bc6df4426f3b61ee4093f57253dfdcaf1cd1bf0951105f":{"id":4,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-0.0,"pan":0.3333333333333333,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null},"f2e6a5acb7a72ebc6f2db24860cc3e07356fe5f05658005cccf2383ac1489716":{"id":3,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.30000000000000004,"pan":-0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":false,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null}},"versions":[{"next_track_id":5,"tracks":["6d5ef4d0dce65501cc9ecf400d363554feacbed1e1f6f8fc650b2bfdaf2a347d","ab445877bc617b0c596fd08852acca1af2e3dd5e2c8dae6eb5d0d564fae98d48","f2e6a5acb7a72ebc6f2db24860cc3e07356fe5f05658005cccf2383ac1489716","c596d2ef6e8b647532bc6df4426f3b61ee4093f57253dfdcaf1cd1bf0951105f"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]}],"current":0}"#;
 
 // ---- f014: 読む側の型変換 (P5〜P8、P15、オブジェクトの確認) ----
 // sample_rate の範囲 (P5) は s28d_a、フェードの範囲 (P6) は s28b_fade_in・s28b_fade_out、未知のキー (P7) は
@@ -3379,7 +3408,7 @@ fn p3_golden_bytes_of_large_numbers() {
 }
 
 const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
-  "schema_version": 12,
+  "schema_version": 13,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -3407,6 +3436,7 @@ const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
         "visible": true,
         "offset": 9223372036854775807,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       },
@@ -3424,6 +3454,7 @@ const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
         "visible": true,
         "offset": -9223372036854775808,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": null
       }
@@ -3443,7 +3474,8 @@ const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
     },
     "analyzed_karaoke": null,
     "auto_pitch": null,
-    "transpose_semitones": null
+    "transpose_semitones": null,
+    "song_maps": []
   },
   "view": {
     "pixels_per_second": 65536.0,
@@ -3459,10 +3491,11 @@ const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
     "inspector_width": 480.0
   },
   "pitch_marks": [],
-  "vocal_alignments": []
+  "vocal_alignments": [],
+  "song_alignments": []
 }"#;
 
-const GOLDEN_LARGE_NUMBERS_HISTORY: &str = r#"{"phrases":{},"tracks":{"2db0bc78498d3b9b7c13df30d0920c68642963b7cfe0a7f4888bb005cdebafd9":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":-9223372036854775808,"offset_by_hand":false,"key":null,"analysis":null},"473edba4ab810574ef8a6e79c6ac407ec75a5b80ab9c5d1a4683b4a254f24995":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":9223372036854775807,"offset_by_hand":false,"key":null,"analysis":null}},"versions":[{"next_track_id":3,"tracks":["473edba4ab810574ef8a6e79c6ac407ec75a5b80ab9c5d1a4683b4a254f24995","2db0bc78498d3b9b7c13df30d0920c68642963b7cfe0a7f4888bb005cdebafd9"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null}],"current":0}"#;
+const GOLDEN_LARGE_NUMBERS_HISTORY: &str = r#"{"phrases":{},"tracks":{"52606e2ec77f52bae3bd6b54b86b0249cb6ef37c9a6379336d8f23da147bd46c":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":-9223372036854775808,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null},"84155836126e8eb00fa939e72876976ed9c2f1d4779ea5e8da29524afaeeb018":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":9223372036854775807,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":null}},"versions":[{"next_track_id":3,"tracks":["84155836126e8eb00fa939e72876976ed9c2f1d4779ea5e8da29524afaeeb018","52606e2ec77f52bae3bd6b54b86b0249cb6ef37c9a6379336d8f23da147bd46c"],"key":{"detected":null,"manual":null},"tempo":{"origin":{"track":null,"seconds":0.0},"detected":null,"manual":null,"time_signature":"4/4"},"analyzed_karaoke":null,"auto_pitch":null,"transpose_semitones":null,"song_maps":[]}],"current":0}"#;
 
 /// 識別子・次の識別子・フェードの長さのうち `field` を `value` にした、トラック 1 つのドキュメント。
 fn document_with_large(field: &str, value: u64) -> Document {
@@ -3770,7 +3803,7 @@ fn phrase_text(note_text: &str) -> String {
 /// `history.bin` に書かれるトラック (識別子 1、`vocal`) の JSON のテキスト。 フレーズは 2 つ。
 fn track_text_with_two_phrases(first_hash: &str, second_hash: &str) -> String {
     format!(
-        r#"{{"id":1,"role":"CoverVocal","source":"{HASH_AA}","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"key":null,"analysis":{{"frames":"{FRAMES_HEX}","next_note_id":3,"phrases":["{first_hash}","{second_hash}"]}}}}"#
+        r#"{{"id":1,"role":"CoverVocal","source":"{HASH_AA}","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"offset_by_hand":false,"follows_original":true,"key":null,"analysis":{{"frames":"{FRAMES_HEX}","next_note_id":3,"phrases":["{first_hash}","{second_hash}"]}}}}"#
     )
 }
 
@@ -3826,7 +3859,7 @@ fn v2_project_json_has_the_documented_analysis_keys() {
             "id": id, "role": role, "source": HASH_AA, "name": name,
             "volume_db": 0.0, "pan": 0.0, "fade_in": 0, "fade_out": 0,
             "mute": false, "solo": false, "visible": true, "offset": 0,
-            "offset_by_hand": false, "key": null
+            "offset_by_hand": false, "follows_original": true, "key": null
         })
     };
     let with_analysis = |mut track: Value, analysis: Value| {
@@ -3843,6 +3876,7 @@ fn v2_project_json_has_the_documented_analysis_keys() {
         "analyzed_karaoke": null,
         "auto_pitch": null,
         "transpose_semitones": null,
+        "song_maps": [],
         "tracks": [
             with_analysis(base(1, "CoverVocal", "vocal"), json!({
                 "frames": FRAMES_HEX,
@@ -4013,7 +4047,7 @@ fn p3_golden_bytes_of_a_track_with_analysis() {
         .map(|(hash, text)| format!("\"{hash}\":{text}"))
         .collect();
     let history = format!(
-        "{{\"phrases\":{{{}}},\"tracks\":{{\"{track_hash}\":{track_text}}},\"versions\":[{{\"next_track_id\":2,\"tracks\":[\"{track_hash}\"],\"key\":{{\"detected\":null,\"manual\":null}},\"tempo\":{{\"origin\":{{\"track\":null,\"seconds\":0.0}},\"detected\":null,\"manual\":null,\"time_signature\":\"4/4\"}},\"analyzed_karaoke\":null,\"auto_pitch\":null,\"transpose_semitones\":null}}],\"current\":0}}",
+        "{{\"phrases\":{{{}}},\"tracks\":{{\"{track_hash}\":{track_text}}},\"versions\":[{{\"next_track_id\":2,\"tracks\":[\"{track_hash}\"],\"key\":{{\"detected\":null,\"manual\":null}},\"tempo\":{{\"origin\":{{\"track\":null,\"seconds\":0.0}},\"detected\":null,\"manual\":null,\"time_signature\":\"4/4\"}},\"analyzed_karaoke\":null,\"auto_pitch\":null,\"transpose_semitones\":null,\"song_maps\":[]}}],\"current\":0}}",
         phrase_entries.join(",")
     );
     assert_golden(
@@ -4027,7 +4061,7 @@ fn p3_golden_bytes_of_a_track_with_analysis() {
 }
 
 const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
-  "schema_version": 12,
+  "schema_version": 13,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -4055,6 +4089,7 @@ const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
         "visible": true,
         "offset": 0,
         "offset_by_hand": false,
+        "follows_original": true,
         "key": null,
         "analysis": {
           "frames": "abababababababababababababababababababababababababababababababab",
@@ -4175,7 +4210,8 @@ const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
     },
     "analyzed_karaoke": null,
     "auto_pitch": null,
-    "transpose_semitones": null
+    "transpose_semitones": null,
+    "song_maps": []
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -4191,7 +4227,8 @@ const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
     "inspector_width": 280.0
   },
   "pitch_marks": [],
-  "vocal_alignments": []
+  "vocal_alignments": [],
+  "song_alignments": []
 }"#;
 
 // ---- V7: 読むときの検査 ----
@@ -5207,6 +5244,7 @@ mod f030 {
                 view: ViewSettings::default(),
                 pitch_marks: Vec::new(),
                 vocal_alignments: Vec::new(),
+                song_alignments: Vec::new(),
             };
             assert_eq!(
                 write_project(&dir, &plain, &history_of(&[0.0], 0), &RealFileOps, 2),
@@ -5365,6 +5403,7 @@ mod f030 {
             view: ViewSettings::default(),
             pitch_marks: Vec::new(),
             vocal_alignments: Vec::new(),
+            song_alignments: Vec::new(),
         };
         assert_eq!(
             write_project_with_analysis(
@@ -5566,6 +5605,7 @@ mod f030 {
             view: ViewSettings::default(),
             pitch_marks: Vec::new(),
             vocal_alignments: Vec::new(),
+            song_alignments: Vec::new(),
         };
         let history = HistoryData {
             versions: vec![document],
@@ -6547,16 +6587,16 @@ mod f046 {
         assert_eq!(opened.project.pitch_marks, Vec::<PitchMarksHash>::new());
         assert!(opened.history.is_some(), "編集履歴を読める");
         let migrations = Migrations::default();
-        assert_eq!(migrations.current_version(), 12);
+        assert_eq!(migrations.current_version(), 13);
         assert_eq!(
             migrate_history_v2_to_v3(history_before.clone()),
             history_before,
             "history.bin の JSON は版 2 → 版 3 の移行で変わらない"
         );
-        // 版 2 の project.json を移行すると `pitch_marks` が `[]`、版が 12
+        // 版 2 の project.json を移行すると `pitch_marks` が `[]`、版が 13
         let migrated = migrations.migrate_project(project, 2);
         assert_eq!(migrated["pitch_marks"], json!([]));
-        assert_eq!(migrated["schema_version"], json!(12));
+        assert_eq!(migrated["schema_version"], json!(13));
     }
 
     #[test]
@@ -6965,8 +7005,8 @@ mod f046 {
 
 // ---- f067: 揺れとドリフトの倍率の解析値 (`base`) を読み込みで 1.0 にそろえる ----
 // 期待値は feature doc (f067) の検証項目 B2〜B5・B7 の literal。 `f64` のビット列は 16 進数で直接書く。
-// 版 2〜版 12 のファイルを、`project.json` の現在の版の音符と、`history.bin` の各版の音符を JSON で書き換えて作る。
-// 注意: テストは版を `for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]` に固定している。 保存形式の版を上げる次の feature (版 13 にする feature) は、この一覧 (B2〜B5・B7 のすべて) に新しい版を足す。
+// 版 2〜版 13 のファイルを、`project.json` の現在の版の音符と、`history.bin` の各版の音符を JSON で書き換えて作る。
+// 注意: テストは版を `for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]` に固定している。 保存形式の版を上げる次の feature (版 14 にする feature) は、この一覧 (B2〜B5・B7 のすべて) に新しい版を足す。
 
 /// 1.0 の `f64` のビット列。
 const ONE_BITS: u64 = 0x3FF0_0000_0000_0000;
@@ -7164,7 +7204,7 @@ fn b2_non_unit_scale_bases_are_read_as_one_in_project_json_and_history_bin() {
         1.5,
         -2.0,
     ];
-    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
         for scope in [Scope::ProjectOnly, Scope::HistoryAll] {
             for layer in SCALE_LAYERS {
                 for value in values {
@@ -7194,7 +7234,7 @@ fn b3_scale_manuals_keep_their_bits() {
         (Some(2.5), Some(0x4004_0000_0000_0000)),
     ];
     let bits = |manual: Option<f64>| manual.map(f64::to_bits);
-    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
         // `manual` は食い違うと編集履歴を使わない決まりなので、`project.json` と `history.bin` の両方に置く
         for scope in [Scope::ProjectOnly, Scope::Everywhere] {
             for (index, (modulation, modulation_bits)) in manuals.iter().enumerate() {
@@ -7239,7 +7279,7 @@ fn b3_scale_manuals_keep_their_bits() {
 
 #[test]
 fn b4_null_string_and_out_of_range_bases_are_still_invalid() {
-    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
         for layer in SCALE_LAYERS {
             // 比べる側: 範囲の中の 1.0 以外の値 (0.5) は、project.json でも履歴の現在の版以外でも開ける
             let control = set_scale_base(layer, json!(0.5));
@@ -7301,7 +7341,7 @@ fn b5_every_history_version_is_normalized_and_one_sided_differences_still_match(
         note["modulation_scale"]["base"] = json!(0.5);
         note["drift_scale"]["base"] = json!(1.5);
     };
-    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
         // 現在の版とそれ以外の版の両方 (project.json も)。 どの版も 1.0 で、Undo で戻る版も 1.0
         let (_tmp, dir) = f067_write("b5-all", version, Scope::Everywhere, &variant);
         let opened = open_ok(&dir);
@@ -7347,7 +7387,7 @@ fn b7_saving_writes_unit_bases_to_every_version() {
         }
         assert!(count > 0, "{label}: 音符がある");
     };
-    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+    for version in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
         let (_tmp, dir) = f067_write("b7-source", version, Scope::Everywhere, &variant);
         let opened = open_ok(&dir);
         let history = opened.history.clone();
@@ -8473,41 +8513,41 @@ fn v5_rejects_invalid_key_and_auto() {
 }
 
 #[test]
-fn v13_is_newer_version() {
-    // 版 12 は開ける (境界の対照)
-    let tmp = TempDir::new("v13-ok");
+fn v14_is_newer_version() {
+    // 版 13 は開ける (境界の対照)
+    let tmp = TempDir::new("v14-ok");
     let dir = tmp.path().join("song.voxproj");
     let history = history_of(&[0.0, 1.0], 1);
     let data = project_with(doc(1.0));
     assert_eq!(
-        write_project(&dir, &data, &history, &RealFileOps, 12),
+        write_project(&dir, &data, &history, &RealFileOps, 13),
         Ok(())
     );
     let opened = open_ok(&dir);
     assert!(opened.history.is_some(), "{HISTORY_CORRUPT}");
 
-    // project.json の版が 13
-    let (_tmp, dir) = save_at_version("v13-project", 12, &data, &history);
-    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(13));
+    // project.json の版が 14
+    let (_tmp, dir) = save_at_version("v14-project", 13, &data, &history);
+    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(14));
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 
-    // project.json は版 12 で、history.bin のヘッダーの版が 13
-    let (_tmp, dir) = save_at_version("v13-history-newer", 12, &data, &history);
-    set_history_header_version(&dir, 13);
+    // project.json は版 13 で、history.bin のヘッダーの版が 14
+    let (_tmp, dir) = save_at_version("v14-history-newer", 13, &data, &history);
+    set_history_header_version(&dir, 14);
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 
     // 判定の順: project.json の不正は history.bin の版より先、新しい版は不正より先
-    let (_tmp, dir) = save_at_version("v13-order", 12, &data, &history);
+    let (_tmp, dir) = save_at_version("v14-order", 13, &data, &history);
     edit_json(&dir, "project.json", |v| {
-        v["schema_version"] = json!(13);
+        v["schema_version"] = json!(14);
         v["document"]["tracks"][0]["name"] = json!("");
     });
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
-    let (_tmp, dir) = save_at_version("v13-order-2", 12, &data, &history);
+    let (_tmp, dir) = save_at_version("v14-order-2", 13, &data, &history);
     edit_json(&dir, "project.json", |v| {
         v["document"]["tracks"][0]["name"] = json!("")
     });
-    set_history_header_version(&dir, 13);
+    set_history_header_version(&dir, 14);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
 
@@ -9469,9 +9509,9 @@ fn f096_t13_files_saved_as_v10_carry_version_10_and_reopen_unchanged() {
     assert_eq!(opened.history, Some(history));
 }
 
-/// T13: 版 6 から開いて保存すると、アプリの今の版 (12) で書かれ、音符の時刻は読み替えた値になる。
+/// T13: 版 6 から開いて保存すると、アプリの今の版 (13) で書かれ、音符の時刻は読み替えた値になる。
 #[test]
-fn f096_t13_opening_a_v6_project_and_saving_it_writes_version_12_with_the_converted_times() {
+fn f096_t13_opening_a_v6_project_and_saving_it_writes_version_13_with_the_converted_times() {
     let document = document_of_tracks(vec![offset_track(1, 1000, Some(two_phrase_analysis()))], 2);
     let history = single_version_history(&document);
     let (_tmp, dir) = save_at_version("f096-t13-v6", 6, &project_with(document), &history);
@@ -9480,7 +9520,7 @@ fn f096_t13_opening_a_v6_project_and_saving_it_writes_version_12_with_the_conver
     let resaved_tmp = TempDir::new("f096-t13-resaved");
     let resaved = resaved_tmp.path().join("song.voxproj");
     let current = Migrations::default().current_version();
-    assert_eq!(current, 12);
+    assert_eq!(current, 13);
     let result = write_project(
         &resaved,
         &opened.project,
@@ -9491,7 +9531,7 @@ fn f096_t13_opening_a_v6_project_and_saving_it_writes_version_12_with_the_conver
     assert_eq!(result, Ok(()), "保存できる");
 
     let project = read_json(&resaved, "project.json");
-    assert_eq!(project["schema_version"], json!(12));
+    assert_eq!(project["schema_version"], json!(13));
     assert_eq!(
         project["document"]["tracks"][0]["analysis"]["phrases"][0]["notes"][0]["timing"]["base"]["start"],
         json!(3800)
@@ -9501,8 +9541,8 @@ fn f096_t13_opening_a_v6_project_and_saving_it_writes_version_12_with_the_conver
             ["start"],
         json!(13000)
     );
-    assert_eq!(history_header(&resaved)[8..], [0x0C, 0x00, 0x00, 0x00]);
-    // 開き直しても同じ (版 12 は読み替えない)
+    assert_eq!(history_header(&resaved)[8..], [0x0D, 0x00, 0x00, 0x00]);
+    // 開き直しても同じ (版 13 は読み替えない)
     let reopened = open_ok(&resaved);
     assert_eq!(reopened.project, opened.project);
     assert_eq!(reopened.history, opened.history);
@@ -9906,11 +9946,13 @@ fn rich_document() -> Document {
     };
     let own_key = Track {
         offset_by_hand: true,
+        follows_original: true,
         key: TrackKey::Own(KeyChoice::Key(musical_key(9, KeyMode::Minor))),
         ..track(2, 0xaa, "a", 0.0)
     };
     let no_key = Track {
         offset_by_hand: true,
+        follows_original: true,
         key: TrackKey::Own(KeyChoice::NoKey),
         ..track(3, 0xaa, "b", 0.0)
     };
@@ -11683,8 +11725,30 @@ fn v10_a_version_9_project_opens_with_its_track_settings_and_history() {
 
     let opened = open_ok(&dir);
 
-    assert_eq!(opened.project, data);
-    assert_eq!(opened.history, Some(history.clone()));
+    // 版 13 の移行で、開始位置が 0 でないオリジナルのトラックに手の印が付く
+    let marked = |document: &Document| {
+        let tracks = document
+            .tracks()
+            .iter()
+            .map(|track| {
+                Arc::new(Track {
+                    offset_by_hand: true,
+                    ..(**track).clone()
+                })
+            })
+            .collect();
+        Document::from_parts(tracks, document.next_track_id())
+    };
+    let expected_history = HistoryData {
+        versions: history.versions.iter().map(marked).collect(),
+        current: 1,
+    };
+    let expected = ProjectData {
+        document: expected_history.versions[1].clone(),
+        ..data.clone()
+    };
+    assert_eq!(opened.project, expected);
+    assert_eq!(opened.history, Some(expected_history));
 
     let resaved = tmp.path().join("resaved.voxproj");
     let current = Migrations::default().current_version();
@@ -11693,9 +11757,9 @@ fn v10_a_version_9_project_opens_with_its_track_settings_and_history() {
         Ok(())
     );
     let written = read_json(&resaved, "project.json");
-    assert_eq!(written["schema_version"], json!(12));
+    assert_eq!(written["schema_version"], json!(13));
     assert_eq!(written["sources"][0]["generated"], Value::Null);
-    assert_eq!(history_header(&resaved)[8..], [0x0C, 0x00, 0x00, 0x00]);
+    assert_eq!(history_header(&resaved)[8..], [0x0D, 0x00, 0x00, 0x00]);
 }
 
 // ---- f228: お手本の解析結果と保存形式の版 11 ----
@@ -11775,7 +11839,7 @@ fn t10_an_original_vocal_analysis_is_valid_from_version_11() {
         );
     }
 
-    // 版 13 は、役割によらず新しい版
+    // 版 14 は、役割によらず新しい版
     for role in [
         TrackRole::Karaoke,
         TrackRole::OriginalVocal,
@@ -11784,7 +11848,7 @@ fn t10_an_original_vocal_analysis_is_valid_from_version_11() {
         let document = role_document(role, Some(checked_analysis()));
         let (_tmp, dir) = save_at_version(
             "t10-newer",
-            13,
+            14,
             &project_with(document.clone()),
             &single_version_history(&document),
         );
@@ -12598,5 +12662,656 @@ fn t8_an_invalid_manual_transpose_is_not_read() {
             read.map(|read| transpose_history(&[Some(read), Some(3)], 1)),
             "{label}: {HISTORY_CORRUPT}"
         );
+    }
+}
+
+// ---- f233: 連動の設定、曲の時間の対応、試した結果、保存形式の版 13 ----
+// 期待値は design doc の `### 契約: 保存形式の版 13` と、feature doc (f233) の検証項目 T12 の literal。
+
+mod version_13 {
+    use vox_model::{SongAlignmentFound, SongAlignmentRecord, SongMap, SongMapPoint};
+
+    use super::*;
+
+    const HASH_CC: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+    fn map_of(song: u8, karaoke: u8, values: &[(f64, f64)]) -> SongMap {
+        let points = values
+            .iter()
+            .map(|(source, mapped)| SongMapPoint {
+                source: Seconds(*source),
+                mapped: Seconds(*mapped),
+            })
+            .collect();
+        let map = SongMap::new(SourceHash([song; 32]), SourceHash([karaoke; 32]), points);
+        assert!(map.is_some(), "対応を作れる");
+        map.expect("対応を作れる")
+    }
+
+    /// 合った結果 1 件と、合わなかった結果 1 件。
+    fn records() -> Vec<SongAlignmentRecord> {
+        vec![
+            SongAlignmentRecord {
+                song: SourceHash([0xaa; 32]),
+                karaoke: SourceHash([0xbb; 32]),
+                original: Seconds(-1.25),
+                found: Some(SongAlignmentFound {
+                    position: Seconds(0.1),
+                    partial: true,
+                    tempo_differs: false,
+                }),
+            },
+            SongAlignmentRecord {
+                song: SourceHash([0xcc; 32]),
+                karaoke: SourceHash([0xbb; 32]),
+                original: Seconds(0.5),
+                found: None,
+            },
+        ]
+    }
+
+    /// 連動を切った歌ってみたボーカル (識別子 1) とカラオケ (識別子 2) に、`map` の対応を持つ版。
+    fn version(volume_db: f64, map: SongMap) -> Document {
+        let cover = Track {
+            follows_original: false,
+            ..track(1, 0xaa, "vocal", volume_db)
+        };
+        let karaoke = Track {
+            role: TrackRole::Karaoke,
+            ..track(2, 0xbb, "karaoke", 0.0)
+        };
+        Document::from_parts(vec![Arc::new(cover), Arc::new(karaoke)], TrackId(3))
+            .with_song_map(map)
+    }
+
+    /// 2 つの版で対応とトラックが違う履歴と、現在の版 (版 1) を持つプロジェクト。
+    fn full_project() -> (ProjectData, HistoryData) {
+        let history = HistoryData {
+            versions: vec![
+                version(-3.0, map_of(0xaa, 0xbb, &[(1.0, 2.0), (3.0, 5.0)])),
+                version(0.0, map_of(0xaa, 0xbb, &[(0.5, 0.5), (10.25, 10.0)])),
+            ],
+            current: 1,
+        };
+        let data = ProjectData {
+            sources: vec![source_aa(), source_bb()],
+            song_alignments: records(),
+            ..project_with(history.versions[1].clone())
+        };
+        (data, history)
+    }
+
+    fn save_full(label: &str) -> (TempDir, PathBuf, ProjectData, HistoryData) {
+        let (data, history) = full_project();
+        let tmp = TempDir::new(label);
+        let dir = tmp.path().join("song.voxproj");
+        assert_eq!(
+            write_project(&dir, &data, &history, &RealFileOps, 13),
+            Ok(()),
+            "版 13 で保存できる"
+        );
+        (tmp, dir, data, history)
+    }
+
+    /// 空白と改行を除いた文字列 (名前と場所に空白のないファイルでだけ使う)。
+    fn without_spaces(bytes: &[u8]) -> String {
+        String::from_utf8(bytes.to_vec())
+            .expect("UTF-8")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    #[test]
+    fn v13_writes_the_new_keys_in_the_documented_places() {
+        let (_tmp, dir, _, _) = save_full("v13-shape");
+        let project = without_spaces(&read_bytes(&dir.join("project.json")));
+        assert!(project.contains(r#""schema_version":13,"#), "{project}");
+        // `follows_original` は `offset_by_hand` の直後
+        assert!(
+            project.contains(r#""offset_by_hand":false,"follows_original":false,"key":null"#),
+            "{project}"
+        );
+        assert!(
+            project.contains(r#""offset_by_hand":false,"follows_original":true,"key":null"#),
+            "{project}"
+        );
+        // `song_maps` は `document` の `transpose_semitones` の直後
+        let map = format!(
+            r#""transpose_semitones":null,"song_maps":[{{"song":"{HASH_AA}","karaoke":"{HASH_BB}","points":[[0.5,0.5],[10.25,10.0]]}}]}}"#
+        );
+        assert!(project.contains(&map), "{project}");
+        // `song_alignments` は最上位の `vocal_alignments` の直後
+        let results = format!(
+            r#""vocal_alignments":[],"song_alignments":[{{"song":"{HASH_AA}","karaoke":"{HASH_BB}","original":-1.25,"found":{{"position":0.1,"partial":true,"tempo_differs":false}}}},{{"song":"{HASH_CC}","karaoke":"{HASH_BB}","original":0.5,"found":null}}]}}"#
+        );
+        assert!(project.ends_with(&results), "{project}");
+
+        // `history.bin` は、版ごとの対応を `transpose_semitones` の直後に書き、試した結果を持たない
+        let history = without_spaces(&read_bytes(&dir.join("history.bin"))[12..]);
+        for points in ["[[1.0,2.0],[3.0,5.0]]", "[[0.5,0.5],[10.25,10.0]]"] {
+            let map = format!(
+                r#""transpose_semitones":null,"song_maps":[{{"song":"{HASH_AA}","karaoke":"{HASH_BB}","points":{points}}}]}}"#
+            );
+            assert!(history.contains(&map), "{history}");
+        }
+        assert!(
+            history.contains(r#""offset_by_hand":false,"follows_original":false,"key":null"#),
+            "{history}"
+        );
+        assert!(!history.contains("song_alignments"), "{history}");
+    }
+
+    #[test]
+    fn v13_round_trips_the_follow_flag_the_maps_and_the_results() {
+        let (_tmp, dir, data, history) = save_full("v13-round-trip");
+        let opened = open_ok(&dir);
+        assert_eq!(opened.project, data);
+        assert_eq!(opened.history, Some(history));
+    }
+
+    /// `project.json` の書き換え。
+    type Edit = Box<dyn Fn(&mut Value)>;
+
+    fn edit(edit: impl Fn(&mut Value) + 'static) -> Edit {
+        Box::new(edit)
+    }
+
+    /// トラックの項目への不正な書き換え。
+    fn invalid_track_edits() -> Vec<(&'static str, Edit)> {
+        vec![
+            (
+                "follows_original がない",
+                edit(|track| remove_key(track, "", "follows_original")),
+            ),
+            (
+                "follows_original が数",
+                edit(|track| track["follows_original"] = json!(1)),
+            ),
+            (
+                "follows_original が null",
+                edit(|track| track["follows_original"] = Value::Null),
+            ),
+        ]
+    }
+
+    /// 版の項目 (`document` と `versions[]`) への不正な書き換え。 元の版は対応を 1 つ持つ。
+    fn invalid_version_edits() -> Vec<(&'static str, Edit)> {
+        let item =
+            |change: fn(&mut Value)| edit(move |version| change(&mut version["song_maps"][0]));
+        vec![
+            (
+                "song_maps がない",
+                edit(|version| remove_key(version, "", "song_maps")),
+            ),
+            (
+                "song_maps が null",
+                edit(|version| version["song_maps"] = Value::Null),
+            ),
+            (
+                "song_maps がオブジェクト",
+                edit(|version| version["song_maps"] = json!({})),
+            ),
+            (
+                "項目が配列",
+                edit(|version| {
+                    version["song_maps"] = json!([[HASH_AA, HASH_BB, [[0.5, 0.5], [10.25, 10.0]]]])
+                }),
+            ),
+            ("song がない", item(|map| remove_key(map, "", "song"))),
+            ("karaoke がない", item(|map| remove_key(map, "", "karaoke"))),
+            ("points がない", item(|map| remove_key(map, "", "points"))),
+            ("song が数", item(|map| map["song"] = json!(1))),
+            ("karaoke が null", item(|map| map["karaoke"] = Value::Null)),
+            (
+                "song が 63 桁",
+                item(|map| map["song"] = json!("a".repeat(63))),
+            ),
+            (
+                "karaoke が 63 桁",
+                item(|map| map["karaoke"] = json!("b".repeat(63))),
+            ),
+            (
+                "song が大文字",
+                item(|map| map["song"] = json!("A".repeat(64))),
+            ),
+            (
+                "karaoke が大文字",
+                item(|map| map["karaoke"] = json!("B".repeat(64))),
+            ),
+            ("points が null", item(|map| map["points"] = Value::Null)),
+            (
+                "点の要素が 1 個",
+                item(|map| map["points"] = json!([[0.5], [10.25, 10.0]])),
+            ),
+            (
+                "点の要素が 3 個",
+                item(|map| map["points"] = json!([[0.5, 0.5, 0.5], [10.25, 10.0]])),
+            ),
+            (
+                "点がオブジェクト",
+                item(|map| map["points"] = json!([{"source": 0.5, "mapped": 0.5}, [10.25, 10.0]])),
+            ),
+            (
+                "点の値が null",
+                item(|map| map["points"] = json!([[0.5, null], [10.25, 10.0]])),
+            ),
+            (
+                "点の値が文字列",
+                item(|map| map["points"] = json!([["0.5", 0.5], [10.25, 10.0]])),
+            ),
+            ("点が 0 個", item(|map| map["points"] = json!([]))),
+            ("点が 1 個", item(|map| map["points"] = json!([[0.5, 0.5]]))),
+            (
+                "原曲の秒が同じ",
+                item(|map| map["points"] = json!([[0.5, 0.5], [0.5, 10.0]])),
+            ),
+            (
+                "対応の秒が同じ",
+                item(|map| map["points"] = json!([[0.5, 0.5], [10.25, 0.5]])),
+            ),
+            (
+                "秒が減る",
+                item(|map| map["points"] = json!([[10.25, 10.0], [0.5, 0.5]])),
+            ),
+            (
+                "同じ song が 2 回",
+                edit(|version| {
+                    let first = version["song_maps"][0].clone();
+                    version["song_maps"] = json!([first.clone(), first]);
+                }),
+            ),
+        ]
+    }
+
+    /// 最上位の `song_alignments` への不正な書き換え。 元は 2 件 (1 件目は合った結果、2 件目は合わなかった結果)。
+    fn invalid_result_edits() -> Vec<(&'static str, Edit)> {
+        let item = |change: fn(&mut Value)| {
+            edit(move |project| change(&mut project["song_alignments"][0]))
+        };
+        let found = |change: fn(&mut Value)| {
+            edit(move |project| change(&mut project["song_alignments"][0]["found"]))
+        };
+        vec![
+            (
+                "song_alignments がない",
+                edit(|project| remove_key(project, "", "song_alignments")),
+            ),
+            (
+                "song_alignments が null",
+                edit(|project| project["song_alignments"] = Value::Null),
+            ),
+            (
+                "song_alignments がオブジェクト",
+                edit(|project| project["song_alignments"] = json!({})),
+            ),
+            (
+                "項目が配列",
+                edit(|project| project["song_alignments"] = json!([[HASH_AA, HASH_BB, 0.5, null]])),
+            ),
+            ("song がない", item(|result| remove_key(result, "", "song"))),
+            (
+                "karaoke がない",
+                item(|result| remove_key(result, "", "karaoke")),
+            ),
+            (
+                "original がない",
+                item(|result| remove_key(result, "", "original")),
+            ),
+            (
+                "found がない",
+                item(|result| remove_key(result, "", "found")),
+            ),
+            (
+                "original が null",
+                item(|result| result["original"] = Value::Null),
+            ),
+            (
+                "original が文字列",
+                item(|result| result["original"] = json!("0.5")),
+            ),
+            (
+                "found が真偽値",
+                item(|result| result["found"] = json!(true)),
+            ),
+            (
+                "found が配列",
+                item(|result| result["found"] = json!([0.1, true, false])),
+            ),
+            (
+                "song が 63 桁",
+                item(|result| result["song"] = json!("a".repeat(63))),
+            ),
+            (
+                "song が大文字",
+                item(|result| result["song"] = json!("A".repeat(64))),
+            ),
+            (
+                "karaoke が 63 桁",
+                item(|result| result["karaoke"] = json!("b".repeat(63))),
+            ),
+            (
+                "karaoke が大文字",
+                item(|result| result["karaoke"] = json!("B".repeat(64))),
+            ),
+            (
+                "position がない",
+                found(|found| remove_key(found, "", "position")),
+            ),
+            (
+                "partial がない",
+                found(|found| remove_key(found, "", "partial")),
+            ),
+            (
+                "tempo_differs がない",
+                found(|found| remove_key(found, "", "tempo_differs")),
+            ),
+            (
+                "position が null",
+                found(|found| found["position"] = Value::Null),
+            ),
+            (
+                "partial が null",
+                found(|found| found["partial"] = Value::Null),
+            ),
+            (
+                "tempo_differs が数",
+                found(|found| found["tempo_differs"] = json!(0)),
+            ),
+            (
+                "同じ song が 2 回",
+                edit(|project| {
+                    let first = project["song_alignments"][0].clone();
+                    let mut second = project["song_alignments"][1].clone();
+                    second["song"] = first["song"].clone();
+                    project["song_alignments"] = json!([first, second]);
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn v13_an_invalid_value_in_project_json_cannot_be_opened() {
+        let (_tmp, dir, data, history) = save_full("v13-invalid-project");
+        // 対照: 書き換える前は、値どおりに開ける
+        let opened = open_ok(&dir);
+        assert_eq!(opened.project, data);
+        assert_eq!(opened.history, Some(history));
+
+        let original = read_json(&dir, "project.json");
+        let mut cases: Vec<(String, Value)> = Vec::new();
+        for (label, change) in invalid_track_edits() {
+            let mut value = original.clone();
+            change(&mut value["document"]["tracks"][0]);
+            cases.push((format!("トラック: {label}"), value));
+        }
+        for (label, change) in invalid_version_edits() {
+            let mut value = original.clone();
+            change(&mut value["document"]);
+            cases.push((format!("document: {label}"), value));
+        }
+        for (label, change) in invalid_result_edits() {
+            let mut value = original.clone();
+            change(&mut value);
+            cases.push((format!("最上位: {label}"), value));
+        }
+        for (label, value) in cases {
+            write_json(&dir, "project.json", &value);
+            assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen), "{label}");
+        }
+    }
+
+    #[test]
+    fn v13_an_invalid_value_in_history_bin_opens_without_the_history() {
+        let (_tmp, dir, data, history) = save_full("v13-invalid-history");
+        // 対照: 書き換える前は、値どおりに開ける
+        let opened = open_ok(&dir);
+        assert_eq!(opened.project, data);
+        assert_eq!(opened.history, Some(history));
+
+        let original = read_history_json(&dir);
+        // 現在でない版 (版 0) とそのトラックだけを書き換える。 現在の版との食い違いでは読めなくならないため
+        let old_track = original["versions"][0]["tracks"][0]
+            .as_str()
+            .expect("鍵")
+            .to_string();
+        assert_ne!(
+            original["versions"][0]["tracks"][0],
+            original["versions"][1]["tracks"][0]
+        );
+        let mut cases: Vec<(String, Value)> = Vec::new();
+        for (label, change) in invalid_track_edits() {
+            let mut value = original.clone();
+            change(&mut value["tracks"][&old_track]);
+            cases.push((format!("トラック: {label}"), value));
+        }
+        for (label, change) in invalid_version_edits() {
+            let mut value = original.clone();
+            change(&mut value["versions"][0]);
+            cases.push((format!("versions[0]: {label}"), value));
+        }
+        for (label, value) in cases {
+            write_history(&dir, 13, &value);
+            let opened = open_ok(&dir);
+            assert_eq!(opened.project, data, "{label}");
+            assert_eq!(opened.history, None, "{label}: {HISTORY_CORRUPT}");
+        }
+    }
+
+    #[test]
+    fn v13_values_that_are_not_invalid_open_as_written() {
+        // 曲とカラオケはどのトラックにもない音源で、最初の点の 2 つの値は違い、点は 2 つ。
+        // 歌ってみたボーカルの `follows_original` は偽
+        let document = version(0.0, map_of(0xcc, 0xdd, &[(1.0, 2.0), (3.0, 5.0)]));
+        let history = single_version_history(&document);
+        let data = ProjectData {
+            sources: vec![source_aa(), source_bb()],
+            song_alignments: vec![SongAlignmentRecord {
+                song: SourceHash([0xcc; 32]),
+                karaoke: SourceHash([0xdd; 32]),
+                original: Seconds(0.0),
+                found: None,
+            }],
+            ..project_with(document)
+        };
+        let tmp = TempDir::new("v13-valid");
+        let dir = tmp.path().join("song.voxproj");
+        assert_eq!(
+            write_project(&dir, &data, &history, &RealFileOps, 13),
+            Ok(())
+        );
+        let opened = open_ok(&dir);
+        assert_eq!(opened.project, data);
+        assert_eq!(opened.history, Some(history));
+    }
+
+    #[test]
+    fn v13_the_writer_refuses_a_result_whose_seconds_are_not_finite() {
+        for (label, original, position) in [
+            ("original が NaN", f64::NAN, 0.0),
+            ("original が無限大", f64::INFINITY, 0.0),
+            ("position が NaN", 0.0, f64::NAN),
+            ("position が無限大", 0.0, f64::NEG_INFINITY),
+        ] {
+            let (mut data, history) = full_project();
+            data.song_alignments[0].original = Seconds(original);
+            data.song_alignments[0].found = Some(SongAlignmentFound {
+                position: Seconds(position),
+                partial: false,
+                tempo_differs: false,
+            });
+            let tmp = TempDir::new("v13-writer");
+            let dir = tmp.path().join("song.voxproj");
+            assert_eq!(
+                write_project(&dir, &data, &history, &RealFileOps, 13),
+                Err(SaveError::WriteFailed),
+                "{label}"
+            );
+        }
+    }
+
+    /// 版 13 で加わった鍵をすべて除く (版 12 以下の形にする)。 版の番号は変えない。
+    fn remove_v13_keys(dir: &Path) {
+        let strip = |value: &mut Value, key: &str| {
+            if let Some(object) = value.as_object_mut() {
+                object.remove(key);
+            }
+        };
+        edit_json(dir, "project.json", |project| {
+            strip(project, "song_alignments");
+            strip(&mut project["document"], "song_maps");
+            for track in project["document"]["tracks"]
+                .as_array_mut()
+                .expect("tracks は配列")
+            {
+                strip(track, "follows_original");
+            }
+        });
+        let header = history_header(dir);
+        let version = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+        let mut history = read_history_json(dir);
+        for item in history["versions"].as_array_mut().expect("versions は配列") {
+            strip(item, "song_maps");
+        }
+        for (_, track) in history["tracks"]
+            .as_object_mut()
+            .expect("tracks はオブジェクト")
+        {
+            strip(track, "follows_original");
+        }
+        write_history(dir, version, &history);
+    }
+
+    /// 移行の確かめに使うトラック: (役割, 開始位置, 版 12 の手の印, 版 13 の手の印)。
+    const MIGRATED_TRACKS: [(TrackRole, i64, bool, bool); 17] = [
+        (TrackRole::Karaoke, -1, false, false),
+        (TrackRole::Karaoke, 0, false, false),
+        (TrackRole::Karaoke, 1, false, false),
+        (TrackRole::OriginalMix, -1, false, true),
+        (TrackRole::OriginalMix, 0, false, false),
+        (TrackRole::OriginalMix, 1, false, true),
+        (TrackRole::OriginalVocal, -1, false, true),
+        (TrackRole::OriginalVocal, 0, false, false),
+        (TrackRole::OriginalVocal, 1, false, true),
+        (TrackRole::OriginalKaraoke, -1, false, true),
+        (TrackRole::OriginalKaraoke, 0, false, false),
+        (TrackRole::OriginalKaraoke, 1, false, true),
+        (TrackRole::CoverVocal, -1, false, false),
+        (TrackRole::CoverVocal, 0, false, false),
+        (TrackRole::CoverVocal, 1, false, false),
+        (TrackRole::CoverVocal, 0, true, true),
+        (TrackRole::OriginalMix, 0, true, true),
+    ];
+
+    /// `MIGRATED_TRACKS` のトラック (識別子は 1 から順) の版。 手の印は `by_hand` で選ぶ。 先頭のトラックの音量を `volume_db` にする。
+    fn migrated_version(
+        by_hand: fn(&(TrackRole, i64, bool, bool)) -> bool,
+        volume_db: f64,
+    ) -> Document {
+        let tracks = MIGRATED_TRACKS
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let (role, offset, _, _) = *row;
+                Arc::new(Track {
+                    role,
+                    offset: FrameOffset(offset),
+                    offset_by_hand: by_hand(row),
+                    ..track(
+                        index as u64 + 1,
+                        0xaa,
+                        "t",
+                        if index == 0 { volume_db } else { 0.0 },
+                    )
+                })
+            })
+            .collect();
+        Document::from_parts(tracks, TrackId(18))
+    }
+
+    #[test]
+    fn v13_migrating_version_12_adds_the_hand_mark_to_moved_originals_only() {
+        let before = |row: &(TrackRole, i64, bool, bool)| row.2;
+        let after = |row: &(TrackRole, i64, bool, bool)| row.3;
+        let old_history = HistoryData {
+            versions: vec![
+                migrated_version(before, -3.0),
+                migrated_version(before, 0.0),
+            ],
+            current: 1,
+        };
+        let old_data = project_with(old_history.versions[1].clone());
+        let tmp = TempDir::new("v13-migrate");
+        let dir = tmp.path().join("song.voxproj");
+        assert_eq!(
+            write_project(&dir, &old_data, &old_history, &RealFileOps, 12),
+            Ok(())
+        );
+        remove_v13_keys(&dir);
+        // 前提: 版 12 のファイルで、版 13 の鍵がない
+        let project = read_json(&dir, "project.json");
+        assert_eq!(project["schema_version"], json!(12));
+        assert!(project.get("song_alignments").is_none());
+        assert!(project["document"].get("song_maps").is_none());
+        assert!(
+            project["document"]["tracks"][0]
+                .get("follows_original")
+                .is_none()
+        );
+
+        let opened = open_ok(&dir);
+
+        let expected_history = HistoryData {
+            versions: vec![migrated_version(after, -3.0), migrated_version(after, 0.0)],
+            current: 1,
+        };
+        assert_eq!(
+            opened.project,
+            project_with(expected_history.versions[1].clone())
+        );
+        assert!(opened.project.song_alignments.is_empty());
+        assert!(opened.project.document.song_maps().is_empty());
+        assert!(
+            opened
+                .project
+                .document
+                .tracks()
+                .iter()
+                .all(|track| track.follows_original)
+        );
+        assert_eq!(opened.history, Some(expected_history));
+        // 版どうしで同じトラックは共有したまま (違うのは先頭だけ)
+        let history = opened.history.expect("編集履歴を読める");
+        let tracks = |index: usize| history.versions[index].tracks();
+        assert!(!Arc::ptr_eq(&tracks(0)[0], &tracks(1)[0]));
+        for index in 1..MIGRATED_TRACKS.len() {
+            assert!(
+                Arc::ptr_eq(&tracks(0)[index], &tracks(1)[index]),
+                "{index} 番目"
+            );
+        }
+    }
+
+    #[test]
+    fn v13_versions_1_to_13_open_and_14_is_newer() {
+        let data = project_with(doc(1.0));
+        let history = history_of(&[0.0, 1.0], 1);
+        for version in 1..=13 {
+            let (_tmp, dir) = save_at_version("v13-versions", version, &data, &history);
+            if version <= 12 {
+                remove_v13_keys(&dir);
+            }
+            let opened = open_ok(&dir);
+            assert_eq!(opened.project, data, "版 {version}");
+            assert_eq!(opened.history, Some(history.clone()), "版 {version}");
+        }
+
+        let (_tmp, dir) = save_at_version("v13-newer-project", 13, &data, &history);
+        edit_json(&dir, "project.json", |v| v["schema_version"] = json!(14));
+        assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
+        // `history.bin` だけが新しい版でも、今までどおりプロジェクトを開かない (f006)
+        let (_tmp, dir) = save_at_version("v13-newer-history", 13, &data, &history);
+        set_history_header_version(&dir, 14);
+        assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
     }
 }

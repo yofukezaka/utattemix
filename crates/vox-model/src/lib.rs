@@ -13,7 +13,9 @@ mod pitch_marks;
 mod pitch_target;
 mod sample_rate;
 mod separation;
+mod song_alignment;
 mod song_key;
+mod song_map;
 mod source;
 mod tempo;
 mod time;
@@ -40,7 +42,9 @@ pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use pitch_target::pitch_target_centers;
 pub use sample_rate::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, SAMPLE_RATE_RANGE};
 pub use separation::{SEPARATION_MODELS, SeparationModel, SeparationModelFile, separation_model};
+pub use song_alignment::{SongAlignmentFound, SongAlignmentRecord};
 pub use song_key::{KeyChoice, SongKey, TrackKey};
+pub use song_map::{SongMap, SongMapPoint};
 pub use source::{GeneratedFrom, Source, SourceHash};
 pub use tempo::{
     SAME_TIME_SECONDS, SongTempo, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeSignature,

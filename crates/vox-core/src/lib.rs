@@ -325,12 +325,12 @@ pub use vox_model::{
     FrameOffset, Grid, GridBeat, GridPosition, KeyChoice, KeyMode, Layered, MusicalKey, Note,
     NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
     PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines, ResolvedNote, SEPARATION_MODELS,
-    Seconds, SeparationModel, SnapUnit, SongKey, SongTempo, Source, SourceFrame, SourceHash,
-    SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeMap, TimeSignature,
-    TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
-    TrackTimebase, TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment,
-    VocalAnalysis, corrected_center, correction_target, pitch_target_centers, separation_model,
-    track_name_from_file_name,
+    Seconds, SeparationModel, SnapUnit, SongAlignmentFound, SongAlignmentRecord, SongKey, SongMap,
+    SongMapPoint, SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin,
+    TempoSection, TempoSections, TimeMap, TimeSignature, TimingLayers, TimingRecord, Track,
+    TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, TransposeSemitones,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis, corrected_center,
+    correction_target, pitch_target_centers, separation_model, track_name_from_file_name,
 };
 // vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
 #[cfg(any(test, feature = "test-hooks"))]

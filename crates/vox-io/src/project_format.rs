@@ -18,11 +18,11 @@ use vox_model::{
     AlignmentOutcome, AnalysisHash, AutoPitchRecord, BeatResolution, Cents, CurveOverride,
     CurveSpan, Document, Estimated, ExpressionTag, FrameCount, FrameOffset, GeneratedFrom,
     KeyChoice, KeyMode, Layered, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, MusicalKey, Note, NoteId,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey,
-    SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
-    TempoSections, TimeSignature, TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame,
-    TrackId, TrackKey, TrackRole, TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
-    VocalAlignment, VocalAnalysis,
+    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds,
+    SongAlignmentFound, SongAlignmentRecord, SongKey, SongMap, SongMapPoint, SongTempo, Source,
+    SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection, TempoSections, TimeSignature,
+    TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
+    TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -195,6 +195,8 @@ struct TrackJson<P> {
     offset: i64,
     /// 開始位置を手で直した印 (版 8)。 キーは必須。
     offset_by_hand: bool,
+    /// `オリジナルと一緒に動かす` (版 13)。 どの役割にも書く。 キーは必須。
+    follows_original: bool,
     /// トラックのキー (版 8)。 `null` は曲のキーと同じ。 キーは必須。
     #[serde(deserialize_with = "required_option_object")]
     key: Option<KeyChoiceJson>,
@@ -303,13 +305,23 @@ struct AutoPitchJson {
 }
 
 /// 版の項目のうち、`next_track_id` と `tracks` でないもの。 `project.json` の `document` と `history.bin` の
-/// `versions[]` は同じ 5 つを持つ。
+/// `versions[]` は同じ 6 つを持つ。
 struct SettingsJson {
     key: SongKeyJson,
     tempo: TempoJson,
     analyzed_karaoke: Option<i64>,
     auto_pitch: Option<AutoPitchJson>,
     transpose_semitones: Option<i64>,
+    song_maps: Vec<SongMapJson>,
+}
+
+/// 曲の時間の対応 (版 13)。 `points` の要素は (原曲の秒、対応した後の秒) の 2 つで、キーはすべて必須。
+/// 点の数と増え方の検査は `SongMap::new`。
+#[derive(Serialize, Deserialize)]
+struct SongMapJson {
+    song: String,
+    karaoke: String,
+    points: Vec<(f64, f64)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -332,6 +344,9 @@ struct DocumentJson {
     /// 移調量の手の値 (版 12)。 手で決めていなければ `null`。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option")]
     transpose_semitones: Option<i64>,
+    /// 曲の時間の対応 (版 13)。 キーは必須。
+    #[serde(deserialize_with = "objects")]
+    song_maps: Vec<SongMapJson>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -372,6 +387,24 @@ struct VocalAlignmentJson {
     found: Option<FoundJson>,
 }
 
+/// 曲の位置合わせで合った位置 (版 13)。 秒は「組の開始位置 − カラオケの開始位置」。 キーはすべて必須。
+#[derive(Serialize, Deserialize)]
+struct SongFoundJson {
+    position: f64,
+    partial: bool,
+    tempo_differs: bool,
+}
+
+/// 曲の位置合わせを試した結果の 1 件 (版 13)。 `found` が `null` は、合わなかった。 キーはすべて必須。
+#[derive(Serialize, Deserialize)]
+struct SongAlignmentJson {
+    song: String,
+    karaoke: String,
+    original: f64,
+    #[serde(deserialize_with = "required_option_object")]
+    found: Option<SongFoundJson>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectJson {
     /// 読む側でも必須のキーにしてよい。 `read_project` が先に `schema_version` を確かめ、移行が関数を適用するたびに
@@ -388,6 +421,9 @@ struct ProjectJson {
     /// 歌い出しを試した結果 (版 8)。
     #[serde(deserialize_with = "objects")]
     vocal_alignments: Vec<VocalAlignmentJson>,
+    /// 曲の位置合わせを試した結果 (版 13)。
+    #[serde(deserialize_with = "objects")]
+    song_alignments: Vec<SongAlignmentJson>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -409,6 +445,9 @@ struct VersionJson {
     /// 移調量の手の値 (版 12)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option")]
     transpose_semitones: Option<i64>,
+    /// 曲の時間の対応 (版 13)。 キーは必須。
+    #[serde(deserialize_with = "objects")]
+    song_maps: Vec<SongMapJson>,
 }
 
 /// `history.bin` の JSON。 `T` は `tracks` の値の型、`P` は `phrases` の値の型で、書く側は `TrackJson<String>` と
@@ -662,7 +701,21 @@ fn settings_json(document: &Document) -> Option<SettingsJson> {
         transpose_semitones: document
             .transpose_semitones()
             .map(|semitones| i64::from(semitones.get())),
+        song_maps: document.song_maps().iter().map(song_map_json).collect(),
     })
+}
+
+/// `SongMap` の値は有限なので、そのまま書ける。
+fn song_map_json(map: &SongMap) -> SongMapJson {
+    SongMapJson {
+        song: map.song().to_string(),
+        karaoke: map.karaoke().to_string(),
+        points: map
+            .points()
+            .iter()
+            .map(|point| (point.source.0, point.mapped.0))
+            .collect(),
+    }
 }
 
 /// 長さが 0 の範囲 (読む側が不正とする) と、64 bit 符号付き整数に収まらない長さは書けない (`None`)。
@@ -816,6 +869,7 @@ fn track_json<P>(
         visible: track.visible,
         offset: track.offset.0,
         offset_by_hand: track.offset_by_hand,
+        follows_original: track.follows_original,
         key: match track.key {
             TrackKey::SameAsSong => None,
             TrackKey::Own(choice) => Some(key_choice_json(choice)),
@@ -850,6 +904,7 @@ fn document_json(document: &Document) -> Option<DocumentJson> {
         analyzed_karaoke: settings.analyzed_karaoke,
         auto_pitch: settings.auto_pitch,
         transpose_semitones: settings.transpose_semitones,
+        song_maps: settings.song_maps,
     })
 }
 
@@ -883,6 +938,24 @@ fn vocal_alignment_json(result: &VocalAlignment) -> Option<VocalAlignmentJson> {
         karaoke: i64::try_from(result.karaoke.0).ok()?,
         karaoke_source: result.karaoke_source.to_string(),
         original: finite_seconds(result.original.0)?,
+        found,
+    })
+}
+
+/// 秒が有限でない結果は書けない (`None`)。 曲の重複はここでは確かめない (保持の場所が許さない)。
+fn song_alignment_json(record: &SongAlignmentRecord) -> Option<SongAlignmentJson> {
+    let found = match record.found {
+        Some(found) => Some(SongFoundJson {
+            position: finite_seconds(found.position.0)?,
+            partial: found.partial,
+            tempo_differs: found.tempo_differs,
+        }),
+        None => None,
+    };
+    Some(SongAlignmentJson {
+        song: record.song.to_string(),
+        karaoke: record.karaoke.to_string(),
+        original: finite_seconds(record.original.0)?,
         found,
     })
 }
@@ -935,6 +1008,11 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
             .iter()
             .map(vocal_alignment_json)
             .collect::<Option<Vec<_>>>()?,
+        song_alignments: data
+            .song_alignments
+            .iter()
+            .map(song_alignment_json)
+            .collect::<Option<Vec<_>>>()?,
     };
     serde_json::to_vec_pretty(&json).ok()
 }
@@ -973,6 +1051,7 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
             analyzed_karaoke: settings.analyzed_karaoke,
             auto_pitch: settings.auto_pitch,
             transpose_semitones: settings.transpose_semitones,
+            song_maps: settings.song_maps,
         });
     }
     let json = HistoryJson {
@@ -1030,12 +1109,14 @@ pub(crate) fn parse_project(value: &Value, file_version: u32) -> Option<ProjectD
     let view = view_from_json(&json.view);
     let pitch_marks = pitch_marks_from_json(&json.pitch_marks)?;
     let vocal_alignments = vocal_alignments_from_json(&json.vocal_alignments)?;
+    let song_alignments = song_alignments_from_json(&json.song_alignments)?;
     Some(ProjectData {
         sources,
         document,
         view,
         pitch_marks,
         vocal_alignments,
+        song_alignments,
     })
 }
 
@@ -1091,6 +1172,58 @@ fn vocal_alignments_from_json(items: &[VocalAlignmentJson]) -> Option<Vec<VocalA
     Some(results)
 }
 
+/// 曲の位置合わせを試した結果を読む。 ハッシュが 64 桁の小文字の 16 進でない、秒が有限でない、同じ曲が 2 回あるときは
+/// `None`。 曲やカラオケが `sources` やトラックにあるかは確かめない。
+fn song_alignments_from_json(items: &[SongAlignmentJson]) -> Option<Vec<SongAlignmentRecord>> {
+    let seconds = |value: f64| finite_seconds(value).map(Seconds);
+    let mut seen = HashSet::new();
+    let mut results = Vec::with_capacity(items.len());
+    for item in items {
+        let song = SourceHash::from_hex(&item.song)?;
+        if !seen.insert(song) {
+            return None;
+        }
+        let found = match &item.found {
+            Some(found) => Some(SongAlignmentFound {
+                position: seconds(found.position)?,
+                partial: found.partial,
+                tempo_differs: found.tempo_differs,
+            }),
+            None => None,
+        };
+        results.push(SongAlignmentRecord {
+            song,
+            karaoke: SourceHash::from_hex(&item.karaoke)?,
+            original: seconds(item.original)?,
+            found,
+        });
+    }
+    Some(results)
+}
+
+/// 版 `document` に曲の時間の対応を読んで置く。 ハッシュが 64 桁の小文字の 16 進でない、点が条件に合わない
+/// (`SongMap::new`)、同じ曲が 2 回あるときは `None`。 曲やカラオケがその版にあるかは確かめない。
+fn with_song_maps(mut document: Document, items: &[SongMapJson]) -> Option<Document> {
+    let mut seen = HashSet::new();
+    for item in items {
+        let song = SourceHash::from_hex(&item.song)?;
+        if !seen.insert(song) {
+            return None;
+        }
+        let points = item
+            .points
+            .iter()
+            .map(|(source, mapped)| SongMapPoint {
+                source: Seconds(*source),
+                mapped: Seconds(*mapped),
+            })
+            .collect();
+        let map = SongMap::new(song, SourceHash::from_hex(&item.karaoke)?, points)?;
+        document = document.with_song_map(map);
+    }
+    Some(document)
+}
+
 fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
     let mut seen = HashSet::new();
     let mut sources = Vec::new();
@@ -1137,7 +1270,7 @@ fn document_from_json(
         })?;
         tracks.push(Arc::new(track));
     }
-    build_document(
+    let document = build_document(
         json.next_track_id,
         tracks,
         &json.key,
@@ -1145,7 +1278,8 @@ fn document_from_json(
         json.analyzed_karaoke,
         json.auto_pitch.as_ref(),
         json.transpose_semitones,
-    )
+    )?;
+    with_song_maps(document, &json.song_maps)
 }
 
 /// キーを読む。 `tonic` が 11 を超えるときは `None`。
@@ -1510,6 +1644,7 @@ fn track_from_json<P>(
         visible: json.visible,
         offset,
         offset_by_hand: json.offset_by_hand,
+        follows_original: json.follows_original,
         key,
         analysis,
     })
@@ -1589,7 +1724,7 @@ pub(crate) fn parse_history(
             };
             tracks.push(track);
         }
-        versions.push(build_document(
+        let document = build_document(
             version.next_track_id,
             tracks,
             &version.key,
@@ -1597,7 +1732,8 @@ pub(crate) fn parse_history(
             version.analyzed_karaoke,
             version.auto_pitch.as_ref(),
             version.transpose_semitones,
-        )?);
+        )?;
+        versions.push(with_song_maps(document, &version.song_maps)?);
     }
     Some(HistoryData { versions, current })
 }

@@ -45,6 +45,7 @@ mod tests {
             visible: true,
             offset: FrameOffset(0),
             offset_by_hand: false,
+            follows_original: true,
             key: TrackKey::default(),
             analysis: None,
         }
