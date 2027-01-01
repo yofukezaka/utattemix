@@ -7,8 +7,8 @@ use vox_analysis::AnalyzedNote;
 use vox_model::{
     AnalysisHash, Cents, Document, FrameCount, FrameOffset, KeyChoice, MusicalKey, Note, NoteId,
     OutputSpan, PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections,
-    TimeSignature, TimingRecord, Track, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
-    VocalAnalysis,
+    TimeSignature, TimingRecord, Track, TrackId, TrackKey, TrackRole, TransposeSemitones,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -47,7 +47,7 @@ pub struct TimingCorrection {
 
 /// ドキュメントを変更する操作の単位 (Undo/Redo の単位でもある)。
 ///
-/// 範囲の外の有限の値は、範囲の端にして適用する。 有限でない値、ドキュメントにないトラック、
+/// 範囲の外の有限の値は、範囲の端にして適用する (移調量の手の値は除く)。 有限でない値、ドキュメントにないトラック、
 /// 登録簿にないソースは、ドキュメントを変えない (`apply_to` が `None` を返す)。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -358,6 +358,13 @@ pub enum Command {
     },
     /// 曲のキーの手の値を消し、判定値に戻す。 判定値か手の値がなければ何も変えない。
     ResetKey,
+    /// 移調量の手の値を `semitones` にする。 手の値と同じときと、範囲 (`TransposeSemitones`) の外は、何も変えない
+    /// (範囲の端にはしない)。 自動の値と同じ数でも、手の値がなければ手の値にする。
+    SetTransposeSemitones {
+        semitones: i32,
+    },
+    /// 移調量の手の値を消す。 手の値がなければ何も変えない。
+    ResetTransposeSemitones,
     /// カラオケの判定の結果を判定値に反映する。 `track` は使うカラオケで、`source` はジョブを始めたときのソース
     /// (違えば拒む)。 `tempo`・`key` は判定できなければ `None` で、同じカラオケの判定し直しなら前の値を残し、
     /// 判定に使ったカラオケが替わるなら消す。 替わるときは、手の値の区切りの「判定のまま」の印も消す。
@@ -385,7 +392,8 @@ pub enum Command {
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
     /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドと上書きの 2 つのコマンド、
-    /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更、
+    /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、移調量の手の値の 2 つのコマンド、判定の反映、
+    /// トラックのキーの変更、
     /// 開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動 (`AlignVocalOffset`)、
     /// 分離の結果の反映 (`ApplySeparation`) は `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
@@ -412,6 +420,8 @@ impl Command {
             | Command::ResetTempo
             | Command::SetTimeSignature { .. }
             | Command::ResetKey
+            | Command::SetTransposeSemitones { .. }
+            | Command::ResetTransposeSemitones
             | Command::ApplyKaraokeAnalysis { .. }
             | Command::SetTrackKey { .. }
             | Command::AlignVocalOffset { .. }
@@ -480,6 +490,8 @@ impl Command {
             | Command::ResetTempo
             | Command::SetTimeSignature { .. }
             | Command::ResetKey
+            | Command::SetTransposeSemitones { .. }
+            | Command::ResetTransposeSemitones
             | Command::SetTrackKey { .. } => true,
         }
     }
@@ -732,6 +744,17 @@ impl Command {
                 tempo_edit::set_time_signature(doc, *time_signature)
             }
             Command::ResetKey => tempo_edit::reset_key(doc),
+            Command::SetTransposeSemitones { semitones } => {
+                let semitones = TransposeSemitones::new(*semitones)?;
+                if doc.transpose_semitones() == Some(semitones) {
+                    return None;
+                }
+                Some(doc.with_transpose_semitones(Some(semitones)))
+            }
+            Command::ResetTransposeSemitones => {
+                doc.transpose_semitones()?;
+                Some(doc.with_transpose_semitones(None))
+            }
             Command::ApplyKaraokeAnalysis {
                 track,
                 source,

@@ -37,6 +37,9 @@ mod correction_plan;
 mod correction_plan_tests;
 #[doc(hidden)]
 pub mod dev;
+mod effective_transpose;
+#[cfg(test)]
+mod effective_transpose_tests;
 mod export_audio;
 #[cfg(test)]
 mod export_audio_tests;
@@ -239,6 +242,7 @@ pub use compare::CompareTarget;
 pub use correction_plan::{
     CorrectionPlan, OverwritePlan, TimingSettings, TimingStatus, TrackTimingResult,
 };
+pub use effective_transpose::EffectiveTranspose;
 pub use export_job::{ExistingDest, ExportFailure, StartExportError};
 pub use export_request::{
     ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,

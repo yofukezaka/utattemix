@@ -1,5 +1,6 @@
 //! 編集セッション。 ドキュメント、ソースの登録簿、読み込みのジョブを持つ。
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,7 @@ use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::{Command, cover_vocal_analysis};
 use crate::compare::CompareTarget;
 use crate::correction_plan::{self, CorrectionPlan, OverwritePlan, TimingSettings};
+use crate::effective_transpose::{EffectiveTranspose, TransposeMemo};
 use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::export_job::{ExistingDest, ExportFailure, ExportJob, StartExportError};
 use crate::export_request::PreparedExport;
@@ -411,6 +413,9 @@ pub struct Session {
     loaded_paths: Vec<PathBuf>,
     /// 解析のフレームの値、ピッチマーク、時間マップの保持の場所 (再生の計画の入力)。
     render_stores: RenderStores,
+    /// 移調量の推定値の使い回し。 ドキュメントの版の外にあり、保存しない。 読むだけの呼び出し (`effective_transpose`)
+    /// が書き換える。
+    transpose_memo: RefCell<TransposeMemo>,
     /// 歌い出しを試した結果の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 持っても版・
     /// 「未保存の変更あり」・自動保存の契機は変わらない。 `install` が差し替え、歌ってみたボーカルの追加が
     /// 同じ識別子の結果を消す。
@@ -618,6 +623,7 @@ impl Session {
             files_in_use: FilesInUse::default(),
             loaded_paths: Vec::new(),
             render_stores: RenderStores::default(),
+            transpose_memo: RefCell::default(),
             vocal_alignments: VocalAlignmentStore::default(),
             alignment_reports: Vec::new(),
             held_alignments: Vec::new(),
@@ -714,6 +720,28 @@ impl Session {
 
     pub fn registry(&self) -> &SourceRegistry {
         &self.registry
+    }
+
+    /// 原曲とのキーの差 (移調量) の有効な値 (手の値、なければ推定値)。 どちらもなければ `None`。
+    ///
+    /// 最後に確定した版 (`committed_document`) から求めるので、ドラッグの途中では変わらない。 推定値は、推定に渡す
+    /// 音符が変わるまで使い回すので、描画のたびに呼んでよい。
+    pub fn effective_transpose(&self) -> Option<EffectiveTranspose> {
+        self.transpose_memo
+            .borrow_mut()
+            .effective(self.committed_document(), &self.registry)
+    }
+
+    /// これまでに移調量を推定した回数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn transpose_estimations_for_test(&self) -> usize {
+        self.transpose_memo.borrow().estimations()
+    }
+
+    /// トラック `track` の歌い出しの結果の行を足す (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn report_alignment_for_test(&mut self, track: TrackId, outcome: ReportOutcome) {
+        self.report_alignment(track, outcome);
     }
 
     /// 保存の最中に読む場所が替わった状態を作る (テスト用)。
