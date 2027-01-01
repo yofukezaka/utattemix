@@ -1,0 +1,1006 @@
+//! 自分の音符が、お手本のどの音符に当たるかを決める。
+//!
+//! 手の対応を先に組にし、残りを手の対応の前後の区間に分けて、区間ごとに、順番を変えない組み合わせの
+//! うち費用の合計が最も小さいものを選ぶ。
+
+mod candidates;
+mod chain;
+
+use vox_model::{Cents, Seconds};
+
+use candidates::candidates;
+use chain::best_chain;
+
+/// 対応を求める音符 1 つ。 start と end は出力時刻の秒。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoteToMatch {
+    pub start: Seconds,
+    pub end: Seconds,
+    pub center: Cents,
+}
+
+/// 自分の音符の対応の決め方。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MatchRule {
+    /// 自動で決める。
+    #[default]
+    Automatic,
+    /// 手の対応。 相手のお手本の音符の番号 (続き番号でなくてよい)。
+    Manual(Vec<usize>),
+    /// 対応させない。
+    Excluded,
+}
+
+/// 自分の音符と、その対応の決め方。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnNoteToMatch {
+    pub note: NoteToMatch,
+    pub rule: MatchRule,
+}
+
+/// 対応の組 1 つ。 own と reference は、渡した列での番号で、小さい順。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchedGroup {
+    pub own: Vec<usize>,
+    pub reference: Vec<usize>,
+    pub manual: bool,
+}
+
+/// 結果。 組は、最初の自分の音符の番号の順。 どの組にも入らない音符が「対応なし」。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NoteMatching {
+    pub groups: Vec<MatchedGroup>,
+}
+
+/// 自分の音符とお手本の音符の対応を求める。
+///
+/// transpose_semitones は「自分の歌 − お手本」の半音。 None は移調量が「なし」で、高さの差を見ない。
+///
+/// 値が有限でない音符と、長さが 0 以下の音符は、手の対応のほかでは結ばない。 手の対応の番号は、
+/// 重なりと列の外の番号を除き、1 つも残らなければ「対応させない」とする。 直前に採った行と順番が
+/// 入れ替わる手の対応は、自動で決める。
+pub fn match_notes(
+    own: &[OwnNoteToMatch],
+    reference: &[NoteToMatch],
+    transpose_semitones: Option<i32>,
+) -> NoteMatching {
+    // 自動で決める音符だけを Some にする。
+    let mut automatic_own: Vec<Option<NoteToMatch>> = Vec::with_capacity(own.len());
+    let mut rows: Vec<ManualRow> = Vec::new();
+    for (index, entry) in own.iter().enumerate() {
+        let automatic = match &entry.rule {
+            MatchRule::Automatic => true,
+            MatchRule::Excluded => false,
+            MatchRule::Manual(partners) => match ManualRow::new(index, partners, reference.len()) {
+                Some(row) if rows.last().is_none_or(|last| row.follows(last)) => {
+                    rows.push(row);
+                    false
+                }
+                Some(_) => true,
+                None => false,
+            },
+        };
+        automatic_own.push(usable(entry.note).filter(|_| automatic));
+    }
+    let usable_reference: Vec<Option<NoteToMatch>> =
+        reference.iter().map(|&note| usable(note)).collect();
+
+    let mut groups = manual_groups(&rows, reference.len());
+    // 手の対応の間の区間を、別々に解く。 区間の端は、行の自分の音符と、行の相手の最初と最後。
+    let mut own_from = 0;
+    let mut reference_from = 0;
+    let ends = rows
+        .iter()
+        .map(|row| (row.own, row.first(), row.own + 1, row.last() + 1))
+        .chain([(own.len(), reference.len(), own.len(), reference.len())]);
+    for (own_to, reference_to, next_own, next_reference) in ends {
+        let own_segment = &automatic_own[own_from..own_to];
+        let reference_segment = usable_reference
+            .get(reference_from..reference_to)
+            .unwrap_or_default();
+        let found = candidates(own_segment, reference_segment, transpose_semitones);
+        let best = best_chain(&found, own_segment.len(), reference_segment.len());
+        groups.extend(best.into_iter().map(|candidate| {
+            MatchedGroup {
+                own: candidate.own.indices().map(|i| own_from + i).collect(),
+                reference: candidate
+                    .reference
+                    .indices()
+                    .map(|i| reference_from + i)
+                    .collect(),
+                manual: false,
+            }
+        }));
+        own_from = next_own;
+        reference_from = next_reference;
+    }
+    groups.sort_by_key(|group| group.own.first().copied());
+    NoteMatching { groups }
+}
+
+/// 自動の計算に使える音符 (値が有限で、長さが正)。
+fn usable(note: NoteToMatch) -> Option<NoteToMatch> {
+    let finite = note.start.0.is_finite() && note.end.0.is_finite() && note.center.0.is_finite();
+    (finite && note.end.0 > note.start.0).then_some(note)
+}
+
+/// 採る手の対応 1 行。
+struct ManualRow {
+    own: usize,
+    /// 小さい順で重なりがなく、1 つ以上ある。
+    partners: Vec<usize>,
+}
+
+impl ManualRow {
+    /// 番号を整える。 列の中の番号が 1 つもなければ `None`。
+    fn new(own: usize, partners: &[usize], reference_len: usize) -> Option<ManualRow> {
+        let mut partners: Vec<usize> = partners
+            .iter()
+            .copied()
+            .filter(|&partner| partner < reference_len)
+            .collect();
+        partners.sort_unstable();
+        partners.dedup();
+        (!partners.is_empty()).then_some(ManualRow { own, partners })
+    }
+
+    fn first(&self) -> usize {
+        self.partners.first().copied().unwrap_or_default()
+    }
+
+    fn last(&self) -> usize {
+        self.partners.last().copied().unwrap_or_default()
+    }
+
+    /// 前の行と順番が入れ替わらないか。
+    fn follows(&self, previous: &ManualRow) -> bool {
+        previous.first() <= self.first() && previous.last() <= self.last()
+    }
+}
+
+/// 相手を 1 つでも共有する行を (ほかの行を介するものも) まとめて、組にする。
+fn manual_groups(rows: &[ManualRow], reference_len: usize) -> Vec<MatchedGroup> {
+    // 行の番号の union-find。 根は、まとまりの中で最も前の行。
+    let mut parents: Vec<usize> = (0..rows.len()).collect();
+    let root = |parents: &[usize], mut row: usize| {
+        while parents[row] != row {
+            row = parents[row];
+        }
+        row
+    };
+    let mut owners: Vec<Option<usize>> = vec![None; reference_len];
+    for (row, manual) in rows.iter().enumerate() {
+        for &partner in &manual.partners {
+            if let Some(owner) = owners[partner] {
+                let (a, b) = (root(&parents, owner), root(&parents, row));
+                parents[a.max(b)] = a.min(b);
+            }
+            owners[partner] = Some(row);
+        }
+    }
+
+    let mut groups: Vec<MatchedGroup> = Vec::new();
+    // 根の行が入った組の番号。
+    let mut group_of: Vec<usize> = vec![0; rows.len()];
+    for (row, manual) in rows.iter().enumerate() {
+        let top = root(&parents, row);
+        if top == row {
+            group_of[row] = groups.len();
+            groups.push(MatchedGroup {
+                own: Vec::new(),
+                reference: Vec::new(),
+                manual: true,
+            });
+        }
+        let group = &mut groups[group_of[top]];
+        group.own.push(manual.own);
+        group.reference.extend_from_slice(&manual.partners);
+    }
+    for group in &mut groups {
+        group.reference.sort_unstable();
+        group.reference.dedup();
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cmp::Ordering;
+
+    use super::candidates::Candidate;
+    use super::*;
+
+    /// (始まり, 終わり, 高さ) の音符。
+    fn note(start: f64, end: f64, cents: f64) -> NoteToMatch {
+        NoteToMatch {
+            start: Seconds(start),
+            end: Seconds(end),
+            center: Cents(cents),
+        }
+    }
+
+    /// 長さ 0.4 秒の音符の列。 引数は (始まり, 高さ)。
+    fn notes(values: &[(f64, f64)]) -> Vec<NoteToMatch> {
+        values
+            .iter()
+            .map(|&(start, cents)| note(start, start + 0.4, cents))
+            .collect()
+    }
+
+    fn automatic(own: &[NoteToMatch]) -> Vec<OwnNoteToMatch> {
+        own.iter()
+            .map(|&note| OwnNoteToMatch {
+                note,
+                rule: MatchRule::Automatic,
+            })
+            .collect()
+    }
+
+    /// すべて自動で対応を求め、(自分の番号, お手本の番号) の列を返す。
+    fn matched(
+        own: &[NoteToMatch],
+        reference: &[NoteToMatch],
+        transpose: Option<i32>,
+    ) -> Vec<(Vec<usize>, Vec<usize>)> {
+        match_notes(&automatic(own), reference, transpose)
+            .groups
+            .into_iter()
+            .map(|group| {
+                assert!(!group.manual);
+                (group.own, group.reference)
+            })
+            .collect()
+    }
+
+    type Pairs = Vec<(Vec<usize>, Vec<usize>)>;
+
+    fn pairs(values: &[(&[usize], &[usize])]) -> Pairs {
+        values
+            .iter()
+            .map(|&(own, reference)| (own.to_vec(), reference.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn the_same_melody_matches_in_order() {
+        let reference = notes(&[
+            (10.0, 6000.0),
+            (10.5, 6200.0),
+            (11.0, 6400.0),
+            (11.5, 6500.0),
+            (12.0, 6400.0),
+            (12.5, 6200.0),
+        ]);
+        let expected = pairs(&[
+            (&[0], &[0]),
+            (&[1], &[1]),
+            (&[2], &[2]),
+            (&[3], &[3]),
+            (&[4], &[4]),
+            (&[5], &[5]),
+        ]);
+        for shift in [0.0, -0.3, 0.3] {
+            let own = notes(&[
+                (10.03 + shift, 6020.0),
+                (10.47 + shift, 6180.0),
+                (11.03 + shift, 6420.0),
+                (11.47 + shift, 6480.0),
+                (12.03 + shift, 6420.0),
+                (12.47 + shift, 6180.0),
+            ]);
+            assert_eq!(matched(&own, &reference, Some(0)), expected, "{shift}");
+        }
+    }
+
+    #[test]
+    fn notes_outside_the_limits_are_not_matched() {
+        let reference = notes(&[(10.0, 6000.0)]);
+        let rows: [(f64, f64, Option<i32>, bool); 14] = [
+            (10.8, 6000.0, Some(0), true),
+            (9.2, 6000.0, Some(0), true),
+            (10.801, 6000.0, Some(0), false),
+            (9.199, 6000.0, Some(0), false),
+            (10.0, 6250.0, Some(0), true),
+            (10.0, 5750.0, Some(0), true),
+            (10.0, 6251.0, Some(0), false),
+            (10.0, 5749.0, Some(0), false),
+            (10.48, 6250.0, Some(0), true),
+            (10.481, 6250.0, Some(0), false),
+            (10.64, 6000.0, None, true),
+            (10.641, 6000.0, None, false),
+            (9.36, 6000.0, None, true),
+            (9.359, 6000.0, None, false),
+        ];
+        for (start, cents, transpose, joined) in rows {
+            let expected = if joined {
+                pairs(&[(&[0], &[0])])
+            } else {
+                pairs(&[])
+            };
+            let own = notes(&[(start, cents)]);
+            assert_eq!(
+                matched(&own, &reference, transpose),
+                expected,
+                "{start} {cents} {transpose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pitch_is_compared_after_transposing() {
+        let reference = notes(&[(10.0, 6000.0)]);
+        let rows: [(f64, Option<i32>, bool); 11] = [
+            (5700.0, Some(-3), true),
+            (5700.0, Some(0), false),
+            (6300.0, Some(3), true),
+            (6300.0, Some(0), false),
+            (7200.0, Some(0), true),
+            (4800.0, Some(0), true),
+            (8400.0, Some(0), true),
+            (7450.0, Some(0), true),
+            (7451.0, Some(0), false),
+            (6600.0, None, true),
+            (6600.0, Some(0), false),
+        ];
+        for (cents, transpose, joined) in rows {
+            let expected = if joined {
+                pairs(&[(&[0], &[0])])
+            } else {
+                pairs(&[])
+            };
+            let own = notes(&[(10.0, cents)]);
+            assert_eq!(
+                matched(&own, &reference, transpose),
+                expected,
+                "{cents} {transpose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_octave_is_preferred() {
+        let reference = [note(9.9, 9.95, 7200.0), note(10.1, 10.5, 6000.0)];
+        let own = notes(&[(10.0, 6000.0)]);
+        assert_eq!(matched(&own, &reference, Some(0)), pairs(&[(&[0], &[1])]));
+    }
+
+    #[test]
+    fn extra_notes_stay_unmatched() {
+        let longer = notes(&[(10.0, 6000.0), (10.5, 6900.0), (11.0, 6200.0)]);
+        let shorter = notes(&[(10.0, 6000.0), (11.0, 6200.0)]);
+        assert_eq!(
+            matched(&longer, &shorter, Some(0)),
+            pairs(&[(&[0], &[0]), (&[2], &[1])])
+        );
+        assert_eq!(
+            matched(&shorter, &longer, Some(0)),
+            pairs(&[(&[0], &[0]), (&[1], &[2])])
+        );
+
+        let melody = notes(&[(10.0, 6000.0)]);
+        for cents in [6400.0, 6700.0] {
+            let harmony = notes(&[(10.0, cents)]);
+            assert_eq!(matched(&harmony, &melody, Some(0)), pairs(&[]), "{cents}");
+        }
+
+        assert_eq!(matched(&[], &[], Some(0)), pairs(&[]));
+        assert_eq!(matched(&[], &melody, Some(0)), pairs(&[]));
+        assert_eq!(matched(&melody, &[], Some(0)), pairs(&[]));
+        assert_eq!(matched(&melody, &melody, Some(0)), pairs(&[(&[0], &[0])]));
+    }
+
+    /// 1 個の音符 single と列 parts を、両方の向きで対応させ、まとまる parts の番号を確かめる。
+    fn assert_grouped(
+        single: NoteToMatch,
+        parts: &[NoteToMatch],
+        transpose: Option<i32>,
+        expected: &[usize],
+    ) {
+        assert_eq!(
+            matched(&[single], parts, transpose),
+            pairs(&[(&[0], expected)]),
+            "single is own: {single:?} {parts:?}"
+        );
+        assert_eq!(
+            matched(parts, &[single], transpose),
+            pairs(&[(expected, &[0])]),
+            "single is reference: {single:?} {parts:?}"
+        );
+    }
+
+    #[test]
+    fn split_notes_are_grouped() {
+        let whole = note(10.0, 11.0, 6000.0);
+        let part = |start: f64, end: f64| note(start, end, 6000.0);
+        let some = Some(0);
+
+        assert_grouped(whole, &[part(10.0, 10.4), part(10.45, 11.0)], some, &[0, 1]);
+        assert_grouped(
+            whole,
+            &[
+                part(10.0, 10.2),
+                part(10.25, 10.45),
+                part(10.5, 10.7),
+                part(10.75, 11.0),
+            ],
+            some,
+            &[0, 1, 2, 3],
+        );
+        assert_grouped(
+            whole,
+            &[
+                part(10.0, 10.16),
+                part(10.2, 10.36),
+                part(10.4, 10.56),
+                part(10.6, 10.76),
+                part(10.8, 10.96),
+            ],
+            some,
+            &[0, 1, 2, 3],
+        );
+        assert_grouped(whole, &[part(10.0, 10.4), part(10.5, 11.0)], some, &[0, 1]);
+        assert_grouped(whole, &[part(10.0, 10.4), part(10.501, 11.0)], some, &[0]);
+
+        let between = note(10.0, 11.0, 6035.0);
+        assert_grouped(
+            between,
+            &[part(10.0, 10.4), note(10.45, 11.0, 6070.0)],
+            some,
+            &[0, 1],
+        );
+        assert_grouped(
+            between,
+            &[part(10.0, 10.4), note(10.45, 11.0, 6071.0)],
+            some,
+            &[0],
+        );
+
+        let halves = [part(10.0, 10.4), part(10.5, 10.9)];
+        assert_grouped(part(10.0, 10.7), &halves, some, &[0, 1]);
+        assert_grouped(part(10.0, 10.699), &halves, some, &[0]);
+        assert_grouped(whole, &[part(10.3, 10.7), part(10.75, 11.3)], some, &[0, 1]);
+
+        let weighted = [part(10.0, 10.6), note(10.65, 10.85, 6070.0)];
+        assert_grouped(note(10.0, 11.0, 5767.5), &weighted, some, &[0, 1]);
+        assert_grouped(note(10.0, 11.0, 5767.4), &weighted, some, &[0]);
+    }
+
+    #[test]
+    fn the_pitch_spread_is_checked_without_transposition() {
+        let single = note(10.0, 11.0, 9000.0);
+        let first = note(10.0, 10.4, 6000.0);
+        assert_grouped(single, &[first, note(10.45, 11.0, 6070.0)], None, &[0, 1]);
+        assert_grouped(single, &[first, note(10.45, 11.0, 6071.0)], None, &[0]);
+    }
+
+    #[test]
+    fn each_extra_grouped_note_adds_to_the_cost() {
+        // 移調量が「なし」で、費用は始まりの差 ÷ 800 ms。 2 個目の自分の音符だけが遅れ、
+        // 結ぶ得は、差 392 ms で 0.31、408 ms で 0.29。 高さを変えて、自分の側はまとめない。
+        let whole = note(10.0, 11.0, 6000.0);
+        let late = |start: f64| [whole, note(start, start + 0.408, 6100.0)];
+
+        // 2 つにまとめる得は 1.1。 分けると 0.8 + 遅れた音符の得。
+        let two = [note(10.0, 10.4, 6000.0), note(10.45, 11.0, 6000.0)];
+        assert_eq!(
+            matched(&late(10.842), &two, None),
+            pairs(&[(&[0], &[0]), (&[1], &[1])])
+        );
+        assert_eq!(
+            matched(&late(10.858), &two, None),
+            pairs(&[(&[0], &[0, 1])])
+        );
+
+        // 3 つにまとめる得は 1.4。 分けると 1.1 + 遅れた音符の得。
+        let three = [
+            note(10.0, 10.3, 6000.0),
+            note(10.35, 10.65, 6000.0),
+            note(10.7, 11.0, 6000.0),
+        ];
+        assert_eq!(
+            matched(&late(11.092), &three, None),
+            pairs(&[(&[0], &[0, 1]), (&[1], &[2])])
+        );
+        assert_eq!(
+            matched(&late(11.108), &three, None),
+            pairs(&[(&[0], &[0, 1, 2])])
+        );
+    }
+
+    #[test]
+    fn repeated_notes_match_one_to_one() {
+        let own = [note(10.0, 10.4, 6000.0), note(10.45, 10.85, 6000.0)];
+        let reference = [note(10.02, 10.42, 6000.0), note(10.47, 10.87, 6000.0)];
+        assert_eq!(
+            matched(&own, &reference, Some(0)),
+            pairs(&[(&[0], &[0]), (&[1], &[1])])
+        );
+    }
+
+    #[test]
+    fn groups_are_never_many_to_many() {
+        let own = [note(10.0, 10.45, 6000.0), note(10.5, 11.0, 6000.0)];
+        let reference = [
+            note(10.0, 10.3, 6000.0),
+            note(10.35, 10.65, 6000.0),
+            note(10.7, 10.98, 6000.0),
+        ];
+        assert_eq!(
+            matched(&own, &reference, Some(0)),
+            pairs(&[(&[0], &[0]), (&[1], &[1, 2])])
+        );
+    }
+
+    /// 始まりが 10 秒から 1 秒おきの、音階の列。
+    fn scale(count: usize) -> Vec<NoteToMatch> {
+        let values = [
+            (10.0, 6000.0),
+            (11.0, 6200.0),
+            (12.0, 6400.0),
+            (13.0, 6500.0),
+            (14.0, 6700.0),
+            (15.0, 6900.0),
+            (16.0, 7100.0),
+        ];
+        notes(&values[..count])
+    }
+
+    /// 手の対応を付けて求め、(自分の番号, お手本の番号, 手の対応か) の列を返す。
+    fn matched_with(
+        own: &[NoteToMatch],
+        reference: &[NoteToMatch],
+        rules: &[(usize, MatchRule)],
+    ) -> Vec<(Vec<usize>, Vec<usize>, bool)> {
+        let mut own = automatic(own);
+        for (index, rule) in rules {
+            own[*index].rule = rule.clone();
+        }
+        match_notes(&own, reference, Some(0))
+            .groups
+            .into_iter()
+            .map(|group| (group.own, group.reference, group.manual))
+            .collect()
+    }
+
+    fn manual(partners: &[usize]) -> MatchRule {
+        MatchRule::Manual(partners.to_vec())
+    }
+
+    fn groups(values: &[(&[usize], &[usize], bool)]) -> Vec<(Vec<usize>, Vec<usize>, bool)> {
+        values
+            .iter()
+            .map(|&(own, reference, manual)| (own.to_vec(), reference.to_vec(), manual))
+            .collect()
+    }
+
+    const HAND: bool = true;
+    const AUTO: bool = false;
+
+    #[test]
+    fn manual_partners_are_kept() {
+        assert_eq!(
+            matched_with(&scale(5), &scale(5), &[(1, manual(&[2]))]),
+            groups(&[
+                (&[0], &[0], AUTO),
+                (&[1], &[2], HAND),
+                (&[3], &[3], AUTO),
+                (&[4], &[4], AUTO),
+            ])
+        );
+    }
+
+    #[test]
+    fn manual_partners_need_not_be_consecutive() {
+        assert_eq!(
+            matched_with(&scale(5), &scale(5), &[(1, manual(&[1, 3]))]),
+            groups(&[
+                (&[0], &[0], AUTO),
+                (&[1], &[1, 3], HAND),
+                (&[4], &[4], AUTO),
+            ])
+        );
+    }
+
+    #[test]
+    fn manual_partners_ignore_the_limits() {
+        let own = notes(&[(50.0, 9000.0)]);
+        let reference = notes(&[(10.0, 6000.0)]);
+        assert_eq!(
+            matched_with(&own, &reference, &[(0, manual(&[0]))]),
+            groups(&[(&[0], &[0], HAND)])
+        );
+    }
+
+    #[test]
+    fn a_manual_partner_is_not_extended() {
+        let own = [note(10.0, 11.0, 6000.0)];
+        let reference = [note(10.0, 10.4, 6000.0), note(10.45, 11.0, 6000.0)];
+        assert_eq!(
+            matched_with(&own, &reference, &[(0, manual(&[0]))]),
+            groups(&[(&[0], &[0], HAND)])
+        );
+    }
+
+    #[test]
+    fn a_manual_match_does_not_change_beyond_another() {
+        let before = matched_with(
+            &scale(7),
+            &scale(7),
+            &[(1, manual(&[1])), (3, manual(&[3]))],
+        );
+        assert_eq!(
+            before,
+            groups(&[
+                (&[0], &[0], AUTO),
+                (&[1], &[1], HAND),
+                (&[2], &[2], AUTO),
+                (&[3], &[3], HAND),
+                (&[4], &[4], AUTO),
+                (&[5], &[5], AUTO),
+                (&[6], &[6], AUTO),
+            ])
+        );
+        let after = matched_with(
+            &scale(7),
+            &scale(7),
+            &[(1, manual(&[0])), (3, manual(&[3]))],
+        );
+        assert_eq!(
+            after,
+            groups(&[
+                (&[1], &[0], HAND),
+                (&[2], &[2], AUTO),
+                (&[3], &[3], HAND),
+                (&[4], &[4], AUTO),
+                (&[5], &[5], AUTO),
+                (&[6], &[6], AUTO),
+            ])
+        );
+    }
+
+    #[test]
+    fn automatic_matches_never_cross_a_manual_one() {
+        let own = notes(&[(10.0, 6200.0), (10.6, 6000.0)]);
+        let reference = notes(&[(10.5, 6000.0), (11.0, 6200.0)]);
+        assert_eq!(
+            matched_with(&own, &reference, &[(1, manual(&[1]))]),
+            groups(&[(&[0], &[0], AUTO), (&[1], &[1], HAND)])
+        );
+        assert_eq!(
+            matched_with(&own, &reference, &[(0, manual(&[1]))]),
+            groups(&[(&[0], &[1], HAND)])
+        );
+    }
+
+    #[test]
+    fn manual_lists_are_cleaned() {
+        assert_eq!(
+            matched_with(&scale(3), &scale(3), &[(1, manual(&[1, 1, 9]))]),
+            groups(&[(&[0], &[0], AUTO), (&[1], &[1], HAND), (&[2], &[2], AUTO),])
+        );
+        for partners in [&[9][..], &[]] {
+            assert_eq!(
+                matched_with(&scale(3), &scale(3), &[(1, manual(partners))]),
+                groups(&[(&[0], &[0], AUTO), (&[2], &[2], AUTO)]),
+                "{partners:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_excluded_note_lets_its_neighbor_match() {
+        let own = [note(10.2, 10.3, 6000.0), note(10.45, 10.55, 6000.0)];
+        let reference = [note(10.5, 10.6, 6000.0)];
+        assert_eq!(
+            matched_with(&own, &reference, &[]),
+            groups(&[(&[1], &[0], AUTO)])
+        );
+        assert_eq!(
+            matched_with(&own, &reference, &[(1, MatchRule::Excluded)]),
+            groups(&[(&[0], &[0], AUTO)])
+        );
+    }
+
+    #[test]
+    fn notes_around_an_excluded_note_are_not_grouped() {
+        let own = [
+            note(10.0, 10.4, 6000.0),
+            note(10.42, 10.46, 6000.0),
+            note(10.48, 11.0, 6000.0),
+        ];
+        let reference = [note(10.0, 11.0, 6000.0)];
+        assert_eq!(
+            matched_with(&own, &reference, &[(1, MatchRule::Excluded)]),
+            groups(&[(&[0], &[0], AUTO)])
+        );
+    }
+
+    #[test]
+    fn rows_with_a_common_partner_become_one_group() {
+        let own = scale(2);
+        let reference = scale(3);
+        assert_eq!(
+            matched_with(&own, &reference, &[(0, manual(&[0])), (1, manual(&[0]))]),
+            groups(&[(&[0, 1], &[0], HAND)])
+        );
+        assert_eq!(
+            matched_with(
+                &own,
+                &reference,
+                &[(0, manual(&[0, 1])), (1, manual(&[1, 2]))]
+            ),
+            groups(&[(&[0, 1], &[0, 1, 2], HAND)])
+        );
+        assert_eq!(
+            matched_with(&own, &reference, &[(0, manual(&[0, 1])), (1, manual(&[2]))]),
+            groups(&[(&[0], &[0, 1], HAND), (&[1], &[2], HAND)])
+        );
+    }
+
+    #[test]
+    fn distant_rows_with_a_common_partner_become_one_group() {
+        let reference: Vec<NoteToMatch> = (0..9)
+            .map(|i| note(10.0 + f64::from(i), 10.4 + f64::from(i), 6000.0))
+            .collect();
+        assert_eq!(
+            matched_with(
+                &scale(3),
+                &reference,
+                &[
+                    (0, manual(&[1, 5])),
+                    (1, manual(&[3, 7])),
+                    (2, manual(&[5, 8])),
+                ]
+            ),
+            groups(&[(&[0, 2], &[1, 5, 8], HAND), (&[1], &[3, 7], HAND)])
+        );
+    }
+
+    #[test]
+    fn crossing_rows_become_automatic() {
+        let own = notes(&[(10.0, 6000.0), (12.0, 6000.0)]);
+        let reference = notes(&[
+            (9.0, 6000.0),
+            (10.0, 6000.0),
+            (11.0, 6000.0),
+            (12.0, 6000.0),
+        ]);
+        let rows = |first: &[usize], second: &[usize]| {
+            matched_with(&own, &reference, &[(0, manual(first)), (1, manual(second))])
+        };
+        assert_eq!(
+            rows(&[1], &[0]),
+            groups(&[(&[0], &[1], HAND), (&[1], &[3], AUTO)])
+        );
+        assert_eq!(
+            rows(&[1, 2], &[1, 3]),
+            groups(&[(&[0, 1], &[1, 2, 3], HAND)])
+        );
+        assert_eq!(
+            rows(&[0, 2], &[1, 2]),
+            groups(&[(&[0, 1], &[0, 1, 2], HAND)])
+        );
+        assert_eq!(
+            rows(&[0, 2], &[0, 1]),
+            groups(&[(&[0], &[0, 2], HAND), (&[1], &[3], AUTO)])
+        );
+        assert_eq!(
+            rows(&[1, 2], &[0, 2]),
+            groups(&[(&[0], &[1, 2], HAND), (&[1], &[3], AUTO)])
+        );
+    }
+
+    #[test]
+    fn ties_are_settled_in_the_given_order() {
+        let pair = [note(9.9, 10.05, 5960.0), note(10.1, 10.25, 6040.0)];
+        let single = [note(10.0, 10.4, 6000.0)];
+        assert_eq!(matched(&pair, &single, Some(0)), pairs(&[(&[0], &[0])]));
+        assert_eq!(matched(&single, &pair, Some(0)), pairs(&[(&[0], &[0])]));
+
+        // 費用はどちらも 0.1。 始まりの差が小さいほうを選ぶ。
+        let reference = [note(9.84, 9.89, 6000.0), note(10.0, 10.4, 6050.0)];
+        assert_eq!(
+            matched(&single, &reference, Some(0)),
+            pairs(&[(&[0], &[1])])
+        );
+    }
+
+    #[test]
+    fn notes_out_of_time_order_are_found() {
+        let both = notes(&[(11.0, 6000.0), (10.0, 6400.0)]);
+        assert_eq!(
+            matched(&both, &both, Some(0)),
+            pairs(&[(&[0], &[0]), (&[1], &[1])])
+        );
+    }
+
+    #[test]
+    fn unusable_notes_are_not_matched() {
+        let good = notes(&[(10.0, 6000.0), (11.0, 6200.0)]);
+        let broken = [
+            note(f64::NAN, 10.4, 6000.0),
+            note(10.0, f64::INFINITY, 6000.0),
+            note(10.0, 10.4, f64::NAN),
+            note(10.0, 10.0, 6000.0),
+            note(10.0, 9.9, 6000.0),
+        ];
+        for first in broken {
+            let bad = [first, good[1]];
+            assert_eq!(
+                matched(&bad, &good, Some(0)),
+                pairs(&[(&[1], &[1])]),
+                "own {first:?}"
+            );
+            assert_eq!(
+                matched(&good, &bad, Some(0)),
+                pairs(&[(&[1], &[1])]),
+                "reference {first:?}"
+            );
+            for (own, reference) in [(&bad[..], &good[..]), (&good[..], &bad[..])] {
+                assert_eq!(
+                    matched_with(own, reference, &[(0, manual(&[0]))]),
+                    groups(&[(&[0], &[0], HAND), (&[1], &[1], AUTO)]),
+                    "manual {first:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_ties_do_not_slow_down() {
+        let reference: Vec<NoteToMatch> = (0..1000)
+            .map(|i| {
+                let start = 0.5 * f64::from(i);
+                note(start, start + 0.4, 6000.0)
+            })
+            .collect();
+        let own: Vec<NoteToMatch> = (0..1000)
+            .map(|i| {
+                let start = 0.5 * f64::from(i) + 0.25;
+                note(start, start + 0.4, 6000.0)
+            })
+            .collect();
+        let expected: Pairs = (0..1000).map(|i| (vec![i], vec![i])).collect();
+        assert_eq!(matched(&own, &reference, Some(0)), expected);
+    }
+
+    /// 決まった種の擬似乱数 (SplitMix64)。
+    struct Random(u64);
+
+    impl Random {
+        /// `0..count` の値。
+        fn below(&mut self, count: u64) -> u32 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % count) as u32
+        }
+
+        /// 0〜6 個の音符。 始まりは 50 ms 刻み、高さは 50 セント刻み。 ときどき時刻の順が戻る。
+        fn notes(&mut self) -> Vec<NoteToMatch> {
+            let mut step = 200;
+            (0..self.below(7))
+                .map(|_| {
+                    step = step + self.below(11) - 2;
+                    let start = f64::from(step) * 0.05;
+                    let length = f64::from(1 + self.below(6)) * 0.05;
+                    let cents = 6000.0 + f64::from(self.below(5)) * 50.0;
+                    note(start, start + length, cents)
+                })
+                .collect()
+        }
+    }
+
+    /// 順番を変えない組み合わせを、空のものも含めてすべて並べる。
+    fn all_chains<'a>(
+        candidates: &'a [Candidate],
+        chain: &mut Vec<&'a Candidate>,
+        found: &mut Vec<Vec<&'a Candidate>>,
+    ) {
+        found.push(chain.clone());
+        for next in candidates {
+            let follows = chain.last().is_none_or(|last| {
+                next.own.start >= last.own.start + last.own.len
+                    && next.reference.start >= last.reference.start + last.reference.len
+            });
+            if follows {
+                chain.push(next);
+                all_chains(candidates, chain, found);
+                chain.pop();
+            }
+        }
+    }
+
+    /// 得の合計 (大)、組の数 (多)、始まりの差の合計 (小)。 Greater が良い。
+    fn totals(chain: &[&Candidate]) -> (i64, usize, std::cmp::Reverse<i64>) {
+        (
+            chain.iter().map(|c| c.gain).sum(),
+            chain.len(),
+            std::cmp::Reverse(chain.iter().map(|c| c.start_difference_ns).sum()),
+        )
+    }
+
+    /// 最初に違う番号が小さいほうが良い。 片方が尽きたら、続くほうが良い。
+    fn earlier(a: &[usize], b: &[usize]) -> Ordering {
+        for (x, y) in a.iter().zip(b) {
+            if x != y {
+                return y.cmp(x);
+            }
+        }
+        a.len().cmp(&b.len())
+    }
+
+    /// 2 つの組み合わせを、同点の決まりの順に比べる。 Greater が良い。
+    fn compare_chains(a: &[&Candidate], b: &[&Candidate]) -> Ordering {
+        let own = |chain: &[&Candidate]| -> Vec<usize> {
+            chain
+                .iter()
+                .flat_map(|c| c.own.start..c.own.start + c.own.len)
+                .collect()
+        };
+        let reference = |chain: &[&Candidate]| -> Vec<usize> {
+            chain
+                .iter()
+                .flat_map(|c| c.reference.start..c.reference.start + c.reference.len)
+                .collect()
+        };
+        totals(a)
+            .cmp(&totals(b))
+            .then_with(|| earlier(&own(a), &own(b)))
+            .then_with(|| earlier(&reference(a), &reference(b)))
+            .then_with(|| {
+                let lengths = |chain: &[&Candidate]| -> Vec<(usize, usize)> {
+                    chain.iter().map(|c| (c.own.len, c.reference.len)).collect()
+                };
+                lengths(b).cmp(&lengths(a))
+            })
+    }
+
+    #[test]
+    fn the_chain_is_the_best_of_all_combinations() {
+        let mut random = Random(501);
+        let mut matched_inputs = 0;
+        let mut tied_inputs = 0;
+        for round in 0..2000 {
+            let own = random.notes();
+            let reference = random.notes();
+            let transpose = (round % 4 != 0).then_some(0);
+            let usable = |notes: &[NoteToMatch]| -> Vec<Option<NoteToMatch>> {
+                notes.iter().copied().map(Some).collect()
+            };
+            let all = candidates(&usable(&own), &usable(&reference), transpose);
+            let mut chains = Vec::new();
+            all_chains(&all, &mut Vec::new(), &mut chains);
+            let best = chains
+                .iter()
+                .max_by(|a, b| compare_chains(a, b))
+                .cloned()
+                .unwrap_or_default();
+            matched_inputs += usize::from(!best.is_empty());
+            tied_inputs += usize::from(
+                chains
+                    .iter()
+                    .filter(|chain| totals(chain) == totals(&best))
+                    .count()
+                    > 1,
+            );
+
+            let expected: Pairs = best
+                .iter()
+                .map(|c| {
+                    (
+                        (c.own.start..c.own.start + c.own.len).collect(),
+                        (c.reference.start..c.reference.start + c.reference.len).collect(),
+                    )
+                })
+                .collect();
+            let result = matched(&own, &reference, transpose);
+            assert_eq!(result, expected, "round {round}: {own:?} {reference:?}");
+            assert_eq!(result, matched(&own, &reference, transpose));
+        }
+        // 比べる相手が空ばかりだったり、同点が起きなかったりしないことを確かめる。
+        assert!(matched_inputs > 1000, "matched: {matched_inputs}");
+        assert!(tied_inputs > 50, "tied: {tied_inputs}");
+    }
+}
