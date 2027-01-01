@@ -1,10 +1,10 @@
 //! 原曲を窓に分け、窓ごとに、カラオケで合う位置の候補を求める。
 
 use crate::AnalysisProgress;
+use crate::parallel::map_in_chunks;
 
 use super::ROUNDING;
 use super::chroma::Chroma;
-use super::parallel::map_in_chunks;
 use super::tuning::{
     CANDIDATE_MAX, CANDIDATE_RELATIVE_MIN, CANDIDATE_SCORE_MIN, CHROMA_FRAME_SECONDS,
     COARSE_FRAMES, RATIO_LIMIT, RATIO_STEPS, WINDOW_FRAMES, WINDOW_HOP_FRAMES,

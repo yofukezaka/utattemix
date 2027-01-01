@@ -25,7 +25,6 @@ use windows::{Window, choose_rotation, window_candidates, windows_of};
 
 mod chains;
 mod chroma;
-mod parallel;
 mod refine;
 mod span;
 mod time_points;
