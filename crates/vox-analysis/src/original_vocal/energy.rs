@@ -4,6 +4,9 @@
 const HALF_WIDTH_BLOCKS: usize = 80;
 /// 2 番目の和は、一番大きい和からこの区切りの数 (300 ms) 以上離れた所とする。 f252 の初期値。
 const SECOND_DISTANCE_BLOCKS: usize = 600;
+/// 区切り (0.5 ms) のサンプル数。 低い帯域は 12 kHz、高い帯域は 32 kHz。
+const LOW_BAND_STEP: usize = 6;
+const HIGH_BAND_STEP: usize = 16;
 
 /// 二乗和を求める 2 つの位置。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -15,9 +18,19 @@ pub(super) struct EnergyPeaks {
     pub(super) second_energy: f64,
 }
 
+/// 低い帯域 (12 kHz) の相互相関の値の二乗和。
+pub(super) fn low_band_energies(values: &[f32]) -> EnergyPeaks {
+    strongest_energies(values, LOW_BAND_STEP)
+}
+
+/// 高い帯域 (32 kHz) の相互相関の値の二乗和。
+pub(super) fn high_band_energies(values: &[f32]) -> EnergyPeaks {
+    strongest_energies(values, HIGH_BAND_STEP)
+}
+
 /// `values` の、区切り (`step` サンプル = 0.5 ms) の境目ごとに、前後 40 ms の二乗和を求め、一番大きい所と、
 /// そこから 300 ms 以上離れた中で一番大きい和を返す。
-pub(super) fn strongest_energies(values: &[f32], step: usize) -> EnergyPeaks {
+fn strongest_energies(values: &[f32], step: usize) -> EnergyPeaks {
     // cumulative[b] は、区切り 0..b の二乗和
     let mut cumulative = vec![0.0_f64];
     let mut total = 0.0;
@@ -134,6 +147,58 @@ mod tests {
         // 32 kHz では 16 サンプルごと
         let values = spiked(32_000, &[(16_000, 1.0)]);
         assert_eq!(strongest_energies(&values, 16), peaks(921 * 16, 1.0, 0.0));
+    }
+
+    /// `sample` 番目と、そこから `distance` サンプル後ろの値だけがある列の、一番大きい和。
+    fn sum_of_two(energies: fn(&[f32]) -> EnergyPeaks, sample: usize, distance: usize) -> f64 {
+        let values = spiked(60_000, &[(sample, 0.5), (sample + distance, 0.5)]);
+        energies(&values).best_energy
+    }
+
+    #[test]
+    fn the_low_band_window_is_eighty_milliseconds_of_twelve_kilohertz() {
+        // 80 ms は 960 サンプル。 手前は 1 つの和に入り、ちょうどは入らない
+        assert_eq!(sum_of_two(low_band_energies, 6000, 959), 0.5);
+        assert_eq!(sum_of_two(low_band_energies, 6000, 960), 0.25);
+        // 一番大きい和の中心は、山の 39.5 ms (474 サンプル) 前から
+        let single = spiked(30_000, &[(6000, 1.0)]);
+        assert_eq!(low_band_energies(&single), peaks(5526, 1.0, 0.0));
+    }
+
+    #[test]
+    fn the_high_band_window_is_eighty_milliseconds_of_thirty_two_kilohertz() {
+        // 80 ms は 2560 サンプル
+        assert_eq!(sum_of_two(high_band_energies, 16_000, 2559), 0.5);
+        assert_eq!(sum_of_two(high_band_energies, 16_000, 2560), 0.25);
+        // 39.5 ms は 1264 サンプル
+        let single = spiked(60_000, &[(16_000, 1.0)]);
+        assert_eq!(high_band_energies(&single), peaks(14_736, 1.0, 0.0));
+    }
+
+    /// `first` の大きい山から 300 ms より近い和は数えない。 `other` の小さい山の 2 番目の和。
+    fn second_sum(energies: fn(&[f32]) -> EnergyPeaks, first: usize, other: usize) -> f64 {
+        let values = spiked(90_000, &[(first, 1.0), (other, 0.5)]);
+        energies(&values).second_energy
+    }
+
+    #[test]
+    fn the_low_band_second_sum_is_three_hundred_milliseconds_away() {
+        // 大きい山は 12000 サンプル目で、一番大きい和の中心は 11526。 300 ms は 3600 サンプル。
+        // 小さい山が後ろなら、入る中心の一番遠いものは 15120 と 15126。 前なら 7932 と 7926
+        assert_eq!(second_sum(low_band_energies, 12_000, 14_640), 0.0);
+        assert_eq!(second_sum(low_band_energies, 12_000, 14_646), 0.25);
+        assert_eq!(second_sum(low_band_energies, 12_000, 8406), 0.0);
+        assert_eq!(second_sum(low_band_energies, 12_000, 8400), 0.25);
+    }
+
+    #[test]
+    fn the_high_band_second_sum_is_three_hundred_milliseconds_away() {
+        // 大きい山は 32000 サンプル目で、一番大きい和の中心は 30736。 300 ms は 9600 サンプル。
+        // 小さい山が後ろなら、入る中心の一番遠いものは 40320 と 40336。 前なら 21152 と 21136
+        assert_eq!(second_sum(high_band_energies, 32_000, 39_040), 0.0);
+        assert_eq!(second_sum(high_band_energies, 32_000, 39_056), 0.25);
+        assert_eq!(second_sum(high_band_energies, 32_000, 22_416), 0.0);
+        assert_eq!(second_sum(high_band_energies, 32_000, 22_400), 0.25);
     }
 
     #[test]

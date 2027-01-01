@@ -86,7 +86,7 @@ fn assert_placed(result: Option<(VocalPlacement, VocalPlacementDetails)>, expect
         return;
     };
     assert_eq!(details.best, Some(at), "{details:?}");
-    // 今の計算で合えば、新しい計算は行わない
+    // 波形の山で合えば、区間ごとの包絡の計算は行わない
     assert_eq!(
         details,
         VocalPlacementDetails {

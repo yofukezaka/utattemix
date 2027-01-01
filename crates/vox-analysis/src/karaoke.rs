@@ -1,4 +1,5 @@
-//! カラオケの解析の前処理。 12 kHz への変換と、音量のそろえ方。
+//! カラオケの解析の前処理。 12 kHz への変換と、音量のそろえ方。 行き先のサンプルレートを指定する変換
+//! (`resample_to`) は、頭合わせが 32 kHz の音を作るのにも使う。
 
 use vox_dsp::{INPUT_BUFFER_FRAMES, RESAMPLER_INPUT_LIMIT, StreamResampler};
 

@@ -13,7 +13,7 @@ use crate::AnalysisProgress;
 use crate::karaoke::{KARAOKE_SAMPLE_RATE, resample_karaoke, resample_to};
 use crate::progress::{OverallProgress, StageProgress};
 use crate::stats::median;
-use energy::strongest_energies;
+use energy::{EnergyPeaks, high_band_energies, low_band_energies};
 use envelope::{band_envelope, section_lags};
 
 /// どちらかの音がこの秒数に満たなければ「合わない」とする。 f232 の初期値。
@@ -33,17 +33,14 @@ const LOW_BAND_CLEAR_RATIO: f64 = 1.8;
 const BANDS_AGREE_LIMIT: i64 = 14_400;
 /// 使える区間がこの数に満たなければ「合わない」とする。 f252 の初期値。
 const MIN_SECTIONS: usize = 5;
-/// 高い帯域を比べる音のサンプルレート。 元の音がこれに満たなければ、新しい計算を試さない。 f252 の初期値。
+/// 高い帯域を比べる音のサンプルレート。 元の音がこれに満たなければ、区間ごとの包絡の計算を試さない。 f252 の初期値。
 const HIGH_BAND_SAMPLE_RATE: u32 = 32_000;
 /// 高い帯域の相互相関に残す帯域。 f252 の初期値。
 const HIGH_BAND: CorrelationBand = CorrelationBand {
     low_hertz: 5000.0,
     high_hertz: 15_900.0,
 };
-/// 二乗和の区切り (0.5 ms) のサンプル数。 12 kHz と 32 kHz。
-const LOW_BAND_STEP: usize = 6;
-const HIGH_BAND_STEP: usize = 16;
-/// 進捗の重み。 値はそれぞれの段の終わりで、区間ごとのずれは 1.0 まで。 今の計算で決まれば 1.0 へ飛ぶ。
+/// 進捗の重み。 値はそれぞれの段の終わりで、区間ごとのずれは 1.0 まで。 波形の山で決まれば 1.0 へ飛ぶ。
 const RESAMPLE_END: f64 = 0.10;
 const CORRELATION_END: f64 = 0.20;
 const HIGH_RESAMPLE_END: f64 = 0.50;
@@ -212,7 +209,7 @@ pub fn align_original_vocal_with_details(
         ratio: (peaks.second_height > 0.0).then(|| peaks.best_height / peaks.second_height),
         ..VocalPlacementDetails::default()
     };
-    let found = if is_clear(peaks.best_height, peaks.second_height, CLEAR_PEAK_RATIO) {
+    let found = if waveform_peak_is_clear(&peaks) {
         details.method = Some(PlacementMethod::Waveform);
         Ok(position(peaks.best))
     } else {
@@ -261,13 +258,13 @@ fn align_processed(
     }
 
     not_cancelled()?;
-    let low = strongest_energies(correlation.values(), LOW_BAND_STEP);
+    let low = low_band_energies(correlation.values());
     let low_lag = correlation.lag_of(low.best);
     drop(correlation);
     not_cancelled()?;
     details.low_band = (low.best_energy > 0.0).then(|| position_of(low_lag, KARAOKE_SAMPLE_RATE));
     details.low_band_ratio = (low.second_energy > 0.0).then(|| low.best_energy / low.second_energy);
-    if !is_clear(low.best_energy, low.second_energy, LOW_BAND_CLEAR_RATIO) {
+    if !low_band_is_clear(&low) {
         return Some(Err(VocalMismatch::UnclearLowBand));
     }
 
@@ -295,13 +292,13 @@ fn align_processed(
         )?
     };
     not_cancelled()?;
-    let high = strongest_energies(high_correlation.values(), HIGH_BAND_STEP);
+    let high = high_band_energies(high_correlation.values());
     let high_lag = high_correlation.lag_of(high.best);
     drop(high_correlation);
     not_cancelled()?;
     details.high_band =
         (high.best_energy > 0.0).then(|| position_of(high_lag, HIGH_BAND_SAMPLE_RATE));
-    if high.best_energy == 0.0 || !bands_agree(low_lag, high_lag) {
+    if !high_band_agrees(&high, low_lag, high_lag) {
         return Some(Err(VocalMismatch::BandsDisagree));
     }
 
@@ -371,6 +368,21 @@ fn is_clear(best: f64, second: f64, ratio: f64) -> bool {
     best > 0.0 && best >= ratio * second
 }
 
+/// 波形の相互相関の一番高い山が、はっきりしているか。
+fn waveform_peak_is_clear(peaks: &Peaks) -> bool {
+    is_clear(peaks.best_height, peaks.second_height, CLEAR_PEAK_RATIO)
+}
+
+/// 低い帯域の一番大きい二乗和が、はっきりしているか。
+fn low_band_is_clear(peaks: &EnergyPeaks) -> bool {
+    is_clear(peaks.best_energy, peaks.second_energy, LOW_BAND_CLEAR_RATIO)
+}
+
+/// 高い帯域の二乗和が、低い帯域と同じ位置を指すか。 和が 0 なら指さない。
+fn high_band_agrees(high: &EnergyPeaks, low_lag_12k: i64, high_lag_32k: i64) -> bool {
+    high.best_energy > 0.0 && bands_agree(low_lag_12k, high_lag_32k)
+}
+
 /// 低い帯域 (12 kHz) と高い帯域 (32 kHz) のずれが、同じ位置を指すか。
 fn bands_agree(low_lag_12k: i64, high_lag_32k: i64) -> bool {
     // 浮動小数点で比べないように、両方を 96 kHz のサンプル数にする
@@ -393,18 +405,42 @@ mod tests {
 
     #[test]
     fn a_peak_one_and_a_half_times_the_second_is_clear() {
-        assert!(is_clear(1.5, 1.0, 1.5));
-        assert!(!is_clear(1.4999, 1.0, 1.5));
-        assert!(is_clear(1.0, 0.0, 1.5));
-        assert!(!is_clear(0.0, 0.0, 1.5));
+        let clear = |best_height, second_height| {
+            waveform_peak_is_clear(&Peaks {
+                best_height,
+                second_height,
+                ..Peaks::default()
+            })
+        };
+        assert!(clear(1.5, 1.0));
+        assert!(!clear(1.4999, 1.0));
+        assert!(clear(1.0, 0.0));
+        assert!(!clear(0.0, 0.0));
+    }
+
+    /// 一番大きい和と 2 番目の和だけを持つ二乗和。
+    fn energies(best_energy: f64, second_energy: f64) -> EnergyPeaks {
+        EnergyPeaks {
+            best_energy,
+            second_energy,
+            ..EnergyPeaks::default()
+        }
     }
 
     #[test]
     fn the_low_band_needs_a_sum_one_point_eight_times_the_second() {
-        assert!(is_clear(1.8, 1.0, 1.8));
-        assert!(!is_clear(1.7999, 1.0, 1.8));
-        assert!(is_clear(1.0, 0.0, 1.8));
-        assert!(!is_clear(0.0, 0.0, 1.8));
+        assert!(low_band_is_clear(&energies(1.8, 1.0)));
+        assert!(!low_band_is_clear(&energies(1.7999, 1.0)));
+        assert!(low_band_is_clear(&energies(1.0, 0.0)));
+        assert!(!low_band_is_clear(&energies(0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_high_band_with_no_energy_does_not_agree() {
+        // 和が 0 なら、位置が同じに見えても指さない
+        assert!(!high_band_agrees(&energies(0.0, 0.0), 0, 0));
+        assert!(high_band_agrees(&energies(1.0, 0.0), 0, 0));
+        assert!(!high_band_agrees(&energies(1.0, 0.0), 0, 4800));
     }
 
     #[test]

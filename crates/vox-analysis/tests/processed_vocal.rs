@@ -201,7 +201,7 @@ fn align(song: &[f32], song_rate: u32, vocal: &[f32], vocal_rate: u32) -> Aligne
     )
 }
 
-/// 新しい計算で、`expected` 秒の前後 20 ms に合ったことを確かめる。 位置は 2 ms 刻みのずれの中央値なので、
+/// 区間ごとの包絡で、`expected` 秒の前後 20 ms に合ったことを確かめる。 位置は 2 ms 刻みのずれの中央値なので、
 /// 1 ms の倍数になる。
 fn assert_sections(result: Aligned, expected: f64) {
     assert!(
@@ -585,7 +585,7 @@ fn repeated_runs_of_the_new_computation_agree() {
 
 #[test]
 fn non_finite_and_huge_samples_do_not_stop_the_new_computation() {
-    // 極端に大きい値が両方にあると、その所どうしが今の計算で合うので、片方ずつに入れる
+    // 極端に大きい値が両方にあると、その所どうしが波形の山で合うので、片方ずつに入れる
     let broken = |pcm: &[f32]| {
         let mut pcm = pcm.to_vec();
         pcm[1000..1100].fill(f32::NAN);

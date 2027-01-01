@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn the_lines_of_a_vocal_show_the_position_or_the_reason() {
-        // 今の計算の値だけがある内訳。 後の段の値は、ここに足していく
+        // 波形の山の値だけがある内訳。 後の段の値は、ここに足していく
         let waveform = VocalPlacementDetails {
             best: Some(Seconds(3.0)),
             second: Some(Seconds(12.125)),
@@ -498,7 +498,7 @@ mod tests {
             ..details
         };
 
-        // 今の計算で合う
+        // 波形の山で合う
         let placed = VocalPlacementDetails {
             best: Some(Seconds(7.25)),
             second: Some(Seconds(-0.5)),
@@ -525,7 +525,7 @@ mod tests {
                 "かかった時間: 1.500 秒",
             ]
         );
-        // 新しい計算で合う。 相対の位置は、一番高い山ではなく結果の位置
+        // 区間ごとの包絡で合う。 相対の位置は、一番高い山ではなく結果の位置
         assert_eq!(
             vocal_lines(
                 VocalPlacement::Placed(Seconds(-0.042)),
@@ -793,9 +793,9 @@ mod tests {
         assert_unchanged(dir.path(), &before);
     }
 
-    /// 48 kHz の違う声は、今の計算で合わず、新しい計算まで進む。
+    /// 48 kHz の違う声は、波形の山では合わず、帯域の位置を比べる計算まで進む。
     #[test]
-    fn vocal_places_a_processed_vocal_without_names() {
+    fn a_vocal_that_reaches_the_band_check_is_measured_without_names() {
         let dir = TempDir::new("himitsu-processed-vocal");
         let original = write_wav(
             &dir.path().join("himitsu-original.wav"),
@@ -816,6 +816,7 @@ mod tests {
             signed_seconds(value_of(&lines, "低い帯域の位置")).is_some(),
             "{lines:?}"
         );
+        assert_eq!(value_of(&lines, "合わせた計算"), Some("なし"), "{lines:?}");
         assert_no_names(&lines, dir.path());
         assert_unchanged(dir.path(), &before);
     }
