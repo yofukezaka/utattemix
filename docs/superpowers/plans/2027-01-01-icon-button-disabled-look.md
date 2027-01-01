@@ -79,7 +79,7 @@
 | テスト名 | 確かめること |
 | --- | --- |
 | `t1_undo_and_redo_keep_their_colors_without_history` | 履歴 0 件で両方とも薄い通常の色。 1 件読み込むと `元に戻す` が押せる色、`やり直す` は薄いまま。 元に戻すと逆になる |
-| `t1_undo_and_redo_are_faded_once_during_a_drag` | `元に戻す` と `やり直す` の両方が押せる履歴を作り、`begin_transaction` の前は押せる色、後は薄い通常の色、終えると押せる色に戻る |
+| `t1_a_drag_does_not_change_the_colors_of_undo_and_redo` | 履歴のない側は薄い通常の色、ある側は押せる色で、`begin_transaction` の前、途中、終えた後のどれでも変わらない (押せる条件は履歴の有無だけで決まる。 [判断の記録](../../thoughts/2027-01-01-undo-availability-during-drag.md)) |
 | `t2_all_nine_buttons_are_faded_once_while_closing` | 待ちに入る前は押せる色 (履歴のない側は薄い)、入った後は 9 つとも薄い通常の色。 `元に戻す` だけが押せる履歴と、`やり直す` だけが押せる履歴の 2 場面 |
 | `t3_the_loop_button_keeps_its_on_colors_while_closing` | ループ再生のオンとオフの 2 場面で、待ちに入る前と後 |
 | `t4_a_button_held_while_closing_starts_has_the_normal_colors` | 9 つのボタン (と、オンの `ループ再生`) を 1 つずつ、押したまま待ちに入れ、薄い通常の色になる。 `元に戻す`・`やり直す` は押せる履歴で押す。 押している間の色 (待ちに入る前) も見る |
