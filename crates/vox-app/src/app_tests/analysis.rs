@@ -11,10 +11,11 @@ use super::project::make_project;
 use super::*;
 
 /// 「解析」メニューの、解析し直す項目 (上から)。
-const ITEMS: [&str; 3] = [
+const ITEMS: [&str; 4] = [
     "テンポとキーを解析し直す",
     "歌い出しの位置を解析し直す",
     "音符を解析し直す",
+    "お手本の音符を解析し直す",
 ];
 
 /// 1 秒・48000 Hz の歌声の合成信号の WAV。
@@ -122,13 +123,14 @@ impl Fixture {
     }
 }
 
-/// 解析し直す項目の期待値。 `notes` は `音符を解析し直す` が有効か。 ほかの 2 つは、このモジュールの場面
-/// (カラオケ音源がない) では無効。
+/// 解析し直す項目の期待値。 `notes` は `音符を解析し直す` が有効か。 ほかの 3 つは、このモジュールの場面
+/// (カラオケ音源もオリジナルボーカルもない) では無効。
 fn expected_items(notes: bool) -> Vec<(String, bool)> {
     vec![
         ("テンポとキーを解析し直す".to_string(), false),
         ("歌い出しの位置を解析し直す".to_string(), false),
         ("音符を解析し直す".to_string(), notes),
+        ("お手本の音符を解析し直す".to_string(), false),
     ]
 }
 
@@ -187,7 +189,7 @@ fn j5_a_cancelled_analysis_shows_no_message() {
 fn j10_reanalyze_items_enable_only_notes() {
     let (mut fixture, gate) = Fixture::with_gate("j10-items", false);
 
-    // トラックがない: 3 つの項目が並び、どれも無効
+    // トラックがない: 4 つの項目が並び、どれも無効
     fixture.open_analysis_menu();
     assert_eq!(fixture.analysis_items(), expected_items(false));
 

@@ -10,7 +10,7 @@ use vox_core::{
     BeatResolution, Command, Document, JobKind, MergeDecision, MissingKind, Note, NoteId,
     NoteScaleKind, PitchStrength, Seconds, Session, SessionEvent, SourceFrame, TimeMap,
     TimingSettings, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis,
-    pitch_correction_counts,
+    pitch_correction_counts, used_reference_vocal,
 };
 
 mod availability;
@@ -1500,6 +1500,17 @@ impl VoxApp {
                 // 「解析」>「ボーカルを分離し直す」と同じ操作。 閉じる処理の最中は始まらない
                 if output.separation_requested {
                     self.separate_by_hand();
+                }
+                // ②-1 の `音符に分ける` は、選んでいるトラックでなく使うお手本を解析する。 閉じる処理の最中は始めない
+                if output.reference_analysis_requested
+                    && !self.flow.closing
+                    && let Some(track) = used_reference_vocal(
+                        self.session.committed_document(),
+                        self.session.registry(),
+                    )
+                    .map(|track| track.id)
+                {
+                    self.session.start_analysis(track);
                 }
                 self.layout.modulation_slider =
                     output.modulation_slider.and_then(SliderLayout::visible);

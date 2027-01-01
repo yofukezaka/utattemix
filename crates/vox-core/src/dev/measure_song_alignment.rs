@@ -10,8 +10,9 @@ use std::io::Write;
 use std::time::Duration;
 
 use vox_analysis::{
-    SongAlignment, SongAlignmentDetails, SongMismatch, SongTempo, VocalPlacement,
-    VocalPlacementDetails, align_original_vocal_with_details, align_songs_with_details,
+    PlacementMethod, SongAlignment, SongAlignmentDetails, SongMismatch, SongTempo, VocalMismatch,
+    VocalPlacement, VocalPlacementDetails, align_original_vocal_with_details,
+    align_songs_with_details,
 };
 use vox_model::Seconds;
 
@@ -143,31 +144,57 @@ fn song_lines(
     lines
 }
 
-/// 頭合わせの結果の行。
+fn method_text(method: PlacementMethod) -> &'static str {
+    match method {
+        PlacementMethod::Waveform => "波形の重なり",
+        PlacementMethod::Sections => "場所ごとのずれ",
+    }
+}
+
+fn vocal_mismatch_text(reason: VocalMismatch) -> &'static str {
+    match reason {
+        VocalMismatch::TooShortOrSilent => "音が短いか無音",
+        VocalMismatch::LowSampleRate => "サンプルレートが足りない",
+        VocalMismatch::UnclearLowBand => "低い帯域の比が足りない",
+        VocalMismatch::BandsDisagree => "2 つの帯域の位置が合わない",
+        VocalMismatch::FewSections => "使える区間が足りない",
+    }
+}
+
+/// 頭合わせの結果の行。 行わなかった段の値は `なし`。
 fn vocal_lines(
     placement: VocalPlacement,
     details: &VocalPlacementDetails,
     time: Duration,
 ) -> Vec<String> {
-    let (result, position) = match placement {
-        VocalPlacement::Placed(position) => ("合う".to_string(), Some(position)),
-        VocalPlacement::NotPlaced => {
-            // 比べる前に決まると、一番高い山もない
-            let reason = if details.best.is_none() {
-                "音が短いか無音"
-            } else {
-                "2 番目の山との比が足りない"
-            };
-            (format!("合わない ({reason})"), None)
-        }
+    let position = match placement {
+        VocalPlacement::Placed(position) => Some(position),
+        VocalPlacement::NotPlaced => None,
     };
+    let result = match (position, details.reason) {
+        (Some(_), _) => "合う".to_string(),
+        (None, Some(reason)) => format!("合わない ({})", vocal_mismatch_text(reason)),
+        (None, None) => "合わない".to_string(),
+    };
+    let ratio_text = |ratio: f64| format!("{ratio:.3}");
     vec![
         item("結果", Some(result)),
         item("相対の位置", position.map(offset_text)),
-        item("2 番目の山の位置", details.second.map(offset_text)),
         item(
-            "2 番目の山との高さの比",
-            details.ratio.map(|ratio| format!("{ratio:.3}")),
+            "合わせた計算",
+            details.method.map(|method| method_text(method).to_string()),
+        ),
+        item("2 番目の山の位置", details.second.map(offset_text)),
+        item("2 番目の山との高さの比", details.ratio.map(ratio_text)),
+        item("低い帯域の位置", details.low_band.map(offset_text)),
+        item(
+            "低い帯域の 2 番目との比",
+            details.low_band_ratio.map(ratio_text),
+        ),
+        item("高い帯域の位置", details.high_band.map(offset_text)),
+        item(
+            "使えた区間の数",
+            details.section_count.map(|count| count.to_string()),
         ),
         item("かかった時間", Some(seconds_text(time.as_secs_f64()))),
     ]
@@ -448,10 +475,36 @@ mod tests {
 
     #[test]
     fn the_lines_of_a_vocal_show_the_position_or_the_reason() {
+        // 波形の山の値だけがある内訳。 後の段の値は、ここに足していく
+        let waveform = VocalPlacementDetails {
+            best: Some(Seconds(3.0)),
+            second: Some(Seconds(12.125)),
+            ratio: Some(1.2),
+            ..VocalPlacementDetails::default()
+        };
+        let low_band = VocalPlacementDetails {
+            low_band: Some(Seconds(-0.041)),
+            low_band_ratio: Some(5.4876),
+            ..waveform
+        };
+        let sections = VocalPlacementDetails {
+            method: Some(PlacementMethod::Sections),
+            high_band: Some(Seconds(-0.063)),
+            section_count: Some(120),
+            ..low_band
+        };
+        let rejected = |reason, details| VocalPlacementDetails {
+            reason: Some(reason),
+            ..details
+        };
+
+        // 波形の山で合う
         let placed = VocalPlacementDetails {
             best: Some(Seconds(7.25)),
             second: Some(Seconds(-0.5)),
             ratio: Some(2.3456),
+            method: Some(PlacementMethod::Waveform),
+            ..VocalPlacementDetails::default()
         };
         assert_eq!(
             vocal_lines(
@@ -462,40 +515,150 @@ mod tests {
             [
                 "結果: 合う",
                 "相対の位置: +7.250 秒",
+                "合わせた計算: 波形の重なり",
                 "2 番目の山の位置: -0.500 秒",
                 "2 番目の山との高さの比: 2.346",
+                "低い帯域の位置: なし",
+                "低い帯域の 2 番目との比: なし",
+                "高い帯域の位置: なし",
+                "使えた区間の数: なし",
                 "かかった時間: 1.500 秒",
             ]
         );
-        let unclear = VocalPlacementDetails {
-            best: Some(Seconds(3.0)),
-            second: Some(Seconds(12.125)),
-            ratio: Some(1.2),
-        };
+        // 区間ごとの包絡で合う。 相対の位置は、一番高い山ではなく結果の位置
         assert_eq!(
-            vocal_lines(VocalPlacement::NotPlaced, &unclear, Duration::from_secs(2)),
+            vocal_lines(
+                VocalPlacement::Placed(Seconds(-0.042)),
+                &sections,
+                Duration::from_secs(2)
+            ),
             [
-                "結果: 合わない (2 番目の山との比が足りない)",
-                "相対の位置: なし",
+                "結果: 合う",
+                "相対の位置: -0.042 秒",
+                "合わせた計算: 場所ごとのずれ",
                 "2 番目の山の位置: +12.125 秒",
                 "2 番目の山との高さの比: 1.200",
+                "低い帯域の位置: -0.041 秒",
+                "低い帯域の 2 番目との比: 5.488",
+                "高い帯域の位置: -0.063 秒",
+                "使えた区間の数: 120",
                 "かかった時間: 2.000 秒",
             ]
         );
         assert_eq!(
             vocal_lines(
                 VocalPlacement::NotPlaced,
-                &VocalPlacementDetails::default(),
+                &rejected(
+                    VocalMismatch::TooShortOrSilent,
+                    VocalPlacementDetails::default()
+                ),
                 Duration::ZERO
             ),
             [
                 "結果: 合わない (音が短いか無音)",
                 "相対の位置: なし",
+                "合わせた計算: なし",
                 "2 番目の山の位置: なし",
                 "2 番目の山との高さの比: なし",
+                "低い帯域の位置: なし",
+                "低い帯域の 2 番目との比: なし",
+                "高い帯域の位置: なし",
+                "使えた区間の数: なし",
                 "かかった時間: 0.000 秒",
             ]
         );
+        assert_eq!(
+            vocal_lines(
+                VocalPlacement::NotPlaced,
+                &rejected(VocalMismatch::LowSampleRate, waveform),
+                Duration::from_secs(1)
+            ),
+            [
+                "結果: 合わない (サンプルレートが足りない)",
+                "相対の位置: なし",
+                "合わせた計算: なし",
+                "2 番目の山の位置: +12.125 秒",
+                "2 番目の山との高さの比: 1.200",
+                "低い帯域の位置: なし",
+                "低い帯域の 2 番目との比: なし",
+                "高い帯域の位置: なし",
+                "使えた区間の数: なし",
+                "かかった時間: 1.000 秒",
+            ]
+        );
+        let unclear = VocalPlacementDetails {
+            low_band_ratio: Some(1.5),
+            ..low_band
+        };
+        assert_eq!(
+            vocal_lines(
+                VocalPlacement::NotPlaced,
+                &rejected(VocalMismatch::UnclearLowBand, unclear),
+                Duration::from_secs(1)
+            ),
+            [
+                "結果: 合わない (低い帯域の比が足りない)",
+                "相対の位置: なし",
+                "合わせた計算: なし",
+                "2 番目の山の位置: +12.125 秒",
+                "2 番目の山との高さの比: 1.200",
+                "低い帯域の位置: -0.041 秒",
+                "低い帯域の 2 番目との比: 1.500",
+                "高い帯域の位置: なし",
+                "使えた区間の数: なし",
+                "かかった時間: 1.000 秒",
+            ]
+        );
+        let disagreeing = VocalPlacementDetails {
+            high_band: Some(Seconds(2.5)),
+            ..low_band
+        };
+        assert_eq!(
+            vocal_lines(
+                VocalPlacement::NotPlaced,
+                &rejected(VocalMismatch::BandsDisagree, disagreeing),
+                Duration::from_secs(1)
+            ),
+            [
+                "結果: 合わない (2 つの帯域の位置が合わない)",
+                "相対の位置: なし",
+                "合わせた計算: なし",
+                "2 番目の山の位置: +12.125 秒",
+                "2 番目の山との高さの比: 1.200",
+                "低い帯域の位置: -0.041 秒",
+                "低い帯域の 2 番目との比: 5.488",
+                "高い帯域の位置: +2.500 秒",
+                "使えた区間の数: なし",
+                "かかった時間: 1.000 秒",
+            ]
+        );
+        let few = VocalPlacementDetails {
+            method: None,
+            section_count: Some(4),
+            ..sections
+        };
+        assert_eq!(
+            vocal_lines(
+                VocalPlacement::NotPlaced,
+                &rejected(VocalMismatch::FewSections, few),
+                Duration::from_secs(1)
+            ),
+            [
+                "結果: 合わない (使える区間が足りない)",
+                "相対の位置: なし",
+                "合わせた計算: なし",
+                "2 番目の山の位置: +12.125 秒",
+                "2 番目の山との高さの比: 1.200",
+                "低い帯域の位置: -0.041 秒",
+                "低い帯域の 2 番目との比: 5.488",
+                "高い帯域の位置: -0.063 秒",
+                "使えた区間の数: 4",
+                "かかった時間: 1.000 秒",
+            ]
+        );
+        // 理由がなければ、`合わない` だけを書く
+        let lines = vocal_lines(VocalPlacement::NotPlaced, &waveform, Duration::ZERO);
+        assert_eq!(value_of(&lines, "結果"), Some("合わない"), "{lines:?}");
     }
 
     /// 小節ごとに、乱数の長三和音か短三和音を鳴らす伴奏。 `transpose` 半音上げる。
@@ -626,6 +789,34 @@ mod tests {
             "{lines:?}"
         );
         assert!(value_of(&lines, "かかった時間").is_some(), "{lines:?}");
+        assert_no_names(&lines, dir.path());
+        assert_unchanged(dir.path(), &before);
+    }
+
+    /// 48 kHz の違う声は、波形の山では合わず、帯域の位置を比べる計算まで進む。
+    #[test]
+    fn a_vocal_that_reaches_the_band_check_is_measured_without_names() {
+        let dir = TempDir::new("himitsu-processed-vocal");
+        let original = write_wav(
+            &dir.path().join("himitsu-original.wav"),
+            48_000,
+            &melody(48_000, 1, 8.0),
+        );
+        let vocal = write_wav(
+            &dir.path().join("himitsu-vocal.wav"),
+            48_000,
+            &melody(48_000, 2, 8.0),
+        );
+        let before = contents(dir.path());
+
+        let (result, lines) = run_lines(&["vocal", &original, &vocal]);
+
+        assert_eq!(result, Ok(()));
+        assert!(
+            signed_seconds(value_of(&lines, "低い帯域の位置")).is_some(),
+            "{lines:?}"
+        );
+        assert_eq!(value_of(&lines, "合わせた計算"), Some("なし"), "{lines:?}");
         assert_no_names(&lines, dir.path());
         assert_unchanged(dir.path(), &before);
     }

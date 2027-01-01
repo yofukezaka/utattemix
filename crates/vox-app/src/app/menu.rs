@@ -63,6 +63,8 @@ pub(crate) enum AnalysisAction {
     /// 「ボーカルを分離し直す」。 分離の対象 (`separation_target`) の分離を始める。 モデルがないときと GPU を調べ終わる
     /// 前は、待つ。
     SeparateVocals,
+    /// 「お手本の音符を解析し直す」。 メニューを開いた時点の対象 (`reference_target`) の解析を始める。
+    ReanalyzeReference(TrackId),
 }
 
 /// 「補正」メニューの項目。
@@ -216,6 +218,9 @@ impl VoxApp {
             }
             Some(AnalysisAction::SeparateVocals) => self.separate_by_hand(),
             Some(AnalysisAction::ReanalyzeNotes(track)) => {
+                self.session.start_analysis(track);
+            }
+            Some(AnalysisAction::ReanalyzeReference(track)) => {
                 self.session.start_analysis(track);
             }
             None => {}
@@ -434,6 +439,7 @@ impl VoxApp {
     ///   ときだけ有効
     /// - `音符を解析し直す` は、表示対象のトラックを解析できる (`Session::can_start_analysis`) ときだけ有効
     /// - `ボーカルを分離し直す` は、分離を始められる (`separation_availability`) ときだけ有効
+    /// - `お手本の音符を解析し直す` は、`reference_target` のトラックを解析できる (`Session::can_start_analysis`) ときだけ有効
     fn analysis_menu(&self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         if menu_items::item(ui, "テンポと拍子…", Availability::ENABLED, None) {
             outcome.open_tempo_window = true;
@@ -455,6 +461,12 @@ impl VoxApp {
         let separate = self.separation_availability();
         if menu_items::item(ui, "ボーカルを分離し直す", separate, None) {
             outcome.analysis_action = Some(AnalysisAction::SeparateVocals);
+        }
+        let reference = self.reanalyze_reference_availability();
+        if menu_items::item(ui, "お手本の音符を解析し直す", reference, None) {
+            outcome.analysis_action = self
+                .reference_target()
+                .map(|track| AnalysisAction::ReanalyzeReference(track.id));
         }
     }
 

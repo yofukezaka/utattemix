@@ -126,6 +126,9 @@ mod recent_projects_tests;
 mod recovery;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod reference_analysis_tests;
+mod reference_vocal;
 mod registry;
 mod relink;
 #[cfg(test)]
@@ -139,6 +142,8 @@ mod render_jobs;
 mod render_playback_tests;
 mod render_work;
 mod segment_planner;
+#[cfg(test)]
+mod separated_reference_tests;
 mod separation_choice;
 #[cfg(test)]
 mod separation_choice_tests;
@@ -261,6 +266,7 @@ pub use recent_projects::{
     RecentWriteError, RecentWriteResult, encode_recent_projects, read_recent_projects,
 };
 pub use recovery::LeftoverSession;
+pub use reference_vocal::used_reference_vocal;
 pub use registry::{MissingKind, SourceRegistry};
 pub use separation_choice::{
     ActiveModel, GpuState, ModelUsability, active_model, model_usability, shown_model,

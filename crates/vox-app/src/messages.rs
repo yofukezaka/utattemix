@@ -6,7 +6,7 @@ use vox_core::{
     AlignmentReport, AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice,
     DeviceOption, LoadError, MissingKind, ModelDownloadFailure, NoteSide, Notice, OnsetStop,
     ProjectOpenFailure, RateChoice, RateFallback, RateOption, ReportOutcome, SaveError, Seconds,
-    SeparationFailure, SeparationModel, TimingStop, format_saved_at,
+    SeparationFailure, SeparationModel, TimingStop, TrackRole, format_saved_at,
 };
 
 /// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J でステータス表示に出す。
@@ -413,19 +413,28 @@ pub fn relink_unreadable_message(path: &Path) -> String {
     )
 }
 
-/// 解析のジョブが失敗したときの、「エラー」ウィンドウの文。 `track_name` はジョブを始めた時点のトラックの名前で、
-/// 文は原因 `failure` で選ぶ。
-pub fn analysis_failed_message(track_name: &str, failure: AnalysisFailure) -> String {
+/// 解析のジョブが失敗したときの、「エラー」ウィンドウの文。 `role` と `track_name` はジョブを始めた時点のトラックの役割と
+/// 名前で、文は原因 `failure` と、案内するメニューの名前を役割で選ぶ。
+pub fn analysis_failed_message(
+    role: TrackRole,
+    track_name: &str,
+    failure: AnalysisFailure,
+) -> String {
+    let menu = if role == TrackRole::OriginalVocal {
+        "お手本の音符を解析し直す"
+    } else {
+        "音符を解析し直す"
+    };
     match failure {
         AnalysisFailure::SourceUnreadable => format!(
-            "「{track_name}」の音符を解析できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「解析」→「音符を解析し直す」でやり直してください。"
+            "「{track_name}」の音符を解析できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「解析」→「{menu}」でやり直してください。"
         ),
         // やり直しても同じ結果になるため、やり直しを案内しない
         AnalysisFailure::UnsupportedSampleRate { sample_rate } => format!(
             "「{track_name}」の音符を解析できませんでした。この音源のサンプルレート（{sample_rate} Hz）には対応していません。"
         ),
         AnalysisFailure::Internal => format!(
-            "「{track_name}」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「音符を解析し直す」でやり直してください。"
+            "「{track_name}」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「{menu}」でやり直してください。"
         ),
     }
 }
@@ -729,7 +738,7 @@ mod tests {
     #[test]
     fn j5_the_analysis_failed_sentence_names_the_track_and_the_retry_menu() {
         assert_eq!(
-            analysis_failed_message("vocal", AnalysisFailure::Internal),
+            analysis_failed_message(TrackRole::CoverVocal, "vocal", AnalysisFailure::Internal),
             "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「音符を解析し直す」でやり直してください。"
         );
     }
@@ -737,15 +746,20 @@ mod tests {
     #[test]
     fn af3_each_cause_has_its_sentence() {
         assert_eq!(
-            analysis_failed_message("vocal", AnalysisFailure::SourceUnreadable),
+            analysis_failed_message(
+                TrackRole::CoverVocal,
+                "vocal",
+                AnalysisFailure::SourceUnreadable
+            ),
             "「vocal」の音符を解析できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「解析」→「音符を解析し直す」でやり直してください。"
         );
         assert_eq!(
-            analysis_failed_message("vocal", AnalysisFailure::Internal),
+            analysis_failed_message(TrackRole::CoverVocal, "vocal", AnalysisFailure::Internal),
             "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「音符を解析し直す」でやり直してください。"
         );
         // サンプルレートの値は桁区切りなしの 10 進。 範囲の外の両側の値で確かめる
         let below = analysis_failed_message(
+            TrackRole::CoverVocal,
             "vocal",
             AnalysisFailure::UnsupportedSampleRate { sample_rate: 7999 },
         );
@@ -754,6 +768,7 @@ mod tests {
             "「vocal」の音符を解析できませんでした。この音源のサンプルレート（7999 Hz）には対応していません。"
         );
         let above = analysis_failed_message(
+            TrackRole::CoverVocal,
             "vocal",
             AnalysisFailure::UnsupportedSampleRate {
                 sample_rate: 384001,
@@ -766,6 +781,49 @@ mod tests {
         // やり直しても同じ結果になる原因では、やり直しを案内しない
         assert!(!below.contains("解析し直す"));
         assert!(!above.contains("解析し直す"));
+    }
+
+    #[test]
+    fn the_analysis_failure_sentences_are_chosen_by_the_role_and_the_cause() {
+        let rate = AnalysisFailure::UnsupportedSampleRate { sample_rate: 7999 };
+        for (role, failure, expected) in [
+            (
+                TrackRole::CoverVocal,
+                AnalysisFailure::SourceUnreadable,
+                "「v」の音符を解析できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「解析」→「音符を解析し直す」でやり直してください。",
+            ),
+            (
+                TrackRole::CoverVocal,
+                rate,
+                "「v」の音符を解析できませんでした。この音源のサンプルレート（7999 Hz）には対応していません。",
+            ),
+            (
+                TrackRole::CoverVocal,
+                AnalysisFailure::Internal,
+                "「v」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「音符を解析し直す」でやり直してください。",
+            ),
+            (
+                TrackRole::OriginalVocal,
+                AnalysisFailure::SourceUnreadable,
+                "「v」の音符を解析できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「解析」→「お手本の音符を解析し直す」でやり直してください。",
+            ),
+            (
+                TrackRole::OriginalVocal,
+                rate,
+                "「v」の音符を解析できませんでした。この音源のサンプルレート（7999 Hz）には対応していません。",
+            ),
+            (
+                TrackRole::OriginalVocal,
+                AnalysisFailure::Internal,
+                "「v」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「解析」→「お手本の音符を解析し直す」でやり直してください。",
+            ),
+        ] {
+            assert_eq!(
+                analysis_failed_message(role, "v", failure),
+                expected,
+                "{role:?} {failure:?}"
+            );
+        }
     }
 
     #[test]

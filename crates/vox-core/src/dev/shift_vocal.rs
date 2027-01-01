@@ -1,7 +1,9 @@
 //! 試聴のコマンド `shift_vocal` の本体。 ボーカルのファイルを解析し、すべての音符の中心音高を `移調量` セント
 //! だけ動かして、アプリの再生と同じ計画 (`plan_segments`) と同じレンダラー (`PsolaRenderer`) で作った音を、
-//! 32-bit float の WAV に書く。 `examples/shift_vocal.rs` は `run` を呼ぶだけで、処理は `prepare` と `render` に
+//! 32-bit float の WAV に書く。 `examples/shift_vocal.rs` は `run` を呼ぶだけで、処理は `prepare_with` と `render` に
 //! 分けてテストする。
+//!
+//! 解析は、歌ってみたボーカルの解析とお手本の解析を `--analysis` で選べる (`AnalysisChoice`)。
 //!
 //! 入力の音声ファイルは変更しない。 PCM のキャッシュも書かない (デコードした音はメモリに集める)。 出力のファイルの
 //! 安全の規則 (作業ツリーの中・入力と同じ・すでにあるファイルには書かない、など) は `safe_output` に従う。
@@ -10,7 +12,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use vox_analysis::{
-    AnalysisProgress, PITCH_MARK_METHOD_VERSION, Pyin, analyze_vocal, estimate_pitch_marks,
+    AnalysisProgress, PITCH_MARK_METHOD_VERSION, Pyin, analyze_reference_vocal, analyze_vocal,
+    estimate_pitch_marks,
 };
 use vox_model::{
     AnalysisFrames, AnalysisHash, Cents, FrameCount, Phrase, PitchMarks, SAMPLE_RATE_RANGE,
@@ -26,10 +29,19 @@ use crate::analyze_job::to_mono;
 use super::safe_output::{check_paths, read_input, write_new_wav};
 
 /// 使い方の文。
-const USAGE: &str = "使い方: shift_vocal <ボーカルのファイル> <移調量 (セント)> <出力のファイル>";
+const USAGE: &str = "使い方: shift_vocal <ボーカルのファイル> <移調量 (セント)> <出力のファイル> [--analysis <vocal|reference>]";
 
 /// 移調量の限度 (セント。 ±1 オクターブ)。
 const SHIFT_LIMIT_CENTS: i32 = 1200;
+
+/// 試聴のコマンドで使う解析の選び方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisChoice {
+    /// 歌ってみたボーカルの解析 (`analyze_vocal`)。
+    Vocal,
+    /// お手本の解析 (`analyze_reference_vocal`)。
+    Reference,
+}
 
 /// 解析して移調量を入れた、レンダリングの手前の結果。
 pub struct Prepared {
@@ -66,10 +78,9 @@ pub(crate) struct BaseAnalysis {
     pub(crate) phrases: Vec<Arc<Phrase>>,
 }
 
-/// インターリーブの PCM を解析して、フレーズとピッチマークを作る。 音符は変えない。
+/// インターリーブの PCM を歌ってみたボーカルの解析にかけて、フレーズとピッチマークを作る。 音符は変えない。
 ///
-/// 手順: モノラルにする → `analyze_vocal` (`Pyin`) → `estimate_pitch_marks` → 解析のジョブと同じ規則で音符と
-/// フレーズを作る (`merge_analysis`)。
+/// `analyze_base_with` に `AnalysisChoice::Vocal` を渡す。
 ///
 /// # Errors
 ///
@@ -79,6 +90,25 @@ pub(crate) fn analyze_base(
     samples: &[f32],
     channels: u16,
     sample_rate: u32,
+) -> Result<BaseAnalysis, String> {
+    analyze_base_with(samples, channels, sample_rate, AnalysisChoice::Vocal)
+}
+
+/// インターリーブの PCM を `choice` で選んだ解析にかけて、フレーズとピッチマークを作る。 音符は変えない。
+///
+/// 手順: 解析 (`Pyin`) → `estimate_pitch_marks` → 解析のジョブと同じ規則で音符とフレーズを作る
+/// (`merge_analysis`)。 解析は、`Vocal` ならモノラルにした PCM に `analyze_vocal`、`Reference` ならチャンネル
+/// 交互の PCM に `analyze_reference_vocal`。 ピッチマークは、どちらもモノラルにした PCM (全チャンネルの平均) と
+/// 解析のフレームの値から求める (アプリの `pitch_mark_job` と同じ)。
+///
+/// # Errors
+///
+/// `analyze_base` と同じ。
+pub(crate) fn analyze_base_with(
+    samples: &[f32],
+    channels: u16,
+    sample_rate: u32,
+    choice: AnalysisChoice,
 ) -> Result<BaseAnalysis, String> {
     let channel_count = usize::from(channels);
     if channel_count == 0 {
@@ -96,8 +126,13 @@ pub(crate) fn analyze_base(
         ));
     }
     let mono = to_mono(samples, channels);
-    let output = analyze_vocal(&mono, sample_rate, &Pyin::new(), &NoProgress)
-        .ok_or_else(|| "解析を完了できませんでした".to_string())?;
+    let output = match choice {
+        AnalysisChoice::Vocal => analyze_vocal(&mono, sample_rate, &Pyin::new(), &NoProgress),
+        AnalysisChoice::Reference => {
+            analyze_reference_vocal(samples, channels, sample_rate, &Pyin::new(), &NoProgress)
+        }
+    }
+    .ok_or_else(|| "解析を完了できませんでした".to_string())?;
     let marks = estimate_pitch_marks(&mono, sample_rate, &output.frames, &NoProgress)
         .ok_or_else(|| "ピッチマークを求められませんでした".to_string())?;
     // 試聴のコマンドは音源もプロジェクトも持たないので、ハッシュは 0 で埋める (レンダリングは使わない)
@@ -119,8 +154,7 @@ pub(crate) fn analyze_base(
 
 /// インターリーブの PCM を、解析してすべての音符の中心音高を `shift_cents` だけ動かす。
 ///
-/// 手順: `analyze_base` → すべての音符の `center.manual` を `base + shift_cents` にする → `plan_segments`。
-/// `shift_cents` が 0 なら、`manual` は解析値と同じで、計画は音源の全体を参照する 1 つになる。
+/// `prepare_with` に `AnalysisChoice::Vocal` を渡す。
 ///
 /// # Errors
 ///
@@ -131,7 +165,31 @@ pub fn prepare(
     sample_rate: u32,
     shift_cents: i32,
 ) -> Result<Prepared, String> {
-    let base = analyze_base(samples, channels, sample_rate)?;
+    prepare_with(
+        samples,
+        channels,
+        sample_rate,
+        shift_cents,
+        AnalysisChoice::Vocal,
+    )
+}
+
+/// インターリーブの PCM を `choice` で選んだ解析にかけて、すべての音符の中心音高を `shift_cents` だけ動かす。
+///
+/// 手順: `analyze_base_with` → すべての音符の `center.manual` を `base + shift_cents` にする → `plan_segments`。
+/// `shift_cents` が 0 なら、`manual` は解析値と同じで、計画は音源の全体を参照する 1 つになる。
+///
+/// # Errors
+///
+/// `analyze_base_with` が返すとき。
+pub fn prepare_with(
+    samples: &[f32],
+    channels: u16,
+    sample_rate: u32,
+    shift_cents: i32,
+    choice: AnalysisChoice,
+) -> Result<Prepared, String> {
+    let base = analyze_base_with(samples, channels, sample_rate, choice)?;
     let shift = f64::from(shift_cents);
     let phrases = base
         .phrases
@@ -264,27 +322,49 @@ pub(crate) fn parse_shift(text: &str) -> Result<i32, String> {
     }
 }
 
+/// `--analysis` の値を解く。 `vocal` と `reference` だけを受け付ける。
+fn parse_analysis(text: &str) -> Result<AnalysisChoice, String> {
+    match text {
+        "vocal" => Ok(AnalysisChoice::Vocal),
+        "reference" => Ok(AnalysisChoice::Reference),
+        _ => Err(format!(
+            "--analysis は vocal か reference で指定してください: {text}"
+        )),
+    }
+}
+
 /// 試聴のコマンドを実行する。 `args` はプログラム名を除いた引数 (`<ボーカルのファイル> <移調量 (セント)>
-/// <出力のファイル>`)、`workspace_root` はコマンドを実行したワークスペースのルート。
+/// <出力のファイル> [--analysis <vocal|reference>]`)、`workspace_root` はコマンドを実行したワークスペースのルート。
+/// `--analysis` を省略したときは `vocal`。
 ///
-/// 次のときは何も書かずに `Err` (標準エラーに出す文) を返す: 引数の数が違う、移調量が -1200 以上 1200 以下の
-/// 整数でない、入力を読めない、出力のファイルがリポジトリの作業ツリーの中にある、出力のファイルが入力と同じ、
-/// 出力のファイルがすでにある。 入力のファイルは変更しない。
+/// 次のときは何も書かずに `Err` (標準エラーに出す文) を返す: 引数の並びが違う、移調量が -1200 以上 1200 以下の
+/// 整数でない、`--analysis` の値が `vocal` でも `reference` でもない、入力を読めない、出力のファイルが
+/// リポジトリの作業ツリーの中にある、出力のファイルが入力と同じ、出力のファイルがすでにある。 入力のファイルは
+/// 変更しない。
 ///
 /// # Errors
 ///
 /// 上のとき、または出力のフォルダを確認できない・出力を書けないとき。
 pub fn run(args: &[String], workspace_root: &Path) -> Result<(), String> {
-    let [input_arg, shift_arg, output_arg] = args else {
+    let [input_arg, shift_arg, output_arg, options @ ..] = args else {
         return Err(USAGE.to_string());
     };
+    let analysis = match options {
+        [] => None,
+        [name, value] if name == "--analysis" => Some(value),
+        _ => return Err(USAGE.to_string()),
+    };
     let shift = parse_shift(shift_arg)?;
+    let choice = match analysis {
+        Some(value) => parse_analysis(value)?,
+        None => AnalysisChoice::Vocal,
+    };
     let input = Path::new(input_arg);
     let output = Path::new(output_arg);
 
     let (input_resolved, output_resolved) = check_paths(input, output, workspace_root)?;
     let (samples, format) = read_input(&input_resolved)?;
-    let prepared = prepare(&samples, format.channels, format.sample_rate, shift)
+    let prepared = prepare_with(&samples, format.channels, format.sample_rate, shift, choice)
         .map_err(|reason| format!("入力を読めません: {reason}"))?;
     let rendered = render(&samples, &prepared);
     if rendered.len() != samples.len() {

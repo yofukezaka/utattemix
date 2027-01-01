@@ -85,10 +85,16 @@ impl GatedEstimator {
         })
     }
 
-    /// 止めるのをやめる。 一度やめたらやめたままにする。
+    /// 止めるのをやめる (`hold` を呼ぶまで)。
     pub fn release(&self) {
         *self.released.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.changed.notify_all();
+    }
+
+    /// もう一度、止めるようにする。 `started` も偽に戻す。
+    pub fn hold(&self) {
+        *self.released.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.started.store(false, Ordering::SeqCst);
     }
 
     /// `true` なら、`estimate` に入ったときに panic する。
