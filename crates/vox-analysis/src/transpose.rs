@@ -403,6 +403,7 @@ mod tests {
         };
         [first, candidate(second, score)]
     }
+
     fn details(reference: &[TransposeNote], own: &[TransposeNote]) -> TransposeDetails {
         estimate_transpose_semitones_with_details(reference, own)
     }
