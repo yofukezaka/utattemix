@@ -411,6 +411,13 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
                 }),
             })
             .boxed(),
+        // 移調量の手の値 (設定と、消去)
+        4 => proptest::option::of(-24i32..=24)
+            .prop_map(|semitones| match semitones {
+                Some(semitones) => Command::SetTransposeSemitones { semitones },
+                None => Command::ResetTransposeSemitones,
+            })
+            .boxed(),
         // お手本なしのピッチ補正の 4 つのコマンド。 このトラックは解析を持たないので、4 つとも常に `None` を返す
         // (履歴を積まないことの確認)。 解析を持つ場合の Undo は、`pitch_correction_tests.rs` の Session のテストで確かめる
         2 => (0.0f64..=1.0)

@@ -21,8 +21,8 @@ use vox_model::{
     OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey,
     SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
     TempoSections, TimeSignature, TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame,
-    TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment,
-    VocalAnalysis,
+    TrackId, TrackKey, TrackRole, TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
+    VocalAlignment, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -303,12 +303,13 @@ struct AutoPitchJson {
 }
 
 /// 版の項目のうち、`next_track_id` と `tracks` でないもの。 `project.json` の `document` と `history.bin` の
-/// `versions[]` は同じ 4 つを持つ。
+/// `versions[]` は同じ 5 つを持つ。
 struct SettingsJson {
     key: SongKeyJson,
     tempo: TempoJson,
     analyzed_karaoke: Option<i64>,
     auto_pitch: Option<AutoPitchJson>,
+    transpose_semitones: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -328,6 +329,9 @@ struct DocumentJson {
     /// 自動補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option_object")]
     auto_pitch: Option<AutoPitchJson>,
+    /// 移調量の手の値 (版 12)。 手で決めていなければ `null`。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option")]
+    transpose_semitones: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -402,6 +406,9 @@ struct VersionJson {
     /// 自動補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option_object")]
     auto_pitch: Option<AutoPitchJson>,
+    /// 移調量の手の値 (版 12)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option")]
+    transpose_semitones: Option<i64>,
 }
 
 /// `history.bin` の JSON。 `T` は `tracks` の値の型、`P` は `phrases` の値の型で、書く側は `TrackJson<String>` と
@@ -652,6 +659,9 @@ fn settings_json(document: &Document) -> Option<SettingsJson> {
             Some(record) => Some(auto_pitch_json(record)?),
             None => None,
         },
+        transpose_semitones: document
+            .transpose_semitones()
+            .map(|semitones| i64::from(semitones.get())),
     })
 }
 
@@ -839,6 +849,7 @@ fn document_json(document: &Document) -> Option<DocumentJson> {
         tempo: settings.tempo,
         analyzed_karaoke: settings.analyzed_karaoke,
         auto_pitch: settings.auto_pitch,
+        transpose_semitones: settings.transpose_semitones,
     })
 }
 
@@ -961,6 +972,7 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
             tempo: settings.tempo,
             analyzed_karaoke: settings.analyzed_karaoke,
             auto_pitch: settings.auto_pitch,
+            transpose_semitones: settings.transpose_semitones,
         });
     }
     let json = HistoryJson {
@@ -1132,6 +1144,7 @@ fn document_from_json(
         &json.tempo,
         json.analyzed_karaoke,
         json.auto_pitch.as_ref(),
+        json.transpose_semitones,
     )
 }
 
@@ -1242,7 +1255,7 @@ fn auto_pitch_from_json(json: &AutoPitchJson) -> Option<AutoPitchRecord> {
 }
 
 /// 識別子が重ならず、`next_track_id` が 1 以上で最大の識別子より大きく、曲のキー・テンポ・補正の記録が正しく、
-/// テンポの起点が版の使うカラオケ (カラオケがなければ固定の秒) のときだけ作る。
+/// 移調量の手の値が範囲の中で、テンポの起点が版の使うカラオケ (カラオケがなければ固定の秒) のときだけ作る。
 fn build_document(
     next_track_id: i64,
     tracks: Vec<Arc<Track>>,
@@ -1250,6 +1263,7 @@ fn build_document(
     tempo: &TempoJson,
     analyzed_karaoke: Option<i64>,
     auto_pitch: Option<&AutoPitchJson>,
+    transpose_semitones: Option<i64>,
 ) -> Option<Document> {
     let key = song_key_from_json(key)?;
     let tempo = tempo_from_json(tempo)?;
@@ -1259,6 +1273,11 @@ fn build_document(
     };
     let auto_pitch = match auto_pitch {
         Some(record) => Some(auto_pitch_from_json(record)?),
+        None => None,
+    };
+    // 範囲の外は、端に寄せずに不正とする。 手で決めた値を黙って変えないため
+    let transpose_semitones = match transpose_semitones {
+        Some(semitones) => Some(TransposeSemitones::new(i32::try_from(semitones).ok()?)?),
         None => None,
     };
     let next_track_id = u64::try_from(next_track_id).ok().filter(|id| *id >= 1)?;
@@ -1272,7 +1291,8 @@ fn build_document(
         .with_song_key(key)
         .with_tempo(tempo)
         .with_analyzed_karaoke(analyzed_karaoke)
-        .with_auto_pitch(auto_pitch);
+        .with_auto_pitch(auto_pitch)
+        .with_transpose_semitones(transpose_semitones);
     origin_matches_used_karaoke(&document).then_some(document)
 }
 
@@ -1576,6 +1596,7 @@ pub(crate) fn parse_history(
             &version.tempo,
             version.analyzed_karaoke,
             version.auto_pitch.as_ref(),
+            version.transpose_semitones,
         )?);
     }
     Some(HistoryData { versions, current })

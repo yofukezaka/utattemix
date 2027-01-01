@@ -35,7 +35,7 @@ const NAMES: [&str; 9] = [
 
 /// ボタンの背景の塗り (描いた順) と、記号の色 (重複なし)。
 #[derive(Debug, PartialEq)]
-struct Look {
+pub(super) struct Look {
     fills: Vec<Color32>,
     marks: Vec<Color32>,
 }
@@ -48,7 +48,7 @@ fn one(fill: Color32, mark: Color32) -> Look {
 }
 
 /// 押せる、通常の色。
-fn normal() -> Look {
+pub(super) fn normal() -> Look {
     one(
         Color32::from_rgb(0x2A, 0x2F, 0x3A),
         Color32::from_rgb(0xE6, 0xE8, 0xEE),
@@ -56,7 +56,7 @@ fn normal() -> Look {
 }
 
 /// 薄い、通常の色。
-fn faded() -> Look {
+pub(super) fn faded() -> Look {
     one(
         Color32::from_rgba_premultiplied(21, 24, 29, 128),
         Color32::from_rgba_premultiplied(115, 116, 119, 128),
@@ -102,7 +102,7 @@ fn play_faded() -> Look {
 }
 
 /// 押している間の色。
-fn pressed() -> Look {
+pub(super) fn pressed() -> Look {
     one(
         Color32::from_rgb(0x3A, 0x40, 0x50),
         Color32::from_rgb(0xE6, 0xE8, 0xEE),
@@ -121,7 +121,7 @@ fn play_pressed() -> Look {
 }
 
 /// `rect` のボタンに描いた色。 記号は、背景の四角を除く、ボタンの領域の中の透明でない図形の色。
-fn look_at(shapes: &[Shape], rect: Rect) -> Look {
+pub(super) fn look_at(shapes: &[Shape], rect: Rect) -> Look {
     let fills = corners_at(shapes, rect)
         .into_iter()
         .map(|(fill, _)| fill)

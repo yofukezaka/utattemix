@@ -10,6 +10,9 @@ use crate::guide::{
     button_row_ui, note_count, notes_button, paint_step_marker, status_body_ui, step_center,
     title_ui,
 };
+use crate::guide_key_difference::{
+    KeyDifferencePress, KeyDifferenceStep, key_difference_step, show_key_difference,
+};
 use crate::theme;
 
 /// 対応する Windows の、`読み込む…` のホバー。
@@ -79,6 +82,8 @@ pub struct OriginalStep {
     pub reference: ReferenceStep,
     /// `音符に分ける` を押せるかと、押せない理由。
     pub analyze: Availability,
+    /// お手本の行の下の、原曲とのキーの差の行。
+    pub key_difference: KeyDifferenceStep,
 }
 
 /// オリジナル音源がないときの値。
@@ -91,6 +96,7 @@ impl Default for OriginalStep {
             separate: Availability::ENABLED,
             reference: ReferenceStep::NoVocal,
             analyze: Availability::ENABLED,
+            key_difference: KeyDifferenceStep::Hidden,
         }
     }
 }
@@ -117,6 +123,7 @@ pub fn original_step(
         separate,
         reference,
         analyze,
+        key_difference: key_difference_step(session, reference),
         done: analyzed,
         ..OriginalStep::default()
     };
@@ -160,12 +167,14 @@ pub struct OriginalStepPressed {
     pub separate: bool,
     /// `音符に分ける`。
     pub analyze: bool,
+    /// キーの差の行で押されたもの。
+    pub key_difference: Option<KeyDifferencePress>,
 }
 
 /// ② の手順 1 の行と、その下の中身を描く。 部品は ① の手順 1 と同じで、題の下に `読み込む…` の行を置き、その下に
-/// `original.state` の文かボタンを出し、続けて `original.reference` の文かボタンを出す。 文は小さい文字で、最初に置くものが
-/// ボタンのときは上に間 `MANUAL_ITEM_GAP` を空ける。 出すものがなければ、何も置かず、余白も空けない。 `load_enabled` が
-/// `false` なら、`読み込む…` は無効。
+/// `original.state` の文かボタンを出し、続けて `original.reference` の文かボタンと、`original.key_difference` の行を出す。
+/// 文は小さい文字で、最初に置くものがボタンのときは上に間 `MANUAL_ITEM_GAP` を空ける。 出すものがなければ、何も置かず、
+/// 余白も空けない。 `load_enabled` が `false` (閉じる処理の最中) なら、`読み込む…` とキーの差の行のボタンは無効。
 pub fn show_original_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
@@ -206,6 +215,7 @@ pub fn show_original_step(
     let offers_analysis = original.reference == ReferenceStep::NotAnalyzed;
     let mut separate = false;
     let mut analyze = false;
+    let mut key_difference = None;
     if sentence.is_some() || offers_button || original.reference != ReferenceStep::NoVocal {
         if offers_button || (sentence.is_none() && offers_analysis) {
             ui.add_space(MANUAL_ITEM_GAP);
@@ -226,11 +236,13 @@ pub fn show_original_step(
         if offers_analysis {
             analyze = notes_button(&mut body, original.analyze);
         }
+        key_difference = show_key_difference(&mut body, original.key_difference, load_enabled);
         allocate_status_body(ui, row, top, &body);
     }
     OriginalStepPressed {
         load,
         separate,
         analyze,
+        key_difference,
     }
 }

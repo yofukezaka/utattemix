@@ -27,25 +27,17 @@ pub fn used_reference_vocal<'d>(
 mod tests {
     use std::sync::Arc;
 
-    use vox_io::{PcmMap, PcmPins};
+    use vox_io::PcmPins;
     use vox_model::{
-        AnalysisHash, Document, FrameCount, GeneratedFrom, NoteId, Source, SourceHash, TrackId,
-        TrackRole, VocalAnalysis,
+        AnalysisHash, Document, FrameCount, NoteId, Source, SourceHash, TrackId, TrackRole,
+        VocalAnalysis,
     };
 
     use super::used_reference_vocal;
-    use crate::peaks::WaveformPeaks;
     use crate::registry::MissingKind;
-    use crate::test_support::{Silent, TempDir, TestRegistry, registry_with};
+    use crate::test_support::{TempDir, TestRegistry, mark_source, registry_with};
 
     const VOCAL: TrackRole = TrackRole::OriginalVocal;
-
-    fn mark() -> GeneratedFrom {
-        GeneratedFrom {
-            from: SourceHash([99; 32]),
-            model: "test-model".to_string(),
-        }
-    }
 
     /// 音源 1〜4 を登録した登録簿。 印はない。
     fn registry() -> TestRegistry {
@@ -58,19 +50,6 @@ mod tests {
                 (4, 48000, 10),
             ],
         )
-    }
-
-    /// 登録済みの音源 `byte` に、分離の印を直に付ける。
-    fn add_mark(registry: &mut TestRegistry, byte: u8) {
-        let mut source = registry
-            .registry
-            .get(&SourceHash([byte; 32]))
-            .expect("登録済み")
-            .clone();
-        let pcm = PcmMap::open(&source.path).expect("PCM を開ける");
-        let peaks = WaveformPeaks::build(pcm.samples(), 1, &Silent).expect("ピークを作れる");
-        source.generated = Some(mark());
-        registry.registry.adopt_generated(source, pcm, peaks);
     }
 
     /// 役割と音源の番号を順に持つドキュメント (識別子は 1 から)。
@@ -107,15 +86,15 @@ mod tests {
             (VOCAL, 3),
         ]);
         assert_eq!(used(&one, &registry), Some(TrackId(3)));
-        add_mark(&mut registry, 3);
+        mark_source(&mut registry.registry, 3);
         assert_eq!(used(&one, &registry), Some(TrackId(3)), "分離で作ったもの");
     }
 
     #[test]
     fn t8_a_prepared_vocal_comes_before_a_separated_one_and_then_the_document_order() {
         let mut registry = registry();
-        add_mark(&mut registry, 1);
-        add_mark(&mut registry, 2);
+        mark_source(&mut registry.registry, 1);
+        mark_source(&mut registry.registry, 2);
         // [分離, 用意]
         let mixed = document(&[(VOCAL, 1), (VOCAL, 3)]);
         assert_eq!(used(&mixed, &registry), Some(TrackId(2)));
@@ -133,7 +112,7 @@ mod tests {
         let prepared = document(&[(VOCAL, 3), (VOCAL, 4)]);
         assert_eq!(used(&prepared, &registry), Some(TrackId(1)));
 
-        add_mark(&mut registry, 3);
+        mark_source(&mut registry.registry, 3);
 
         assert_eq!(used(&prepared, &registry), Some(TrackId(2)));
     }
