@@ -8,6 +8,7 @@
 //! - 手元の曲でタイミングの補正を測るコマンド (`examples/measure_timing_correction.rs`) の本体 (`measure_timing_correction`)
 //! - 手元の曲でお手本の解析を測るコマンド (`examples/measure_reference_vocal.rs`) の本体 (`measure_reference_vocal`)
 //! - 手元の曲でキーの差の推定を測るコマンド (`examples/measure_transpose.rs`) の本体 (`measure_transpose`)
+//! - 手元の曲で歌どうしの対応を測るコマンド (`examples/measure_note_matching.rs`) の本体 (`measure_note_matching`)
 //! - 手元の曲でタイミングの補正を聴くためのファイルを書くコマンド (`examples/listen_timing_correction.rs`) の本体 (`listen_timing_correction`)
 //! - 試聴のコマンドが共有する、出力の安全の規則 (`safe_output`。 作業ツリーの中・入力と同じ・すでにあるファイルには書かない)
 //! - タイミングの補正の測定と試聴が共有する、歌への補正とずらし、引数の数の読み取りの部品 (`timing_correction`)
@@ -15,6 +16,7 @@
 pub mod listen_timing_correction;
 pub mod measure_analysis;
 pub mod measure_downshift;
+pub mod measure_note_matching;
 pub mod measure_reference_vocal;
 pub mod measure_song_alignment;
 pub mod measure_timing_correction;
