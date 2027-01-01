@@ -1214,14 +1214,26 @@ mod tests {
         let base = rich_document();
         let changed = base.with_transpose_semitones(Some(semitones(-3)));
         assert_eq!(changed.transpose_semitones(), Some(semitones(-3)));
-        assert_eq!(base.transpose_semitones(), None, "元の版は変わらない");
-        assert_eq!(top_level(&changed), top_level(&base));
+        assert_eq!(
+            base.transpose_semitones(),
+            Some(semitones(5)),
+            "元の版は変わらない"
+        );
+        let (key, tempo, analyzed, auto_pitch, _) = top_level(&base);
+        assert_eq!(
+            top_level(&changed),
+            (key, tempo, analyzed, auto_pitch, Some(semitones(-3)))
+        );
         assert_eq!(changed.next_track_id(), base.next_track_id());
         assert_eq!(changed.tracks().len(), 3);
         for (old, new) in base.tracks().iter().zip(changed.tracks()) {
             assert!(Arc::ptr_eq(old, new));
         }
-        assert_eq!(changed.with_transpose_semitones(None), base);
+        assert_eq!(
+            changed.with_transpose_semitones(None).transpose_semitones(),
+            None
+        );
+        assert_eq!(changed.with_transpose_semitones(Some(semitones(5))), base);
     }
 
     #[test]
@@ -1262,14 +1274,24 @@ mod tests {
         doc.with_song_key(two_layer_key())
             .with_tempo(two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0))
             .with_analyzed_karaoke(Some(TrackId(1)))
+            .with_transpose_semitones(Some(semitones(5)))
     }
 
-    fn top_level(doc: &Document) -> (SongKey, SongTempo, Option<TrackId>, Option<AutoPitchRecord>) {
+    type TopLevel = (
+        SongKey,
+        SongTempo,
+        Option<TrackId>,
+        Option<AutoPitchRecord>,
+        Option<TransposeSemitones>,
+    );
+
+    fn top_level(doc: &Document) -> TopLevel {
         (
             *doc.song_key(),
             doc.tempo().clone(),
             doc.analyzed_karaoke(),
             doc.auto_pitch().cloned(),
+            doc.transpose_semitones(),
         )
     }
 
@@ -1280,9 +1302,10 @@ mod tests {
         let tempo = two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0);
         let analyzed = Some(TrackId(1));
         let auto_pitch = Some(record());
+        let transpose = Some(semitones(5));
         assert_eq!(
             top_level(&base),
-            (key, tempo.clone(), analyzed, auto_pitch.clone())
+            (key, tempo.clone(), analyzed, auto_pitch.clone(), transpose)
         );
         let no_key = SongKey {
             manual: Some(KeyChoice::NoKey),
@@ -1291,7 +1314,13 @@ mod tests {
         let cases = [
             (
                 base.with_key(None),
-                (no_key, tempo.clone(), analyzed, auto_pitch.clone()),
+                (
+                    no_key,
+                    tempo.clone(),
+                    analyzed,
+                    auto_pitch.clone(),
+                    transpose,
+                ),
             ),
             (
                 base.with_song_key(SongKey::default()),
@@ -1300,17 +1329,27 @@ mod tests {
                     tempo.clone(),
                     analyzed,
                     auto_pitch.clone(),
+                    transpose,
                 ),
             ),
             (
                 base.with_tempo(SongTempo::default()),
-                (key, SongTempo::default(), analyzed, auto_pitch.clone()),
+                (
+                    key,
+                    SongTempo::default(),
+                    analyzed,
+                    auto_pitch.clone(),
+                    transpose,
+                ),
             ),
             (
                 base.with_analyzed_karaoke(None),
-                (key, tempo.clone(), None, auto_pitch.clone()),
+                (key, tempo.clone(), None, auto_pitch.clone(), transpose),
             ),
-            (base.with_auto_pitch(None), (key, tempo, analyzed, None)),
+            (
+                base.with_auto_pitch(None),
+                (key, tempo, analyzed, None, transpose),
+            ),
         ];
         for (doc, expected) in cases {
             assert_eq!(top_level(&doc), expected);

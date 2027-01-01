@@ -10030,9 +10030,15 @@ fn m12_every_new_field_is_written_in_the_version_9_shape_and_read_back() {
             (json!(false), Value::Null),
         ]
     );
-    // 版の項目も同じ 4 つを持つ。 固定の起点は秒だけを持つ
+    // 版の項目も同じ 5 つを持つ。 固定の起点は秒だけを持つ
     let written = read_history_json(&dir);
-    for key in ["key", "tempo", "analyzed_karaoke", "auto_pitch"] {
+    for key in [
+        "key",
+        "tempo",
+        "analyzed_karaoke",
+        "auto_pitch",
+        "transpose_semitones",
+    ] {
         assert_eq!(written["versions"][2][key], document[key], "{key}");
     }
     assert_eq!(
