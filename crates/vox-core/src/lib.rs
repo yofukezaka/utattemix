@@ -91,6 +91,12 @@ mod onset_plan_tests;
 mod original_group;
 #[cfg(test)]
 mod original_group_tests;
+mod original_time;
+#[cfg(test)]
+mod original_time_tests;
+mod originals_placement;
+#[cfg(test)]
+mod originals_placement_tests;
 mod output_worker;
 #[cfg(test)]
 mod overwrite_tests;
@@ -260,6 +266,10 @@ pub use model_download_job::{ModelDownload, ModelDownloadFailure, ModelDownloadR
 pub use model_transport::{ModelTransport, TransportError, TransportResponse};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use original_group::{OriginalGroup, group_start, is_prepared_original_vocal, original_group};
+pub use original_time::{original_to_output, output_to_original};
+pub use originals_placement::{
+    GroupPlacement, OriginalsPlacement, PlacementRefusal, place_originals,
+};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
 };

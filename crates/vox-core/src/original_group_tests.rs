@@ -30,15 +30,15 @@ fn hash(byte: u8) -> SourceHash {
     SourceHash([byte; 32])
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     // セッション (メモリマップを持つ) を、一時フォルダより先に解放する
-    session: Session,
+    pub(crate) session: Session,
     tmp: TempDir,
 }
 
 /// `sources` は (音源の番号, サンプルレート)、`marks` は (分離の印を付ける音源, 分離元)、`tracks` は (役割, 音源)。
 /// トラックの識別子は、順に 1 から。 履歴は空。
-fn fixture(
+pub(crate) fn fixture(
     label: &str,
     sources: &[(u8, u32)],
     marks: &[(u8, u8)],
@@ -91,24 +91,24 @@ fn two_songs(label: &str) -> Fixture {
     )
 }
 
-fn offset_to(track: TrackId, samples: i64) -> Command {
+pub(crate) fn offset_to(track: TrackId, samples: i64) -> Command {
     Command::SetOffset {
         track,
         samples: FrameOffset(samples),
     }
 }
 
-fn follows(track: TrackId, on: bool) -> Command {
+pub(crate) fn follows(track: TrackId, on: bool) -> Command {
     Command::SetFollowsOriginal { track, on }
 }
 
 impl Fixture {
-    fn document(&self) -> &Document {
+    pub(crate) fn document(&self) -> &Document {
         self.session.document()
     }
 
     /// トラックの順の、開始位置補正。
-    fn offsets(&self) -> Vec<i64> {
+    pub(crate) fn offsets(&self) -> Vec<i64> {
         self.document()
             .tracks()
             .iter()
@@ -117,7 +117,7 @@ impl Fixture {
     }
 
     /// トラックの順の、手の印。
-    fn marks(&self) -> Vec<bool> {
+    pub(crate) fn marks(&self) -> Vec<bool> {
         self.document()
             .tracks()
             .iter()
@@ -125,7 +125,7 @@ impl Fixture {
             .collect()
     }
 
-    fn history(&self) -> usize {
+    pub(crate) fn history(&self) -> usize {
         self.session.history_len()
     }
 
@@ -144,7 +144,7 @@ impl Fixture {
     }
 
     /// 開始位置補正を直に置く (履歴は空にする)。
-    fn preset_offsets(&mut self, offsets: &[i64]) {
+    pub(crate) fn preset_offsets(&mut self, offsets: &[i64]) {
         let mut document = self.document().clone();
         let tracks = document.tracks().to_vec();
         assert_eq!(tracks.len(), offsets.len());
@@ -156,12 +156,12 @@ impl Fixture {
         self.session.reset_for_test(document);
     }
 
-    fn apply(&mut self, command: Command) -> bool {
+    pub(crate) fn apply(&mut self, command: Command) -> bool {
         self.session.apply(command)
     }
 
     /// 適用して、版が変わったことを確かめる。
-    fn must_apply(&mut self, command: Command) {
+    pub(crate) fn must_apply(&mut self, command: Command) {
         let label = format!("{command:?}");
         assert!(
             self.session.apply(command),
@@ -794,7 +794,7 @@ fn add(role: TrackRole, byte: u8) -> Command {
 
 impl Fixture {
     /// 手の印を直に置く (履歴は空にする)。
-    fn preset_marks(&mut self, marks: &[bool]) {
+    pub(crate) fn preset_marks(&mut self, marks: &[bool]) {
         let mut document = self.document().clone();
         let tracks = document.tracks().to_vec();
         assert_eq!(tracks.len(), marks.len());
