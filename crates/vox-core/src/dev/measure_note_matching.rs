@@ -361,6 +361,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
                 TransposeEstimate::Estimated {
                     semitones,
                     confident,
+                    ..
                 } => Transpose::Estimated {
                     semitones,
                     confident,
