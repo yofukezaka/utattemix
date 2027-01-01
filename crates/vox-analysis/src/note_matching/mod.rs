@@ -58,7 +58,12 @@ pub struct NoteMatching {
 /// 数えた渡した列での位置とする。 使えない音符は、どの組にも入れず、自動の計算では、ないものとして扱う
 /// (その前後の音符は隣り合うとみなし、まとめられる)。
 ///
-/// transpose_semitones は「自分の歌 − お手本」の半音。 None は移調量が「なし」で、高さの差を見ない。
+/// 自動で結ぶのは、始まりの差が 400 ms 以内で、高さの差が 200 セント以内で、実際の時刻で重なる長さが
+/// 短いほうの長さの 2 割以上の組だけである。
+///
+/// transpose_semitones は「自分の歌 − お手本」の半音。 高さの差はお手本に移調量を足して比べ、オクターブの
+/// 倍数は除かない (足した後に 1 オクターブ違う音符は結ばない)。 None は移調量が「なし」で、高さの差を
+/// 見ない。
 ///
 /// 値が有限でない音符と、長さが 0 以下の音符は、手の対応のほかでは結ばず、またいでまとめない。
 ///
@@ -67,7 +72,7 @@ pub struct NoteMatching {
 /// 組には使える相手だけを入れる。 使える相手が 1 つもない行は「対応させない」と同じとするが、入れ替わりの
 /// 判定には数える。 使えない相手を呼ぶ側で除くと、この判定と区間の分け方が変わるので、`None` のまま渡す。
 ///
-/// 始まりの差の上限 (800 ms) の中にある音符の数が少ないこと (1 本の歌) を前提にする。 同じ時刻に
+/// 始まりの差の上限 (400 ms) の中にある音符の数が少ないこと (1 本の歌) を前提にする。 同じ時刻に
 /// 大量の音符が重なる列では、時間が音符の数の 2 乗で延びる。
 pub fn match_notes(
     own: &[OwnNoteToMatch],
@@ -306,7 +311,7 @@ mod tests {
             (&[4], &[4]),
             (&[5], &[5]),
         ]);
-        for shift in [0.0, -0.3, 0.3] {
+        for shift in [0.0, -0.2, 0.2] {
             let own = notes(&[
                 (10.03 + shift, 6020.0),
                 (10.47 + shift, 6180.0),
@@ -321,34 +326,45 @@ mod tests {
 
     #[test]
     fn notes_outside_the_limits_are_not_matched() {
-        let reference = notes(&[(10.0, 6000.0)]);
-        let rows: [(f64, f64, Option<i32>, bool); 14] = [
-            (10.8, 6000.0, Some(0), true),
-            (9.2, 6000.0, Some(0), true),
-            (10.801, 6000.0, Some(0), false),
-            (9.199, 6000.0, Some(0), false),
-            (10.0, 6250.0, Some(0), true),
-            (10.0, 5750.0, Some(0), true),
-            (10.0, 6251.0, Some(0), false),
-            (10.0, 5749.0, Some(0), false),
-            (10.48, 6250.0, Some(0), true),
-            (10.481, 6250.0, Some(0), false),
-            (10.64, 6000.0, None, true),
-            (10.641, 6000.0, None, false),
-            (9.36, 6000.0, None, true),
-            (9.359, 6000.0, None, false),
+        // (お手本の終わり, 自分の始まり, 自分の終わり, 自分の高さ, 移調量, 結ぶか)。
+        // お手本は 10 秒から始まる、高さ 6000 の 1 個。
+        type Row = (f64, f64, f64, f64, Option<i32>, bool);
+        let rows: [Row; 17] = [
+            // 始まりの差の上限 400 ms
+            (11.0, 10.4, 11.4, 6000.0, Some(0), true),
+            (11.0, 9.6, 10.6, 6000.0, Some(0), true),
+            (11.0, 10.401, 11.401, 6000.0, Some(0), false),
+            (11.0, 9.599, 10.599, 6000.0, Some(0), false),
+            // 高さの差の上限 200 セント
+            (10.4, 10.0, 10.4, 6200.0, Some(0), true),
+            (10.4, 10.0, 10.4, 5800.0, Some(0), true),
+            (10.4, 10.0, 10.4, 6201.0, Some(0), false),
+            (10.4, 10.0, 10.4, 5799.0, Some(0), false),
+            // 重なりの割合の下限 0.2
+            (10.4, 10.32, 10.72, 6000.0, Some(0), true),
+            (10.4, 9.68, 10.08, 6000.0, Some(0), true),
+            (10.4, 10.321, 10.721, 6000.0, Some(0), false),
+            (10.4, 9.679, 10.079, 6000.0, Some(0), false),
+            // 重なりの割合は、短いほうの長さで見る
+            (11.0, 10.1, 10.15, 6000.0, Some(0), true),
+            // 移調量が「なし」では、始まりの差と重なりだけを見る
+            (11.0, 10.4, 11.4, 9000.0, None, true),
+            (11.0, 10.401, 11.401, 9000.0, None, false),
+            (10.4, 10.32, 10.72, 9000.0, None, true),
+            (10.4, 10.321, 10.721, 9000.0, None, false),
         ];
-        for (start, cents, transpose, joined) in rows {
+        for (reference_end, start, end, cents, transpose, joined) in rows {
             let expected = if joined {
                 pairs(&[(&[0], &[0])])
             } else {
                 pairs(&[])
             };
-            let own = notes(&[(start, cents)]);
+            let reference = [note(10.0, reference_end, 6000.0)];
+            let own = [note(start, end, cents)];
             assert_eq!(
                 matched(&own, &reference, transpose),
                 expected,
-                "{start} {cents} {transpose:?}"
+                "{reference_end} {start} {end} {cents} {transpose:?}"
             );
         }
     }
@@ -361,13 +377,15 @@ mod tests {
             (5700.0, Some(0), false),
             (6300.0, Some(3), true),
             (6300.0, Some(0), false),
-            (7200.0, Some(0), true),
-            (4800.0, Some(0), true),
-            (8400.0, Some(0), true),
-            (7450.0, Some(0), true),
-            (7451.0, Some(0), false),
+            // オクターブ違いは、始まりがそろい、ほかに候補がなくても結ばない
+            (7200.0, Some(0), false),
+            (4800.0, Some(0), false),
+            (8400.0, Some(0), false),
+            // 移調量がオクターブを含めば結ぶ
+            (7200.0, Some(12), true),
+            (4800.0, Some(-12), true),
             (6600.0, None, true),
-            (6600.0, Some(0), false),
+            (7200.0, None, true),
         ];
         for (cents, transpose, joined) in rows {
             let expected = if joined {
@@ -382,13 +400,6 @@ mod tests {
                 "{cents} {transpose:?}"
             );
         }
-    }
-
-    #[test]
-    fn the_same_octave_is_preferred() {
-        let reference = [note(9.9, 9.95, 7200.0), note(10.1, 10.5, 6000.0)];
-        let own = notes(&[(10.0, 6000.0)]);
-        assert_eq!(matched(&own, &reference, Some(0)), pairs(&[(&[0], &[1])]));
     }
 
     #[test]
@@ -485,11 +496,20 @@ mod tests {
         let halves = [part(10.0, 10.4), part(10.5, 10.9)];
         assert_grouped(part(10.0, 10.7), &halves, some, &[0, 1]);
         assert_grouped(part(10.0, 10.699), &halves, some, &[0]);
-        assert_grouped(whole, &[part(10.3, 10.7), part(10.75, 11.3)], some, &[0, 1]);
+        // 始まりをそろえれば重なるが、実際の時刻では、後ろの音符の半分が重ならない。
+        assert_grouped(whole, &[part(10.3, 10.7), part(10.75, 11.3)], some, &[0]);
+        assert_grouped(
+            whole,
+            &[part(10.3, 10.7), part(10.75, 11.25)],
+            some,
+            &[0, 1],
+        );
+        assert_grouped(whole, &[part(10.3, 10.7), part(10.75, 11.251)], some, &[0]);
 
+        // 平均の高さは 6017.5。
         let weighted = [part(10.0, 10.6), note(10.65, 10.85, 6070.0)];
-        assert_grouped(note(10.0, 11.0, 5767.5), &weighted, some, &[0, 1]);
-        assert_grouped(note(10.0, 11.0, 5767.4), &weighted, some, &[0]);
+        assert_grouped(note(10.0, 11.0, 5817.5), &weighted, some, &[0, 1]);
+        assert_grouped(note(10.0, 11.0, 5817.4), &weighted, some, &[0]);
     }
 
     #[test]
@@ -502,35 +522,62 @@ mod tests {
 
     #[test]
     fn each_extra_grouped_note_adds_to_the_cost() {
-        // 移調量が「なし」で、費用は始まりの差 ÷ 800 ms。 2 個目の自分の音符だけが遅れ、
-        // 結ぶ得は、差 392 ms で 0.31、408 ms で 0.29。 高さを変えて、自分の側はまとめない。
-        let whole = note(10.0, 11.0, 6000.0);
-        let late = |start: f64| [whole, note(start, start + 0.408, 6100.0)];
-
-        // 2 つにまとめる得は 1.1。 分けると 0.8 + 遅れた音符の得。
-        let two = [note(10.0, 10.4, 6000.0), note(10.45, 11.0, 6000.0)];
+        // 自分の 2 個目の音符を分けて結ぶと、その組の費用は、始まりの差の 0.1 と高さの差の 0.16 に、
+        // 重なりの分 (長さ 0.468 秒で 0.1397、0.4695 秒で 0.1403) を足した値になる。 まとめるほうは、
+        // この音符を結ばない 0.3 と、2 個目の 0.1。 合わせた 0.4 を超えると、まとめるほうが安い。
+        let reference = [note(10.0, 10.4, 6000.0), note(10.45, 11.0, 6000.0)];
+        let own = |length: f64| {
+            [
+                note(10.0, 11.0, 6000.0),
+                note(10.75, 10.75 + length, 6200.0),
+            ]
+        };
         assert_eq!(
-            matched(&late(10.842), &two, None),
+            matched(&own(0.468), &reference, Some(0)),
             pairs(&[(&[0], &[0]), (&[1], &[1])])
         );
         assert_eq!(
-            matched(&late(10.858), &two, None),
+            matched(&own(0.4695), &reference, Some(0)),
             pairs(&[(&[0], &[0, 1])])
         );
+    }
 
-        // 3 つにまとめる得は 1.4。 分けると 1.1 + 遅れた音符の得。
-        let three = [
-            note(10.0, 10.3, 6000.0),
-            note(10.35, 10.65, 6000.0),
-            note(10.7, 11.0, 6000.0),
-        ];
+    #[test]
+    fn the_unmatched_cost_is_balanced() {
+        // 自分 1 とお手本 0 だけを結ぶと、その費用は 0 で、残る 2 音を結ばない費用が 0.6。 2 組に分けた
+        // 費用の合計は、自分 0 の終わりが 10.344 秒で 0.5995、10.342 秒で 0.601。
+        let reference = [note(10.0, 10.4, 6000.0), note(10.3, 10.7, 6200.0)];
+        let own = |end: f64| [note(9.7, end, 5800.0), note(10.0, 10.65, 6000.0)];
         assert_eq!(
-            matched(&late(11.092), &three, None),
-            pairs(&[(&[0], &[0, 1]), (&[1], &[2])])
+            matched(&own(10.344), &reference, Some(0)),
+            pairs(&[(&[0], &[0]), (&[1], &[1])])
         );
         assert_eq!(
-            matched(&late(11.108), &three, None),
-            pairs(&[(&[0], &[0, 1, 2])])
+            matched(&own(10.342), &reference, Some(0)),
+            pairs(&[(&[1], &[0])])
+        );
+    }
+
+    #[test]
+    fn the_overlap_share_never_exceeds_one() {
+        // 同じ時刻の 2 個をまとめると、重なりは短いほうの長さの 2 倍になる。 1 で止めないと、
+        // まとめる組の費用が下がって、([0], [0, 1]) が選ばれる。
+        let reference = [note(10.0, 10.4, 6000.0), note(10.0, 10.4, 6000.0)];
+        let own = [note(10.0, 10.4, 6000.0), note(10.2, 10.6, 6100.0)];
+        assert_eq!(
+            matched(&own, &reference, Some(0)),
+            pairs(&[(&[0], &[0]), (&[1], &[1])])
+        );
+    }
+
+    #[test]
+    fn the_gap_inside_a_group_is_not_counted_as_length() {
+        // まとめた長さに 100 ms の間を入れると、重なりの割合が 0.8 に下がり、分けた 2 組になる。
+        let reference = [note(10.0, 10.2, 6000.0), note(10.3, 10.5, 6000.0)];
+        let own = [note(10.0, 11.0, 6000.0), note(10.21, 10.327, 6200.0)];
+        assert_eq!(
+            matched(&own, &reference, Some(0)),
+            pairs(&[(&[0], &[0, 1])])
         );
     }
 
@@ -699,7 +746,12 @@ mod tests {
     #[test]
     fn automatic_matches_never_cross_a_manual_one() {
         let own = notes(&[(10.0, 6200.0), (10.6, 6000.0)]);
-        let reference = notes(&[(10.5, 6000.0), (11.0, 6200.0)]);
+        let reference = notes(&[(10.3, 6000.0), (10.8, 6200.0)]);
+        // 手の対応がなければ、自分 1 はお手本 0 と結べる所にある。
+        assert_eq!(
+            matched(&own[1..], &reference, Some(0)),
+            pairs(&[(&[0], &[0])])
+        );
         assert_eq!(
             matched_with(&own, &reference, &[(1, manual(&[1]))]),
             groups(&[(&[0], &[0], AUTO), (&[1], &[1], HAND)])
@@ -727,7 +779,7 @@ mod tests {
 
     #[test]
     fn an_excluded_note_lets_its_neighbor_match() {
-        let own = [note(10.2, 10.3, 6000.0), note(10.45, 10.55, 6000.0)];
+        let own = [note(10.3, 10.56, 6000.0), note(10.45, 10.6, 6000.0)];
         let reference = [note(10.5, 10.6, 6000.0)];
         assert_eq!(
             matched_with(&own, &reference, &[]),
@@ -830,45 +882,49 @@ mod tests {
 
     #[test]
     fn ties_are_settled_in_the_given_order() {
-        let pair = [note(9.9, 10.05, 5960.0), note(10.1, 10.25, 6040.0)];
+        let pair = [note(9.9, 10.3, 5960.0), note(10.1, 10.5, 6040.0)];
         let single = [note(10.0, 10.4, 6000.0)];
         assert_eq!(matched(&pair, &single, Some(0)), pairs(&[(&[0], &[0])]));
         assert_eq!(matched(&single, &pair, Some(0)), pairs(&[(&[0], &[0])]));
 
-        // 費用はどちらも 0.1。 始まりの差が小さいほうを選ぶ。
-        let reference = [note(9.84, 9.89, 6000.0), note(10.0, 10.4, 6050.0)];
-        assert_eq!(
-            matched(&single, &reference, Some(0)),
-            pairs(&[(&[0], &[1])])
-        );
-    }
-
-    #[test]
-    fn the_octave_and_start_costs_are_balanced() {
-        // オクターブ違いの費用は 0.2。 始まりの差の費用は、319 ms で 0.199375、321 ms で 0.200625。
-        let own = notes(&[(10.0, 6000.0)]);
-        let rows = [(10.319, 1), (10.321, 0)];
-        for (start, partner) in rows {
-            let reference = [note(10.0, 10.05, 7200.0), note(start, start + 0.4, 6000.0)];
+        // お手本 1 の高さが 6189.0625 なら、費用はどちらも 0.15125。 始まりの差が小さいほうを選ぶ。
+        for (cents, partner) in [(6189.0625, 1), (6189.07, 0)] {
+            let reference = [note(9.85, 10.265, 6000.0), note(10.0, 10.4, cents)];
             assert_eq!(
-                matched(&own, &reference, Some(0)),
+                matched(&single, &reference, Some(0)),
                 pairs(&[(&[0], &[partner])]),
-                "{start}"
+                "{cents}"
             );
         }
     }
 
+    /// 自分 1 個とお手本 2 個を対応させ、相手のお手本の番号を確かめる。
+    fn assert_partner(own: NoteToMatch, reference: [NoteToMatch; 2], partner: usize) {
+        assert_eq!(
+            matched(&[own], &reference, Some(0)),
+            pairs(&[(&[0], &[partner])]),
+            "{reference:?}"
+        );
+    }
+
     #[test]
-    fn the_start_and_pitch_costs_are_balanced() {
-        // 始まりの差 160 ms の費用は 0.1。 高さの差の費用は、49 セントで 0.098、51 セントで 0.102。
-        let own = notes(&[(10.0, 6000.0)]);
-        let rows = [(6049.0, 1), (6051.0, 0)];
-        for (cents, partner) in rows {
-            let reference = [note(9.84, 9.89, 6000.0), note(10.0, 10.4, cents)];
-            assert_eq!(
-                matched(&own, &reference, Some(0)),
-                pairs(&[(&[0], &[partner])]),
-                "{cents}"
+    fn the_cheaper_candidate_is_chosen() {
+        // 始まりと高さ。 お手本 1 の費用は 0.1 (始まりの差 300 ms)。 お手本 0 の費用は、
+        // 124 セントで 0.0992、126 セントで 0.1008。
+        for (cents, partner) in [(6124.0, 0), (6126.0, 1)] {
+            assert_partner(
+                note(10.0, 11.0, 6000.0),
+                [note(10.0, 10.25, cents), note(10.3, 10.6, 6000.0)],
+                partner,
+            );
+        }
+        // 重なりと高さ。 お手本 0 の費用は 0.1333 (始まりの差 100 ms と、重なりの割合 2/3)。
+        // お手本 1 の費用は、83 セントで 0.1331、84 セントで 0.1339。
+        for (cents, partner) in [(6083.0, 1), (6084.0, 0)] {
+            assert_partner(
+                note(10.0, 10.6, 6000.0),
+                [note(9.9, 10.2, 6000.0), note(10.2, 10.5, cents)],
+                partner,
             );
         }
     }
@@ -1187,11 +1243,12 @@ mod tests {
         }
 
         /// 0〜6 個の音符。 始まりは 50 ms 刻み、高さは 50 セント刻み。 ときどき時刻の順が戻る。
+        /// 同点が起きるように、隣の始まりの間は −50〜100 ms と詰める。
         fn notes(&mut self) -> Vec<NoteToMatch> {
             let mut step = 200;
             (0..self.below(7))
                 .map(|_| {
-                    step = step + self.below(11) - 2;
+                    step = step + self.below(4) - 1;
                     let start = f64::from(step) * 0.05;
                     let length = f64::from(1 + self.below(6)) * 0.05;
                     let cents = 6000.0 + f64::from(self.below(5)) * 50.0;

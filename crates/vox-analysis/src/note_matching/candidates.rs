@@ -1,24 +1,31 @@
 //! 組の候補 (1 対 1、1 対 2〜4、2〜4 対 1) と、その得。
 //!
-//! 数値はすべて初期値で、手元の曲の測定の結果で直す。
+//! 数値は手元の曲の測定で選んだもので (2027-01-02)、この後の測定の結果でも直す。
 
 use vox_model::{Cents, Seconds};
 
 use super::NoteToMatch;
 
-/// 結んでよい始まりの差の上限 (ns)。 800 ms。 歌の走りと遅れを吸い、隣の音符まで広がりすぎない幅。
-const MAX_START_DIFFERENCE_NS: i64 = 800_000_000;
-/// 結んでよい高さの差 (オクターブの倍数を除いた残り) の上限 (100 万分の 1 セント)。 250 セント。
-/// 音程の外れた歌でも当たり、ハモリ (3 度以上) は結ばない幅。
-const MAX_PITCH_DIFFERENCE_MICRO_CENTS: i64 = 250_000_000;
-/// 費用のうち、始まりの差が上限のときの分。 高さの差と同じ重さにする。
-const START_COST_WEIGHT: f64 = 0.5;
-/// 費用のうち、高さの差が上限のときの分。 始まりの差と同じ重さにする。
-const PITCH_COST_WEIGHT: f64 = 0.5;
-/// オクターブの差があるときに足す費用。 始まりの差が同じなら、同じオクターブのほうを選ぶため。
-const OCTAVE_COST: f64 = 0.2;
-/// 結ばない音符 1 つの費用。 2 つを結ばない費用 (0.8) より高い組は作らない。
-const UNMATCHED_COST: f64 = 0.4;
+/// 結んでよい始まりの差の上限 (ns)。 400 ms。 歌の走りと遅れを吸いつつ、隣の音符まで広がりすぎない幅。
+const MAX_START_DIFFERENCE_NS: i64 = 400_000_000;
+/// 結んでよい高さの差の上限 (100 万分の 1 セント)。 200 セント。 オクターブの倍数は除かないので、
+/// 1 オクターブ違う音符も、3 度以上のハモリも結ばない。
+const MAX_PITCH_DIFFERENCE_MICRO_CENTS: i64 = 200_000_000;
+/// 結んでよい重なりの割合 (重なる長さ ÷ 短いほうの長さ) の下限は、この数の逆数 (0.2)。 始まりが近くても、
+/// ほとんど重ならない音符は結ばない。 整数で比べて、ちょうど 0.2 を含める。
+const OVERLAP_FLOOR_DIVISOR: i64 = 5;
+/// 始まりの差が `START_COST_UNIT_NS` のときの費用。 手で歌うと始まりはずれるので、重みは小さい。
+const START_COST_WEIGHT: f64 = 0.1;
+/// 始まりの差の費用の割る数 (ns)。 300 ms。 上限とは別に決める。
+const START_COST_UNIT_NS: i64 = 300_000_000;
+/// 高さの差が `PITCH_COST_UNIT_MICRO_CENTS` のときの費用。
+const PITCH_COST_WEIGHT: f64 = 0.2;
+/// 高さの差の費用の割る数 (100 万分の 1 セント)。 250 セント。 上限とは別に決める。
+const PITCH_COST_UNIT_MICRO_CENTS: i64 = 250_000_000;
+/// 重なりがまったくないときの費用。 同じ時刻に鳴っている音符を優先するので、重みは最も大きい。
+const OVERLAP_COST_WEIGHT: f64 = 0.3;
+/// 結ばない音符 1 つの費用。 条件を満たす組は、必ず結ばないより安くなる大きさにする (下の assert)。
+const UNMATCHED_COST: f64 = 0.3;
 /// まとめる音符の数の上限。 1 つの音が細切れに解析される数の目安。
 const MAX_GROUP_NOTES: usize = 4;
 /// まとめる側の、隣り合う音符の間の上限 (ns)。 100 ms。 これより離れた音符は別の音である。
@@ -28,6 +35,34 @@ const MAX_GROUP_GAP_NS: i64 = 100_000_000;
 const MAX_GROUP_SPREAD_MICRO_CENTS: i64 = 70_000_000;
 /// まとめる側の 2 個目から 1 個につき足す費用。 同じ高さの連打どうしが 1 対 1 で結ばれるようにする。
 const EXTRA_NOTE_COST: f64 = 0.1;
+
+/// 組の費用。 notes は組に入る両方の音符の数の合計。 移調量が「なし」なら、高さの差に 0 を渡す。
+const fn cost(
+    start_difference_ns: i64,
+    pitch_difference_micro_cents: i64,
+    overlap_share: f64,
+    notes: usize,
+) -> f64 {
+    START_COST_WEIGHT * (start_difference_ns as f64 / START_COST_UNIT_NS as f64)
+        + PITCH_COST_WEIGHT
+            * (pitch_difference_micro_cents as f64 / PITCH_COST_UNIT_MICRO_CENTS as f64)
+        + OVERLAP_COST_WEIGHT * (1.0 - overlap_share)
+        + EXTRA_NOTE_COST * (notes - 2) as f64
+}
+
+/// 条件の上限いっぱいの組でも、その音符をどれも結ばないより安いか。
+const fn cheaper_than_unmatched(notes: usize) -> bool {
+    cost(
+        MAX_START_DIFFERENCE_NS,
+        MAX_PITCH_DIFFERENCE_MICRO_CENTS,
+        1.0 / OVERLAP_FLOOR_DIVISOR as f64,
+        notes,
+    ) < UNMATCHED_COST * notes as f64
+}
+
+// 候補の得は必ず正で、結ばない相手は条件だけで決まる。 数値を変えて崩れたら、コンパイルで気付く
+// (1 対 1 と、1 対 4)。
+const _: () = assert!(cheaper_than_unmatched(2) && cheaper_than_unmatched(1 + MAX_GROUP_NOTES));
 
 /// 秒を ns の整数に丸める。 丸めて同じ値なら、同じとみなす。
 fn nanos(seconds: f64) -> i64 {
@@ -66,7 +101,7 @@ impl Span {
 pub(super) struct Candidate {
     pub own: Span,
     pub reference: Span,
-    /// 結ばない費用の合計 − 組の費用 (1e-9 単位)。 0 以上。
+    /// 結ばない費用の合計 − 組の費用 (1e-9 単位)。 正。
     pub gain: i64,
     pub start_difference_ns: i64,
 }
@@ -162,7 +197,7 @@ fn run_len(notes: &[Option<NoteToMatch>], first: usize) -> usize {
         .count()
 }
 
-/// 組の得と始まりの差を返す。 結べないときと、得が負のときは `None`。
+/// 組の得と始まりの差を返す。 結べないときは `None`。
 ///
 /// own と reference の少なくとも片方は 1 個で、もう片方は `run_len` の範囲内。
 fn evaluate(
@@ -183,49 +218,69 @@ fn evaluate(
     if start_difference_ns > MAX_START_DIFFERENCE_NS {
         return None;
     }
-    let start_ratio = start_difference_ns as f64 / MAX_START_DIFFERENCE_NS as f64;
-    let cost = match transpose_semitones {
-        None => start_ratio,
+    let pitch = match transpose_semitones {
+        None => 0,
         Some(semitones) => {
             let transposed = Cents(reference_side.center + 100.0 * f64::from(semitones));
-            let (residue, octave) = pitch_difference(Cents(own_side.center), transposed)?;
-            if residue > MAX_PITCH_DIFFERENCE_MICRO_CENTS {
+            let difference = pitch_difference(Cents(own_side.center), transposed)?;
+            if difference > MAX_PITCH_DIFFERENCE_MICRO_CENTS {
                 return None;
             }
-            let pitch_ratio = residue as f64 / MAX_PITCH_DIFFERENCE_MICRO_CENTS as f64;
-            let octave_cost = if octave { OCTAVE_COST } else { 0.0 };
-            START_COST_WEIGHT * start_ratio + PITCH_COST_WEIGHT * pitch_ratio + octave_cost
+            difference
         }
     };
+    let share = overlap_share(own, reference)?;
     let notes = own.len() + reference.len();
-    let cost = cost + EXTRA_NOTE_COST * (notes - 2) as f64;
+    let cost = cost(start_difference_ns, pitch, share, notes);
     let gain = gain_units(UNMATCHED_COST * notes as f64 - cost);
-    (gain >= 0).then_some((gain, start_difference_ns))
+    Some((gain, start_difference_ns))
 }
 
-/// 高さの差の、オクターブの倍数を除いた残りの大きさと、オクターブの差があるか。
-fn pitch_difference(own: Cents, reference: Cents) -> Option<(i64, bool)> {
-    let difference = own.0 - reference.0;
+/// 高さの差の大きさ (100 万分の 1 セント)。 オクターブの倍数は除かない。
+fn pitch_difference(own: Cents, reference: Cents) -> Option<i64> {
+    let difference = (own.0 - reference.0).abs();
     // あふれた差は、比べられない。
-    if !difference.is_finite() {
-        return None;
-    }
-    let octaves = (difference / 1200.0).round();
-    let residue = (difference - 1200.0 * octaves).abs();
-    Some((micro_cents(residue), octaves != 0.0))
+    difference.is_finite().then(|| micro_cents(difference))
 }
 
-/// 始まりをそろえたときに、まとめる側のどの音符も、自分の長さの半分以上が相手と重なるか。
+/// 2 つの音符が、実際の時刻で重なる長さ (秒)。 重ならなければ 0。
+fn overlap_seconds(a: &NoteToMatch, b: &NoteToMatch) -> f64 {
+    (a.end.0.min(b.end.0) - a.start.0.max(b.start.0)).max(0.0)
+}
+
+/// 重なりの割合。 両側の音符のすべての組み合わせで重なる長さを足し、短いほうの側の長さ (音符の長さの
+/// 合計で、間の空きは入れない) で割る。 同じ側の音符どうしが重なっていても 1 を超えない。 下限に
+/// 届かなければ `None`。
+fn overlap_share(own: &[Option<NoteToMatch>], reference: &[Option<NoteToMatch>]) -> Option<f64> {
+    let overlap: f64 = own
+        .iter()
+        .flatten()
+        .flat_map(|own| {
+            reference
+                .iter()
+                .flatten()
+                .map(move |reference| overlap_seconds(own, reference))
+        })
+        .sum();
+    let length = |side: &[Option<NoteToMatch>]| -> f64 {
+        side.iter()
+            .flatten()
+            .map(|note| note.end.0 - note.start.0)
+            .sum()
+    };
+    let overlap = nanos(overlap);
+    let shorter = nanos(length(own).min(length(reference)));
+    (overlap.saturating_mul(OVERLAP_FLOOR_DIVISOR) >= shorter)
+        .then(|| (overlap as f64 / shorter as f64).min(1.0))
+}
+
+/// まとめる側のどの音符も、自分の長さの半分以上が、相手と実際の時刻で重なるか。
 fn all_overlap(parts: &[Option<NoteToMatch>], single: &[Option<NoteToMatch>]) -> bool {
-    let (Some(Some(first)), Some(Some(single))) = (parts.first(), single.first()) else {
+    let Some(Some(single)) = single.first() else {
         return false;
     };
-    let single_length = single.end.0 - single.start.0;
     parts.iter().flatten().all(|part| {
-        let from = part.start.0 - first.start.0;
-        let to = part.end.0 - first.start.0;
-        let overlap = to.min(single_length) - from.max(0.0);
-        nanos(overlap).saturating_mul(2) >= nanos(part.end.0 - part.start.0)
+        nanos(overlap_seconds(part, single)).saturating_mul(2) >= nanos(part.end.0 - part.start.0)
     })
 }
 
