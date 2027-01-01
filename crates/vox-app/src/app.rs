@@ -17,6 +17,7 @@ mod availability;
 mod dialogs;
 mod export_flow;
 mod input;
+mod key_difference;
 mod menu;
 mod note_ops;
 mod percent_press;
@@ -1500,6 +1501,9 @@ impl VoxApp {
                 // 「解析」>「ボーカルを分離し直す」と同じ操作。 閉じる処理の最中は始まらない
                 if output.separation_requested {
                     self.separate_by_hand();
+                }
+                if let Some(press) = output.key_difference {
+                    self.press_key_difference(press);
                 }
                 // ②-1 の `音符に分ける` は、選んでいるトラックでなく使うお手本を解析する。 閉じる処理の最中は始めない
                 if output.reference_analysis_requested

@@ -41,7 +41,7 @@ impl Fixture {
 
     /// 右ペインの境界をドラッグして、右ペインの幅を `width` にする。
     #[track_caller]
-    fn drag_side_pane_to(&mut self, width: f32) {
+    pub(super) fn drag_side_pane_to(&mut self, width: f32) {
         let current = self.app().side_pane_width() as f32;
         let handle = must(self.app().layout().side_pane_handle, "side_pane_handle").center();
         self.drag(handle, handle + vec2(current - width, 0.0));

@@ -67,6 +67,7 @@ mod inspector;
 mod irreversible_hints;
 mod job_row;
 mod karaoke_analysis;
+mod key_difference_guide;
 mod key_select;
 mod lane;
 mod lane_drag_text;
