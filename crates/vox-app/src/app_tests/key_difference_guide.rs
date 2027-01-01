@@ -1,4 +1,4 @@
-//! ②-1 の原曲とのキーの差の行の画面のテスト (feature doc f231 の `### ②-1 の行` と T1・T6・T9・T10)。
+//! ②-1 の原曲とのキーの差の行の画面のテスト (feature doc f231 の `### ②-1 の行` と T1・T2・T6・T9・T10)。
 //!
 //! 音符は解析せず、`push_version_for_test` で直に置く。 お手本は別に用意したオリジナルボーカル `prepared`、自分の歌は
 //! 歌ってみたボーカル `cover` である。 期待値は feature doc の literal。
@@ -420,6 +420,40 @@ fn t9_the_manual_value_comes_back_with_the_reference() {
     scene.load_as("オリジナルボーカル", "another");
     scene.set_analysis("another", Some(shifted(100.0)));
     assert_eq!(scene.key_parts(), manual("\u{2212}5"));
+}
+
+// ---- T2: 歌ってみたボーカルが複数 ----
+
+/// 使うのは、無音でない音符の合計時間が長いほうで、選んでいるトラックでは替わらない。 短いほうの `cover` は 20 個
+/// (10 秒) でお手本より 3 半音高く、長いほうの `cover2` は 24 個 (12 秒) で 3 半音低い。
+#[test]
+fn t2_the_selected_track_does_not_change_the_number() {
+    let mut scene = loaded(Setup::new().manual_only(), "f231-t2-selected");
+    scene.load_as("歌ってみたボーカル", "cover2");
+    scene.set_analysis("prepared", Some(melody()));
+    scene.set_analysis("cover", Some(song(20, 300.0)));
+    assert_eq!(
+        scene.key_parts(),
+        confident("\u{FF0B}3"),
+        "前提: 短いほうを使うと別の数字"
+    );
+    scene.set_analysis("cover2", Some(shifted(-300.0)));
+    assert_eq!(scene.key_parts(), confident("\u{2212}3"), "長いほうを使う");
+
+    let mut selected = Vec::new();
+    for row in 0..3 {
+        scene.click_row(row);
+        let id = scene.app().selected_track();
+        let document = scene.session().committed_document();
+        let found = document.tracks().iter().find(|track| Some(track.id) == id);
+        selected.push(found.map(|track| track.name.clone()));
+        assert_eq!(scene.key_parts(), confident("\u{2212}3"), "行 {row}");
+    }
+    assert_eq!(
+        selected,
+        ["cover", "cover2", "prepared"].map(|name| Some(name.to_string())),
+        "3 本を順に選んだ"
+    );
 }
 
 // ---- T10: 操作 ----

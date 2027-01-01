@@ -12575,10 +12575,11 @@ fn t8_an_invalid_manual_transpose_is_not_read() {
         });
         let opened = open(&dir);
         match read {
+            // 編集履歴の現在の版は手の値が 3 で、`project.json` と食い違うので使わない
             Some(read) => assert_eq!(
-                opened.map(|opened| opened.project.document),
-                Ok(with_transpose(doc(0.0), Some(read))),
-                "{label}"
+                opened.map(|opened| (opened.project.document, opened.history)),
+                Ok((with_transpose(doc(0.0), Some(read)), None)),
+                "{label}: {HISTORY_CORRUPT}"
             ),
             None => assert_eq!(opened.err(), Some(OpenError::CannotOpen), "{label}"),
         }
