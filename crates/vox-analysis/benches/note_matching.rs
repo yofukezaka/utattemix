@@ -46,7 +46,7 @@ fn note(start: f64, cents: f64) -> NoteToMatch {
 }
 
 /// お手本は高さ 5500〜7000 の 100 セント刻み、自分はそれに始まりと高さのばらつきを足した列。
-fn inputs() -> (Vec<OwnNoteToMatch>, Vec<NoteToMatch>) {
+fn inputs() -> (Vec<OwnNoteToMatch>, Vec<Option<NoteToMatch>>) {
     let mut random = Random(501);
     let reference: Vec<NoteToMatch> = (0..NOTE_COUNT)
         .map(|i| {
@@ -64,7 +64,7 @@ fn inputs() -> (Vec<OwnNoteToMatch>, Vec<NoteToMatch>) {
             rule: MatchRule::Automatic,
         })
         .collect();
-    (own, reference)
+    (own, reference.into_iter().map(Some).collect())
 }
 
 fn bench_match_notes(criterion: &mut Criterion) {
@@ -77,6 +77,16 @@ fn bench_match_notes(criterion: &mut Criterion) {
             bencher.iter(|| match_notes(black_box(&own), black_box(&reference), transpose));
         });
     }
+
+    // お手本の 10 個に 1 個を、使えない音符にする。
+    let marked: Vec<Option<NoteToMatch>> = reference
+        .iter()
+        .enumerate()
+        .map(|(index, &note)| note.filter(|_| index % 10 != 9))
+        .collect();
+    criterion.bench_function("match_notes_3000_unusable", |bencher| {
+        bencher.iter(|| match_notes(black_box(&own), black_box(&marked), Some(0)));
+    });
 }
 
 criterion_group!(benches, bench_match_notes);

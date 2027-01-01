@@ -391,7 +391,9 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             rule: MatchRule::Automatic,
         })
         .collect();
-    let (matching, time) = timed(|| match_notes(&entries, &reference, transpose.semitones()));
+    // 解析したままの音符で測るので、使えない音符はない。
+    let marked: Vec<Option<NoteToMatch>> = reference.iter().copied().map(Some).collect();
+    let (matching, time) = timed(|| match_notes(&entries, &marked, transpose.semitones()));
     write_lines(
         out,
         &report_lines(
