@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use vox_model::{Document, FrameOffset, Seconds, SongMap, SourceHash, Track, TrackId};
 
 use crate::original_group::{
-    OriginalGroup, group_start, is_prepared_original_vocal, original_group,
+    OriginalGroup, group_start_track, is_prepared_original_vocal, original_group,
 };
 use crate::registry::SourceRegistry;
+use crate::tempo_edit;
 
 /// 組の開始位置と、その曲の時間の対応。
 #[derive(Debug, Clone, PartialEq)]
@@ -30,8 +31,11 @@ pub struct OriginalsPlacement {
 /// 入れられない理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementRefusal {
+    /// 丸めた値が開始位置補正の限度を超えるトラックがある。
     OutOfRange,
+    /// 位置も曲の時間の対応も変わらない。
     Unchanged,
+    /// 指定が不正。 どの部分が原因かは分からないので、一部だけを捨てたい呼ぶ側は、先に部分ごとの条件を確かめる。
     Invalid,
 }
 
@@ -39,7 +43,8 @@ pub enum PlacementRefusal {
 ///
 /// 組の開始位置を渡すと、曲が決まるトラックはその位置にそろえ、相対の位置のない別に用意したボーカルは組の開始位置の
 /// 動いた秒だけ動かし、曲の時間の対応を置き換える。 渡さないと、相対の位置を渡したボーカルだけを、今の組の開始位置に
-/// 足して置く。 秒は、各トラックのレートで最も近いサンプルに丸める。
+/// 足して置く。 秒は、各トラックのレートで最も近いサンプルに丸める。 ボーカルが基準にする新しい組の開始位置は、
+/// 組の開始位置を決めるトラック (`group_start`) のレートで丸めた後の秒である。
 ///
 /// 理由は `Invalid`、`OutOfRange`、`Unchanged` の順で判定する。
 /// - `Invalid`: その曲のトラックがない、秒が有限でない、対応の曲が違う、`vocals` に重複か、その組に入っている別に
@@ -90,8 +95,15 @@ fn placed_offsets<'a>(
     placement: &OriginalsPlacement,
 ) -> Option<Vec<(&'a Track, u32, FrameOffset)>> {
     let song = placement.song;
-    let old_start = group_start(document, registry, &song)?;
-    let new_start = placement.group.as_ref().map(|group| group.start);
+    let top = group_start_track(document, registry, &song)?;
+    let top_rate = f64::from(registry.get(&top.source)?.sample_rate);
+    let old_start = tempo_edit::track_offset_seconds(top, registry)?.0;
+    // 渡された秒と、組の開始位置を決めるトラックのレートで丸めた後の秒。 ボーカルは丸めた後の秒を基準にする
+    // (丸める前の秒を使うと、組が動かないのに、レートの違うボーカルが動く)
+    let new_start = placement
+        .group
+        .as_ref()
+        .map(|group| (group.start.0, (group.start.0 * top_rate).round() / top_rate));
     if let Some(group) = &placement.group {
         let other_song = group
             .song_map
@@ -118,16 +130,16 @@ fn placed_offsets<'a>(
         let prepared = is_prepared_original_vocal(track, registry);
         let offset = match (relative.remove(&track.id), new_start) {
             (Some(Seconds(from_start)), _) if prepared => {
-                samples(new_start.unwrap_or(old_start).0 + from_start)
+                let start = new_start.map_or(old_start, |(_, rounded)| rounded);
+                samples(start + from_start)
             }
             // 相対の位置を渡せるのは、別に用意したボーカルだけ
             (Some(_), _) => return None,
             (None, None) => continue,
-            (None, Some(start)) if prepared => track
-                .offset
-                .0
-                .saturating_add(samples(start.0 - old_start.0)),
-            (None, Some(start)) => samples(start.0),
+            (None, Some((_, rounded))) if prepared => {
+                track.offset.0.saturating_add(samples(rounded - old_start))
+            }
+            (None, Some((given, _))) => samples(given),
         };
         placed.push((&**track, rate, FrameOffset(offset)));
     }

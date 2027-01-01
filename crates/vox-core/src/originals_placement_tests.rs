@@ -186,6 +186,53 @@ fn t9_each_track_is_rounded_to_the_nearest_sample_of_its_own_rate() {
     }
 }
 
+/// 原曲 (T1、44100 Hz) が 100 サンプル、別に用意したボーカル (T2、48000 Hz) が 0。
+fn mix_of_another_rate(label: &str) -> Fixture {
+    let mut fx = fixture(
+        label,
+        &[(1, 44100), (4, 48000)],
+        &[],
+        &[(MIX, 1), (VOCAL, 4)],
+    );
+    fx.preset_offsets(&[100, 0]);
+    fx
+}
+
+#[test]
+fn t9_a_start_that_rounds_to_the_current_one_moves_no_vocal_of_another_rate() {
+    let fx = mix_of_another_rate("op-snap-same");
+    assert_eq!(
+        fx.placed(&group_at(100.49 / 44_100.0, None, &[])),
+        Err(PlacementRefusal::Unchanged)
+    );
+}
+
+#[test]
+fn t9_a_start_that_rounds_to_the_next_sample_moves_the_vocal_by_the_rounded_amount() {
+    let fx = mix_of_another_rate("op-snap-next");
+    assert_eq!(
+        fx.placed(&group_at(100.51 / 44_100.0, None, &[])),
+        Ok(vec![101, 1])
+    );
+}
+
+#[test]
+fn t9_the_relative_position_is_taken_from_the_rounded_group_start() {
+    let mut fx = mix_of_another_rate("op-snap-relative");
+    // 丸める前の組の開始位置 (48000 Hz で 109.38 サンプル) を基準にすると 110、丸めた後 (108.84 サンプル) なら 109
+    let relative = [(T2, 0.2 * SAMPLE)];
+    let placement = group_at(100.49 / 44_100.0, None, &relative);
+    fx.must_apply(align(placement.clone()));
+    assert_eq!(fx.offsets(), [100, 109]);
+    for again in [placement, vocals_only(&relative)] {
+        assert_eq!(
+            fx.placed(&again),
+            Err(PlacementRefusal::Unchanged),
+            "{again:?}"
+        );
+    }
+}
+
 // ---- T9: 限度 ----
 
 #[test]

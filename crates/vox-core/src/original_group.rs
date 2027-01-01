@@ -59,6 +59,15 @@ pub fn group_start(
     registry: &SourceRegistry,
     song: &SourceHash,
 ) -> Option<Seconds> {
+    tempo_edit::track_offset_seconds(group_start_track(document, registry, song)?, registry)
+}
+
+/// 曲の組の開始位置を決めるトラック。 その曲のトラックがなければ `None`。
+pub(crate) fn group_start_track<'a>(
+    document: &'a Document,
+    registry: &SourceRegistry,
+    song: &SourceHash,
+) -> Option<&'a Track> {
     let mut tracks = document
         .tracks()
         .iter()
@@ -68,7 +77,7 @@ pub fn group_start(
         .clone()
         .find(|track| track.role == TrackRole::OriginalMix)
         .or_else(|| tracks.next())?;
-    tempo_edit::track_offset_seconds(top, registry)
+    Some(top)
 }
 
 /// 別に用意したボーカル (分離の印のないオリジナルボーカル) か。
