@@ -122,5 +122,5 @@ f231 (#495) のブランチは、共通の部品が決まりに合っていな�
 
 | feature-id | Issue |
 | --- | --- |
-| f253 | 未登録 |
+| f253 | [#539](https://github.com/yofukezaka/utattemix/issues/539) |
 | f231 | [#495](https://github.com/yofukezaka/utattemix/issues/495) (登録済み) |
