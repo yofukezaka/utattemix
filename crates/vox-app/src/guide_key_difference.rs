@@ -209,15 +209,6 @@ fn show_controls(
 fn step_button(ui: &mut egui::Ui, name: &str, symbol: &str, availability: Availability) -> bool {
     let (_, rect) = ui.allocate_space(vec2(BUTTON_SIZE, BUTTON_SIZE));
     let font = TextStyle::Button.resolve(ui.style());
-    // 無効の部品は、色を変えず、全体を不透明度 0.5 で薄く描く (design-system.md)。 `named_button` は無効のときに色を替え、
-    // 画面の全体が無効のときは 2 回薄くするので、無効のときは、1 回だけ薄くする painter で描き直す
-    let faded = (!ui.is_enabled() || !availability.enabled()).then(|| {
-        let mut painter = ui.painter().clone();
-        if ui.is_enabled() {
-            painter.multiply_opacity(ui.visuals().disabled_alpha());
-        }
-        (painter, ui.visuals().widgets.inactive)
-    });
     let response = named_button::show(
         ui,
         rect,
@@ -225,13 +216,6 @@ fn step_button(ui: &mut egui::Ui, name: &str, symbol: &str, availability: Availa
         name,
         availability,
         |painter, rect, color, _| {
-            let (painter, color) = match &faded {
-                Some((faded, look)) => {
-                    faded.rect_filled(rect, look.corner_radius, look.weak_bg_fill);
-                    (faded, look.fg_stroke.color)
-                }
-                None => (painter, color),
-            };
             painter.text(rect.center(), Align2::CENTER_CENTER, symbol, font, color);
         },
     );

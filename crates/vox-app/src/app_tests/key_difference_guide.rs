@@ -13,11 +13,12 @@ use vox_core::{
 };
 
 use super::guide::must_part;
+use super::icon_button_disabled::{Look, faded, look_at, normal, pressed};
 use super::vocal_separation::{Part, Scene, Setup, load_button, sentence};
 use super::*;
 use crate::guide_key_difference::KeyDifferencePress;
 use crate::test_notes::base_note;
-use crate::test_shapes::{corners_at, text_styles};
+use crate::test_shapes::{corners_at, keep_long_presses, text_styles};
 
 const LABEL: &str = "原曲とのキーの差";
 const DOWN: &str = "半音下げる";
@@ -284,6 +285,13 @@ impl Scene {
             ((fill, BUTTON_CORNER), color),
             "{what}: 「{name}」"
         );
+    }
+
+    /// `−` か `＋` に描いたすべての背景の塗りと記号の色。 背景を重ねて描くと、塗りが 2 つになる。
+    #[track_caller]
+    fn step_button_colors(&self, name: &str) -> Look {
+        let rect = must_part(self.guide_part(Role::Button, name)).0;
+        look_at(&self.shapes(), rect)
     }
 }
 
@@ -561,6 +569,87 @@ fn t10_the_buttons_are_faded_only_once_while_closing() {
     scene.assert_step_button_look(DOWN, "\u{2212}", true, "終了の待ち");
     scene.assert_step_button_look(UP, "\u{FF0B}", true, "終了の待ち");
     stop.release();
+}
+
+/// 範囲の端で押せないことと、終了の待ちが重なっても、薄くするのは 1 回だけである。
+#[test]
+fn t10_a_button_at_the_end_of_the_range_is_faded_only_once_while_closing() {
+    // (手の値, 待ちに入る前の `−`, 待ちに入る前の `＋`)
+    for (value, down_before, up_before) in [(-24, faded(), normal()), (24, normal(), faded())] {
+        let fs = ScriptAutosaveFs::new();
+        let setup = Setup::new()
+            .manual_only()
+            .autosave(Arc::clone(&fs) as Arc<dyn AutosaveFs>);
+        let mut scene = loaded(setup, "f231-t10-look-ends-closing");
+        scene.set_analysis("prepared", Some(melody()));
+        scene.set_analysis("cover", Some(shifted(-300.0)));
+        scene.set_manual(value);
+        scene.harness.remove_cursor();
+        scene.harness.run_steps(3);
+        assert_eq!(
+            scene.step_button_colors(DOWN),
+            down_before,
+            "{value}、前: `−`"
+        );
+        assert_eq!(scene.step_button_colors(UP), up_before, "{value}、前: `＋`");
+
+        let stop = scene.stop_the_shutdown(&fs);
+        scene.harness.remove_cursor();
+        scene.harness.run_steps(3);
+        assert_eq!(
+            scene.step_button_colors(DOWN),
+            faded(),
+            "{value}、待ちの間: `−`"
+        );
+        assert_eq!(
+            scene.step_button_colors(UP),
+            faded(),
+            "{value}、待ちの間: `＋`"
+        );
+        stop.release();
+    }
+}
+
+/// `−` か `＋` を押したまま終了の待ちに入ると、押下の色ではなく、通常の色を 1 回だけ薄くした色になる。
+#[test]
+fn t10_a_button_held_while_closing_starts_has_the_normal_colors_faded_once() {
+    for (name, label) in [(DOWN, "f231-t10-held-down"), (UP, "f231-t10-held-up")] {
+        let fs = ScriptAutosaveFs::new();
+        let setup = Setup::new()
+            .manual_only()
+            .autosave(Arc::clone(&fs) as Arc<dyn AutosaveFs>);
+        let mut scene = loaded(setup, label);
+        scene.set_analysis("prepared", Some(melody()));
+        scene.set_analysis("cover", Some(shifted(-300.0)));
+        scene.set_manual(-4);
+        // 保存のクリックは押下を離すので、保存してから押す
+        scene.save_as("p");
+        scene.harness.remove_cursor();
+        scene.harness.run_steps(3);
+        assert_eq!(scene.step_button_colors(name), normal(), "前: {name}");
+
+        keep_long_presses(&scene.harness.ctx);
+        let center = must_part(scene.guide_part(Role::Button, name)).0.center();
+        scene.harness.hover_at(center);
+        scene.harness.drag_at(center);
+        scene.harness.run_steps(3);
+        assert_eq!(
+            scene.step_button_colors(name),
+            pressed(),
+            "押している: {name}"
+        );
+
+        let stop = scene.stop_the_saved_shutdown(&fs);
+        assert!(
+            scene
+                .harness
+                .ctx
+                .input(|input| input.pointer.primary_down()),
+            "押したまま: {name}"
+        );
+        assert_eq!(scene.step_button_colors(name), faded(), "待ちの間: {name}");
+        stop.release();
+    }
 }
 
 #[test]
