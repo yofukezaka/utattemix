@@ -55,7 +55,7 @@ pub struct NoteMatching {
 /// 自分の音符とお手本の音符の対応を求める。
 ///
 /// reference の `None` は、使えない音符 (使わない、隠れている)。 番号は、入力でも結果でも、`None` も
-/// 数えた渡した列での位置とする。 使えない音符は、どの組にも入れず、自動の計算ではないものとして扱う
+/// 数えた渡した列での位置とする。 使えない音符は、どの組にも入れず、自動の計算では、ないものとして扱う
 /// (その前後の音符は隣り合うとみなし、まとめられる)。
 ///
 /// transpose_semitones は「自分の歌 − お手本」の半音。 None は移調量が「なし」で、高さの差を見ない。
@@ -91,7 +91,7 @@ pub fn match_notes(
                 None => false,
             },
         };
-        automatic_own.push(usable(entry.note).filter(|_| automatic));
+        automatic_own.push(with_valid_values(entry.note).filter(|_| automatic));
     }
     // 組を作り、区間を分けるのは、使える相手のある行だけ。
     rows.retain(|row| !row.partners.is_empty());
@@ -101,7 +101,7 @@ pub fn match_notes(
     let (numbers, packed): (Vec<usize>, Vec<Option<NoteToMatch>>) = reference
         .iter()
         .enumerate()
-        .filter_map(|(number, note)| note.map(|note| (number, usable(note))))
+        .filter_map(|(number, note)| note.map(|note| (number, with_valid_values(note))))
         .unzip();
 
     let mut groups = manual_groups(&rows, reference.len());
@@ -139,7 +139,7 @@ pub fn match_notes(
 }
 
 /// 値が自動の計算に使える音符 (値が有限で、長さが正)。 使えない音符 (`None`) とは別の条件。
-fn usable(note: NoteToMatch) -> Option<NoteToMatch> {
+fn with_valid_values(note: NoteToMatch) -> Option<NoteToMatch> {
     let finite = note.start.0.is_finite() && note.end.0.is_finite() && note.center.0.is_finite();
     (finite && note.end.0 > note.start.0).then_some(note)
 }
@@ -883,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn unusable_notes_are_not_matched() {
+    fn notes_with_broken_values_are_not_matched() {
         let good = notes(&[(10.0, 6000.0), (11.0, 6200.0)]);
         let broken = [
             note(f64::NAN, 10.4, 6000.0),
@@ -1051,7 +1051,8 @@ mod tests {
                 &[(1, manual(&[1, 3, 5]))],
             )
         };
-        let rows: [(&[usize], &[usize]); 4] = [
+        let rows: [(&[usize], &[usize]); 5] = [
+            (&[], &[1, 3, 5]),
             (&[1], &[3, 5]),
             (&[3], &[1, 5]),
             (&[5], &[1, 3]),
@@ -1073,7 +1074,7 @@ mod tests {
             groups(&[(&[0], &[0], AUTO), (&[2], &[6], AUTO)])
         );
         // お手本の 4 番 (14 秒) は行の範囲の中なので、自動では結ばない。
-        let rows: [(&[usize], &[usize]); 2] = [(&[5], &[1, 3]), (&[1, 5], &[3])];
+        let rows: [(&[usize], &[usize]); 3] = [(&[], &[1, 3, 5]), (&[5], &[1, 3]), (&[1, 5], &[3])];
         for (unusable, partners) in rows {
             assert_eq!(
                 run(14.1, unusable),
@@ -1120,6 +1121,15 @@ mod tests {
                 "{unusable:?}"
             );
         }
+        // 使える相手だけなら {1} と {2, 3} で順のとおりだが、使えない 4 番を含めると入れ替わっている。
+        assert_eq!(
+            matched_marked(
+                &level(&[11.0, 15.0]),
+                &eight_with(&[4]),
+                &[(0, manual(&[1, 4])), (1, manual(&[2, 3]))]
+            ),
+            groups(&[(&[0], &[1], HAND), (&[1], &[5], AUTO)])
+        );
     }
 
     #[test]

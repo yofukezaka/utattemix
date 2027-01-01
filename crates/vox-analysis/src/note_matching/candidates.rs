@@ -79,7 +79,8 @@ struct Side {
 
 /// 候補を、自分の音符の最初の番号の順に並べて返す。
 ///
-/// `None` の音符は、結ばず、その前後をまとめもしない。
+/// `None` の音符は、結ばず、その前後をまとめもしない。 ここでの `None` は、自動で結ばない音符か、値が
+/// 使えない音符である。 `match_notes` に渡された使えない音符 (お手本の `None`) は、詰めて渡さない。
 pub(super) fn candidates(
     own: &[Option<NoteToMatch>],
     reference: &[Option<NoteToMatch>],
