@@ -65,7 +65,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
 }
 
 /// 解析の音符を、推定に使う音符にする。 `sample_rate` は、その音声のサンプルレート。
-fn transpose_notes(notes: &[AnalyzedNote], sample_rate: u32) -> Vec<TransposeNote> {
+pub(super) fn transpose_notes(notes: &[AnalyzedNote], sample_rate: u32) -> Vec<TransposeNote> {
     notes
         .iter()
         .map(|note| TransposeNote {
@@ -119,12 +119,12 @@ fn report_lines(
 }
 
 /// 符号つきの整数の文。 0 には符号を付けない。
-fn signed(value: i32) -> String {
+pub(super) fn signed(value: i32) -> String {
     without_zero_sign(format!("{value:+}"))
 }
 
 /// 数の文が 0 (丸めて 0 になったものを含む) なら、符号を取る。
-fn without_zero_sign(text: String) -> String {
+pub(super) fn without_zero_sign(text: String) -> String {
     if text.chars().all(|c| matches!(c, '+' | '-' | '0' | '.')) {
         text.trim_start_matches(['+', '-']).to_string()
     } else {

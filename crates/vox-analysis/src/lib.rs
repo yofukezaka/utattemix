@@ -1,4 +1,4 @@
-//! vox-analysis: 音声の解析 (ボーカルとお手本の歌声の F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置、原曲とカラオケの時間の対応、別に用意したボーカルの頭合わせ、2 つの歌のキーの差)。
+//! vox-analysis: 音声の解析 (ボーカルとお手本の歌声の F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置、原曲とカラオケの時間の対応、別に用意したボーカルの頭合わせ、2 つの歌のキーの差と音符の対応)。
 
 mod alignment;
 mod center_focus;
@@ -8,6 +8,7 @@ mod karaoke;
 mod karaoke_tuning;
 mod key;
 mod loudness;
+mod note_matching;
 mod onset;
 mod onset_envelope;
 mod original_vocal;
@@ -30,6 +31,9 @@ pub use alignment::{
 pub use center_focus::CenterFocus;
 pub use f0::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
 pub use key::{KeyAnalysis, KeyCandidate, analyze_key};
+pub use note_matching::{
+    MatchRule, MatchedGroup, NoteMatching, NoteToMatch, OwnNoteToMatch, match_notes,
+};
 pub use onset_envelope::{OnsetEnvelope, onset_envelope};
 pub use original_vocal::{
     PlacementMethod, VocalMismatch, VocalPlacement, VocalPlacementDetails, align_original_vocal,

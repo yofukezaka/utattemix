@@ -20,3 +20,7 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 [[bench]]
 name = "analyze"
 harness = false
+
+[[bench]]
+name = "note_matching"
+harness = false
