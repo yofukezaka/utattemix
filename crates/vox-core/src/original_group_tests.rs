@@ -614,6 +614,39 @@ fn t4_a_group_with_an_unregistered_source_does_not_move() {
     assert!(fx.refused(offset_to(T1, 480)));
 }
 
+#[test]
+fn t4_a_track_already_outside_the_limit_can_be_moved_without_a_panic() {
+    // 48000 Hz の限度は 172800000 サンプル。 開いたときの実物のレートが保存した値と違うと、限度の外になりうる。
+    // (始めの位置、動かすトラック、渡す値、版が変わるか、後の位置)
+    for (start, target, samples, changed, end) in [
+        ([400_000_000, 0], T1, 400_000_010, true, [172_800_000, 0]),
+        ([400_000_000, 0], T1, 399_999_990, true, [172_800_000, -10]),
+        ([400_000_000, 0], T2, 10, false, [400_000_000, 0]),
+        ([400_000_000, 0], T2, -10, true, [172_800_000, -10]),
+        ([-400_000_000, 0], T1, -400_000_010, true, [-172_800_000, 0]),
+        (
+            [-400_000_000, 0],
+            T1,
+            -399_999_990,
+            true,
+            [-172_800_000, 10],
+        ),
+        ([-400_000_000, 0], T2, -10, false, [-400_000_000, 0]),
+        ([-400_000_000, 0], T2, 10, true, [-172_800_000, 10]),
+    ] {
+        let mut fx = fixture(
+            "og-outside-limit",
+            &[(1, 48000), (2, 48000)],
+            &[(2, 1)],
+            &[(MIX, 1), (VOCAL, 2)],
+        );
+        fx.preset_offsets(&start);
+        let case = format!("{start:?} {target:?} {samples}");
+        assert_eq!(fx.apply(offset_to(target, samples)), changed, "{case}");
+        assert_eq!(fx.offsets(), end, "{case}");
+    }
+}
+
 // ---- T5: 連動のオンとオフ ----
 
 #[test]

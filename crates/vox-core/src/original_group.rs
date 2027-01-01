@@ -94,22 +94,24 @@ pub(crate) fn move_group(
         .collect::<Option<Vec<_>>>()?;
     let target_rate = registry.get(&target.source)?.sample_rate;
     let wanted = (samples.0 as f64 - target.offset.0 as f64) / f64::from(target_rate);
-    // 組のどの 1 本も限度を超えない、動く量 (秒) の範囲
+    // 組のどの 1 本も限度を超えない、動く量 (秒) の範囲。 開いたときの実物のレートが保存した値と違うと、開始位置が
+    // 限度の外になりうるので、範囲は必ず 0 を含める
     let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
     for &(track, rate) in &members {
         let limit = FrameOffset::limit(rate).0;
-        low = low.max((-limit - track.offset.0) as f64 / f64::from(rate));
-        high = high.min((limit - track.offset.0) as f64 / f64::from(rate));
+        low = low.max(((-limit - track.offset.0) as f64 / f64::from(rate)).min(0.0));
+        high = high.min(((limit - track.offset.0) as f64 / f64::from(rate)).max(0.0));
     }
     let delta = wanted.clamp(low, high);
     let moved = |track: &Track, rate: u32| {
         // 量が収まっていれば、渡したトラックは渡された値そのものにする
-        if track.id == target.id && delta == wanted {
-            return samples;
-        }
+        let offset = if track.id == target.id && delta == wanted {
+            samples
+        } else {
+            FrameOffset(track.offset.0 + (delta * f64::from(rate)).round() as i64)
+        };
         let limit = FrameOffset::limit(rate);
-        let offset = track.offset.0 + (delta * f64::from(rate)).round() as i64;
-        FrameOffset(offset).clamp(FrameOffset(-limit.0), limit)
+        offset.clamp(FrameOffset(-limit.0), limit)
     };
     if moved(target, target_rate) == target.offset {
         return None;
