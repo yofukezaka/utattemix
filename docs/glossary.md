@@ -129,7 +129,7 @@
 | 最も静かな所 | — | 間から、音符の直後の部分と、直前の子音とみなす部分を除いた範囲で、音量が最も小さいフレームを含み、音量が「最小 + 静かさの幅 (6 dB。 f114 の試聴で 3 dB と比べて確定した)」以下のフレームの続き。 -50 dBFS より小さい音量は、すべて -50 dBFS とみなす。 候補が複数あれば最も長いもの、長さも同じなら前のもの。 間で伸び縮みするのはここだけである |
 | 周期の端数 | — | PSOLA で周期を並べたときに、目標の長さに対して余る・足りない 1 周期未満の長さ。 1 周期あたり 10 セント未満で吸収し、残りはくっついた音符へ声が途切れるまで持ち越し、間があればそこで戻す。 時間マップの位置からのずれは半周期以内。 吸収しきれない残りは「持ち越す位相のずれ」(`carry_in`・`carry_out`) |
 | 開始位置補正（トラック） | `track offset` | トラック全体を前後にずらす量。カラオケとボーカルの頭を合わせるのに使う |
-| 手の印 | `Track::offset_by_hand` | ボーカルのトラックの位置を手で決めたことを示す印。 `SetOffset` で、歌ってみたボーカルの開始位置を変えるとそのトラックに、使うカラオケの開始位置を変えるとすべての歌ってみたボーカルに付く |
+| 手の印 | `Track::offset_by_hand` | トラックの位置を手で決めたことを示す印。 `SetOffset` で、歌ってみたボーカルの開始位置を変えるとそのトラックに、使うカラオケの開始位置を変えるとすべての歌ってみたボーカルに付く。 オリジナルのトラックの開始位置を変えると、組のオリジナル音源と分離の印のあるものの全部と、動かしたトラックに付く (別に用意したボーカルには、それ自身を動かしたときだけ)。 組にオリジナルのトラックを加えるときは、曲が決まるトラックの印を、加える曲が決まるトラックに写す |
 | 発音位置 | `onset`、`Note::src` の始まり | 音が鳴り始める位置。 音符では始まり (`src.start`) そのもので、別の値も信頼度も持たない。 ずれていれば「発音位置を直す」で直す (f123) |
 | 拍 | `beat`、`GridBeat` | 拍子の分母の音符 1 つ分のリズムの単位。 6/8 では 8 分音符。 `GridBeat` は、出力時刻、小節番号、小節の中の順番 (1 が小節の頭) の組 |
 | 小節 | `bar`、`TempoSection::bar_start` | 拍子の分子の数の拍からなる単位。 区切りごとの小節の頭の時刻 (`bar_start`) から数える |
@@ -296,6 +296,13 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
+| 組 | `original_group`、`OriginalGroup` (`Song`、`Single`) | 一緒に動くオリジナルのトラックのまとまり。 同じ曲のオリジナル音源、分離の印のあるオリジナルボーカルとオリジナルカラオケ、`オリジナルと一緒に動かす` がオンの別に用意したボーカル (一番上の曲の組に入る)。 曲は原曲の音源のハッシュで表す。 オリジナル音源と、分離の印のあるものを「曲が決まるトラック」と呼ぶ。 保存せず、ドキュメントと音源の登録から毎回求める ([設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`) |
+| 組の開始位置 | `group_start` | 曲の組の基準になる開始位置 (秒)。 その曲のオリジナル音源のうち一番上のもの、なければ分離の印のあるもののうち一番上のものの開始位置 |
+| オリジナルと一緒に動かす | `Track::follows_original`、`Command::SetFollowsOriginal` | 別に用意したボーカルを組と一緒に動かすかの設定。 既定はオン。 UI の文言は `オリジナルと一緒に動かす` |
+| 曲の時間の対応 | `SongMap`、`SongMapPoint`、`Document::song_maps` | 原曲の時刻がカラオケの時間のどこに当たるかを表す、(原曲の元音源の秒, 対応した後の秒) の点の列。 曲ごとに高々 1 つで、合わせた相手のカラオケの音源のハッシュを持つ。 テンポが同じ曲では持たない。 歌どうしの対応である「時間軸の同期」とは別である |
+| オリジナルの時刻の変換 | `original_to_output`、`output_to_original` | オリジナルのトラックの元音源時刻と出力時刻を、組の開始位置と曲の時間の対応を通して変換する vox-core の関数 |
+| 位置と対応を入れる | `Command::AlignOriginals`、`place_originals`、`OriginalsPlacement`、`GroupPlacement`、`PlacementRefusal` | 組の開始位置、曲の時間の対応、別に用意したボーカルの組の中での位置を、1 回の操作で入れる。 手の印は変えない |
+| 曲の位置合わせの試した結果 | `SongAlignmentRecord`、`SongAlignmentFound`、`Session::song_alignment`、`Session::set_song_alignment` | 曲の位置合わせを試した相手のカラオケ、反映する直前の相対の位置、合ったかどうかと合った位置。 版の外に曲ごとに 1 つ持ち、プロジェクトの `song_alignments` に保存する。 歌い出しの「試した結果」(`VocalAlignment`) とは別である |
 | 曲の位置合わせ | `align_songs` | 原曲のミックスとカラオケの演奏を比べて、時間の対応を求める vox-analysis の関数。 相対の位置は「組の開始位置 − カラオケの開始位置」の秒 (組は、同じ曲のオリジナルのトラックのまとまり。 [設計](superpowers/specs/2026-12-29-song-alignment-design.md) の `### 契約: 組`)。 歌どうしを対応付ける「時間軸の同期」とは別である ([ADR 0060](adr/0060-song-alignment-method.md)) |
 | 曲の位置合わせの結果 | `SongAlignment`、`AlignedSongs` | `Aligned(AlignedSongs)` (合った。 相対の位置 `position`、一部だけか `partial`、テンポの関係 `tempo`) か `NotAligned` (合わない。 誤りではない) |
 | 一部だけ | `AlignedSongs::partial` | 合った範囲が、原曲かカラオケの鳴っている時間の 90% に満たないこと。 間奏を省いたカラオケや短い版で起きる |
@@ -309,7 +316,7 @@
 | 頭合わせの結果 | `VocalPlacement`、`VocalPlacementDetails`、`PlacementMethod`、`VocalMismatch` | `Placed(Seconds)` (合った) か `NotPlaced` (合わない。 誤りではない)。 内訳は、一番高い山と 2 番目の山の位置と高さの比、合った計算 (`PlacementMethod`。 `Waveform` は一番高い山、`Sections` は区間ごとの包絡のずれ)、「合わない」の理由 (`VocalMismatch`)、低い帯域の位置と比、高い帯域の位置、使えた区間の数 |
 | お手本 | `reference` (`analyze_reference_vocal`、`VoxApp::reference_target`) | 歌ってみたボーカルと比べる相手にする、オリジナルボーカルの歌声とその音符。 UI の文言は「お手本」 |
 | 使うお手本 | `used_reference_vocal` | 後の機能がお手本として読むオリジナルボーカル 1 本。 分離の印がない音源のトラックを先にし、同じ種類ではドキュメントの順で先頭を選ぶ。 ミュート、非表示、参照切れ、解析の有無は見ない。 保存せず、使うたびに求める |
-| 時間軸の同期 | `Alignment` | オリジナルボーカルと歌ってみたボーカルの、フレーズ・音符の対応付け |
+| 時間軸の同期 | `Alignment` | オリジナルボーカルと歌ってみたボーカルの、フレーズ・音符の対応付け。 原曲とカラオケの「曲の時間の対応」(`SongMap`) とは別である |
 | キーの差の推定 | `estimate_transpose_semitones`、`estimate_transpose_semitones_with_details`、`TransposeNote`、`TransposeEstimate`、`TransposeRival`、`EffectiveRival` | お手本と自分の歌の音符の高さと長さから、移調量 (「自分の歌 − お手本」の半音の数。 −24〜＋24) を推定する vox-analysis の関数。 結果の `TransposeEstimate` は `Estimated` (移調量、自信があるか、迷う相手) か `TooFewNotes` (音符が少なくて推定できない。 誤りではない)。 `TransposeEstimate::Estimated` は、判定値と手の値の 2 つの層の型 `Estimated` とは別のもの。 `_with_details` は、候補のずれと中央値の差 (`TransposeDetails`、`TransposeCandidate`) も返す測定用。 迷う相手 (`rival`) は、自信がなく隣の半音との間で迷うときだけ付く、相手の値と割合 (%) で、vox-analysis では `TransposeRival`、vox-core の有効な値では `EffectiveRival` が持つ。 割合は歌の高さがどちらの値に近いかを表し、当たる確率ではない。 アプリは `Session::effective_transpose` が呼ぶ ([ADR 0066](adr/0066-key-difference-estimation.md)) |
 | 移調量の有効な値 | `Session::effective_transpose`、`EffectiveTranspose` (`Manual`、`Estimated`) | 手の値があればそれ、なければ自動の値。 どちらもなければ `None`。 最後に確定した版から求め、使い回す (`TransposeMemo`) |
 | キーの差の自動の値 | `EffectiveTranspose::Estimated` (`semitones`、`confident`、`rival`) | お手本と自分の歌の音符から推定した移調量と、自信があるか。 迷う相手があれば、その値と割合 (`EffectiveRival`) も持つ。 保存せず、編集履歴にも入れない ([ADR 0069](adr/0069-key-difference-storage.md))。 「自動の値」(音符の補正の値) とも、「判定値」(テンポとキーの推定値) とも別のもの |
@@ -323,7 +330,7 @@
 | 分離の結果の反映 | `Command::ApplySeparation`、`apply_separation` | 分離したオリジナルボーカルとオリジナルカラオケを、1 回の操作でトラックにするコマンド。 前の結果があれば、そのトラックの音源だけを替える |
 | 分離の反映で変わったボーカル | `separated_vocals`、`SeparatedVocal`、`VocalChange` (vox-core の内部) | 分離の結果の反映の前後の版を比べ、結果のボーカルを使うオリジナルボーカルを、加わった (`Added`)、音源が替わった (`Replaced`)、変わらない (`Unchanged`) に分ける。 お手本の解析を自動で始めるのに使う |
 | 前の分離の結果 | `separated_tracks` | 音源の印の分離元が、対象のオリジナル音源の音源と同じトラック。 役割ごとに見る |
-| 別に用意したオリジナルボーカル | `has_prepared_original_vocal` | 分離で作ったものではない (印のない音源の) オリジナルボーカルのトラック。 あると分離を自動では始めない |
+| 別に用意したオリジナルボーカル (別に用意したボーカル) | `is_prepared_original_vocal`、`has_prepared_original_vocal` | 分離で作ったものではない (印のない音源の) オリジナルボーカルのトラック。 あると分離を自動では始めない |
 | 分離の対象 | `VoxApp::separation_target` | 手で始める分離と ②-1 の相手。 選んでいるトラックがオリジナル音源ならそのトラック、そうでなければトラック一覧で最も上のオリジナル音源 |
 | 分離の待ち | `SeparationWait` (vox-app の `app/separation_flow.rs`) | モデルがそろうか GPU を調べ終わるのを待っている分離 |
 | 分離に対応する Windows | `supports_separation`、`VoxApp::separation_supported` (vox-app の `separation_support.rs`) | Windows 11 と Windows 10 の 22H2 (メジャー番号が 10 以上で、ビルド番号が 19045 以上)。 版を得られないときは、対応するとみなす |
