@@ -1,4 +1,4 @@
-//! vox-analysis: 音声の解析 (ボーカルとお手本の歌声の F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置、原曲とカラオケの時間の対応、別に用意したボーカルの頭合わせ)。
+//! vox-analysis: 音声の解析 (ボーカルとお手本の歌声の F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置、原曲とカラオケの時間の対応、別に用意したボーカルの頭合わせ、2 つの歌のキーの差)。
 
 mod alignment;
 mod center_focus;
@@ -20,6 +20,7 @@ mod segment;
 mod song_alignment;
 mod stats;
 mod tempo;
+mod transpose;
 mod tuning;
 mod vocal;
 
@@ -45,4 +46,8 @@ pub use song_alignment::{
     TimePoint, align_songs, align_songs_with_details,
 };
 pub use tempo::{TempoAnalysis, analyze_tempo};
+pub use transpose::{
+    TransposeCandidate, TransposeDetails, TransposeEstimate, TransposeNote,
+    estimate_transpose_semitones, estimate_transpose_semitones_with_details,
+};
 pub use vocal::{AnalyzedNote, METHOD_VERSION, VocalAnalysisOutput, analyze_vocal, modulation};

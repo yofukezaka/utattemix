@@ -87,7 +87,7 @@ pub(super) fn load(position: usize, path: &str) -> Result<Audio, String> {
 }
 
 /// `position` 番目の引数のファイルを読み、解析できることを確かめて、インターリーブの PCM と形式を返す。
-/// `listen_timing_correction` も使う。
+/// ほかの測定と試聴のコマンドも使う。
 pub(super) fn load_interleaved(
     position: usize,
     path: &Path,
@@ -110,7 +110,7 @@ pub(super) fn load_interleaved(
     Ok((samples, format))
 }
 
-/// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。 `measure_reference_vocal` と `measure_song_alignment` も使う。
+/// 解析の関数が `None` を返したときの文。 キャンセルしないので、起きない。 ほかの測定のコマンドも使う。
 pub(super) fn unfinished() -> String {
     "解析を完了できませんでした".to_string()
 }
@@ -430,7 +430,7 @@ fn excerpt_lines(summary: &ExcerptSummary) -> Vec<String> {
     lines
 }
 
-/// 行を出力に書く。 `measure_reference_vocal` と `measure_song_alignment` も使う。
+/// 行を出力に書く。 ほかの測定のコマンドも使う。
 pub(super) fn write_lines(out: &mut dyn Write, lines: &[String]) -> Result<(), String> {
     lines
         .iter()

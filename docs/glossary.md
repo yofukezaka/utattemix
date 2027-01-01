@@ -310,6 +310,7 @@
 | お手本 | `reference` (`analyze_reference_vocal`、`VoxApp::reference_target`) | 歌ってみたボーカルと比べる相手にする、オリジナルボーカルの歌声とその音符。 UI の文言は「お手本」 |
 | 使うお手本 | `used_reference_vocal` | 後の機能がお手本として読むオリジナルボーカル 1 本。 分離の印がない音源のトラックを先にし、同じ種類ではドキュメントの順で先頭を選ぶ。 ミュート、非表示、参照切れ、解析の有無は見ない。 保存せず、使うたびに求める |
 | 時間軸の同期 | `Alignment` | オリジナルボーカルと歌ってみたボーカルの、フレーズ・音符の対応付け |
+| キーの差の推定 | `estimate_transpose_semitones`、`estimate_transpose_semitones_with_details`、`TransposeNote`、`TransposeEstimate` | お手本と自分の歌の音符の高さと長さから、移調量 (「自分の歌 − お手本」の半音の数。 −24〜＋24) を推定する vox-analysis の関数。 結果の `TransposeEstimate` は `Estimated` (移調量と、自信があるか) か `TooFewNotes` (音符が少なくて推定できない。 誤りではない)。 `TransposeEstimate::Estimated` は、判定値と手の値の 2 つの層の型 `Estimated` とは別のもの。 `_with_details` は、候補のずれと中央値の差 (`TransposeDetails`、`TransposeCandidate`) も返す測定用。 アプリからはまだ呼ばない (f231) ([ADR 0066](adr/0066-key-difference-estimation.md)) |
 | 同期アンカー | `AlignmentAnchor` | ユーザーが置く「こことここが対応する」という固定点 |
 | オニオンスキン | `OnionSkin` | オリジナルのピッチを歌ってみたのピッチに重ねて表示すること |
 | ボーカル分離 | `separation` | オリジナル音源からボーカルを取り出す処理 |
@@ -598,3 +599,4 @@
 | タイミングの補正の測定のコマンド | `measure_timing_correction` | 位置の合った手元の歌声をずらしてから拍に合わせる補正をかけ、正解との外れを表にして出す開発用のコマンド (`cargo run --release -p vox-core --example measure_timing_correction`。 本体は `vox_core::dev::measure_timing_correction`)。 ファイルは書かない。 使い方は [test-audio.md](test-audio.md) |
 | タイミングの補正の試聴のコマンド | `listen_timing_correction` | 手元の歌声に拍に合わせる補正をかけた WAV と、それをカラオケに重ねた WAV を書き出す開発用のコマンド (`cargo run --release -p vox-core --example listen_timing_correction`。 本体は `vox_core::dev::listen_timing_correction`)。 補正の前に、歌を測定のコマンドと同じ乱数でずらすこともできる。 数値の確定の後の試聴に使う (f140)。 使い方は [test-audio.md](test-audio.md) |
 | お手本の解析の測定のコマンド | `measure_reference_vocal` | 分離する前のきれいな声を今の解析にかけた結果を正解とし、分離した声の今の解析・お手本の解析を、音符の数と F 値で比べて出し、中央を残す「弱」をかけたかと音量の差、頭を 0〜4 ms 切り落とした 5 回の合否も出す開発用のコマンド (`cargo run --release -p vox-core --example measure_reference_vocal`。 本体は `vox_core::dev::measure_reference_vocal`)。 ファイルは書かない。 使い方は [test-audio.md](test-audio.md) |
+| キーの差の測定のコマンド | `measure_transpose` | お手本にする歌声と自分の歌を音符に分けてキーの差を推定し、結果と自信の有無、音符の数、上位のずれと点数、端数、中央値の差を出す開発用のコマンド (`cargo run --release -p vox-core --example measure_transpose`。 本体は `vox_core::dev::measure_transpose`)。 ファイルは書かない。 使い方は [test-audio.md](test-audio.md) |
