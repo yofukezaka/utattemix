@@ -443,7 +443,7 @@ pub(crate) fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
 
 /// 名前が `name` のアイコンのボタンを 32 × 32 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、
 /// 背景を強調の色 (ホバーで明るく、押している間は暗く)、アイコンを濃い色で描く。 `shortcut` があれば、
-/// ツールチップの名前の後ろにキーを添える。
+/// ツールチップの名前の後ろにキーを添える。 押せない間の再生のボタンは、通常の橙のまま薄く描く。
 fn icon_button(
     ui: &mut Ui,
     name: &str,
@@ -499,7 +499,8 @@ fn paint_button_icon(
     icon: Icon,
 ) {
     if matches!(icon, Icon::Play | Icon::Pause) {
-        let fill = if response.is_pointer_button_down_on() {
+        // 押下の判定は無効でも立つ (押したまま無効になったとき)。 ホバーは無効なら立たない
+        let fill = if response.enabled() && response.is_pointer_button_down_on() {
             theme::ACCENT_PRESSED
         } else if response.hovered() {
             theme::ACCENT_HOVERED
