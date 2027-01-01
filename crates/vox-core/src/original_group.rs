@@ -76,6 +76,59 @@ pub fn is_prepared_original_vocal(track: &Track, registry: &SourceRegistry) -> b
     track.role == TrackRole::OriginalVocal && is_prepared(track, registry)
 }
 
+/// 加えたトラック `track` で、版 `before` にはなかった曲が始まるなら、その曲。 前の「曲の時間の対応」と「試した結果」は、
+/// この曲の分を消す。
+pub(crate) fn started_song(
+    before: &Document,
+    registry: &SourceRegistry,
+    track: &Track,
+) -> Option<SourceHash> {
+    let song = own_song(track, registry)?;
+    before
+        .tracks()
+        .iter()
+        .all(|other| own_song(other, registry) != Some(song))
+        .then_some(song)
+}
+
+/// 版 `next` の末尾にトラックを加え、オリジナルのトラックを加えるときの規則 (開始位置、手の印、前の対応) を当てる。
+/// 加える前の状態は、コマンドを当てる前の版 `before` で見る (1 つのコマンドで 2 本加えるときは `next` と違う)。
+///
+/// 入る組の曲のトラックが `before` にあれば、組の開始位置に、自分のレートで丸めて限度に収めて加え、曲が決まるトラックには
+/// その曲のトラックの手の印を写す。 なければ開始位置 0 で、曲が始まるときは前の対応を消す。
+pub(crate) fn add_track(
+    before: &Document,
+    next: &Document,
+    registry: &SourceRegistry,
+    role: TrackRole,
+    source: SourceHash,
+    name: String,
+) -> Option<Document> {
+    let added = next.with_track_added(role, source, name);
+    let track = added.tracks().last()?;
+    if let Some(song) = started_song(before, registry, track) {
+        return Some(added.without_song_map(&song));
+    }
+    let Some(OriginalGroup::Song(song)) = original_group(&added, registry, track) else {
+        return Some(added);
+    };
+    let Some(start) = group_start(before, registry, &song) else {
+        return Some(added);
+    };
+    let rate = registry.get(&source)?.sample_rate;
+    let limit = FrameOffset::limit(rate);
+    let mut placed = (**track).clone();
+    placed.offset =
+        FrameOffset((start.0 * f64::from(rate)).round() as i64).clamp(FrameOffset(-limit.0), limit);
+    // 別に用意したボーカルの手の印は数えず、別に用意したボーカルには写さない
+    placed.offset_by_hand = own_song(track, registry).is_some()
+        && before
+            .tracks()
+            .iter()
+            .any(|other| other.offset_by_hand && own_song(other, registry) == Some(song));
+    added.with_track_replaced(placed)
+}
+
 /// 組 `group` の全部を、`target` の開始位置補正が `samples` になる量だけ、秒で同じ量ずつ動かし、手の印を付ける。
 /// 組の 1 本が限度に当たる量で全部を止める。 `target` の値が変わらない、または組のどれかの音源が登録簿になければ
 /// `None`。

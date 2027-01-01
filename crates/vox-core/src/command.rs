@@ -13,7 +13,7 @@ use vox_model::{
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
-use crate::original_group::{is_prepared_original_vocal, move_group, original_group};
+use crate::original_group::{add_track, is_prepared_original_vocal, move_group, original_group};
 use crate::pitch_correction::{self, ManualEdits, PitchStrength};
 use crate::registry::SourceRegistry;
 use crate::separation_result;
@@ -53,6 +53,9 @@ pub struct TimingCorrection {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// トラックを一覧の末尾に加える。 読み込みの完了で使う最初のコマンド。
+    ///
+    /// 入る組 (`original_group`) の曲のトラックがすでにあれば、組の開始位置に加え、曲が決まるトラックには手の印を写す。
+    /// なければ開始位置 0 で、曲が始まるときはその曲の前の対応を消す (`add_track`)。
     AddTrack {
         role: TrackRole,
         source: SourceHash,
@@ -395,7 +398,8 @@ pub enum Command {
         key: TrackKey,
     },
     /// 分離の結果を反映する。 `track` と `source` は分離を始めたときのオリジナル音源のトラックと音源で、組が版になければ
-    /// 拒む。 役割ごとに、前の結果のトラックは音源だけを替え、なければオリジナル音源と同じ開始位置のトラックを加える。
+    /// 拒む。 役割ごとに、前の結果のトラックは音源だけを替え (位置も手の印も変えない)、なければトラックを加える。 加える
+    /// トラックの開始位置と手の印は、読み込みで加えるときと同じ規則 (`AddTrack`) で、2 本とも反映の前の版で決める。
     ApplySeparation {
         track: TrackId,
         source: SourceHash,
@@ -520,7 +524,7 @@ impl Command {
                 if name.is_empty() || registry.get(source).is_none() {
                     return None;
                 }
-                Some(doc.with_track_added(*role, *source, name.clone()))
+                add_track(doc, doc, registry, *role, *source, name.clone())
             }
             Command::RemoveTrack { track } => doc.with_track_removed(*track, |target| {
                 tempo_edit::track_offset_seconds(target, registry)

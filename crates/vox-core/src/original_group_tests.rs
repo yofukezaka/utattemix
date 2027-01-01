@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use vox_io::PcmPins;
 use vox_model::{
-    Document, FrameCount, FrameOffset, GeneratedFrom, Seconds, Source, SourceHash, Track, TrackId,
-    TrackRole,
+    Document, FrameCount, FrameOffset, GeneratedFrom, Seconds, SongAlignmentRecord, SongMap,
+    SongMapPoint, Source, SourceHash, Track, TrackId, TrackRole,
 };
 
 use crate::registry::MissingKind;
@@ -780,4 +780,261 @@ fn t7_a_drag_that_returns_to_the_start_leaves_no_history_or_mark() {
     assert_eq!(fx.offsets(), [0; 4]);
     assert_eq!(fx.marks(), [false; 4]);
     assert_eq!(fx.history(), 0);
+}
+
+// ---- T6: オリジナルのトラックを加える ----
+
+fn add(role: TrackRole, byte: u8) -> Command {
+    Command::AddTrack {
+        role,
+        source: hash(byte),
+        name: "a".to_string(),
+    }
+}
+
+impl Fixture {
+    /// 手の印を直に置く (履歴は空にする)。
+    fn preset_marks(&mut self, marks: &[bool]) {
+        let mut document = self.document().clone();
+        let tracks = document.tracks().to_vec();
+        assert_eq!(tracks.len(), marks.len());
+        for (track, &mark) in tracks.iter().zip(marks) {
+            let mut track = (**track).clone();
+            track.offset_by_hand = mark;
+            document = document.with_track_replaced(track).expect("置き換える");
+        }
+        self.session.reset_for_test(document);
+    }
+
+    /// トラックを加えて、加わったトラックの開始位置と手の印を返し、元に戻す。
+    fn added_then_undone(&mut self, role: TrackRole, byte: u8) -> (i64, bool) {
+        self.must_apply(add(role, byte));
+        let added = self.document().tracks().last().expect("加わったトラック");
+        let placed = (added.offset.0, added.offset_by_hand);
+        assert!(self.session.undo());
+        placed
+    }
+}
+
+/// 原曲 (T1、音源 1)。 音源 2 (48000 Hz) と 3 (44100 Hz) は音源 1 から分離した印を持ち、4 (48000 Hz) と
+/// 5 (44100 Hz) は印がない。 音源 6 は違う曲。
+fn adding(label: &str, tracks: &[(TrackRole, u8)]) -> Fixture {
+    fixture(
+        label,
+        &[
+            (1, 48000),
+            (2, 48000),
+            (3, 44100),
+            (4, 48000),
+            (5, 44100),
+            (6, 48000),
+        ],
+        &[(2, 1), (3, 1)],
+        tracks,
+    )
+}
+
+#[test]
+fn t6_a_track_joining_a_song_is_added_at_the_group_start_in_its_own_rate() {
+    let mut fx = adding("og-add-start", &[(MIX, 1)]);
+    fx.preset_offsets(&[480]);
+    for (role, byte, offset) in [
+        (MIX, 1, 480),
+        (VOCAL, 2, 480),
+        (VOCAL, 4, 480),
+        (INSTRUMENTAL, 3, 441),
+        (VOCAL, 5, 441),
+    ] {
+        assert_eq!(
+            fx.added_then_undone(role, byte),
+            (offset, false),
+            "{role:?} {byte}"
+        );
+    }
+    // 44100 Hz の 4.59 サンプルは、最も近い 5
+    fx.preset_offsets(&[5]);
+    assert_eq!(fx.added_then_undone(VOCAL, 5), (5, false));
+}
+
+#[test]
+fn t6_the_hand_mark_of_the_group_is_copied_only_to_the_tracks_of_the_song() {
+    let mut fx = adding("og-add-mark", &[(MIX, 1), (VOCAL, 4)]);
+    fx.preset_marks(&[true, false]);
+    for (role, byte, marked) in [
+        (MIX, 1, true),
+        (VOCAL, 2, true),
+        (INSTRUMENTAL, 3, true),
+        (VOCAL, 4, false),
+    ] {
+        assert_eq!(
+            fx.added_then_undone(role, byte),
+            (0, marked),
+            "{role:?} {byte}"
+        );
+    }
+    // 手の印が別に用意したボーカルだけにあるときは、付かない
+    fx.preset_marks(&[false, true]);
+    for (role, byte) in [(MIX, 1), (VOCAL, 2), (VOCAL, 4)] {
+        assert_eq!(
+            fx.added_then_undone(role, byte),
+            (0, false),
+            "{role:?} {byte}"
+        );
+    }
+}
+
+#[test]
+fn t6_a_track_that_joins_no_song_is_added_at_zero() {
+    // 別に用意したボーカルだけがある所へ、原曲
+    let mut fx = adding("og-add-prepared-only", &[(VOCAL, 4)]);
+    fx.preset_offsets(&[480]);
+    fx.preset_marks(&[true]);
+    assert_eq!(fx.added_then_undone(MIX, 1), (0, false));
+
+    // 違う曲の原曲、カラオケ、歌ってみたボーカル
+    let mut fx = adding("og-add-others", &[(MIX, 1)]);
+    fx.preset_offsets(&[480]);
+    fx.preset_marks(&[true]);
+    for (role, byte) in [(MIX, 6), (KARAOKE, 1), (COVER, 2)] {
+        assert_eq!(
+            fx.added_then_undone(role, byte),
+            (0, false),
+            "{role:?} {byte}"
+        );
+    }
+}
+
+#[test]
+fn t6_the_position_of_the_added_track_is_kept_within_its_limit() {
+    // 開いたときの実物のレートが違うと、今ある開始位置が限度 (前後 3600 秒) の外になりうる
+    let mut fx = adding("og-add-limit", &[(MIX, 1)]);
+    for (mix, added) in [
+        // 3599 秒、3600 秒、3601 秒と、その逆向き
+        (48000 * 3599, 44100 * 3599),
+        (48000 * 3600, 44100 * 3600),
+        (48000 * 3601, 44100 * 3600),
+        (-48000 * 3599, -44100 * 3599),
+        (-48000 * 3600, -44100 * 3600),
+        (-48000 * 3601, -44100 * 3600),
+    ] {
+        fx.preset_offsets(&[mix]);
+        assert_eq!(fx.added_then_undone(VOCAL, 5), (added, false), "{mix}");
+    }
+}
+
+#[test]
+fn t6_a_track_added_during_a_drag_takes_the_moved_group_start() {
+    let mut fx = adding("og-add-drag", &[(MIX, 1)]);
+    assert!(fx.session.begin_transaction());
+    fx.session.update_transaction_from_base(offset_to(T1, 480));
+    assert!(!fx.apply(add(VOCAL, 4)), "確定まで保留する");
+    assert_eq!(fx.offsets(), [480]);
+    assert!(fx.session.commit_transaction());
+    assert_eq!(fx.offsets(), [480, 480]);
+}
+
+// ---- T6: 前の対応と、試した結果 ----
+
+fn song_map(song: u8) -> SongMap {
+    let points = [(0.0, 0.0), (1.0, 1.5)]
+        .map(|(source, mapped)| SongMapPoint {
+            source: Seconds(source),
+            mapped: Seconds(mapped),
+        })
+        .to_vec();
+    SongMap::new(hash(song), hash(9), points).expect("対応")
+}
+
+fn tried(song: u8, original: f64) -> SongAlignmentRecord {
+    SongAlignmentRecord {
+        song: hash(song),
+        karaoke: hash(9),
+        original: Seconds(original),
+        found: None,
+    }
+}
+
+/// (名前、加える前のトラック、加えるトラック、曲 1 の対応と結果が残るか、曲 6 の結果が残るか)。
+type AddCase = (
+    &'static str,
+    &'static [(TrackRole, u8)],
+    (TrackRole, u8),
+    bool,
+    bool,
+);
+
+const ADD_CASES: [AddCase; 6] = [
+    ("原曲を加える", &[(KARAOKE, 6)], (MIX, 1), false, true),
+    ("分離したボーカルを加える", &[], (VOCAL, 2), false, true),
+    (
+        "分離した 1 本が残っている",
+        &[(INSTRUMENTAL, 3)],
+        (MIX, 1),
+        true,
+        true,
+    ),
+    ("原曲が残っている", &[(MIX, 1)], (MIX, 1), true, true),
+    ("別に用意したボーカルを加える", &[], (VOCAL, 4), true, true),
+    ("曲 6 を加える", &[], (MIX, 6), true, false),
+];
+
+#[test]
+fn t6_starting_a_song_drops_its_map_and_one_undo_brings_it_back() {
+    for (label, tracks, (role, byte), kept, _) in ADD_CASES {
+        let mut fx = adding("og-add-map", tracks);
+        let document = fx.document().with_song_map(song_map(1));
+        fx.session.push_version_for_test(document);
+        let count = fx.document().tracks().len();
+        fx.must_apply(add(role, byte));
+        assert_eq!(
+            fx.document().song_map(&hash(1)),
+            kept.then(|| song_map(1)).as_ref(),
+            "{label}"
+        );
+        assert!(fx.session.undo());
+        assert_eq!(fx.document().tracks().len(), count, "{label}");
+        assert_eq!(
+            fx.document().song_map(&hash(1)),
+            Some(&song_map(1)),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn t6_starting_a_song_drops_its_result_and_undo_and_redo_leave_results_alone() {
+    for (label, tracks, (role, byte), kept_1, kept_6) in ADD_CASES {
+        let mut fx = adding("og-add-result", tracks);
+        fx.session.set_song_alignment(tried(1, 1.0));
+        fx.session.set_song_alignment(tried(6, 6.0));
+        assert_eq!(
+            fx.session.song_alignment(&hash(1)),
+            Some(&tried(1, 1.0)),
+            "{label}: 加える前"
+        );
+        fx.must_apply(add(role, byte));
+        let expected_1 = kept_1.then(|| tried(1, 1.0));
+        let expected_6 = kept_6.then(|| tried(6, 6.0));
+        let results = |fx: &Fixture| {
+            (
+                fx.session.song_alignment(&hash(1)).cloned(),
+                fx.session.song_alignment(&hash(6)).cloned(),
+            )
+        };
+        assert_eq!(
+            results(&fx),
+            (expected_1.clone(), expected_6.clone()),
+            "{label}"
+        );
+        assert!(fx.session.undo());
+        assert_eq!(results(&fx), (expected_1, expected_6), "{label}: undo");
+        // やり直す前に入れた新しい結果は、消えない
+        fx.session.set_song_alignment(tried(1, 2.0));
+        assert!(fx.session.redo());
+        assert_eq!(
+            fx.session.song_alignment(&hash(1)),
+            Some(&tried(1, 2.0)),
+            "{label}: redo"
+        );
+    }
 }

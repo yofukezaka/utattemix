@@ -3834,6 +3834,20 @@ fn save_to_new_dir(label: &str, data: &ProjectData, history: &HistoryData) -> (T
     (tmp, dir)
 }
 
+/// `save_to_new_dir` の今の版 (13) の形。 版 12 以下で書くと、開くときの移行が `follows_original` を `true` に置き換える。
+#[track_caller]
+fn save_to_new_dir_v13(
+    label: &str,
+    data: &ProjectData,
+    history: &HistoryData,
+) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new(label);
+    let dir = tmp.path().join("song.voxproj");
+    let result = write_project(&dir, data, history, &RealFileOps, 13);
+    assert_eq!(result, Ok(()), "保存できる");
+    (tmp, dir)
+}
+
 #[test]
 fn v2_project_json_has_the_documented_analysis_keys() {
     let document = three_track_document();
@@ -9946,13 +9960,13 @@ fn rich_document() -> Document {
     };
     let own_key = Track {
         offset_by_hand: true,
-        follows_original: true,
+        follows_original: false,
         key: TrackKey::Own(KeyChoice::Key(musical_key(9, KeyMode::Minor))),
         ..track(2, 0xaa, "a", 0.0)
     };
     let no_key = Track {
         offset_by_hand: true,
-        follows_original: true,
+        follows_original: false,
         key: TrackKey::Own(KeyChoice::NoKey),
         ..track(3, 0xaa, "b", 0.0)
     };
@@ -10018,11 +10032,13 @@ fn m12_every_new_field_is_written_in_the_version_9_shape_and_read_back() {
         current: 2,
     };
     let data = project_with(rich_document());
-    let (_tmp, dir) = save_to_new_dir("m12", &data, &history);
+    let (_tmp, dir) = save_to_new_dir_v13("m12", &data, &history);
 
     let project = read_json(&dir, "project.json");
     assert_eq!(project["vocal_alignments"], json!([]));
     let document = &project["document"];
+    assert_eq!(document["tracks"][1]["follows_original"], json!(false));
+    assert_eq!(document["tracks"][3]["follows_original"], json!(true));
     let c_sharp_minor = json!({ "tonic": 1, "mode": "minor" });
     assert_eq!(
         document["key"],
@@ -10520,8 +10536,10 @@ fn m13_a_broken_value_only_in_history_bin_drops_the_history() {
     };
     let data = project_with(rich_document());
     for (label, edit) in edits {
-        let (_tmp, dir) = save_to_new_dir("m13-history", &data, &history);
-        edit_history_json_v10(&dir, |json| edit(&mut json["versions"][0]));
+        let (_tmp, dir) = save_to_new_dir_v13("m13-history", &data, &history);
+        let mut json = read_history_json(&dir);
+        edit(&mut json["versions"][0]);
+        write_history(&dir, 13, &json);
         let opened = open_ok(&dir);
         assert_eq!(opened.project, data, "{label}");
         assert_eq!(opened.history, None, "{label}: {HISTORY_CORRUPT}");

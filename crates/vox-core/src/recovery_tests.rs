@@ -27,7 +27,7 @@ use crate::project_tests::f033::{corrupt_last_byte, path_of};
 use crate::project_tests::{
     Rig, RigOptions, generated_mark, generated_mark_json, history_header,
     newer_than_default_migrations, read_json, registered_generated_mark, rewrite_json,
-    saved_generated_mark, write_generated_mark,
+    saved_generated_mark, song_project, song_results, write_generated_mark,
 };
 use crate::test_doubles::autosave_fs::{Op, ScriptAutosaveFs};
 use crate::test_doubles::clock::FakeClock;
@@ -3192,7 +3192,7 @@ fn f124_document(base: &vox_model::Document) -> vox_model::Document {
     };
     let vocal = Track {
         offset_by_hand: true,
-        follows_original: true,
+        follows_original: false,
         key: TrackKey::Own(KeyChoice::NoKey),
         ..(*base.tracks()[1]).clone()
     };
@@ -3270,6 +3270,46 @@ fn m12_recovery_restores_every_tempo_key_and_hand_mark_value() {
     assert_eq!(*app.session().document(), expected_history.0[1]);
     assert!(app.session().undo());
     assert_eq!(*app.session().document(), Arc::new(document));
+}
+
+// ---- f233: 組の開始位置、連動、曲の時間の対応、試した結果の、自動保存と復旧の往復 ----
+
+#[test]
+fn t11_recovery_restores_the_song_results_the_offsets_and_the_maps() {
+    let base = TempDir::new("song-recovery");
+    let mut rig = AutosaveRig::start(Rig::new(), ScriptAutosaveFs::new(), 0, "autosave");
+    let (before, after, records) = song_project(&mut rig.rig);
+    rig.rig.session.reset_for_test(before.clone());
+    rig.rig.session.push_version_for_test(after.clone());
+    for record in &records {
+        rig.rig.session.set_song_alignment(record.clone());
+    }
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let mut writer = Writer { rig };
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // 前提: 自動保存したファイルに、版にある 2 曲の結果が書かれている
+    let written = |dir: &Path| {
+        read_json(dir, "project.json")["song_alignments"]
+            .as_array()
+            .map(Vec::len)
+    };
+    assert_eq!(written(&folder), Some(2));
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    let stored = [Some(records[0].clone()), Some(records[1].clone()), None];
+    assert_eq!(**app.session().document(), after);
+    assert_eq!(song_results(app.session(), &records), stored);
+    // 復旧の強制の自動保存にも書く
+    assert_eq!(written(&app.rig.folder()), Some(2));
+    assert!(app.session().undo());
+    assert_eq!(**app.session().document(), before);
+    assert_eq!(song_results(app.session(), &records), stored);
 }
 
 // ---- f137: 自動の値とタイミングの記録の、自動保存と復旧の往復 ----

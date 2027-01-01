@@ -16,8 +16,8 @@ use vox_io::source_files::{
     CopyOutcome, SOURCES_DIR, SourceFile, copy_source_file, source_file_path,
 };
 use vox_model::{
-    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
-    VocalAlignment,
+    AnalysisFrames, Document, PitchMarks, PitchMarksHash, SongAlignmentRecord, Source, SourceHash,
+    ViewSettings, VocalAlignment,
 };
 
 use crate::analysis_store::referenced_hashes;
@@ -99,6 +99,8 @@ pub(crate) struct AutosaveSnapshot {
     pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
     /// 編集履歴のどれかの版にある組の、歌い出しを試した結果。
     pub(crate) vocal_alignments: Vec<VocalAlignment>,
+    /// 編集履歴のどれかの版にある曲の、位置合わせを試した結果。
+    pub(crate) song_alignments: Vec<SongAlignmentRecord>,
     /// ソースの登録簿の全ソースの写し。
     pub(crate) registry_sources: Vec<Source>,
     /// 中に置く音源 (`generated_sources`。 復旧の強制の自動保存は、版が参照しなくても、元のセッションから読んでいる
@@ -693,6 +695,7 @@ fn build_files(snapshot: &AutosaveSnapshot) -> Option<AutosaveFiles> {
         &snapshot.registry_sources,
         &snapshot.pitch_marks,
         &snapshot.vocal_alignments,
+        &snapshot.song_alignments,
         snapshot.view,
         &snapshot.base_dir,
     );

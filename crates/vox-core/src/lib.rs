@@ -169,6 +169,7 @@ mod session_tests;
 mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
+mod song_alignment_store;
 mod source_adapter;
 mod source_cleanup;
 #[cfg(test)]

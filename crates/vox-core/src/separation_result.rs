@@ -2,7 +2,7 @@
 
 use vox_model::{Document, SourceHash, Track, TrackId, TrackRole};
 
-use crate::original_group::is_prepared_original_vocal;
+use crate::original_group::{add_track, is_prepared_original_vocal};
 use crate::registry::SourceRegistry;
 
 /// 音源の印の分離元が `original` で、役割が `role` のトラック。
@@ -111,10 +111,8 @@ pub(crate) fn apply_separation(
     for (role, result, suffix) in results {
         let previous = separated_tracks(document, registry, &source, role);
         if previous.is_empty() {
-            next = next.with_track_added(role, result, format!("{}{suffix}", original.name));
-            let mut added = (**next.tracks().last()?).clone();
-            added.offset = original.offset;
-            next = next.with_track_replaced(added)?;
+            let name = format!("{}{suffix}", original.name);
+            next = add_track(document, &next, registry, role, result, name)?;
             changed = true;
         }
         for old in previous.into_iter().filter(|old| old.source != result) {

@@ -10,8 +10,8 @@ use vox_io::project::{
 use vox_io::source_files::{SOURCES_DIR, SourceFile, source_file_name, source_file_path};
 use vox_io::{FileOps, LoadEnv, LoadError, PcmPin};
 use vox_model::{
-    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
-    VocalAlignment,
+    AnalysisFrames, Document, PitchMarks, PitchMarksHash, SongAlignmentRecord, Source, SourceHash,
+    ViewSettings, VocalAlignment,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -22,6 +22,7 @@ use crate::job::{
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::session::{Session, SessionEvent};
+use crate::song_alignment_store::SongAlignmentStore;
 use crate::source_load::{PreparedSource, SourceToPrepare, prepare_source};
 use crate::vocal_alignment_store::VocalAlignmentStore;
 
@@ -53,6 +54,8 @@ pub(crate) struct OpenedBundle {
     pub(crate) pitch_marks: PitchMarkStore,
     /// 読んだ歌い出しを試した結果。
     pub(crate) vocal_alignments: VocalAlignmentStore,
+    /// 読んだ曲の位置合わせを試した結果。
+    pub(crate) song_alignments: SongAlignmentStore,
     /// 開くプロジェクトの音源を使用中にする印。 `install` が登録の一覧を替えるまで持つ。
     pub(crate) reading: Vec<ReadingGuard>,
     /// 中に置く音源のうち、先頭の候補が「ない」とハッシュの違い以外で失敗して、どの候補からも用意できなかったものがあるか。
@@ -137,6 +140,8 @@ pub(crate) struct SaveJob {
     pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
     /// 編集履歴のどれかの版にある組の、歌い出しを試した結果 (トラックの識別子、音源のハッシュの順)。
     pub(crate) vocal_alignments: Vec<VocalAlignment>,
+    /// 編集履歴のどれかの版にある曲の、位置合わせを試した結果 (曲のハッシュの順)。
+    pub(crate) song_alignments: Vec<SongAlignmentRecord>,
     /// 保存先の `sources\` にそろえる音源 (`generated_sources`)。
     pub(crate) sources: Vec<SourceFile>,
     pub(crate) view: ViewSettings,
@@ -169,6 +174,7 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
         &job.registry_sources,
         &job.pitch_marks,
         &job.vocal_alignments,
+        &job.song_alignments,
         job.view,
         &job.base_dir,
     );
@@ -211,13 +217,15 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
 /// 保存・自動保存が書くドキュメントと編集履歴を、編集履歴の版 (古い順) と現在の版の位置から作る。
 /// 保存するソースは、編集履歴のどれかの版のトラックが参照するもの (`registry_sources` の写しから)。
 /// `project.json` の `pitch_marks` には、`pitch_marks` のファイルのハッシュを渡された順に並べる。
-/// `vocal_alignments` には、試した結果を渡されたとおりに書く。
+/// `vocal_alignments` と `song_alignments` には、試した結果を渡されたとおりに書く。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_project_data(
     versions: &[Arc<Document>],
     position: usize,
     registry_sources: &[Source],
     pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
     vocal_alignments: &[VocalAlignment],
+    song_alignments: &[SongAlignmentRecord],
     view: ViewSettings,
     base_dir: &Path,
 ) -> (ProjectData, HistoryData) {
@@ -235,8 +243,7 @@ pub(crate) fn build_project_data(
         view,
         pitch_marks: pitch_marks.iter().map(|(_, hash)| *hash).collect(),
         vocal_alignments: vocal_alignments.to_vec(),
-        // 試した結果の置き場所はまだない
-        song_alignments: Vec::new(),
+        song_alignments: song_alignments.to_vec(),
     };
     // `write_project_with_files` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
     debug_assert!(history.current < history.versions.len());
@@ -571,6 +578,7 @@ impl JobDefinition for OpenJob {
             analysis: AnalysisStore::from_load(analysis_load),
             pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
             vocal_alignments: VocalAlignmentStore::from_load(opened.project.vocal_alignments),
+            song_alignments: SongAlignmentStore::from_load(opened.project.song_alignments),
             reading,
             unread_in_first_dir,
         };
