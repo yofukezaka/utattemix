@@ -12,6 +12,7 @@ use vox_analysis::{
     align_original_vocal_with_details,
 };
 use vox_dsp::{INPUT_BUFFER_FRAMES, StreamResampler};
+use vox_model::Seconds;
 use vox_testkit::{AccompanimentSpec, SynthNote, accompaniment, noise, note_sequence, sine};
 
 const RATE: u32 = 48_000;
@@ -168,10 +169,15 @@ fn embed(mix: &mut [f32], rate: u32, voice: &[f32], at: f64, gain: f32) {
     }
 }
 
+/// 原曲に置く声の倍率。 声の RMS が、伴奏の `ACCOMPANIMENT_RATIO` 分の 1 になる。
+fn voice_gain(accompaniment: &[f32], voice: &[f32]) -> f32 {
+    (rms(accompaniment) / (ACCOMPANIMENT_RATIO * rms(voice))) as f32
+}
+
 /// `seconds` 秒の伴奏の `at` 秒に声を置いた原曲。
 fn song(rate: u32, seconds: f64, voice: &[f32], at: f64) -> Vec<f32> {
     let mut mix = accompaniment(&AccompanimentSpec::new(rate, seconds, 120.0)).pcm;
-    let gain = (rms(&mix) / (ACCOMPANIMENT_RATIO * rms(voice))) as f32;
+    let gain = voice_gain(&mix, voice);
     embed(&mut mix, rate, voice, at, gain);
     mix
 }
@@ -318,10 +324,11 @@ fn an_unrelated_vocal_is_not_placed_by_the_new_computation() {
 fn a_chorus_pasted_twice_is_not_placed() {
     let phrase = score(3, 12.0);
     let voice = render(RATE, 12.0, &processed(&phrase, 13));
-    let mut song = song(RATE, 40.0, &voice, 5.0);
-    let gain = (rms(&accompaniment(&AccompanimentSpec::new(RATE, 40.0, 120.0)).pcm)
-        / (ACCOMPANIMENT_RATIO * rms(&voice))) as f32;
-    embed(&mut song, RATE, &voice, 25.0, gain);
+    let mut song = accompaniment(&AccompanimentSpec::new(RATE, 40.0, 120.0)).pcm;
+    let gain = voice_gain(&song, &voice);
+    for at in [5.0, 25.0] {
+        embed(&mut song, RATE, &voice, at, gain);
+    }
     let vocal = render(RATE, 12.0, &phrase);
     assert_mismatch(
         align(&song, RATE, &vocal, RATE),
@@ -341,9 +348,19 @@ fn bands_that_point_to_different_places_are_not_placed() {
         .collect();
     let voice = render(RATE, 25.0, &shifted);
     let song = song(RATE, 40.0, &voice, 7.25);
-    assert_mismatch(
-        align(&song, RATE, &VOCAL, RATE),
-        VocalMismatch::BandsDisagree,
+    let result = align(&song, RATE, &VOCAL, RATE);
+    assert_mismatch(result, VocalMismatch::BandsDisagree);
+    // 低い帯域は声の位置、高い帯域は 1 秒後の子音の位置
+    let near = |found: Option<Seconds>, expected: f64| {
+        found.is_some_and(|at| (at.0 - expected).abs() <= 0.1)
+    };
+    assert!(
+        matches!(
+            result,
+            Some((_, details))
+                if near(details.low_band, 7.25) && near(details.high_band, 8.25)
+        ),
+        "{result:?}"
     );
 }
 
@@ -494,8 +511,8 @@ fn progress_of_the_new_computation_reaches_one_without_decreasing() {
         reports.windows(2).all(|pair| pair[0] <= pair[1]),
         "{reports:?}"
     );
-    // 32 kHz への変換は 0.40、高い帯域の相互相関は 0.90、包絡は 0.97 まで
-    for end in [0.10, 0.20, 0.40, 0.90, 0.97] {
+    // 32 kHz への変換は 0.50、高い帯域の相互相関は 0.80、包絡は 0.95 まで
+    for end in [0.10, 0.20, 0.50, 0.80, 0.95] {
         assert!(
             reports.iter().any(|&value| (value - end).abs() < 1e-9),
             "{end}: {reports:?}"
@@ -505,10 +522,26 @@ fn progress_of_the_new_computation_reaches_one_without_decreasing() {
 
 #[test]
 fn cancelling_the_new_computation_returns_none() {
-    for fraction in [0.05, 0.15, 0.30, 0.60, 0.93, 0.98] {
+    // 各段の途中で取り消し、次の段の終わりまで進まないことを確かめる。 区間の段 (0.97) は、終わりの
+    // 1.0 を 1 回知らせてから止まるので、上限は 1.0
+    for (fraction, limit) in [
+        (0.05, 0.10),
+        (0.15, 0.20),
+        (0.35, 0.50),
+        (0.65, 0.80),
+        (0.87, 0.95),
+        (0.97, 1.0),
+    ] {
         let progress = RecordingProgress::cancel_at_fraction(fraction);
         let result = align_original_vocal_with_details(&SONG, RATE, &VOCAL, RATE, &progress);
-        assert_eq!(result, None, "{fraction}: {:?}", progress.reports());
+        let reports = progress.reports();
+        assert_eq!(result, None, "{fraction}: {reports:?}");
+        assert!(
+            reports
+                .iter()
+                .all(|&value| value < limit || (limit == 1.0 && value == limit)),
+            "{fraction}: {reports:?}"
+        );
     }
 }
 
@@ -582,4 +615,7 @@ fn non_finite_and_huge_samples_do_not_stop_the_new_computation() {
             "{result:?}"
         );
     }
+    // NaN と無限大だけなら、両方に入れても最後の段まで進んで合う
+    let result = align(&broken(&SONG), RATE, &broken(&VOCAL), RATE);
+    assert_sections(result, 7.25);
 }

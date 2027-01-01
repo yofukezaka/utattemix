@@ -46,9 +46,9 @@ const HIGH_BAND_STEP: usize = 16;
 /// 進捗の重み。 値はそれぞれの段の終わりで、区間ごとのずれは 1.0 まで。 今の計算で決まれば 1.0 へ飛ぶ。
 const RESAMPLE_END: f64 = 0.10;
 const CORRELATION_END: f64 = 0.20;
-const HIGH_RESAMPLE_END: f64 = 0.40;
-const HIGH_CORRELATION_END: f64 = 0.90;
-const ENVELOPE_END: f64 = 0.97;
+const HIGH_RESAMPLE_END: f64 = 0.50;
+const HIGH_CORRELATION_END: f64 = 0.80;
+const ENVELOPE_END: f64 = 0.95;
 
 /// 頭合わせの結果。
 #[derive(Debug, Clone, Copy, PartialEq)]
