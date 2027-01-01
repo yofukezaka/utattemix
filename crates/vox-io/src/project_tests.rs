@@ -10022,7 +10022,7 @@ fn rich_document_without_karaoke() -> Document {
 }
 
 #[test]
-fn m12_every_new_field_is_written_in_the_version_9_shape_and_read_back() {
+fn m12_every_new_field_is_written_and_read_back() {
     let history = HistoryData {
         versions: vec![
             Document::new(),

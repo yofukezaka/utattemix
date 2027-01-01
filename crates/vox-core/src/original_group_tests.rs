@@ -854,6 +854,9 @@ fn t6_a_track_joining_a_song_is_added_at_the_group_start_in_its_own_rate() {
     // 44100 Hz の 4.59 サンプルは、最も近い 5
     fx.preset_offsets(&[5]);
     assert_eq!(fx.added_then_undone(VOCAL, 5), (5, false));
+    // 44100 Hz の 6.43 サンプルは、最も近い 6
+    fx.preset_offsets(&[7]);
+    assert_eq!(fx.added_then_undone(VOCAL, 5), (6, false));
 }
 
 #[test]
@@ -875,6 +878,32 @@ fn t6_the_hand_mark_of_the_group_is_copied_only_to_the_tracks_of_the_song() {
     // 手の印が別に用意したボーカルだけにあるときは、付かない
     fx.preset_marks(&[false, true]);
     for (role, byte) in [(MIX, 1), (VOCAL, 2), (VOCAL, 4)] {
+        assert_eq!(
+            fx.added_then_undone(role, byte),
+            (0, false),
+            "{role:?} {byte}"
+        );
+    }
+}
+
+#[test]
+fn t6_a_hand_mark_of_a_separated_track_alone_is_copied() {
+    let mut fx = adding("og-add-mark-separated", &[(MIX, 1), (VOCAL, 2)]);
+    fx.preset_marks(&[false, true]);
+    for (role, byte, marked) in [(MIX, 1, true), (INSTRUMENTAL, 3, true), (VOCAL, 4, false)] {
+        assert_eq!(
+            fx.added_then_undone(role, byte),
+            (0, marked),
+            "{role:?} {byte}"
+        );
+    }
+}
+
+#[test]
+fn t6_a_hand_mark_of_another_song_is_not_copied() {
+    let mut fx = adding("og-add-mark-other-song", &[(MIX, 1), (MIX, 6)]);
+    fx.preset_marks(&[false, true]);
+    for (role, byte) in [(MIX, 1), (VOCAL, 2), (INSTRUMENTAL, 3)] {
         assert_eq!(
             fx.added_then_undone(role, byte),
             (0, false),
