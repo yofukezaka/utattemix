@@ -19,6 +19,12 @@ pub(crate) fn painted_shapes<State>(harness: &Harness<'_, State>) -> Vec<Shape> 
     out
 }
 
+/// 押したまま部品の状態を変えるテストで使う。 egui は 0.8 秒を超える押下をクリックの候補から外し、押下の色も消える。
+/// テストは 1 描画を 0.25 秒で進めるので、上限を外す。
+pub(crate) fn keep_long_presses(ctx: &eframe::egui::Context) {
+    ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
+}
+
 /// 描いた文字の (大きさ, 色)。 色は、書式の色が `PLACEHOLDER` なら `fallback_color` で、`override_text_color` が
 /// あればそれにする。
 pub(crate) fn text_style(shape: &TextShape) -> (f32, Color32) {

@@ -63,6 +63,7 @@ mod guide_manual_step;
 mod guide_status;
 mod history_order;
 mod hover_hints;
+mod icon_button_disabled;
 mod inspector;
 mod irreversible_hints;
 mod job_row;
