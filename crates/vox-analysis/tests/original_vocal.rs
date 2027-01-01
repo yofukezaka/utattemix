@@ -4,7 +4,8 @@ mod common;
 
 use common::RecordingProgress;
 use vox_analysis::{
-    VocalPlacement, VocalPlacementDetails, align_original_vocal, align_original_vocal_with_details,
+    PlacementMethod, VocalMismatch, VocalPlacement, VocalPlacementDetails, align_original_vocal,
+    align_original_vocal_with_details,
 };
 use vox_testkit::{AccompanimentSpec, SynthNote, accompaniment, noise, note_sequence};
 
@@ -85,6 +86,19 @@ fn assert_placed(result: Option<(VocalPlacement, VocalPlacementDetails)>, expect
         return;
     };
     assert_eq!(details.best, Some(at), "{details:?}");
+    // 今の計算で合えば、新しい計算は行わない
+    assert_eq!(
+        details,
+        VocalPlacementDetails {
+            method: Some(PlacementMethod::Waveform),
+            reason: None,
+            low_band: None,
+            low_band_ratio: None,
+            high_band: None,
+            section_count: None,
+            ..details
+        }
+    );
     assert!(
         details.ratio.is_some_and(|ratio| ratio >= 1.5),
         "{details:?}"
@@ -107,6 +121,12 @@ fn assert_rejected_before_comparing(result: Option<(VocalPlacement, VocalPlaceme
                 best: None,
                 second: None,
                 ratio: None,
+                method: None,
+                reason: Some(VocalMismatch::TooShortOrSilent),
+                low_band: None,
+                low_band_ratio: None,
+                high_band: None,
+                section_count: None,
             }
         ))
     );
@@ -127,6 +147,43 @@ fn a_buried_vocal_is_placed() {
             "{at}: {placement:?}"
         );
     }
+}
+
+#[test]
+fn the_new_computation_is_tried_only_below_one_and_a_half_times() {
+    // 声を 7 秒と 27 秒に埋め、2 つ目の大きさで、2 番目の山との比を変える
+    let voice = melody(48_000, 8, 12.0);
+    let run = |second: f32| {
+        let mut mix = song(48_000, 40.0, &voice, 7.0);
+        let once = song(48_000, 40.0, &voice, 27.0);
+        let alone = accompaniment(&AccompanimentSpec::new(48_000, 40.0, 120.0)).pcm;
+        for ((mix, once), alone) in mix.iter_mut().zip(&once).zip(&alone) {
+            *mix += second * (once - alone);
+        }
+        align(&mix, 48_000, &voice, 48_000)
+    };
+
+    let clear = run(0.74);
+    assert!(
+        matches!(
+            clear,
+            Some((VocalPlacement::Placed(_), details))
+                if details.ratio.is_some_and(|ratio| (1.5..1.7).contains(&ratio))
+        ),
+        "{clear:?}"
+    );
+    assert_placed(clear, 7.0);
+
+    let unclear = run(0.8);
+    assert!(
+        matches!(
+            unclear,
+            Some((_, details))
+                if details.ratio.is_some_and(|ratio| (1.3..1.5).contains(&ratio))
+                    && details.low_band.is_some()
+        ),
+        "{unclear:?}"
+    );
 }
 
 #[test]
@@ -181,7 +238,9 @@ fn an_unrelated_vocal_is_not_placed() {
             matches!(
                 result,
                 Some((VocalPlacement::NotPlaced, details))
-                    if details.best.is_some() && details.ratio.is_some_and(|ratio| ratio < 1.5)
+                    if details.best.is_some()
+                        && details.ratio.is_some_and(|ratio| ratio < 1.5)
+                        && details.reason == Some(VocalMismatch::LowSampleRate)
             ),
             "種 {seed}: {result:?}"
         );
@@ -247,8 +306,8 @@ fn progress_reaches_one_without_decreasing() {
         reports.windows(2).all(|pair| pair[0] <= pair[1]),
         "{reports:?}"
     );
-    // 変換は 0.30 まで、相互相関は 0.95 まで
-    for end in [0.30, 0.95] {
+    // 変換は 0.10 まで、相互相関は 0.20 まで
+    for end in [0.10, 0.20] {
         assert!(
             reports.iter().any(|&value| (value - end).abs() < 1e-9),
             "{end}: {reports:?}"
@@ -268,13 +327,13 @@ fn cancelling_returns_none() {
     let song = song(RATE, 20.0, &voice, 3.0);
     for progress in [
         RecordingProgress::cancelled_from_start(),
-        RecordingProgress::cancel_at_fraction(0.5),
+        RecordingProgress::cancel_at_fraction(0.15),
     ] {
         let result = align_original_vocal(&song, RATE, &voice, RATE, &progress);
         let reports = progress.reports();
         assert_eq!(result, None, "{reports:?}");
         // 最後まで計算せずに止める
-        assert!(reports.iter().all(|&value| value < 0.95), "{reports:?}");
+        assert!(reports.iter().all(|&value| value < 0.20), "{reports:?}");
     }
     // 短すぎる音でも、キャンセルが先
     let result = align_original_vocal(

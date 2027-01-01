@@ -6,7 +6,7 @@ use crate::AnalysisProgress;
 
 /// 添字ごとの写像を、`chunk` 個ずつ並列に行う。 区切りごとにキャンセルを確かめ、進捗を報告する。
 /// 結果は添字の順なので、スレッドの数によらない。 キャンセルなら `None`。
-pub(super) fn map_in_chunks<S, T: Send>(
+pub(crate) fn map_in_chunks<S, T: Send>(
     count: usize,
     chunk: usize,
     progress: &dyn AnalysisProgress,

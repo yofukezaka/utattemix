@@ -452,6 +452,7 @@ mod tests {
             best: Some(Seconds(7.25)),
             second: Some(Seconds(-0.5)),
             ratio: Some(2.3456),
+            ..VocalPlacementDetails::default()
         };
         assert_eq!(
             vocal_lines(
@@ -471,6 +472,7 @@ mod tests {
             best: Some(Seconds(3.0)),
             second: Some(Seconds(12.125)),
             ratio: Some(1.2),
+            ..VocalPlacementDetails::default()
         };
         assert_eq!(
             vocal_lines(VocalPlacement::NotPlaced, &unclear, Duration::from_secs(2)),

@@ -5,8 +5,8 @@ use vox_dsp::Stft;
 use crate::AnalysisProgress;
 use crate::karaoke::KARAOKE_SAMPLE_RATE;
 use crate::key::{Frame, frame_in};
+use crate::parallel::map_in_chunks;
 
-use super::parallel::map_in_chunks;
 use super::tuning::{
     CHROMA_BAND_FLOOR_RATIO, CHROMA_HIGHEST_NOTE, CHROMA_HOP_SAMPLES, CHROMA_LEVEL_GATE_RATIO,
     CHROMA_LEVEL_REFERENCE_PERCENT, CHROMA_LOWEST_NOTE, CHROMA_WINDOW_SAMPLES,

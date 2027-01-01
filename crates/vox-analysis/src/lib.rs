@@ -11,6 +11,7 @@ mod loudness;
 mod onset;
 mod onset_envelope;
 mod original_vocal;
+mod parallel;
 mod pitch_marks;
 mod progress;
 mod pyin;
@@ -30,7 +31,8 @@ pub use f0::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
 pub use key::{KeyAnalysis, KeyCandidate, analyze_key};
 pub use onset_envelope::{OnsetEnvelope, onset_envelope};
 pub use original_vocal::{
-    VocalPlacement, VocalPlacementDetails, align_original_vocal, align_original_vocal_with_details,
+    PlacementMethod, VocalMismatch, VocalPlacement, VocalPlacementDetails, align_original_vocal,
+    align_original_vocal_with_details,
 };
 pub use pitch_marks::{PITCH_MARK_METHOD_VERSION, estimate_pitch_marks};
 pub use pyin::Pyin;

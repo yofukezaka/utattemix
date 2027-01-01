@@ -10,19 +10,29 @@ pub(crate) const KARAOKE_SAMPLE_RATE: u32 = 12_000;
 /// 1 回の変換で作る出力のフレーム数。 区切りごとにキャンセルを確かめ、進捗を報告する。
 const RESAMPLE_CHUNK_FRAMES: usize = 4096;
 
-/// 有限でないサンプルを 0 に、大きさを `RESAMPLER_INPUT_LIMIT` 以下にして、12 kHz にする。 長さは
-/// `ceil(入力の長さ × 12000 / sample_rate)`。 キャンセルなら `None`。 12 kHz の入力は、サンプルレートを
-/// 変換せずに写す。 進捗は 0.0 から 1.0 を報告する。
+/// `resample_to` で 12 kHz にする。
 pub(crate) fn resample_karaoke(
     pcm: &[f32],
     sample_rate: u32,
+    progress: &dyn AnalysisProgress,
+) -> Option<Vec<f32>> {
+    resample_to(pcm, sample_rate, KARAOKE_SAMPLE_RATE, progress)
+}
+
+/// 有限でないサンプルを 0 に、大きさを `RESAMPLER_INPUT_LIMIT` 以下にして、`output_rate` にする。 長さは
+/// `ceil(入力の長さ × output_rate / sample_rate)`。 キャンセルなら `None`。 `output_rate` の入力は、
+/// サンプルレートを変換せずに写す。 進捗は 0.0 から 1.0 を報告する。
+pub(crate) fn resample_to(
+    pcm: &[f32],
+    sample_rate: u32,
+    output_rate: u32,
     progress: &dyn AnalysisProgress,
 ) -> Option<Vec<f32>> {
     progress.report(0.0);
     if progress.is_cancelled() {
         return None;
     }
-    // 12 kHz の入力は変換を通らないので、`StreamResampler` に任せず、ここで値を収める。
+    // 同じサンプルレートの入力は変換を通らないので、`StreamResampler` に任せず、ここで値を収める。
     let bounded = |sample: f32| {
         if sample.is_finite() {
             sample.clamp(-RESAMPLER_INPUT_LIMIT, RESAMPLER_INPUT_LIMIT)
@@ -30,15 +40,14 @@ pub(crate) fn resample_karaoke(
             0.0
         }
     };
-    if sample_rate == KARAOKE_SAMPLE_RATE {
+    if sample_rate == output_rate {
         let output = pcm.iter().map(|sample| bounded(*sample)).collect();
         progress.report(1.0);
         return Some(output);
     }
-    let length = (pcm.len() as u64 * u64::from(KARAOKE_SAMPLE_RATE))
-        .div_ceil(u64::from(sample_rate)) as usize;
-    let mut resampler =
-        StreamResampler::new(sample_rate, KARAOKE_SAMPLE_RATE, 1, INPUT_BUFFER_FRAMES);
+    let length =
+        (pcm.len() as u64 * u64::from(output_rate)).div_ceil(u64::from(sample_rate)) as usize;
+    let mut resampler = StreamResampler::new(sample_rate, output_rate, 1, INPUT_BUFFER_FRAMES);
     // 入力が尽きた後は 0 を足す (リサンプラーの遅れの分の出力を作るため)。
     let mut input = pcm.iter();
     let mut output = vec![0.0_f32; length];
@@ -183,6 +192,30 @@ mod tests {
                 expected[i]
             );
         }
+    }
+
+    #[test]
+    fn a_sine_can_be_resampled_to_thirty_two_kilohertz() {
+        // 1 秒の 1000 Hz。 中央の 0.5 秒 (8000 サンプル目から 24000 の手前) を比べる
+        let input = vox_testkit::sine(48_000, 1000.0, 0.5, 48_000);
+        let output = resample_to(&input, 48_000, 32_000, &NoProgress).unwrap_or_default();
+        assert_eq!(output.len(), 32_000);
+        let expected = vox_testkit::sine(32_000, 1000.0, 0.5, 32_000);
+        for i in 8000..24_000 {
+            assert!(
+                (output[i] - expected[i]).abs() < 0.01,
+                "{i}: {} != {}",
+                output[i],
+                expected[i]
+            );
+        }
+    }
+
+    #[test]
+    fn input_already_at_the_output_rate_is_copied() {
+        let input = [0.25, f32::NAN, -0.5, 1e38];
+        let output = resample_to(&input, 32_000, 32_000, &NoProgress);
+        assert_eq!(output, Some(vec![0.25, 0.0, -0.5, 65_536.0]));
     }
 
     #[test]
