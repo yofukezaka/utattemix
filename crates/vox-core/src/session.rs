@@ -738,6 +738,12 @@ impl Session {
         self.transpose_memo.borrow().estimations()
     }
 
+    /// これまでに移調量の推定の音符を集めた回数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn transpose_collections_for_test(&self) -> usize {
+        self.transpose_memo.borrow().collections()
+    }
+
     /// トラック `track` の歌い出しの結果の行を足す (テスト用)。
     #[cfg(test)]
     pub(crate) fn report_alignment_for_test(&mut self, track: TrackId, outcome: ReportOutcome) {
@@ -3279,6 +3285,8 @@ impl Session {
         self.pitch_marks_failed.clear();
         // 判定が最後まで動いたことは、開き直したら忘れる
         self.karaoke_runs.clear();
+        // 移調量の使い回しは、差し替える前の版を持つので捨てる
+        self.transpose_memo = RefCell::default();
         self.project_path = project_path;
         self.last_saved = self.history.current_id();
         // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする

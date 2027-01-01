@@ -2,15 +2,16 @@
 
 use std::sync::Arc;
 
-use vox_io::{PcmMap, PcmPins};
-use vox_model::{GeneratedFrom, Source};
+use vox_io::PcmPins;
+use vox_model::Source;
 
 use crate::autosave_tests::{AutosaveRig, s};
-use crate::peaks::WaveformPeaks;
 use crate::project_tests::Rig as ProjectRig;
 use crate::recovery_tests::{App, Writer};
 use crate::render_playback_tests::{Rig as EditRig, phrases_with, raise};
-use crate::test_support::{Silent, TempDir, base_note, config, l1_wav, silent_source, wait_idle};
+use crate::test_support::{
+    TempDir, base_note, config, l1_wav, mark_source, silent_source, wait_idle,
+};
 use crate::timed_playback_tests::{marked, show_and_wait};
 use crate::{
     AnalysisHash, Cents, Command, Document, EffectiveTranspose, ExistingDest, ExportChannels,
@@ -145,19 +146,7 @@ impl Fixture {
 
     /// 音源 `byte` に分離の印を付ける (版は変えない)。
     fn mark_source(&mut self, byte: u8) {
-        let registry = self.session.registry_mut_for_test();
-        let mut source = registry
-            .get(&SourceHash([byte; 32]))
-            .expect("登録済み")
-            .clone();
-        // 登録済みのサンプルはメモリマップ中なので、同じファイルを開き直す
-        let pcm = PcmMap::open(&source.path).expect("PCM のキャッシュファイルを開ける");
-        let peaks = WaveformPeaks::build(pcm.samples(), 1, &Silent).expect("ピークを作れる");
-        source.generated = Some(GeneratedFrom {
-            from: SourceHash([99; 32]),
-            model: "test-model".to_string(),
-        });
-        registry.adopt_generated(source, pcm, peaks);
+        mark_source(self.session.registry_mut_for_test(), byte);
     }
 
     /// 履歴が空の `doc` にする。
@@ -186,6 +175,10 @@ impl Fixture {
 
     fn estimations(&self) -> usize {
         self.session.transpose_estimations_for_test()
+    }
+
+    fn collections(&self) -> usize {
+        self.session.transpose_collections_for_test()
     }
 
     #[track_caller]
@@ -840,4 +833,35 @@ fn nothing_is_estimated_while_there_is_a_manual_value() {
     fx.apply(Command::ResetTransposeSemitones);
     assert_eq!(fx.value(), estimated(-4));
     assert_eq!(fx.estimations(), 1);
+}
+
+#[test]
+fn the_notes_are_not_collected_again_for_the_same_version() {
+    let mut fx = Fixture::new("transpose-memo-collect");
+    fx.reset(pair(melody(), shifted(-300.0)));
+    assert_eq!(fx.collections(), 0);
+    assert_eq!(fx.value(), estimated(-3));
+    assert_eq!(fx.collections(), 1);
+    assert_eq!(fx.value(), estimated(-3));
+    assert_eq!(fx.collections(), 1, "同じ状態");
+
+    // 版が替われば、音符を集め直す
+    fx.apply(Command::SetVolume {
+        track: T2,
+        db: -6.0,
+    });
+    assert_eq!(fx.value(), estimated(-3));
+    assert_eq!(fx.collections(), 2, "音量");
+}
+
+#[test]
+fn replacing_the_project_forgets_the_reused_value() {
+    let mut fx = Fixture::new("transpose-memo-replaced");
+    fx.reset(pair(melody(), shifted(-300.0)));
+    assert_eq!(fx.value(), estimated(-3));
+    let old = Arc::downgrade(fx.session.committed_document());
+
+    assert!(fx.session.new_project(), "差し替えられる");
+
+    assert!(old.upgrade().is_none(), "前の版を持ち続けない");
 }

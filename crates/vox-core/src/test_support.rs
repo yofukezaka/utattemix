@@ -17,9 +17,9 @@ use vox_io::{
 
 use vox_engine::{EngineConfig, FakeOutput, fake_device};
 use vox_model::{
-    AnalysisHash, Cents, ExpressionTag, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase,
-    SEPARATION_MODELS, Source, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
-    VocalAnalysis,
+    AnalysisHash, Cents, ExpressionTag, FrameCount, GeneratedFrom, Layered, Note, NoteId,
+    OutputSpan, Phrase, SEPARATION_MODELS, Source, SourceFrame, SourceHash, SourceRange,
+    TimingLayers, TrackFrame, VocalAnalysis,
 };
 use vox_testkit::wav_pcm16;
 
@@ -242,6 +242,22 @@ pub(crate) fn silent_source(
         generated: None,
     };
     (source, pcm, peaks)
+}
+
+/// 登録済みの音源 `byte` に、分離の印を直に付ける (版は変えない)。
+pub(crate) fn mark_source(registry: &mut SourceRegistry, byte: u8) {
+    let mut source = registry
+        .get(&SourceHash([byte; 32]))
+        .expect("登録済み")
+        .clone();
+    // 登録済みのサンプルはメモリマップ中なので、同じファイルを開き直す
+    let pcm = PcmMap::open(&source.path).expect("PCM のキャッシュファイルを開ける");
+    let peaks = WaveformPeaks::build(pcm.samples(), 1, &Silent).expect("ピークを作れる");
+    source.generated = Some(GeneratedFrom {
+        from: SourceHash([99; 32]),
+        model: "test-model".to_string(),
+    });
+    registry.adopt_generated(source, pcm, peaks);
 }
 
 /// ハッシュ `[byte; 32]`、モノラル、すべて 0.0 のソースを登録した登録簿。

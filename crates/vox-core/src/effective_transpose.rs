@@ -57,6 +57,8 @@ pub(crate) struct TransposeMemo {
     last: Option<Last>,
     #[cfg(test)]
     estimations: usize,
+    #[cfg(test)]
+    collections: usize,
 }
 
 impl TransposeMemo {
@@ -80,7 +82,13 @@ impl TransposeMemo {
         {
             return last.value;
         }
-        let notes = reference.and_then(|reference| collect_notes(document, reference, registry));
+        let notes = reference.and_then(|reference| {
+            #[cfg(test)]
+            {
+                self.collections += 1;
+            }
+            collect_notes(document, reference, registry)
+        });
         let value = match self.last.take() {
             Some(last) if last.notes == notes => last.value,
             _ => notes.as_ref().and_then(|notes| self.estimate(notes)),
@@ -98,6 +106,12 @@ impl TransposeMemo {
     #[cfg(test)]
     pub(crate) fn estimations(&self) -> usize {
         self.estimations
+    }
+
+    /// これまでに音符を集めた回数。
+    #[cfg(test)]
+    pub(crate) fn collections(&self) -> usize {
+        self.collections
     }
 
     fn estimate(&mut self, notes: &Notes) -> Option<EffectiveTranspose> {
