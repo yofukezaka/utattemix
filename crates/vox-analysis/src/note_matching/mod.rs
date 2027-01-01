@@ -806,6 +806,36 @@ mod tests {
     }
 
     #[test]
+    fn the_octave_and_start_costs_are_balanced() {
+        // オクターブ違いの費用は 0.2。 始まりの差の費用は、319 ms で 0.199375、321 ms で 0.200625。
+        let own = notes(&[(10.0, 6000.0)]);
+        let rows = [(10.319, 1), (10.321, 0)];
+        for (start, partner) in rows {
+            let reference = [note(10.0, 10.05, 7200.0), note(start, start + 0.4, 6000.0)];
+            assert_eq!(
+                matched(&own, &reference, Some(0)),
+                pairs(&[(&[0], &[partner])]),
+                "{start}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_start_and_pitch_costs_are_balanced() {
+        // 始まりの差 160 ms の費用は 0.1。 高さの差の費用は、49 セントで 0.098、51 セントで 0.102。
+        let own = notes(&[(10.0, 6000.0)]);
+        let rows = [(6049.0, 1), (6051.0, 0)];
+        for (cents, partner) in rows {
+            let reference = [note(9.84, 9.89, 6000.0), note(10.0, 10.4, cents)];
+            assert_eq!(
+                matched(&own, &reference, Some(0)),
+                pairs(&[(&[0], &[partner])]),
+                "{cents}"
+            );
+        }
+    }
+
+    #[test]
     fn notes_out_of_time_order_are_found() {
         let both = notes(&[(11.0, 6000.0), (10.0, 6400.0)]);
         assert_eq!(
@@ -931,24 +961,26 @@ mod tests {
         a.len().cmp(&b.len())
     }
 
+    fn own_indices(chain: &[&Candidate]) -> Vec<usize> {
+        chain
+            .iter()
+            .flat_map(|c| c.own.start..c.own.start + c.own.len)
+            .collect()
+    }
+
+    fn reference_indices(chain: &[&Candidate]) -> Vec<usize> {
+        chain
+            .iter()
+            .flat_map(|c| c.reference.start..c.reference.start + c.reference.len)
+            .collect()
+    }
+
     /// 2 つの組み合わせを、同点の決まりの順に比べる。 Greater が良い。
     fn compare_chains(a: &[&Candidate], b: &[&Candidate]) -> Ordering {
-        let own = |chain: &[&Candidate]| -> Vec<usize> {
-            chain
-                .iter()
-                .flat_map(|c| c.own.start..c.own.start + c.own.len)
-                .collect()
-        };
-        let reference = |chain: &[&Candidate]| -> Vec<usize> {
-            chain
-                .iter()
-                .flat_map(|c| c.reference.start..c.reference.start + c.reference.len)
-                .collect()
-        };
         totals(a)
             .cmp(&totals(b))
-            .then_with(|| earlier(&own(a), &own(b)))
-            .then_with(|| earlier(&reference(a), &reference(b)))
+            .then_with(|| earlier(&own_indices(a), &own_indices(b)))
+            .then_with(|| earlier(&reference_indices(a), &reference_indices(b)))
             .then_with(|| {
                 let lengths = |chain: &[&Candidate]| -> Vec<(usize, usize)> {
                     chain.iter().map(|c| (c.own.len, c.reference.len)).collect()
@@ -962,6 +994,7 @@ mod tests {
         let mut random = Random(501);
         let mut matched_inputs = 0;
         let mut tied_inputs = 0;
+        let mut regrouped_inputs = 0;
         for round in 0..2000 {
             let own = random.notes();
             let reference = random.notes();
@@ -986,6 +1019,18 @@ mod tests {
                     > 1,
             );
 
+            regrouped_inputs += usize::from(
+                chains
+                    .iter()
+                    .filter(|chain| {
+                        totals(chain) == totals(&best)
+                            && own_indices(chain) == own_indices(&best)
+                            && reference_indices(chain) == reference_indices(&best)
+                    })
+                    .count()
+                    > 1,
+            );
+
             let expected: Pairs = best
                 .iter()
                 .map(|c| {
@@ -1002,5 +1047,7 @@ mod tests {
         // 比べる相手が空ばかりだったり、同点が起きなかったりしないことを確かめる。
         assert!(matched_inputs > 1000, "matched: {matched_inputs}");
         assert!(tied_inputs > 50, "tied: {tied_inputs}");
+        // 分け方だけが違う最良がある入力で、同点の最後の決まりを確かめる。
+        assert!(regrouped_inputs >= 1, "regrouped: {regrouped_inputs}");
     }
 }
