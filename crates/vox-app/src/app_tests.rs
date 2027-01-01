@@ -84,6 +84,7 @@ mod manual_line;
 mod menu;
 mod note_selection;
 mod onset_edit;
+mod original_group;
 mod other_vocal_overlay;
 mod overwrite_manual;
 mod panes;

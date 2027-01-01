@@ -6,7 +6,7 @@ use eframe::egui::scroll_area::ScrollSource;
 use eframe::egui::{self, Align, Color32, Id, Layout, Pos2, Rect, ScrollArea, Ui, UiBuilder, vec2};
 use vox_core::{
     Command, FrameOffset, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId, TrackRole,
-    VOLUME_DB_MAX, VOLUME_DB_MIN,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, is_prepared_original_vocal,
 };
 
 use crate::availability::Availability;
@@ -142,6 +142,9 @@ const PADDING: f32 = 8.0;
 const RELINK_HINT: &str = "元の音源ファイルを選び直すと、また使えるようになります";
 /// 再リンクのファイルを確かめている間の、「再リンク」の理由。
 const RELINKING_REASON: &str = "ファイルを確かめ終わると使えます";
+/// 「オリジナルと一緒に動かす」の説明。
+const FOLLOWS_ORIGINAL_HINT: &str =
+    "オンにすると、オリジナル音源と一緒に動きます。 外すと、このトラックだけを動かせます";
 /// 数値の入力欄の幅 (px)。
 const NUMBER_FIELD_WIDTH: f32 = 72.0;
 
@@ -623,6 +626,16 @@ impl Panel<'_> {
                 NUMBER_FIELD_WIDTH + 24.0,
             );
         });
+        // 別に用意したボーカルには、オリジナルの組との連動の切り替えを出す
+        if is_prepared_original_vocal(&self.track, self.session.registry()) {
+            theme::with_row_height(ui, theme::CHECK_ROW_HEIGHT, |ui| {
+                let mut on = self.track.follows_original;
+                let response = theme::checkbox(ui, &mut on, "オリジナルと一緒に動かす", true);
+                if theme::hints(response, Some(FOLLOWS_ORIGINAL_HINT), None).clicked() {
+                    self.apply(Command::SetFollowsOriginal { track: id, on });
+                }
+            });
+        }
         sliders.relink = relink;
         sliders
     }
