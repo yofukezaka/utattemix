@@ -204,3 +204,18 @@ pub fn semitones_text(semitones: i32) -> String;
 - [ ] **Step 3:** f230 の `### 合否` に当てる。 「自信がある」がすべて正しく、全体の半分以上あり、答えの 8 割以上が正しいこと
 - [ ] **Step 4:** 満たさなければ、`transpose.rs` の数値か形を直し、f230 の検証項目のテストを通したうえで、すべての組を測り直す。 それでも届かなければ、マージせずにユーザーに相談する
 - [ ] **Step 5:** `docs/thoughts/` の記録、ADR 0066、`docs/test-audio.md`、tech-spec の未測定の記述を、測った結果に改める。 曲は番号で呼ぶ
+
+### Task 6: `−` と `＋` を共通の部品の描き方に戻す (Task 5 より先に行ってよい)
+
+#539 (f253) で `named_button` が直ったので、②-1 だけの描き直しをやめる。 要件は f231 の `#### 見た目` と T10、f253 の `### 共通の部品の決まり`。
+
+**Files:**
+- Modify: `crates/vox-app/src/guide_key_difference.rs` (`step_button`)、`docs/design-system.md`、`docs/tech-spec.md`、`docs/thoughts/2027-01-01-key-difference-guide-decisions.md`
+- Modify: `crates/vox-analysis/src/transpose.rs` (`MAX_SEMITONES` の重複)
+- Test: `crates/vox-app/src/app_tests/key_difference_guide.rs`
+
+- [ ] **Step 1:** 範囲の端 (−24 の `−`、＋24 の `＋`) と終了の待ちが重なる組、`−` か `＋` を押したまま終了の待ちに入る組で、背景と記号の色が通常の色を 1 回だけ薄くしたものであるテストを足す
+- [ ] **Step 2:** `step_button` の `faded` とその分岐を消し、`named_button::show` から受け取った painter と色だけで描く
+- [ ] **Step 3:** `t10_a_disabled_button_is_drawn_as_the_enabled_one_at_half_opacity` と `t10_the_buttons_are_faded_only_once_while_closing` が、期待値を変えずに通ることを確かめる
+- [ ] **Step 4:** `docs/design-system.md` の、押せないときに `step_button` が描くという記述を消す。 32 px、記号、名前の記述は残す
+- [ ] **Step 5:** キーの差の範囲 24 の重複をなくし、tech-spec の「使うお手本の音源がないとき」を「`SourceRegistry` にないとき」に直す。 推定の結果は変えない
