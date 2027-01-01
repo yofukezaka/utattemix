@@ -114,7 +114,7 @@ impl Document {
   - 不正 (design doc `### 契約: 保存形式の版 13` の箇条を 1 つずつ): 鍵がない (トラック、`document`、`versions[]`、最上位、項目の中の各鍵)、型が違う (`follows_original: 1`、`points` の要素が 1 個と 3 個、`partial: null`)、ハッシュが 63 桁と大文字、JSON で表せる非有限の代わりの `null`、同じ `song` が 2 回、点が 1 つ、点の値が同じ。 `project.json` は `OpenError::CannotOpen`、`history.bin` は `history: None`
   - 不正にしない: `song` と `karaoke` がどのトラックにもない、最初の点の 2 つの値が違う、歌ってみたボーカルの `follows_original` が偽、点が 2 つ
   - 移行 (版 12 → 13): 5 つの役割 × 開始位置 −1・0・1 で、`offset_by_hand` はオリジナルの 3 つの役割の −1 と 1 だけが真になり、ほかは元の値のまま (元が真の歌ってみたボーカルは開始位置 0 でも真)。 `follows_original` はすべて真、`song_maps` と `song_alignments` は空、`offset` は変わらない。 `history.bin` も同じで、版どうしのトラックの共有が保たれる
-  - 版 1〜12 のそれぞれのファイルが開け (今ある版ごとの保存の補助を使う)、版 13 が開け、版 14 は `OpenError::NewerVersion`。 `history.bin` だけが版 14 のときは編集履歴なしで開く
+  - 版 1〜12 のそれぞれのファイルが開け (今ある版ごとの保存の補助を使う)、版 13 が開け、版 14 は `OpenError::NewerVersion`。 `history.bin` だけが版 14 のときも、今までと同じく `OpenError::NewerVersion`
 - [ ] **Step 5: RED を確かめる**
 - [ ] **Step 6: vox-io を実装する** — 移行は `Migrations::default()` の 2 列の末尾に足し、doc comment の「現在の版 (12)」も直す。 鍵はすべて必須 (`#[serde(default)]` を使わない)。 点は `Vec<(f64, f64)>` で読み、検査は `SongMap::new` に任せる。 曲の重複は読む側で拒む
 - [ ] **Step 7: 直す既存のテスト** — 版 12 の期待を 13 に、「新しい版」の例の 13 を 14 に替える: `project_tests.rs` (`s8_a_newer_schema_version_is_not_opened`、`v13-*` の 4 つの例、`"schema_version": 12` の literal の JSON、必須の鍵の一覧)、`vox-app/src/app_tests/autosave.rs` の `set_value(text, "schema_version", "13")` 2 か所、vox-core のテストに残る版の literal。 版 12 の形を作っているテストのうち、版 12 を名指ししているものは版 12 のままにして移行を確かめる。 期待を本番の関数で作らない
