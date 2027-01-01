@@ -14,7 +14,7 @@ const MAX_PITCH_DIFFERENCE_MICRO_CENTS: i64 = 200_000_000;
 /// 結んでよい重なりの割合 (重なる長さ ÷ 短いほうの長さ) の下限は、この数の逆数 (0.2)。 始まりが近くても、
 /// ほとんど重ならない音符は結ばない。 整数で比べて、ちょうど 0.2 を含める。
 const OVERLAP_FLOOR_DIVISOR: i64 = 5;
-/// 始まりの差が `START_COST_UNIT_NS` のときの費用。 手で歌うと始まりはずれるので、重みは小さい。
+/// 始まりの差が `START_COST_UNIT_NS` のときの費用。 人の歌では始まりがずれるので、重みは小さい。
 const START_COST_WEIGHT: f64 = 0.1;
 /// 始まりの差の費用の割る数 (ns)。 300 ms。 上限とは別に決める。
 const START_COST_UNIT_NS: i64 = 300_000_000;
@@ -250,7 +250,7 @@ fn overlap_seconds(a: &NoteToMatch, b: &NoteToMatch) -> f64 {
 
 /// 重なりの割合。 両側の音符のすべての組み合わせで重なる長さを足し、短いほうの側の長さ (音符の長さの
 /// 合計で、間の空きは入れない) で割る。 同じ側の音符どうしが重なっていても 1 を超えない。 下限に
-/// 届かなければ `None`。
+/// 届かないときと、重なりがないとき (長さが ns に丸めて 0 の音符) は `None`。
 fn overlap_share(own: &[Option<NoteToMatch>], reference: &[Option<NoteToMatch>]) -> Option<f64> {
     let overlap: f64 = own
         .iter()
@@ -270,7 +270,7 @@ fn overlap_share(own: &[Option<NoteToMatch>], reference: &[Option<NoteToMatch>])
     };
     let overlap = nanos(overlap);
     let shorter = nanos(length(own).min(length(reference)));
-    (overlap.saturating_mul(OVERLAP_FLOOR_DIVISOR) >= shorter)
+    (overlap > 0 && overlap.saturating_mul(OVERLAP_FLOOR_DIVISOR) >= shorter)
         .then(|| (overlap as f64 / shorter as f64).min(1.0))
 }
 

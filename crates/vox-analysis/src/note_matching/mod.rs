@@ -899,9 +899,14 @@ mod tests {
     }
 
     /// 自分 1 個とお手本 2 個を対応させ、相手のお手本の番号を確かめる。
-    fn assert_partner(own: NoteToMatch, reference: [NoteToMatch; 2], partner: usize) {
+    fn assert_partner(
+        own: NoteToMatch,
+        reference: [NoteToMatch; 2],
+        transpose: Option<i32>,
+        partner: usize,
+    ) {
         assert_eq!(
-            matched(&[own], &reference, Some(0)),
+            matched(&[own], &reference, transpose),
             pairs(&[(&[0], &[partner])]),
             "{reference:?}"
         );
@@ -915,6 +920,7 @@ mod tests {
             assert_partner(
                 note(10.0, 11.0, 6000.0),
                 [note(10.0, 10.25, cents), note(10.3, 10.6, 6000.0)],
+                Some(0),
                 partner,
             );
         }
@@ -924,9 +930,59 @@ mod tests {
             assert_partner(
                 note(10.0, 10.6, 6000.0),
                 [note(9.9, 10.2, 6000.0), note(10.2, 10.5, cents)],
+                Some(0),
                 partner,
             );
         }
+    }
+
+    #[test]
+    fn only_the_pitch_term_is_dropped_without_transposition() {
+        let own = note(10.0, 10.6, 6000.0);
+        // 高さは見ない。 お手本 0 の費用は 0、お手本 1 の費用は 0.1 (始まりの差 300 ms)。
+        assert_partner(
+            own,
+            [note(10.0, 10.25, 9000.0), note(10.3, 10.6, 6000.0)],
+            None,
+            0,
+        );
+        // 重なりは見る。 お手本 0 の費用は 0.1333 (始まりの差 100 ms と、重なりの割合 2/3)、
+        // お手本 1 の費用は 0.0667 (始まりの差 200 ms)。
+        assert_partner(
+            own,
+            [note(9.9, 10.2, 6000.0), note(10.2, 10.5, 9000.0)],
+            None,
+            1,
+        );
+        // 始まりの差は見る。 お手本 0 の費用は 0.1333、お手本 1 の費用は 0.1667 (始まりの差 350 ms と、
+        // 重なりの割合 5/6)。
+        assert_partner(
+            own,
+            [note(9.9, 10.2, 6000.0), note(10.35, 10.65, 6000.0)],
+            None,
+            0,
+        );
+    }
+
+    #[test]
+    fn each_extra_grouped_note_adds_to_the_cost_without_transposition() {
+        // 自分 0 にお手本 2 個をまとめる得は 0.8。 2 組に分ける得の合計は 0.8924。 2 個目の 0.1 が
+        // なければ、まとめる得が 0.9 になる。
+        let reference = [note(10.0, 10.4, 6000.0), note(10.45, 11.0, 6000.0)];
+        let own = [note(10.0, 11.0, 6000.0), note(10.8, 11.8, 9000.0)];
+        assert_eq!(
+            matched(&own, &reference, None),
+            pairs(&[(&[0], &[0]), (&[1], &[1])])
+        );
+    }
+
+    #[test]
+    fn a_tiny_note_apart_is_not_matched() {
+        // 長さ 1e-10 秒は、ns に丸めると 0 になる。 重なりがなければ結ばない。
+        let tiny = [note(10.0, 10.0 + 1e-10, 6000.0)];
+        let apart = [note(10.2, 10.6, 6000.0)];
+        assert_eq!(matched(&tiny, &apart, Some(0)), pairs(&[]));
+        assert_eq!(matched(&apart, &tiny, Some(0)), pairs(&[]));
     }
 
     #[test]
