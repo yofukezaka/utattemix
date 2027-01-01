@@ -135,7 +135,7 @@ pub(super) fn section_lags(song: &BandEnvelope, vocal: &BandEnvelope, center: i6
   - 高い帯域に一定の 8000 Hz の音だけがある原曲と、子音のない声: `NotPlaced` か、誤差 20 ms 以内
   - T6: 加工した声で、原曲だけ 31999 Hz、声だけ 31999 Hz は `LowSampleRate` で `low_band` が `None`。 両方 32000 Hz は違う理由か合う。 今の計算で合う声は 31999 Hz でも `Waveform`。 12 kHz から作り直した 48 kHz の加工した声は `NotPlaced` か、誤差 20 ms 以内
   - T7: 5 秒の加工した声は `NotPlaced` で、0 秒に合うと答えない。 ほとんど無音の声 (0.5 秒だけ声)、原曲の端に 1 秒だけかかる声でも落ちない。 音符を 3 つのまとまりに分け、ずれを −30、0、+30 ms (区間の数は 0 が真ん中になるように) にすると、答えは 0 の前後 20 ms
-  - T8: 新しい計算を通る音で、報告が減らず 1.0 で終わり、0.20、0.40、0.90、0.97 を通る。 0.05、0.15、0.30、0.60、0.93、0.98 で取り消すと `None`
+  - T8: 新しい計算を通る音で、報告が減らず 1.0 で終わり、0.20、0.50、0.80、0.95 を通る。 0.05、0.15、0.35、0.65、0.87、0.97 で取り消すと `None`
   - T9: 2 回の結果と、1 スレッド、4 スレッドの結果が、`to_bits` で同じ。 NaN、無限大、1e38、`f32::MIN` を含む 48 kHz の音で落ちず、有限の値だけが内訳に入る
 - [ ] **Step 9:** `align_original_vocal_with_details` に流れをつなぐ。 途中で「合わない」と決まったら、そこまでの内訳と理由を入れて 1.0 を報告する
 - [ ] **Step 10:** `cargo test -p vox-analysis`、`cargo test -p vox-core measure_song_alignment`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check`。 足したテストの時間の合計も報告する
