@@ -276,9 +276,9 @@ fn t1_undo_and_redo_keep_their_colors_without_history() {
 }
 
 #[test]
-fn t1_undo_and_redo_are_faded_once_during_a_drag() {
-    // 押せる条件は履歴の有無だけで、ドラッグの途中は理由を出さないだけである。 履歴のある側は通常の色のまま、
-    // ない側はドラッグの途中も 1 回だけ薄い
+fn t1_a_drag_does_not_change_the_colors_of_undo_and_redo() {
+    // 押せる条件は履歴の有無だけで、ドラッグの途中は理由を出さないだけである。 ドラッグの前、途中、後のどれでも、
+    // 履歴のある側は通常の色で、ない側は 1 回だけ薄い
     let mut fixture = Fixture::new("ib-t1b");
     fixture.load_wav("sine.wav", 44100, 100);
     without_pointer(&mut fixture);
@@ -286,12 +286,30 @@ fn t1_undo_and_redo_are_faded_once_during_a_drag() {
         ("元に戻すだけ", normal(), faded()),
         ("やり直すだけ", faded(), normal()),
     ] {
+        let assert_colors = |fixture: &Fixture, when: &str| {
+            assert_eq!(
+                look_of(fixture, "元に戻す"),
+                undo,
+                "{what}、{when}: 元に戻す"
+            );
+            assert_eq!(
+                look_of(fixture, "やり直す"),
+                redo,
+                "{what}、{when}: やり直す"
+            );
+        };
+        assert_colors(&fixture, "ドラッグの前");
+
         assert!(fixture.session_mut().begin_transaction());
         fixture.harness.run_steps(3);
         assert!(fixture.session().in_transaction(), "{what}: ドラッグの途中");
-        assert_eq!(look_of(&fixture, "元に戻す"), undo, "{what}: 元に戻す");
-        assert_eq!(look_of(&fixture, "やり直す"), redo, "{what}: やり直す");
+        assert_colors(&fixture, "ドラッグの途中");
+
         fixture.session_mut().commit_transaction();
+        fixture.harness.run_steps(3);
+        assert!(!fixture.session().in_transaction(), "{what}: ドラッグの後");
+        assert_colors(&fixture, "ドラッグの後");
+
         fixture.harness.key_press_modifiers(CTRL, Key::Z);
         fixture.harness.run_steps(3);
     }
