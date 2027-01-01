@@ -188,7 +188,7 @@ pub fn semitones_text(semitones: i32) -> String;
 
 **Files:**
 - Modify: `docs/spec.md`、`docs/tech-spec.md`、`docs/glossary.md`、`docs/design-system.md`
-- Create: `docs/adr/0068-key-difference-storage.md` (番号は、書く直前とマージの直前に、origin/main と未マージのブランチに重ならないか確かめる)
+- Create: `docs/adr/0069-key-difference-storage.md` (番号は、書く直前とマージの直前に、origin/main と未マージのブランチに重ならないか確かめる)
 
 - [ ] **Step 1:** design doc の `### 文書の更新` の f231 の欄の項目を 1 つずつ直す。 `spec.md` の ②-1 の段階の表は「キーの差の判定はまだない」を外す。 tech-spec の「新しい版」の例 (`project.json` の版が 12) は 13 に替え、版 12 の項目を版 11 の後に足す。 f230 の ADR 0066 の未測定の記述は、まだ変えない (Task 5)
 - [ ] **Step 2:** ADR に、自動の値を保存しない理由、手法が変わると自動の値も変わりうること、版を上げた理由、範囲の外の値を端に寄せない理由を書く。 形は ADR 0067 に合わせる
