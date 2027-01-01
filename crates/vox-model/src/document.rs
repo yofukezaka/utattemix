@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{
     AutoPitchRecord, Estimated, FrameCount, FrameOffset, KeyChoice, MusicalKey, Phrase, Seconds,
     SongKey, SongTempo, SourceHash, TempoMap, TempoOrigin, TempoSections, Track, TrackId, TrackKey,
-    TrackRole, VocalAnalysis,
+    TrackRole, TransposeSemitones, VocalAnalysis,
 };
 
 #[cfg(test)]
@@ -25,6 +25,8 @@ pub struct Document {
     tempo: SongTempo,
     /// 判定値を得たときに使ったカラオケ。
     analyzed_karaoke: Option<TrackId>,
+    /// 移調量の手の値。 自動の値は持たない。
+    transpose_semitones: Option<TransposeSemitones>,
 }
 
 impl Document {
@@ -36,12 +38,14 @@ impl Document {
             auto_pitch: None,
             tempo: SongTempo::default(),
             analyzed_karaoke: None,
+            transpose_semitones: None,
         }
     }
 
     /// 保存したプロジェクトを読み込むときの組み立て。 トラックの並びと次に振る識別子をそのまま持つ。
     /// 呼び出し側が、識別子が 1 以上で重ならないこと、`next_track_id` が最大の識別子より大きいことを確かめておく。
-    /// テンポの起点は使うカラオケ (なければ固定の 0 秒)、キー・テンポ・判定に使ったカラオケ・補正の記録は既定値にする。
+    /// テンポの起点は使うカラオケ (なければ固定の 0 秒)、キー・テンポ・判定に使ったカラオケ・補正の記録・移調量の手の値は
+    /// 既定値にする。
     pub fn from_parts(tracks: Vec<Arc<Track>>, next_track_id: TrackId) -> Document {
         let mut doc = Document {
             tracks,
@@ -139,6 +143,19 @@ impl Document {
     pub fn with_auto_pitch(&self, record: Option<AutoPitchRecord>) -> Document {
         Document {
             auto_pitch: record,
+            ..self.clone()
+        }
+    }
+
+    /// 移調量の手の値。 手で決めていなければ `None`。
+    pub fn transpose_semitones(&self) -> Option<TransposeSemitones> {
+        self.transpose_semitones
+    }
+
+    /// 移調量の手の値を `semitones` に置き換えた新しい版を返す。 トラックの `Arc` はすべて共有する。
+    pub fn with_transpose_semitones(&self, semitones: Option<TransposeSemitones>) -> Document {
+        Document {
+            transpose_semitones: semitones,
             ..self.clone()
         }
     }
@@ -264,12 +281,14 @@ impl Document {
             auto_pitch,
             tempo,
             analyzed_karaoke,
+            transpose_semitones,
         } = self;
         *next_track_id == other.next_track_id
             && *song_key == other.song_key
             && *auto_pitch == other.auto_pitch
             && *tempo == other.tempo
             && *analyzed_karaoke == other.analyzed_karaoke
+            && *transpose_semitones == other.transpose_semitones
             && tracks.len() == other.tracks.len()
             && tracks
                 .iter()
@@ -739,6 +758,7 @@ mod tests {
             .with_tempo(doc.tempo().clone())
             .with_analyzed_karaoke(doc.analyzed_karaoke())
             .with_auto_pitch(doc.auto_pitch().cloned())
+            .with_transpose_semitones(doc.transpose_semitones())
     }
 
     /// 2 番目のトラックを `edit` で変えて新しい `Arc` に置いた版 (ほかのトラックの `Arc` は共有する)。
@@ -1176,6 +1196,75 @@ mod tests {
         );
     }
 
+    // ---- 移調量の手の値 ----
+
+    fn semitones(value: i32) -> TransposeSemitones {
+        fixtures::expect_some(TransposeSemitones::new(value), "移調量")
+    }
+
+    #[test]
+    fn a_new_document_has_no_manual_transpose() {
+        assert_eq!(Document::new().transpose_semitones(), None);
+        let parts = Document::from_parts(Vec::new(), TrackId(1));
+        assert_eq!(parts.transpose_semitones(), None);
+    }
+
+    #[test]
+    fn with_transpose_semitones_changes_only_that_value() {
+        let base = rich_document();
+        let changed = base.with_transpose_semitones(Some(semitones(-3)));
+        assert_eq!(changed.transpose_semitones(), Some(semitones(-3)));
+        assert_eq!(
+            base.transpose_semitones(),
+            Some(semitones(5)),
+            "元の版は変わらない"
+        );
+        let (key, tempo, analyzed, auto_pitch, _) = top_level(&base);
+        assert_eq!(
+            top_level(&changed),
+            (key, tempo, analyzed, auto_pitch, Some(semitones(-3)))
+        );
+        assert_eq!(changed.next_track_id(), base.next_track_id());
+        assert_eq!(changed.tracks().len(), 3);
+        for (old, new) in base.tracks().iter().zip(changed.tracks()) {
+            assert!(Arc::ptr_eq(old, new));
+        }
+        assert_eq!(
+            changed.with_transpose_semitones(None).transpose_semitones(),
+            None
+        );
+        assert_eq!(changed.with_transpose_semitones(Some(semitones(5))), base);
+    }
+
+    #[test]
+    fn the_manual_transpose_survives_track_changes() {
+        let base = rich_document().with_transpose_semitones(Some(semitones(-3)));
+        let added = base.with_track_added(TrackRole::OriginalVocal, hash(4), "w".to_string());
+        let analyzed = fixtures::expect_some(
+            base.with_track_analysis(TrackId(1), Some(sample_analysis())),
+            "解析結果を置く",
+        );
+        for (label, doc) in [
+            ("追加", added),
+            ("解析", analyzed),
+            ("削除", removed(&base, 3)),
+            ("起点のカラオケの削除", removed(&base, 1)),
+        ] {
+            assert_eq!(doc.transpose_semitones(), Some(semitones(-3)), "{label}");
+        }
+    }
+
+    #[test]
+    fn same_content_is_false_when_the_manual_transpose_differs() {
+        let doc = analyzed_document();
+        let lowered = doc.with_transpose_semitones(Some(semitones(-3)));
+        assert_same_content_matches_eq(&doc, &lowered, false);
+        let zero = doc.with_transpose_semitones(Some(semitones(0)));
+        assert_same_content_matches_eq(&doc, &zero, false);
+        assert_same_content_matches_eq(&lowered, &zero, false);
+        assert_same_content_matches_eq(&lowered, &deep_copy(&lowered), true);
+    }
+
     /// 新しい項目のすべてに既定値でない値を置いた版。
     fn rich_document() -> Document {
         let doc = with_second_track_edited(&analyzed_document(), |track| {
@@ -1185,14 +1274,24 @@ mod tests {
         doc.with_song_key(two_layer_key())
             .with_tempo(two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0))
             .with_analyzed_karaoke(Some(TrackId(1)))
+            .with_transpose_semitones(Some(semitones(5)))
     }
 
-    fn top_level(doc: &Document) -> (SongKey, SongTempo, Option<TrackId>, Option<AutoPitchRecord>) {
+    type TopLevel = (
+        SongKey,
+        SongTempo,
+        Option<TrackId>,
+        Option<AutoPitchRecord>,
+        Option<TransposeSemitones>,
+    );
+
+    fn top_level(doc: &Document) -> TopLevel {
         (
             *doc.song_key(),
             doc.tempo().clone(),
             doc.analyzed_karaoke(),
             doc.auto_pitch().cloned(),
+            doc.transpose_semitones(),
         )
     }
 
@@ -1203,9 +1302,10 @@ mod tests {
         let tempo = two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0);
         let analyzed = Some(TrackId(1));
         let auto_pitch = Some(record());
+        let transpose = Some(semitones(5));
         assert_eq!(
             top_level(&base),
-            (key, tempo.clone(), analyzed, auto_pitch.clone())
+            (key, tempo.clone(), analyzed, auto_pitch.clone(), transpose)
         );
         let no_key = SongKey {
             manual: Some(KeyChoice::NoKey),
@@ -1214,7 +1314,13 @@ mod tests {
         let cases = [
             (
                 base.with_key(None),
-                (no_key, tempo.clone(), analyzed, auto_pitch.clone()),
+                (
+                    no_key,
+                    tempo.clone(),
+                    analyzed,
+                    auto_pitch.clone(),
+                    transpose,
+                ),
             ),
             (
                 base.with_song_key(SongKey::default()),
@@ -1223,17 +1329,27 @@ mod tests {
                     tempo.clone(),
                     analyzed,
                     auto_pitch.clone(),
+                    transpose,
                 ),
             ),
             (
                 base.with_tempo(SongTempo::default()),
-                (key, SongTempo::default(), analyzed, auto_pitch.clone()),
+                (
+                    key,
+                    SongTempo::default(),
+                    analyzed,
+                    auto_pitch.clone(),
+                    transpose,
+                ),
             ),
             (
                 base.with_analyzed_karaoke(None),
-                (key, tempo.clone(), None, auto_pitch.clone()),
+                (key, tempo.clone(), None, auto_pitch.clone(), transpose),
             ),
-            (base.with_auto_pitch(None), (key, tempo, analyzed, None)),
+            (
+                base.with_auto_pitch(None),
+                (key, tempo, analyzed, None, transpose),
+            ),
         ];
         for (doc, expected) in cases {
             assert_eq!(top_level(&doc), expected);

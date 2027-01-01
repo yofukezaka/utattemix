@@ -29,6 +29,7 @@ use crate::auto_correction::{
 };
 use crate::auto_correction_section::TIMING_STRENGTH_HINT;
 use crate::availability::{Availability, NOT_YET};
+use crate::guide_key_difference::KeyDifferencePress;
 use crate::guide_original_step::{OriginalStep, show_original_step};
 use crate::messages::shift_text;
 use crate::note_section::{SNAP_TO_BEAT_HINT, ScaleView, show_snap_unit_row};
@@ -533,6 +534,8 @@ pub struct GuideOutput {
     pub separation_requested: bool,
     /// ② の手順 1 の `音符に分ける` が押された (対象は使うお手本)。
     pub reference_analysis_requested: bool,
+    /// ② の手順 1 の、原曲とのキーの差の行で押されたもの。
+    pub key_difference: Option<KeyDifferencePress>,
 }
 
 /// `show` が読む、ガイドに出す値。
@@ -606,7 +609,7 @@ pub struct CorrectionView<'a> {
 /// `MIX 音源を書き出す…` が押されたら `export_requested`、`フォルダを開く` が押されたら `open_export_folder` が真になる。
 /// ② の手順 1 は `view.original` の値を出し (`show_original_step`)、`読み込む…` が押されたら
 /// `original_load_requested`、`ボーカルを分離する` が押されたら `separation_requested`、`音符に分ける` が押されたら
-/// `reference_analysis_requested` が真になる。
+/// `reference_analysis_requested` が真になる。 キーの差の行で押されたものは `key_difference` に返す。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -644,6 +647,7 @@ pub fn show(
     let mut original_load_pressed = false;
     let mut separate_pressed = false;
     let mut reference_pressed = false;
+    let mut key_difference_press = None;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     let scroll_rect = Rect::from_min_max(
         Pos2::new((rect.left() + HANDLE_WIDTH).min(rect.right()), rect.top()),
@@ -717,6 +721,7 @@ pub fn show(
                                 original_load_pressed |= pressed.load;
                                 separate_pressed |= pressed.separate;
                                 reference_pressed |= pressed.analyze;
+                                key_difference_press = pressed.key_difference;
                             }
                             GuideStepKind::Export => {
                                 let (export, folder) = show_export_step(ui, step, &export);
@@ -745,6 +750,7 @@ pub fn show(
         original_load_requested: original_load_pressed,
         separation_requested: separate_pressed,
         reference_analysis_requested: reference_pressed,
+        key_difference: key_difference_press,
     }
 }
 

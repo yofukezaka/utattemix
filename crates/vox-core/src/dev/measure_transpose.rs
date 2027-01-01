@@ -88,6 +88,7 @@ fn report_lines(
     let TransposeEstimate::Estimated {
         semitones,
         confident,
+        rival: _,
     } = details.estimate
     else {
         lines.push("推定した移調量: 推定できない".to_string());
@@ -173,6 +174,7 @@ mod tests {
             estimate: TransposeEstimate::Estimated {
                 semitones,
                 confident,
+                rival: None,
             },
             candidates,
             median_difference: Some(Cents(median_difference)),

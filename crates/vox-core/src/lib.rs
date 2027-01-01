@@ -37,6 +37,9 @@ mod correction_plan;
 mod correction_plan_tests;
 #[doc(hidden)]
 pub mod dev;
+mod effective_transpose;
+#[cfg(test)]
+mod effective_transpose_tests;
 mod export_audio;
 #[cfg(test)]
 mod export_audio_tests;
@@ -239,6 +242,7 @@ pub use compare::CompareTarget;
 pub use correction_plan::{
     CorrectionPlan, OverwritePlan, TimingSettings, TimingStatus, TrackTimingResult,
 };
+pub use effective_transpose::{EffectiveRival, EffectiveTranspose};
 pub use export_job::{ExistingDest, ExportFailure, StartExportError};
 pub use export_request::{
     ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,
@@ -324,8 +328,8 @@ pub use vox_model::{
     Seconds, SeparationModel, SnapUnit, SongKey, SongTempo, Source, SourceFrame, SourceHash,
     SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeMap, TimeSignature,
     TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
-    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
-    corrected_center, correction_target, pitch_target_centers, separation_model,
+    TrackTimebase, TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment,
+    VocalAnalysis, corrected_center, correction_target, pitch_target_centers, separation_model,
     track_name_from_file_name,
 };
 // vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない

@@ -17,9 +17,9 @@ use vox_io::{
 
 use vox_engine::{EngineConfig, FakeOutput, fake_device};
 use vox_model::{
-    AnalysisHash, Cents, ExpressionTag, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase,
-    SEPARATION_MODELS, Source, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
-    VocalAnalysis,
+    AnalysisHash, Cents, ExpressionTag, FrameCount, GeneratedFrom, Layered, Note, NoteId,
+    OutputSpan, Phrase, SEPARATION_MODELS, Source, SourceFrame, SourceHash, SourceRange,
+    TimingLayers, TrackFrame, VocalAnalysis,
 };
 use vox_testkit::wav_pcm16;
 
@@ -214,35 +214,60 @@ pub(crate) struct TestRegistry {
     _tmp: TempDir,
 }
 
+/// ハッシュ `[byte; 32]`、モノラル、すべて 0.0 の、分離の印のないソースと、登録に要るサンプルとピーク。
+/// サンプルのファイルは `tmp` に書く。
+pub(crate) fn silent_source(
+    tmp: &TempDir,
+    byte: u8,
+    sample_rate: u32,
+    frames: u64,
+) -> (Source, PcmMap, WaveformPeaks) {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"VOXPCM02");
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&frames.to_le_bytes());
+    bytes.extend_from_slice(&[0; 8]);
+    bytes.resize(32 + frames as usize * 4, 0);
+    let path = tmp.write(&format!("source-{byte}.pcm"), &bytes);
+    let pcm = PcmMap::open(&path).expect("PCM のキャッシュファイルを開ける");
+    let peaks = WaveformPeaks::build(pcm.samples(), 1, &Silent).expect("ピークを作れる");
+    let source = Source {
+        hash: SourceHash([byte; 32]),
+        path,
+        sample_rate,
+        channels: 1,
+        frames: FrameCount(frames),
+        generated: None,
+    };
+    (source, pcm, peaks)
+}
+
+/// 登録済みの音源 `byte` に、分離の印を直に付ける (版は変えない)。
+pub(crate) fn mark_source(registry: &mut SourceRegistry, byte: u8) {
+    let mut source = registry
+        .get(&SourceHash([byte; 32]))
+        .expect("登録済み")
+        .clone();
+    // 登録済みのサンプルはメモリマップ中なので、同じファイルを開き直す
+    let pcm = PcmMap::open(&source.path).expect("PCM のキャッシュファイルを開ける");
+    let peaks = WaveformPeaks::build(pcm.samples(), 1, &Silent).expect("ピークを作れる");
+    source.generated = Some(GeneratedFrom {
+        from: SourceHash([99; 32]),
+        model: "test-model".to_string(),
+    });
+    registry.adopt_generated(source, pcm, peaks);
+}
+
 /// ハッシュ `[byte; 32]`、モノラル、すべて 0.0 のソースを登録した登録簿。
 /// `sources` の各要素は `(ハッシュの値, サンプルレート, フレーム数)`。
 pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegistry {
     let tmp = TempDir::new(label);
     let mut registry = SourceRegistry::new();
     for &(byte, sample_rate, frames) in sources {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"VOXPCM02");
-        bytes.extend_from_slice(&sample_rate.to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&[0, 0]);
-        bytes.extend_from_slice(&frames.to_le_bytes());
-        bytes.extend_from_slice(&[0; 8]);
-        bytes.resize(32 + frames as usize * 4, 0);
-        let path = tmp.write(&format!("source-{byte}.pcm"), &bytes);
-        let pcm = PcmMap::open(&path).expect("PCM のキャッシュファイルを開ける");
-        let peaks = WaveformPeaks::build(pcm.samples(), 1, &Silent).expect("ピークを作れる");
-        registry.register(
-            Source {
-                hash: SourceHash([byte; 32]),
-                path,
-                sample_rate,
-                channels: 1,
-                frames: FrameCount(frames),
-                generated: None,
-            },
-            pcm,
-            peaks,
-        );
+        let (source, pcm, peaks) = silent_source(&tmp, byte, sample_rate, frames);
+        registry.register(source, pcm, peaks);
     }
     TestRegistry {
         registry,

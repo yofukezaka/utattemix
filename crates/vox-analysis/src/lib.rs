@@ -51,7 +51,7 @@ pub use song_alignment::{
 };
 pub use tempo::{TempoAnalysis, analyze_tempo};
 pub use transpose::{
-    TransposeCandidate, TransposeDetails, TransposeEstimate, TransposeNote,
+    TransposeCandidate, TransposeDetails, TransposeEstimate, TransposeNote, TransposeRival,
     estimate_transpose_semitones, estimate_transpose_semitones_with_details,
 };
 pub use vocal::{AnalyzedNote, METHOD_VERSION, VocalAnalysisOutput, analyze_vocal, modulation};

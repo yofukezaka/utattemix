@@ -956,8 +956,8 @@ fn e9_a_saved_project_plays_the_same() {
     // 切り替えの仕組みは保存する内容を持たないので、保存する版はアプリの今の版
     let json = std::fs::read(dir.join("project.json")).expect("project.json");
     let json: serde_json::Value = serde_json::from_slice(&json).expect("JSON");
-    assert_eq!(json["schema_version"], 11);
-    assert_eq!(vox_io::project::Migrations::default().current_version(), 11);
+    assert_eq!(json["schema_version"], 12);
+    assert_eq!(vox_io::project::Migrations::default().current_version(), 12);
 
     // 結果のキャッシュを持たない別のセッションで開く
     let other_tmp = TempDir::new("timed-switch");
