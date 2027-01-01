@@ -2076,14 +2076,36 @@ impl Scene {
     /// 保存してから自動保存の書き込みを止め、閉じる要求を出して、終了の待ちにする。
     pub(super) fn stop_the_shutdown(&mut self, fs: &Arc<ScriptAutosaveFs>) -> Arc<StopHandle> {
         self.save_as("p");
+        self.stop_the_saved_shutdown(fs)
+    }
+
+    /// `stop_the_shutdown` の、保存より後の部分。 ポインターの操作をしないので、部品を押したまま呼べる。
+    pub(super) fn stop_the_saved_shutdown(
+        &mut self,
+        fs: &Arc<ScriptAutosaveFs>,
+    ) -> Arc<StopHandle> {
         let stop = self.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
-        self.clock.set(s(60));
+        self.advance_a_minute();
         self.harness.step();
         stop.wait_arrived();
         self.push_close();
         self.harness.run_steps(3);
         assert!(self.app().shutting_down_for_test(), "終了の待ち");
         stop
+    }
+
+    /// 自動保存の時刻を 60 秒進める。
+    fn advance_a_minute(&self) {
+        self.clock.set(self.clock.monotonic_ns() + s(60));
+    }
+
+    /// 自動保存の書き込みを 1 回終わらせる。
+    pub(super) fn autosave_once(&mut self) {
+        let count = self.session().autosave_count();
+        self.advance_a_minute();
+        self.step_until("自動保存が終わらない", move |f| {
+            f.session().autosave_count() > count && !f.session().autosave_in_flight()
+        });
     }
 
     /// 無効の「ボーカルを分離し直す」を押す (押しても何も起きない)。
