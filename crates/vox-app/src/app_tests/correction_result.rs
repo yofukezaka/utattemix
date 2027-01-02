@@ -771,7 +771,7 @@ impl Fixture {
     }
 
     /// 右の領域の左上から測った (x, y) へポインターを置いたあとの文。
-    fn hover_texts_at(&mut self, x: f32, y: f32) -> Vec<String> {
+    pub(super) fn hover_texts_at(&mut self, x: f32, y: f32) -> Vec<String> {
         let pos = self.vocal_pos(x, y);
         self.hover(pos);
         self.hover_texts()

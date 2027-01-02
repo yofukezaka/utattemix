@@ -8,6 +8,7 @@ mod estimated;
 mod grid;
 mod hex;
 mod key;
+mod note_matches;
 mod pitch_correction;
 mod pitch_marks;
 mod pitch_target;
@@ -37,6 +38,7 @@ pub use grid::{
     BeatResolution, Grid, GridBeat, GridPosition, ResolutionLine, ResolutionLines, SnapUnit,
 };
 pub use key::{KeyMode, MusicalKey};
+pub use note_matches::{NoteMatch, NoteMatches};
 pub use pitch_correction::{corrected_center, correction_target};
 pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use pitch_target::pitch_target_centers;

@@ -509,7 +509,15 @@ fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<Cur
     CurveOverride::new(spans, src).map(Some)
 }
 
-/// `notes` の中の、接して並ぶ音符の列を 1 つずつにまとめた解析結果。
+/// `merge_notes` の結果。
+#[derive(Debug, PartialEq)]
+pub(crate) struct MergedNotes {
+    pub analysis: VocalAnalysis,
+    /// まとめた範囲ごとの識別子 (前から順)。 先頭が、残る音符。
+    pub groups: Vec<Vec<NoteId>>,
+}
+
+/// `notes` の中の、接して並ぶ音符の列を 1 つずつにまとめた解析結果と、まとめた範囲。
 ///
 /// 列は `merge_runs` のもの。 `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。
 /// 先頭の識別子が `timings` にある列は丸ごとまとめ、ない列は `timing.manual` を持つ音符で切って、残りの 2 つ以上の
@@ -527,7 +535,7 @@ pub(crate) fn merge_notes(
     timings: &[(NoteId, OutputSpan)],
     quantizes: &[(NoteId, Option<OutputSpan>)],
     settled: &[(NoteId, Option<OutputSpan>)],
-) -> Option<VocalAnalysis> {
+) -> Option<MergedNotes> {
     let mut values = timing_map(timings)?;
     let mut quantizes = quantize_map(quantizes)?;
     let flat = flat_notes(analysis);
@@ -629,15 +637,23 @@ pub(crate) fn merge_notes(
             phrases.push(Arc::clone(&analysis.phrases[first]));
         }
     }
-    let touched = groups
+    let groups: Vec<Vec<NoteId>> = groups
         .iter()
-        .flat_map(|(range, _)| &flat[range.clone()])
-        .map(|(_, note)| note.id)
+        .map(|(range, _)| {
+            flat[range.clone()]
+                .iter()
+                .map(|(_, note)| note.id)
+                .collect()
+        })
         .collect();
+    let touched = groups.iter().flatten().copied().collect();
     settle_untouched(&mut phrases, settled, &touched)?;
-    Some(VocalAnalysis {
-        phrases,
-        ..analysis.clone()
+    Some(MergedNotes {
+        analysis: VocalAnalysis {
+            phrases,
+            ..analysis.clone()
+        },
+        groups,
     })
 }
 
@@ -825,7 +841,7 @@ mod tests {
             &[],
         );
         assert!(merged.is_some());
-        let notes = merged.unwrap().phrases[0].notes().to_vec();
+        let notes = merged.unwrap().analysis.phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 1);
         // (0.2 × 1000 + 0.6 × 3000) / 4000 = 0.5
         assert!(
@@ -909,7 +925,8 @@ mod tests {
         let selected = HashSet::from([NoteId(1), NoteId(2)]);
         assert_eq!(merge_notes(&analysis, &selected, &[], &[], &[]), None);
         let merged = merge_notes(&analysis, &selected, &[], &[(NoteId(1), None)], &[]);
-        assert_eq!(merged.as_ref().map(has_quantize), Some(vec![false, true]));
+        let quantized = merged.as_ref().map(|merged| has_quantize(&merged.analysis));
+        assert_eq!(quantized, Some(vec![false, true]));
     }
 
     #[test]

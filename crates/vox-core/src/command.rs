@@ -6,13 +6,17 @@ use std::sync::Arc;
 use vox_analysis::AnalyzedNote;
 use vox_model::{
     AnalysisHash, Cents, Document, FrameCount, FrameOffset, KeyChoice, MusicalKey, Note, NoteId,
-    OutputSpan, PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections,
-    TimeSignature, TimingRecord, Track, TrackId, TrackKey, TrackRole, TransposeSemitones,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    NoteMatches, OutputSpan, PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash,
+    TempoSections, TimeSignature, TimingRecord, Track, TrackId, TrackKey, TrackRole,
+    TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
+use crate::note_matches::{
+    NoteMatchTarget, matched_notes, merge_matches, plan_note_matches, reset_note_matches,
+    split_matches,
+};
 use crate::original_group::{add_track, is_prepared_original_vocal, move_group, original_group};
 use crate::originals_placement::{OriginalsPlacement, place_originals};
 use crate::pitch_correction::{self, ManualEdits, PitchStrength};
@@ -131,7 +135,9 @@ pub enum Command {
     },
     /// ボーカルの解析の結果を、トラックの解析結果に反映する。 `source` はジョブを始めたときのトラックのソース
     /// (今のトラックのソースと違えば拒む)。 `frames` はセッションに加えた解析のフレームの値のハッシュ。
-    /// 音符は、今の解析結果の手で直した値を持つフレーズを残して合わせる (解析し直す)。
+    /// 音符は、今の解析結果の、手で直した値を持つ音符か手の対応の行にある音符を含むフレーズを残して合わせる
+    /// (解析し直す)。 手の対応の行は、このトラックの表の音符と、ほかのトラックの表でこのトラックを指す行の相手で、
+    /// 今は効かない行も数える。 行は変えない。
     /// 残すフレーズでも、描いたカーブを持たない音符の補正の値 (`center.auto`) と、すべての音符のタイミングの自動の値
     /// (`timing.quantize`) は消す。 この 2 つの自動の値が 1 つでも消えたら、
     /// 補正の記録の `reanalyzed` を真にする。 記録にこのトラックがなければこのトラックの今の有効なキー (`TrackKey::effective`)
@@ -154,6 +160,7 @@ pub enum Command {
         notes: Vec<NoteId>,
     },
     /// 音符を元音源時刻 `at` で 2 つに分ける。 前の音符は元の識別子、後ろの音符は新しい識別子を持つ。
+    /// 手の対応の行は、2 つの音符がどちらも同じものを持つ。
     /// `timings` は、できた 2 つの音符の開始位置と長さの手の値 (`timing.manual`) に書く値 (前、後ろの順)。
     /// `quantizes` は、できた 2 つの音符のタイミングの自動の値 (`timing.quantize`) に書く値 (前、後ろの順。 内側の
     /// `None` は自動の値なし)。
@@ -193,6 +200,8 @@ pub enum Command {
         settled: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// `notes` の中の、接して (間が 0 フレームで) 並ぶ音符の列を、先頭の音符の値で 1 つずつにまとめる。
+    /// 手の対応の行は、まとめる範囲ごと、お手本のトラックごとに決める。 相手のある行があれば、その相手の和集合を
+    /// 持つ。 なければ、範囲のすべての音符が「対応させない」のときだけ「対応させない」。 ほかは行なし。
     /// `timings` は (列の先頭の音符の識別子、まとめた音符の `timing.manual` に書く値)。 値を渡した列は丸ごとまとめる。
     /// 値を渡さない列は、開始位置・長さを手で変えた音符で切って、残りの 2 つ以上の列をまとめる。
     /// `quantizes` は (まとめる範囲の先頭の音符の識別子、まとめた音符の `timing.quantize` に書く値。 `None` は自動の
@@ -412,6 +421,18 @@ pub enum Command {
     AlignOriginals {
         placement: OriginalsPlacement,
     },
+    /// 歌ってみたボーカルの選んだ音符の、使うお手本への手の対応の行を `target` にする。 お手本は、適用のときの
+    /// `used_reference_vocal` で決まる。 決められないときは何も変えない (理由は、適用の前に `plan_note_matches` で分かる)。
+    SetNoteMatches {
+        track: TrackId,
+        notes: Vec<NoteId>,
+        target: NoteMatchTarget,
+    },
+    /// 歌ってみたボーカルの選んだ音符の、使うお手本への手の対応の行を消す。 ない音符が 1 つでもあれば何も変えない。
+    ResetNoteMatches {
+        track: TrackId,
+        notes: Vec<NoteId>,
+    },
 }
 
 impl Command {
@@ -419,8 +440,8 @@ impl Command {
     /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドと上書きの 2 つのコマンド、
     /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、移調量の手の値の 2 つのコマンド、判定の反映、
     /// トラックのキーの変更、開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動
-    /// (`AlignVocalOffset`)、分離の結果の反映 (`ApplySeparation`)、位置と対応を入れる (`AlignOriginals`) は `None`
-    /// (トランザクションが受けない)。
+    /// (`AlignVocalOffset`)、分離の結果の反映 (`ApplySeparation`)、位置と対応を入れる (`AlignOriginals`)、
+    /// 手の対応の 2 つのコマンドは `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -453,7 +474,9 @@ impl Command {
             | Command::ResetNoteTimings { .. }
             | Command::ResetNotesToAnalysis { .. }
             | Command::ApplySeparation { .. }
-            | Command::AlignOriginals { .. } => None,
+            | Command::AlignOriginals { .. }
+            | Command::SetNoteMatches { .. }
+            | Command::ResetNoteMatches { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -473,7 +496,8 @@ impl Command {
     }
 
     /// このコマンドで版が変わったときに、ステータス表示の歌い出しの結果の行を消すか。 ユーザーの操作は消し、
-    /// 読み込みと、解析・判定・探索・分離・位置合わせの反映では残す。 種類を足したら、どちらかをここで決める (すべての種類を並べる)。
+    /// 読み込みと、解析・判定・探索・分離・位置合わせの反映では残す。 手の対応の 2 つのコマンドは、歌い出しと
+    /// 位置合わせに関係しないので残す。 種類を足したら、どちらかをここで決める (すべての種類を並べる)。
     pub(crate) fn clears_alignment_reports(&self) -> bool {
         match self {
             Command::AddTrack { .. }
@@ -481,7 +505,9 @@ impl Command {
             | Command::ApplyKaraokeAnalysis { .. }
             | Command::AlignVocalOffset { .. }
             | Command::ApplySeparation { .. }
-            | Command::AlignOriginals { .. } => false,
+            | Command::AlignOriginals { .. }
+            | Command::SetNoteMatches { .. }
+            | Command::ResetNoteMatches { .. } => false,
             Command::RemoveTrack { .. }
             | Command::SetName { .. }
             | Command::SetVolume { .. }
@@ -573,6 +599,14 @@ impl Command {
             Command::SetVisible { track, visible } => change(doc, *track, |t| t.visible = *visible),
             Command::SetOffset { track, samples } => set_offset(doc, registry, *track, *samples),
             Command::AlignOriginals { placement } => place_originals(doc, registry, placement).ok(),
+            Command::SetNoteMatches {
+                track,
+                notes,
+                target,
+            } => plan_note_matches(doc, registry, *track, notes, target).ok(),
+            Command::ResetNoteMatches { track, notes } => {
+                reset_note_matches(doc, registry, *track, notes)
+            }
             Command::SetFollowsOriginal { track, on } => {
                 let target = doc.tracks().iter().find(|t| t.id == *track)?;
                 if !is_prepared_original_vocal(target, registry) {
@@ -604,7 +638,13 @@ impl Command {
                     return None;
                 }
                 let sample_rate = registry.get(source)?.sample_rate;
-                let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, sample_rate);
+                let merged = merge_analysis(
+                    target.analysis.as_ref(),
+                    notes,
+                    *frames,
+                    sample_rate,
+                    &matched_notes(doc, *track),
+                );
                 let replaced = doc.with_track_analysis(*track, Some(merged.analysis))?;
                 if merged.cleared_auto == 0 {
                     return Some(replaced);
@@ -639,9 +679,12 @@ impl Command {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
+                let back = analysis.next_note_id;
                 let edited =
                     note_edit::split_note(analysis, *note, *at, *timings, *quantizes, settled)?;
-                doc.with_track_analysis(*track, Some(edited))
+                replace_analysis_and_matches(doc, *track, edited, |matches| {
+                    split_matches(matches, *note, back)
+                })
             }
             Command::MoveNoteOnset {
                 track,
@@ -669,8 +712,10 @@ impl Command {
                 let notes = selected_note_set(analysis, notes)?;
                 // サンプルレートは使わない。 トラックの音源が登録簿になければ、何もしない
                 track_sample_rate(doc, registry, *track)?;
-                let edited = note_edit::merge_notes(analysis, &notes, timings, quantizes, settled)?;
-                doc.with_track_analysis(*track, Some(edited))
+                let merged = note_edit::merge_notes(analysis, &notes, timings, quantizes, settled)?;
+                replace_analysis_and_matches(doc, *track, merged.analysis, |matches| {
+                    merge_matches(matches, &merged.groups)
+                })
             }
             Command::SetNotesMuted {
                 track,
@@ -1132,13 +1177,31 @@ fn normalize_zero(value: f64) -> f64 {
 }
 
 /// 識別子 `id` のトラックに `edit` を施した新しい版を返す。 トラックがない、または変わらなければ `None`。
-fn change(doc: &Document, id: TrackId, edit: impl FnOnce(&mut Track)) -> Option<Document> {
+pub(crate) fn change(
+    doc: &Document,
+    id: TrackId,
+    edit: impl FnOnce(&mut Track),
+) -> Option<Document> {
     let old = doc.tracks().iter().find(|track| track.id == id)?;
     let mut new = (**old).clone();
     edit(&mut new);
     if new == **old {
         return None;
     }
+    doc.with_track_replaced(new)
+}
+
+/// トラック `id` の解析結果を `analysis` に、手の対応の表を `matches` が返す表にした版。 そのトラックがなければ `None`。
+fn replace_analysis_and_matches(
+    doc: &Document,
+    id: TrackId,
+    analysis: VocalAnalysis,
+    matches: impl FnOnce(&NoteMatches) -> NoteMatches,
+) -> Option<Document> {
+    let old = doc.tracks().iter().find(|track| track.id == id)?;
+    let mut new = (**old).clone();
+    new.note_matches = matches(&new.note_matches);
+    new.analysis = Some(analysis);
     doc.with_track_replaced(new)
 }
 

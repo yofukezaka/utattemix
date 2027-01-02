@@ -188,6 +188,7 @@ fn project_of(versions: usize, tracks: usize) -> (ProjectData, HistoryData) {
                 offset_by_hand: false,
                 follows_original: true,
                 key: TrackKey::default(),
+                note_matches: Default::default(),
                 analysis: None,
             })
         })

@@ -47,6 +47,7 @@ mod tests {
             offset_by_hand: false,
             follows_original: true,
             key: TrackKey::default(),
+            note_matches: Default::default(),
             analysis: None,
         }
     }

@@ -81,6 +81,9 @@ mod model_download_job;
 mod model_download_job_tests;
 mod model_transport;
 mod note_edit;
+mod note_matches;
+#[cfg(test)]
+mod note_matches_tests;
 #[cfg(test)]
 mod note_targets_tests;
 #[cfg(test)]
@@ -264,6 +267,7 @@ pub use job::{JobId, JobKind, JobStatus};
 pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
 pub use model_download_job::{ModelDownload, ModelDownloadFailure, ModelDownloadResult};
 pub use model_transport::{ModelTransport, TransportError, TransportResponse};
+pub use note_matches::{NoteMatchRefusal, NoteMatchTarget, plan_note_matches};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use original_group::{OriginalGroup, group_start, is_prepared_original_vocal, original_group};
 pub use original_time::{original_to_output, output_to_original};
@@ -338,14 +342,15 @@ pub use vox_model::{
     AlignmentOutcome, AnalysisFrames, AnalysisHash, AutoPitchRecord, BeatResolution, Cents,
     CurveOverride, CurveSpan, Document, Estimated, ExpressionTag, FrameClass, FrameCount,
     FrameOffset, Grid, GridBeat, GridPosition, KeyChoice, KeyMode, Layered, MusicalKey, Note,
-    NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
-    PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines, ResolvedNote, SEPARATION_MODELS,
-    Seconds, SeparationModel, SnapUnit, SongAlignmentFound, SongAlignmentRecord, SongKey, SongMap,
-    SongMapPoint, SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin,
-    TempoSection, TempoSections, TimeMap, TimeSignature, TimingLayers, TimingRecord, Track,
-    TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, TransposeSemitones,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis, corrected_center,
-    correction_target, pitch_target_centers, separation_model, track_name_from_file_name,
+    NoteId, NoteMatch, NoteMatches, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN,
+    PanelVisibility, Phrase, PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines,
+    ResolvedNote, SEPARATION_MODELS, Seconds, SeparationModel, SnapUnit, SongAlignmentFound,
+    SongAlignmentRecord, SongKey, SongMap, SongMapPoint, SongTempo, Source, SourceFrame,
+    SourceHash, SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeMap,
+    TimeSignature, TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId,
+    TrackKey, TrackRole, TrackTimebase, TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    ViewSettings, VocalAlignment, VocalAnalysis, corrected_center, correction_target,
+    pitch_target_centers, separation_model, track_name_from_file_name,
 };
 // vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
 #[cfg(any(test, feature = "test-hooks"))]

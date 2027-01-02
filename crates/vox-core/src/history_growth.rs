@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use vox_io::project::serialize_history;
 use vox_model::{
     AnalysisFrames, AnalysisHash, BeatResolution, Cents, ExpressionTag, FrameCount, FrameOffset,
-    Layered, Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, Source, SourceFrame,
-    SourceHash, TempoSection, TempoSections, TimingRecord, Track, TrackFrame, TrackId, TrackRole,
-    ViewSettings, VocalAnalysis,
+    Layered, Note, NoteId, NoteMatch, OutputSpan, Phrase, PitchMarks, PitchMarksHash, Source,
+    SourceFrame, SourceHash, TempoSection, TempoSections, TimingRecord, Track, TrackFrame, TrackId,
+    TrackRole, ViewSettings, VocalAnalysis,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -151,7 +151,8 @@ const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
 /// 要素のある `BTreeSet<ExpressionTag>` の葉のノードの見積もり (親のポインター 8 + 位置 2 + 長さ 2 + 鍵 11 を 8 バイトに切り上げ)。
 const TAGS_NODE_BYTES: usize = 24;
 
-/// `versions` の版が (共有を含めて) 届く `Document`・`Track`・`Phrase` を、`Arc` のポインターで重複を除いて数える。
+/// `versions` の版が (共有を含めて) 届く `Document`・`Track`・`Phrase` と手の対応の表を、`Arc` のポインターで重複を
+/// 除いて数える。 手の対応の表は行の列のポインターで重複を除き、空の表は数えない。
 /// それぞれ `size_of` と、持つ `Vec` などの要素の分を足す。 `Vec` の `capacity` は、公開の取り出し口が長さだけを返す
 /// もの (`Document::tracks`・`Phrase::notes`・`CurveOverride::spans`・`CurveSpan::points`) では長さで代える。
 /// 計測の筋書きで使う経路では、`Document::tracks`・`Phrase::notes`・`CurveSpan::points` の列の容量は長さと等しい
@@ -175,6 +176,11 @@ pub(crate) fn history_memory(versions: &[Arc<Document>]) -> MemoryTally {
             }
             tally.arcs += 1;
             tally.bytes += ARC_HEADER_BYTES + size_of::<Track>() + track.name.capacity();
+            let rows = track.note_matches.rows();
+            if !rows.is_empty() && seen.insert(rows.as_ptr() as usize) {
+                tally.arcs += 1;
+                tally.bytes += ARC_HEADER_BYTES + match_table_heap_bytes(rows);
+            }
             let Some(analysis) = &track.analysis else {
                 continue;
             };
@@ -189,6 +195,15 @@ pub(crate) fn history_memory(versions: &[Arc<Document>]) -> MemoryTally {
         }
     }
     tally
+}
+
+/// 手の対応の表の、行の列と行ごとの相手の列のヒープのバイト数。
+fn match_table_heap_bytes(rows: &[NoteMatch]) -> usize {
+    let partners: usize = rows
+        .iter()
+        .map(|row| size_of_val(row.partners.as_slice()))
+        .sum();
+    size_of::<Vec<NoteMatch>>() + size_of_val(rows) + partners
 }
 
 /// フレーズの音符の列と、音符が持つタグ・描いたカーブのヒープのバイト数。
@@ -838,7 +853,7 @@ pub(crate) fn run_scenario(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vox_model::{SongMap, SongMapPoint};
+    use vox_model::{NoteMatches, SongMap, SongMapPoint};
 
     const MAIN: TrackId = TrackId(2);
     const HARMONY: TrackId = TrackId(3);
@@ -919,6 +934,47 @@ mod tests {
         // 同じ Arc を 2 回並べても 1 回だけ数える
         let twice = history_memory(&[Arc::clone(&first), Arc::clone(&first)]);
         assert_eq!(twice, one);
+    }
+
+    /// `doc` のメインのボーカルを `edit` で変えて、新しい `Arc` に置いた版。
+    fn with_main_edited(doc: &Document, edit: impl FnOnce(&mut Track)) -> Arc<Document> {
+        let track = doc.tracks().iter().find(|track| track.id == MAIN_TRACK);
+        let mut track = Track::clone(track.expect("メインのボーカルがある"));
+        edit(&mut track);
+        Arc::new(doc.with_track_replaced(track).expect("置き換える"))
+    }
+
+    #[test]
+    fn history_memory_counts_a_shared_match_table_once() {
+        // 相手が 2 個の行と、0 個の行
+        let table = || {
+            let row = |note: u64, partners: Vec<NoteId>| NoteMatch {
+                note: NoteId(note),
+                reference: TrackId(9),
+                partners,
+            };
+            NoteMatches::new(vec![row(1, vec![NoteId(1), NoteId(2)]), row(2, Vec::new())])
+                .expect("表を作れる")
+        };
+        let base = growth_document();
+        let empty = with_main_edited(&base, |track| track.note_matches = NoteMatches::default());
+        let matched = with_main_edited(&base, |track| track.note_matches = table());
+        let without = history_memory(std::slice::from_ref(&empty));
+        assert_eq!(without.arcs, 1 + 3 + 120, "空の表は数えない");
+        let one = history_memory(std::slice::from_ref(&matched));
+        assert_eq!(one.arcs, without.arcs + 1);
+        // 64 bit で、表の `Arc` の見出し 16、行の列の `Vec` 24、行 40 が 2 つ、相手の識別子 8 が 2 つ
+        assert_eq!(one.bytes - without.bytes, 136);
+
+        // 音量だけを変えた版は表を共有するので、Document とトラックの 2 つだけを足す
+        let louder = with_main_edited(&matched, |track| track.volume_db = 3.0);
+        let shared = history_memory(&[Arc::clone(&matched), louder]);
+        assert_eq!(shared.arcs, one.arcs + 2);
+
+        // 値が同じでも、共有していない表は別々に数える
+        let rebuilt = with_main_edited(&matched, |track| track.note_matches = table());
+        let unshared = history_memory(&[Arc::clone(&matched), rebuilt]);
+        assert_eq!(unshared.arcs, one.arcs + 3);
     }
 
     #[test]

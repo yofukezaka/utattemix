@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use vox_engine::ExportBlock;
-use vox_model::{FrameOffset, Seconds, TrackId, TrackRole};
+use vox_model::{FrameOffset, NoteId, Seconds, TrackId, TrackRole, VocalAnalysis};
 use vox_render::{PhraseRenderInput, RenderedSegment, VoiceRenderer};
 use vox_testkit::{noise, wav_f32};
 
@@ -24,8 +24,8 @@ use crate::render_playback_tests::{
 use crate::test_support::{Capture, TempDir, config, load_and_wait, wait_idle};
 use crate::timed_playback_tests::{expected_timed, marked, moved, moved_b, show_and_wait};
 use crate::{
-    Command, CompareTarget, ExistingDest, ExportChannels, ExportFormat, ExportSettings, RateChoice,
-    Session,
+    Command, CompareTarget, ExistingDest, ExportChannels, ExportFormat, ExportSettings,
+    NoteMatchTarget, RateChoice, ReportOutcome, Session,
 };
 
 // ---- 治具 ----
@@ -895,6 +895,83 @@ fn t8_moving_the_group_does_not_change_the_export() {
 
     let after = exported(&mut session, &tmp, "after.wav");
     assert!(before == after, "書き出した WAV のバイト列が違う");
+}
+
+// ---- 手の対応 (#502) ----
+
+/// 版のトラックの開始位置。
+fn offsets_of(session: &Session) -> Vec<i64> {
+    let tracks = session.committed_document().tracks();
+    tracks.iter().map(|track| track.offset.0).collect()
+}
+
+/// 手の対応の 2 つのコマンドは、再生の音と書き出したファイルを変えず、音を作り直さない。 トラックの開始位置と、歌い出しの
+/// 結果の行も変えない。
+#[test]
+fn t13_the_hand_match_commands_change_no_sound() {
+    let tmp = TempDir::new("export-mix-matches");
+    let mut rig = marked(&tmp);
+    let own = rig.loaded.track;
+    // お手本のボーカルと、その解析結果
+    let path = tmp.write("reference.wav", &wav_f32(1, RATE, &[0.25; 1_000]));
+    load_and_wait(&mut rig.loaded.session, TrackRole::OriginalVocal, &path);
+    let document = rig.loaded.session.document();
+    let reference = document.tracks()[1].id;
+    let analysis = VocalAnalysis {
+        frames: rig.analysis,
+        phrases: phrases_with(|note| note),
+        next_note_id: NoteId(100),
+    };
+    let next = document.with_track_analysis(reference, Some(analysis));
+    rig.loaded
+        .session
+        .push_version_for_test(next.expect("トラックがある"));
+    // 音符 1 を +100 セント、音符 6 を 1200 フレーム長く
+    show_and_wait(
+        &mut rig,
+        phrases_with(|note| raise(1, 100.0)(moved(&[(6, 0, 1_200)])(note))),
+    );
+    apply_settings(&mut rig, 700);
+    rig.loaded
+        .session
+        .report_alignment_for_test(own, ReportOutcome::InPlace);
+
+    let played = rig.loaded.play_from_the_start(100, 700);
+    let written = exported(&mut rig.loaded.session, &tmp, "before.wav");
+    let started = rig.started();
+    let reports = rig.loaded.session.alignment_reports().to_vec();
+    assert_eq!(reports.len(), 1, "前提");
+    assert_eq!(offsets_of(&rig.loaded.session), [700, 0], "前提");
+    assert!(started > 0, "前提: 直した音を作っている");
+
+    for command in [
+        Command::SetNoteMatches {
+            track: own,
+            notes: vec![NoteId(1), NoteId(2)],
+            target: NoteMatchTarget::Partners(vec![NoteId(3), NoteId(4)]),
+        },
+        Command::SetNoteMatches {
+            track: own,
+            notes: vec![NoteId(6)],
+            target: NoteMatchTarget::Unmatched,
+        },
+        Command::ResetNoteMatches {
+            track: own,
+            notes: vec![NoteId(1), NoteId(2), NoteId(6)],
+        },
+    ] {
+        let label = format!("{command:?}");
+        apply(&mut rig.loaded.session, command);
+        rig.wait_jobs_finished();
+
+        let session = &rig.loaded.session;
+        assert_eq!(session.alignment_reports(), reports, "{label}: 結果の行");
+        assert_eq!(offsets_of(session), [700, 0], "{label}: 開始位置");
+        assert_eq!(rig.started(), started, "{label}: レンダリングのジョブ");
+        assert_same_output(&rig.loaded.play_from_the_start(100, 700), &played, &label);
+        let after = exported(&mut rig.loaded.session, &tmp, "after.wav");
+        assert!(after == written, "{label}: 書き出した WAV のバイト列が違う");
+    }
 }
 
 /// 書き出した WAV のバイト列。

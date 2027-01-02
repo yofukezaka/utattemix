@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use vox_model::{Phrase, SourceHash, TrackId};
+use vox_model::{NoteId, NoteMatch, Phrase, SourceHash, TrackId};
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
 use crate::analysis_job_tests::{release_and_wait_idle, rows, wait_started};
@@ -14,7 +14,8 @@ use crate::test_doubles::separation::FakeSeparator;
 use crate::test_estimator::GatedEstimator;
 use crate::test_support::{WAIT_LIMIT, load_track, wait_idle};
 use crate::{
-    Cents, Command, JobKind, Pyin, Session, SessionConfig, SessionEvent, TrackRole, VocalAnalysis,
+    Cents, Command, JobKind, NoteMatchTarget, Pyin, Session, SessionConfig, SessionEvent,
+    TrackRole, VocalAnalysis,
 };
 
 use vox_io::source_files::source_file_name;
@@ -162,6 +163,14 @@ fn assert_pitches(session: &Session, index: usize, expected: &[f64]) {
     }
 }
 
+/// 最後に commit した版の、`index` 番目のトラックの手の対応の行。
+fn rows_of(session: &Session, index: usize) -> Vec<NoteMatch> {
+    session.committed_document().tracks()[index]
+        .note_matches
+        .rows()
+        .to_vec()
+}
+
 fn analyze_row(name: &str) -> (JobKind, String) {
     (JobKind::Analyze, name.to_string())
 }
@@ -294,6 +303,43 @@ fn t3_separating_again_keeps_the_old_notes_until_the_new_result() {
     assert_eq!(after.phrases.len(), 2);
     assert_eq!(after.phrases[0], analysis.phrases[0]);
     assert_pitches(fx.session(), 1, &[6000.0, 7100.0]);
+}
+
+#[test]
+fn t3_separating_again_keeps_the_matched_note_of_the_reference_and_the_row() {
+    let mut fx = Fixture::new();
+    fx.separate_and_analyze();
+    load_track(
+        &mut fx.h.auto.rig.session,
+        &fx.h.auto.rig.tmp,
+        TrackRole::CoverVocal,
+        "cover.wav",
+        &wav_f32(1, 44100, &voice([5500.0, 5900.0])),
+    );
+    assert_eq!(wait_idle(fx.session()), []);
+    let (reference, cover) = (fx.id_of(1), fx.id_of(3));
+    let old = analyzed(fx.session(), 1);
+    assert_eq!(old.phrases.len(), 2);
+    assert!(fx.session().apply(Command::SetNoteMatches {
+        track: cover,
+        notes: vec![NoteId(1)],
+        target: NoteMatchTarget::Partners(vec![NoteId(1)]),
+    }));
+    let row = [NoteMatch {
+        note: NoteId(1),
+        reference,
+        partners: vec![NoteId(1)],
+    }];
+
+    fx.separate_again();
+
+    assert_eq!(rows_of(fx.session(), 3), row);
+    assert_eq!(fx.release(), []);
+    let after = analyzed(fx.session(), 1);
+    assert_eq!(after.phrases.len(), 2);
+    assert_eq!(after.phrases[0], old.phrases[0]);
+    assert_pitches(fx.session(), 1, &[6000.0, 7100.0]);
+    assert_eq!(rows_of(fx.session(), 3), row);
 }
 
 #[test]

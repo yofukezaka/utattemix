@@ -27,17 +27,17 @@ use crate::source_cleanup_tests::wait_cleanups;
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_doubles::stop::{StopHandle, StopSignal};
 use crate::test_support::{
-    Capture, L1_SAMPLES, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, long_wav,
+    Capture, L1_SAMPLES, TempDir, WAIT_LIMIT, base_note, config, l1_wav, load_and_wait, long_wav,
     panicking_hook, stopping_hook,
 };
 use crate::{
-    Command, FrameCount, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
-    ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent, TrackId, TrackRole,
-    ViewSettings,
+    Command, FrameCount, JobId, JobKind, Migrations, MissingKind, NoteMatchTarget, ObserverHook,
+    PanelVisibility, ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent,
+    TrackId, TrackRole, ViewSettings,
 };
 use vox_model::{
-    Document, FrameOffset, GeneratedFrom, SongAlignmentFound, SongAlignmentRecord, SongMap,
-    SongMapPoint, SourceHash, Track,
+    Document, FrameOffset, GeneratedFrom, NoteId, Phrase, SongAlignmentFound, SongAlignmentRecord,
+    SongMap, SongMapPoint, SourceHash, Track, VocalAnalysis,
 };
 use vox_testkit::{wav_f32, wav_pcm16};
 
@@ -503,6 +503,136 @@ fn t11_song_results_are_saved_for_the_songs_of_the_history_and_do_not_make_it_un
     assert!(rig.session.undo());
     assert_eq!(**rig.session.document(), before);
     assert_eq!(song_results(&rig.session, &records), stored);
+}
+
+// ---- 手の対応の保存 (#502) ----
+
+/// 手の対応の表の行。 (音符, お手本のトラック, 相手)。
+pub(crate) type MatchRow = (u64, u64, Vec<u64>);
+
+/// 歌ってみたボーカル (1 つ目のトラック) の手の対応の行。
+pub(crate) fn match_rows(session: &Session) -> Vec<MatchRow> {
+    let rows = session.document().tracks()[0].note_matches.rows();
+    rows.iter()
+        .map(|row| {
+            let partners = row.partners.iter().map(|id| id.0).collect();
+            (row.note.0, row.reference.0, partners)
+        })
+        .collect()
+}
+
+/// `match_by_hand` の版ごとの行。 最初の版は行がなく、相手が 1 つ、2 つ (1 つ目と同じ相手を含む)、0 個
+/// (「対応させない」) の行を 1 つずつ足す。
+pub(crate) fn hand_match_versions() -> [Vec<MatchRow>; 4] {
+    let one = (1, 2, vec![1]);
+    let two = (2, 2, vec![1, 2]);
+    let unmatched = (3, 2, vec![]);
+    [
+        vec![],
+        vec![one.clone()],
+        vec![one.clone(), two.clone()],
+        vec![one, two, unmatched],
+    ]
+}
+
+/// `rig` に歌ってみたボーカルとお手本のボーカル (どちらも解析結果の音符 1〜4) を読み込み、その状態を最初の版にして、
+/// 手の対応を 3 回決める (`hand_match_versions`)。
+pub(crate) fn match_by_hand(rig: &mut Rig) {
+    let (_, own) = rig.add_file("own.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+    let path = rig
+        .tmp
+        .write("reference.wav", &wav_f32(1, 48000, &[0.5; 48000]));
+    load_and_wait(&mut rig.session, TrackRole::OriginalVocal, &path);
+    rig.session.insert_analysis_frames(f030::frames_of(f030::F));
+    let phrases: Vec<Arc<Phrase>> = [[1, 2], [3, 4]]
+        .into_iter()
+        .map(|ids| {
+            let notes = ids
+                .into_iter()
+                .map(|id| base_note(id, id * 1000, id * 1000 + 500))
+                .collect();
+            Arc::new(Phrase::new(notes).expect("フレーズ"))
+        })
+        .collect();
+    let mut document = (**rig.session.document()).clone();
+    let reference = document.tracks()[1].id;
+    for track in [own, reference] {
+        let analysis = VocalAnalysis {
+            frames: f030::hash_of(f030::F),
+            phrases: phrases.clone(),
+            next_note_id: NoteId(5),
+        };
+        document = document
+            .with_track_analysis(track, Some(analysis))
+            .expect("トラックがある");
+    }
+    rig.session.reset_for_test(document);
+    for (note, partners) in [(1, &[1][..]), (2, &[1, 2]), (3, &[])] {
+        let target = if partners.is_empty() {
+            NoteMatchTarget::Unmatched
+        } else {
+            NoteMatchTarget::Partners(partners.iter().copied().map(NoteId).collect())
+        };
+        assert!(rig.session.apply(Command::SetNoteMatches {
+            track: own,
+            notes: vec![NoteId(note)],
+            target,
+        }));
+    }
+    assert_eq!(match_rows(&rig.session), hand_match_versions()[3]);
+}
+
+#[test]
+fn t11_hand_matches_are_the_same_after_save_and_open_and_undo() {
+    let mut writer = Rig::new();
+    match_by_hand(&mut writer);
+    let dir = writer.dir("matches.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+    let stored = Arc::clone(writer.session.document());
+
+    let mut rig = Rig::new();
+    assert_eq!(project_events(&rig.open(&dir)), vec![opened(&dir)]);
+
+    let versions = hand_match_versions();
+    assert_eq!(match_rows(&rig.session), versions[3]);
+    assert_eq!(*rig.session.document(), stored);
+    for expected in versions[..3].iter().rev() {
+        assert!(rig.session.undo());
+        assert_eq!(&match_rows(&rig.session), expected);
+    }
+}
+
+#[test]
+fn t11_changing_only_the_hand_matches_makes_the_project_unsaved() {
+    let mut rig = Rig::new();
+    match_by_hand(&mut rig);
+    let dir = rig.dir("matches.voxproj");
+    assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+    assert!(!rig.session.is_dirty());
+
+    let track = TrackId(1);
+    for command in [
+        Command::SetNoteMatches {
+            track,
+            notes: vec![NoteId(4)],
+            target: NoteMatchTarget::Partners(vec![NoteId(3)]),
+        },
+        Command::SetNoteMatches {
+            track,
+            notes: vec![NoteId(1)],
+            target: NoteMatchTarget::Unmatched,
+        },
+        Command::ResetNoteMatches {
+            track,
+            notes: vec![NoteId(2)],
+        },
+    ] {
+        let label = format!("{command:?}");
+        assert!(rig.session.apply(command), "{label}");
+        assert!(rig.session.is_dirty(), "{label}");
+        assert!(rig.session.undo(), "{label}");
+        assert!(!rig.session.is_dirty(), "{label}: undo");
+    }
 }
 
 // ---- 保存: S1、S10、S5、S44、S24、S39 ----
@@ -1298,7 +1428,7 @@ fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
     rewrite_json(&s4, "project.json", |json| {
-        json["schema_version"] = 14.into()
+        json["schema_version"] = 15.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();
@@ -2612,11 +2742,11 @@ fn identity_migration(value: Value) -> Value {
     value
 }
 
-/// 既定の移行より 1 つ新しい版 (版 14) を持つ移行関数 (`project.json` と `history.bin` に 13 個ずつ。 既定の現在の版は 13)。
+/// 既定の移行より 1 つ新しい版 (版 15) を持つ移行関数 (`project.json` と `history.bin` に 14 個ずつ。 既定の現在の版は 14)。
 pub(crate) fn newer_than_default_migrations() -> Migrations {
     Migrations {
-        project: vec![identity_migration; 13],
-        history: vec![identity_migration; 13],
+        project: vec![identity_migration; 14],
+        history: vec![identity_migration; 14],
     }
 }
 
@@ -2637,7 +2767,7 @@ fn rewrite_version(dir: &Path, version: u32) {
 }
 
 #[test]
-fn p1_the_default_session_saves_schema_version_13_in_both_files() {
+fn p1_the_default_session_saves_schema_version_14_in_both_files() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
 
@@ -2645,15 +2775,15 @@ fn p1_the_default_session_saves_schema_version_13_in_both_files() {
 
     assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
     let dir = rig.dir("song.voxproj");
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], 13);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 14);
     assert_eq!(
         history_header(&dir),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 13, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
     );
 }
 
 #[test]
-fn p2_a_session_with_migrations_newer_than_the_default_saves_version_14_and_opens_it_again() {
+fn p2_a_session_with_migrations_newer_than_the_default_saves_version_15_and_opens_it_again() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2661,10 +2791,10 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_14_and_open
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    assert_eq!(read_json(&s4, "project.json")["schema_version"], 14);
+    assert_eq!(read_json(&s4, "project.json")["schema_version"], 15);
     assert_eq!(
         history_header(&s4),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 15, 0, 0, 0]
     );
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
@@ -2676,7 +2806,7 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_14_and_open
 }
 
 #[test]
-fn p2_version_13_is_migrated_and_version_15_is_newer() {
+fn p2_version_14_is_migrated_and_version_16_is_newer() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2684,7 +2814,7 @@ fn p2_version_13_is_migrated_and_version_15_is_newer() {
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    rewrite_version(&s4, 13);
+    rewrite_version(&s4, 14);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(project_events(&events), vec![opened(&s4)]);
@@ -2692,7 +2822,7 @@ fn p2_version_13_is_migrated_and_version_15_is_newer() {
     assert!(rig.session.undo());
     assert_eq!(rig.volume(), 2.0);
 
-    rewrite_version(&s4, 15);
+    rewrite_version(&s4, 16);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(
@@ -3209,8 +3339,8 @@ pub(crate) mod f030 {
         let dir = rig.dir("timing.voxproj");
         assert_eq!(rig.save(&dir), vec![saved(&dir)]);
 
-        assert_eq!(read_json(&dir, "project.json")["schema_version"], 13);
-        assert_eq!(history_header(&dir)[8..], [13, 0, 0, 0]);
+        assert_eq!(read_json(&dir, "project.json")["schema_version"], 14);
+        assert_eq!(history_header(&dir)[8..], [14, 0, 0, 0]);
         let reader = opened_in_new_session(&dir);
         assert_eq!(spans(&reader), written);
     }

@@ -25,9 +25,9 @@ use crate::project_tests::f030::{
 };
 use crate::project_tests::f033::{corrupt_last_byte, path_of};
 use crate::project_tests::{
-    Rig, RigOptions, generated_mark, generated_mark_json, history_header,
-    newer_than_default_migrations, read_json, registered_generated_mark, rewrite_json,
-    saved_generated_mark, song_project, song_results, write_generated_mark,
+    Rig, RigOptions, generated_mark, generated_mark_json, hand_match_versions, history_header,
+    match_by_hand, match_rows, newer_than_default_migrations, read_json, registered_generated_mark,
+    rewrite_json, saved_generated_mark, song_project, song_results, write_generated_mark,
 };
 use crate::test_doubles::autosave_fs::{Op, ScriptAutosaveFs};
 use crate::test_doubles::clock::FakeClock;
@@ -875,9 +875,9 @@ fn a_v1_autosave_session_recovers_like_a_v1_project() {
         assert_eq!(version.key(), None);
         assert_eq!(version.auto_pitch(), None);
     }
-    // 復旧の強制の自動保存は版 13 で書く
+    // 復旧の強制の自動保存は版 14 で書く
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 13);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 14);
     // Undo で前の版 (2 つ目のトラックの音量の変更の前) に戻る
     assert!(app.session().undo());
     assert_eq!(app.volumes(), vec![-3.0, 0.0]);
@@ -923,6 +923,30 @@ fn t7_recovery_drops_sources_only_the_old_document_used() {
     assert_eq!(recovery_events(&events), vec![recovered(Some(&song))]);
     assert_eq!(app.session().cached_render_sources(), HashSet::from([a, b]));
     assert_eq!(app.session().render_count(), rendered_before + 1);
+}
+
+#[test]
+fn t11_hand_matches_are_recovered_from_the_autosave_with_their_history() {
+    let mut rig = AutosaveRig::new();
+    match_by_hand(&mut rig.rig);
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let base = TempDir::new("recovery-matches");
+    let mut writer = Writer::from_rig(rig);
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    let versions = hand_match_versions();
+    assert_eq!(match_rows(app.session()), versions[3]);
+    for expected in versions[..3].iter().rev() {
+        assert!(app.session().undo());
+        assert_eq!(&match_rows(app.session()), expected);
+    }
 }
 
 #[test]
@@ -1094,7 +1118,7 @@ fn a17_a_newer_version_keeps_the_folder_and_proposes_the_next() {
     let older = writer.leftover(&root, "1000-42", 1000, None);
     let newer = writer.leftover(&root, "2000-42", 2000, None);
     rewrite_json(&newer, "project.json", |value| {
-        value["schema_version"] = json!(14);
+        value["schema_version"] = json!(15);
     });
     let before = snapshot(&newer);
     let mut app = App::start(base, vec![writer]);
@@ -1981,10 +2005,10 @@ fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
     // 強制の自動保存が 1 回書かれている (残ったセッションは版 1 で、移行を通ってから書き直される)
     assert_eq!(app.rig.count(), 1);
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 14);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 15);
     assert_eq!(
         history_header(&own),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 15, 0, 0, 0]
     );
 }
 
@@ -2167,11 +2191,11 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
     assert_eq!(rig.count(), 1);
     let mut writer = Writer { rig };
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
-    // 前提: 自動保存したファイルの版が 13 で、音符が描いたカーブと境界の印を持つ
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 13);
+    // 前提: 自動保存したファイルの版が 14 で、音符が描いたカーブと境界の印を持つ
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 14);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 13, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
     );
     let mut app = App::start(base, vec![writer]);
     let leftover = app.only();
@@ -2186,10 +2210,10 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
         app.session().document().tracks()[0].analysis,
         Some(curve_analysis())
     );
-    // 強制の自動保存が書き直した自分のフォルダにも、同じ値が版 13 の形で書かれている
+    // 強制の自動保存が書き直した自分のフォルダにも、同じ値が版 14 の形で書かれている
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 13);
+    assert_eq!(project["schema_version"], 14);
     let phrases = &project["document"]["tracks"][0]["analysis"]["phrases"];
     assert_eq!(
         phrases[0]["notes"][0]["curve_override"],
@@ -2331,7 +2355,7 @@ fn recovery_restores_key_auto_pitch_and_center_auto() {
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
     // 前提: 自動保存したファイルに、キーと補正の記録と `center.auto` が書かれている
     let project = read_json(&folder, "project.json");
-    assert_eq!(project["schema_version"], 13);
+    assert_eq!(project["schema_version"], 14);
     assert_eq!(
         project["document"]["key"],
         json!({ "detected": null, "manual": { "key": { "tonic": 11, "mode": "minor" } } })
@@ -2371,7 +2395,7 @@ fn recovery_restores_key_auto_pitch_and_center_auto() {
     // 強制の自動保存が書き直した自分のフォルダにも、同じ値が書かれている
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 13);
+    assert_eq!(project["schema_version"], 14);
     assert_eq!(
         project["document"]["key"],
         json!({ "detected": null, "manual": { "key": { "tonic": 11, "mode": "minor" } } })
@@ -2406,10 +2430,10 @@ fn a_v4_autosave_session_recovers_with_no_key_and_no_auto_pitch() {
         assert_eq!(version.key(), None);
         assert_eq!(version.auto_pitch(), None);
     }
-    // 強制の自動保存は版 13 で書く
+    // 強制の自動保存は版 14 で書く
     assert_eq!(
         read_json(&app.rig.folder(), "project.json")["schema_version"],
-        json!(13)
+        json!(14)
     );
 }
 
@@ -2897,10 +2921,10 @@ fn f046_p9_recovering_a_v2_autosave_session_starts_one_pitch_mark_job_per_pair()
             .started_job_count_for_test(JobKind::PitchMarks),
         2
     );
-    // 自動保存は版 13 で書く
+    // 自動保存は版 14 で書く
     assert_eq!(
         read_json(&app.rig.folder(), "project.json")["schema_version"],
-        json!(13)
+        json!(14)
     );
 }
 
@@ -3136,10 +3160,10 @@ fn f096_t12_recovering_a_v6_autosave_subtracts_the_offset_of_each_history_versio
         app.session().document().tracks()[0].analysis,
         Some(example_analysis_with_starts(5100, 14700, 14300))
     );
-    // 強制の自動保存が書き直した自分のフォルダは、版 13 で、読み替えた値を書く
+    // 強制の自動保存が書き直した自分のフォルダは、版 14 で、読み替えた値を書く
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 13);
+    assert_eq!(project["schema_version"], 14);
     let phrases = &project["document"]["tracks"][0]["analysis"]["phrases"];
     assert_eq!(phrases[0]["notes"][0]["timing"]["base"]["start"], 5100);
     assert_eq!(phrases[1]["notes"][0]["timing"]["base"]["start"], 14700);
@@ -3369,8 +3393,8 @@ fn n12_recovery_restores_quantizes_and_timing_records() {
     let mut writer = Writer { rig };
     let expected_history = writer.rig.session().history_parts();
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
-    // 前提: 自動保存は版 13 で書く
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 13);
+    // 前提: 自動保存は版 14 で書く
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 14);
     let mut app = App::start(base, vec![writer]);
     let leftover = app.only();
 
@@ -3516,9 +3540,9 @@ fn a_v9_autosave_without_generated_marks_recovers_with_the_originals_still_unmut
             (TrackRole::OriginalVocal, false, -6.0, -2400),
         ]
     );
-    // 強制の自動保存は版 13 で書き、印のない音源は `null` にする
+    // 強制の自動保存は版 14 で書き、印のない音源は `null` にする
     let project = read_json(&app.rig.folder(), "project.json");
-    assert_eq!(project["schema_version"], json!(13));
+    assert_eq!(project["schema_version"], json!(14));
     assert_eq!(project["sources"][0]["generated"], Value::Null);
     assert_eq!(project["sources"][1]["generated"], Value::Null);
     // 「元に戻す」も使える (最後の操作は 2 本目の開始位置)

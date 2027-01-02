@@ -1152,7 +1152,7 @@ impl Song {
             &layer(quantizes),
             &layer(settled),
         );
-        self.with_analysis(&edited.expect("適用できるコマンド"))
+        self.with_analysis(&edited.expect("適用できるコマンド").analysis)
     }
 }
 
