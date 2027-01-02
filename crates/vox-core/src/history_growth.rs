@@ -963,14 +963,8 @@ mod tests {
         assert_eq!(without.arcs, 1 + 3 + 120, "空の表は数えない");
         let one = history_memory(std::slice::from_ref(&matched));
         assert_eq!(one.arcs, without.arcs + 1);
-        // 表の `Arc` と行の列、行ごとの相手の列
-        assert_eq!(
-            one.bytes - without.bytes,
-            2 * size_of::<usize>()
-                + size_of::<Vec<NoteMatch>>()
-                + 2 * size_of::<NoteMatch>()
-                + 2 * size_of::<NoteId>()
-        );
+        // 64 bit で、表の `Arc` の見出し 16、行の列の `Vec` 24、行 40 が 2 つ、相手の識別子 8 が 2 つ
+        assert_eq!(one.bytes - without.bytes, 136);
 
         // 音量だけを変えた版は表を共有するので、Document とトラックの 2 つだけを足す
         let louder = with_main_edited(&matched, |track| track.volume_db = 3.0);

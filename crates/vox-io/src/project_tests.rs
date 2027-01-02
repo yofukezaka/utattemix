@@ -13344,9 +13344,7 @@ mod version_14 {
                 partners: partners.iter().copied().map(NoteId).collect(),
             })
             .collect();
-        let table = NoteMatches::new(rows);
-        assert!(table.is_some(), "表を作れる");
-        table.expect("表を作れる")
+        NoteMatches::new(rows).expect("表を作れる")
     }
 
     /// 歌ってみた (識別子 1。 解析結果を持ち、`table` を持つ) と、ほかの 4 つの役割のトラック (識別子 2〜5)。
