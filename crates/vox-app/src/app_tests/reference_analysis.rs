@@ -191,7 +191,7 @@ fn t6_without_an_original_vocal_the_reason_depends_on_the_original_mix_and_windo
 }
 
 /// `sources` をオリジナルボーカルとして順に読み込んだ (解析していない) プロジェクトを保存する。
-fn make_reference_project(tmp: &TempDir, sources: &[&Path]) -> PathBuf {
+pub(super) fn make_reference_project(tmp: &TempDir, sources: &[&Path]) -> PathBuf {
     let mut session = Session::new(SessionConfig {
         cache_dir: tmp.path().join("helper-cache"),
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
@@ -325,7 +325,7 @@ fn assert_drawn_notes(fixture: &Fixture, expected: &[[f32; 4]]) {
 }
 
 #[test]
-fn t7_selecting_an_analyzed_original_vocal_keeps_the_editor_target_and_adds_no_overlay() {
+fn t7_selecting_an_analyzed_original_vocal_keeps_the_editor_target_and_the_gray_overlay() {
     // 歌ってみたボーカルが 2 本ある (表示対象 A と、半透明の B) か、1 本もないか
     for covers in [2, 0] {
         let mut fixture = Fixture::new("f228-t7-editor");
@@ -356,6 +356,8 @@ fn t7_selecting_an_analyzed_original_vocal_keeps_the_editor_target_and_adds_no_o
 
         // オリジナルボーカルは 3.0〜4.0 秒の 5900 セント
         fixture.install_analysis_on(covers, vec![note(21, 144_000, 48000, 5900.0, 1.0)], None);
+        // 歌ってみたボーカルがなければ、お手本が初めて出て縦の位置が合うので、そろえ直す (f235)
+        fixture.scroll_vocal_to(SCROLL_NOTCHES);
         fixture.click_row(covers);
         assert_eq!(
             fixture.app().selected_track(),
@@ -365,6 +367,8 @@ fn t7_selecting_an_analyzed_original_vocal_keeps_the_editor_target_and_adds_no_o
 
         assert_drawn_notes(&fixture, expected_notes);
         assert_eq!(fixture.overlay_x_ranges(), expected_overlay, "{covers}");
+        // お手本の帯は、歌ってみたボーカルがなくても重ねる (f235)
+        fixture.assert_reference(&[[300.0, 52.5, 400.0, 68.5]], "お手本の帯");
     }
 }
 

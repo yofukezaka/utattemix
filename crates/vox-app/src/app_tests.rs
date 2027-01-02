@@ -98,6 +98,7 @@ mod project;
 mod recent;
 mod reference_analysis;
 mod reference_guide;
+mod reference_overlay;
 mod relink_slider_frame;
 mod remaining_text;
 mod return_button_guard;
@@ -145,7 +146,7 @@ use ui_actions::text_in;
 const COVER_VOCAL_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
 const KARAOKE_COLOR: Color32 = Color32::from_rgb(0x4F, 0xD1, 0xC5);
 const ORIGINAL_MIX_COLOR: Color32 = Color32::from_rgb(0xB7, 0x9C, 0xFF);
-const ORIGINAL_VOCAL_COLOR: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
+const ORIGINAL_VOCAL_COLOR: Color32 = Color32::from_rgb(0x72, 0x7E, 0xF4);
 const ORIGINAL_KARAOKE_COLOR: Color32 = Color32::from_rgb(0xB8, 0xD4, 0x5A);
 /// 5 つの役割の色 (波形を見つけるときに、どの役割の色でもよい場合に使う)。
 const ROLE_COLORS: [Color32; 5] = [

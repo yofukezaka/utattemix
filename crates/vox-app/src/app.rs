@@ -44,7 +44,9 @@ use crate::availability::Availability;
 use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::confirm_dialog::ManualOverwriteTarget;
-use crate::correction_result::{checked_notes, correction_applied, hover_text};
+use crate::correction_result::{
+    checked_notes, correction_applied, hover_text, reference_hover_text,
+};
 use crate::drop_hint;
 use crate::drop_queue::DropQueue;
 use crate::edit_tool::{self, CancelKind, ToolMachine};
@@ -70,6 +72,7 @@ use crate::note_select_tool::{NoteSelectTool, reference_note, selected_notes};
 use crate::os_features::{OsFeatures, SystemOsFeatures};
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::playback_paging::PagingInput;
+use crate::reference_overlay::{ReferenceOverlay, reference_overlay};
 use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
@@ -89,7 +92,7 @@ use crate::track_list::{self, TrackListAction, TrackListView, TrackVolumeSlider}
 use crate::track_time::TrackTime;
 use crate::usage_window::UsageWindow;
 use crate::version_window::VersionWindow;
-use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
+use crate::vocal_editor::{NotesToFit, VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
     self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
 };
@@ -1560,7 +1563,8 @@ impl VoxApp {
 
     /// 下段 (`lower_rect`) に、タブの見出しの行と、中身を描く。 「ボーカル編集」の右の領域は、タイムライン
     /// (`timeline_rect`) と同じ x の範囲にし、左の列 (トラック一覧と同じ幅。 隠していれば幅 0) と合わせて、
-    /// 表示対象があれば目盛り・音符・ピッチカーブなどを描く (`show_vocal_editor`)。 `lower_rect_name_only` は、
+    /// 表示対象か重ねるお手本があれば目盛り・音符などを描く (`show_vocal_editor`。 ピッチカーブなど、表示対象のものは、
+    /// 表示対象があるときだけ)。 `lower_rect_name_only` は、
     /// ステータス表示がプロジェクトの名前の行だけのときの下段の領域。
     fn show_lower_pane(
         &mut self,
@@ -1624,7 +1628,7 @@ impl VoxApp {
                 )
             })
             .filter(|keys| keys.width() > 0.0);
-        // 右の領域の背景は、音符の領域と欄の分まで 1 枚で塗る (表示対象がないときは、欄の分も今の背景のまま)
+        // 右の領域の背景は、音符の領域と欄の分まで 1 枚で塗る (表示対象も重ねるお手本もないときは、欄の分もこの背景のまま)
         let vocal_editor_region =
             vocal_editor_area.map(|area| loudness_graph.map_or(area, |graph| area.union(graph)));
         lower_pane::paint_content(ui, rects.content, vocal_editor_region);
@@ -1648,9 +1652,11 @@ impl VoxApp {
         self.layout.loudness_graph_keys = loudness_graph_keys;
     }
 
-    /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
+    /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) の音符の後ろに、重ねる条件を満たすお手本
+    /// (`reference_overlay`) の音符を重ねる。 表示対象もお手本もなければ、背景だけ (描かない)。 表示対象がなくてお手本が
+    /// あれば、左の列、段、小節と拍の線、お手本、再生位置、空の声の大きさの欄を描く。
     /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する
-    /// (`VocalEditorState::prepare`。 置き直すのは、差し替えの後と最初の音符だけ)。 置き直すときは
+    /// (`VocalEditorState::prepare`。 置き直すのは、差し替えの後と、自分の歌かお手本の最初の音符だけ)。 置き直すときは
     /// `centering_height` (ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さ) で合わせる。
     fn show_vocal_editor(
         &mut self,
@@ -1675,54 +1681,67 @@ impl VoxApp {
                 .flat_map(|analysis| analysis.phrases.iter())
                 .flat_map(|phrase| phrase.notes())
         };
+        let reference =
+            reference_overlay(&self.session, &document, self.vocal_editor.show_reference);
         self.vocal_editor.prepare(
             target,
             f64::from(area.height()),
             f64::from(centering_height),
-            notes().count(),
-            || notes().map(Note::effective_center).collect(),
+            NotesToFit {
+                count: notes().count(),
+                centers: || notes().map(Note::effective_center).collect(),
+            },
+            NotesToFit {
+                count: reference
+                    .as_ref()
+                    .map_or(0, |reference| reference.notes().count()),
+                centers: || {
+                    reference
+                        .as_ref()
+                        .map(ReferenceOverlay::centers)
+                        .unwrap_or_default()
+                },
+            },
         );
-        let Some(track) = track else {
+        if track.is_none() && reference.is_none() {
             return;
-        };
+        }
         let band = self.note_select.tool_mut().band();
         // 補正の済み (チェックを描くか。 ホバーの文の補正後の形も同じ値を使う)。 描くフレームごとに 1 回求める
-        let applied = correction_applied(&document, track.id);
+        let applied = track.is_some_and(|track| correction_applied(&document, track.id));
         // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
-        let source = self.session.registry().get(&track.source);
+        let source = track.and_then(|track| self.session.registry().get(&track.source));
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
-        let analysis_view =
-            analysis
-                .zip(source)
-                .zip(self.track_time(track))
-                .map(|((analysis, source), time)| AnalysisView {
-                    time,
-                    source_frames: source.frames,
-                    analysis,
-                    frames: frames.as_deref(),
-                });
+        let analysis_view = analysis
+            .zip(source)
+            .zip(track.and_then(|track| self.track_time(track)))
+            .map(|((analysis, source), time)| AnalysisView {
+                time,
+                source_frames: source.frames,
+                analysis,
+                frames: frames.as_deref(),
+            });
         let hover = analysis_view
             .as_ref()
             .map(|view| (view.analysis, view.time.clone()));
         let overlays = self.overlay_tracks(&document);
         // チェックを付ける音符。 補正の済みのときだけ、描くフレームごとに 1 回、目標の高さを求めて決める。
         // サンプルレートとキーは、補正のコマンドと同じく、音源の登録簿の値とトラックの有効なキー
-        let checked = analysis
-            .zip(source)
-            .filter(|_| applied)
-            .map(|(analysis, source)| {
+        let checked = track.zip(analysis).zip(source).filter(|_| applied).map(
+            |((track, analysis), source)| {
                 checked_notes(
                     analysis,
                     source.sample_rate,
                     track.key.effective(document.key()),
                 )
-            });
+            },
+        );
         // 音高のドラッグの間だけ、掴んだ音符の今の版の有効な中心音高 (左の列の枠)
         let key_frame = self
             .note_select
             .tool()
             .grabbed_note()
-            .filter(|(grabbed_track, _)| *grabbed_track == track.id)
+            .filter(|(grabbed_track, _)| Some(*grabbed_track) == target)
             .and_then(|(_, grabbed)| notes().find(|note| note.id == grabbed))
             .map(Note::effective_center);
         vocal_editor_view::paint(
@@ -1742,19 +1761,19 @@ impl VoxApp {
                 band,
                 checked: checked.as_ref(),
                 overlays: &overlays,
+                reference: reference.as_ref(),
                 key_frame,
                 onset_lines: self.onset_edit_active(),
                 snap_line: self
                     .note_select
                     .tool()
                     .timing_drag()
-                    .filter(|drag| drag.track == track.id)
+                    .filter(|drag| Some(drag.track) == target)
                     .and_then(|drag| drag.snap_line),
             },
         );
-        if let Some((analysis, time)) = hover {
-            self.show_hover_text(ui, area, analysis, &time, applied);
-        }
+        let hover = hover.as_ref().map(|(analysis, time)| (*analysis, time));
+        self.show_hover_text(ui, area, hover, reference.as_ref(), applied);
         self.show_drag_text(ui.ctx());
     }
 
@@ -1847,15 +1866,16 @@ impl VoxApp {
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
     /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
-    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) と手で決めた
-    /// 高さの有無で形が決まり、手で直した音符、タイミングの自動の値で開始が動いた音符、伸縮比が判定の範囲を外れた音符は
-    /// 行が増える (すべて当てはまれば 4 行)。
+    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 表示対象の音符 (`target` は解析結果と時刻の
+    /// 変換。 未解析なら `None`) に当たればその文を、当たらなければ、当たるお手本の音符の文を出す。 表示対象の文は
+    /// `applied` (補正の済み) と手で決めた高さの有無で形が決まり、手で直した音符、タイミングの自動の値で開始が動いた音符、
+    /// 伸縮比が判定の範囲を外れた音符は行が増える (すべて当てはまれば 4 行)。
     fn show_hover_text(
         &self,
         ui: &egui::Ui,
         area: Rect,
-        analysis: &VocalAnalysis,
-        time: &TrackTime,
+        target: Option<(&VocalAnalysis, &TrackTime)>,
+        reference: Option<&ReferenceOverlay<'_>>,
         applied: bool,
     ) {
         let ctx = ui.ctx();
@@ -1876,28 +1896,41 @@ impl VoxApp {
             time: &self.timeline.viewport,
             axis: &self.vocal_editor.axis,
         };
-        let rects: Vec<(NoteId, Rect)> = time
-            .placed_notes(analysis)
-            .map(|(note, resolved)| {
-                (
-                    note.id,
-                    vocal_editor_view::note_body_rect(&geometry, time, note, resolved.span),
-                )
-            })
-            .collect();
-        let Some(hovered) = vocal_editor_view::hovered_note(&rects, pointer) else {
-            return;
-        };
-        if let Some((note, resolved)) = time
-            .placed_notes(analysis)
-            .find(|(note, _)| note.id == hovered)
-        {
+        let target_text = target.and_then(|(analysis, time)| {
+            let rects: Vec<(NoteId, Rect)> = time
+                .placed_notes(analysis)
+                .map(|(note, resolved)| {
+                    (
+                        note.id,
+                        vocal_editor_view::note_body_rect(&geometry, time, note, resolved.span),
+                    )
+                })
+                .collect();
+            let hovered = vocal_editor_view::hovered_note(&rects, pointer)?;
+            let (note, resolved) = time
+                .placed_notes(analysis)
+                .find(|(note, _)| note.id == hovered)?;
             let stretch_warning = resolved.stretch.is_some_and(|stretch| stretch.out_of_range);
-            vocal_editor_view::paint_hover_text(
-                ctx,
-                pointer,
-                &hover_text(note, applied, time.sample_rate(), stretch_warning),
-            );
+            Some(hover_text(
+                note,
+                applied,
+                time.sample_rate(),
+                stretch_warning,
+            ))
+        });
+        let text = target_text.or_else(|| {
+            let reference = reference?;
+            let (note, _) = reference
+                .visible_bodies(&geometry)
+                .into_iter()
+                .rev()
+                .find(|(_, body)| body.contains(pointer))?;
+            Some(reference_hover_text(note, |cents| {
+                reference.placement.shifted(cents)
+            }))
+        });
+        if let Some(text) = text {
+            vocal_editor_view::paint_hover_text(ctx, pointer, &text);
         }
     }
 
@@ -2178,12 +2211,19 @@ impl VoxApp {
 
     /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める
     /// (`refresh_note_selection`)。 歌ってみたボーカルが 1 本もなければ、ボーカル編集の縦の表示位置を、次に音符が
-    /// 表示されたときに合わせ直す状態にする (`note_no_vocal`)。 描画の初めと、元に戻す・やり直すとトラックの削除の
+    /// 表示されたときに合わせ直す状態にする (`note_no_vocal`。 お手本の音符がその時点で出ていれば、お手本には合わせ直さない)。
+    /// あれば、あったことを知らせる (`note_vocal`)。 描画の初めと、元に戻す・やり直すとトラックの削除の
     /// 直後に呼ぶので、「ミキサー」のタブを出している間も、1 回の描画の中で 0 本を経て戻った場合も見逃さない。
     /// 歌ってみたボーカルが消える操作を足すときは、その直後にも呼ぶ。
     fn clear_stale_selection(&mut self) {
-        if vocal_editor_target(None, self.session.document()).is_none() {
-            self.vocal_editor.note_no_vocal();
+        let document = self.session.document();
+        if vocal_editor_target(None, document).is_none() {
+            let reference_shown =
+                reference_overlay(&self.session, document, self.vocal_editor.show_reference)
+                    .is_some_and(|reference| reference.notes().next().is_some());
+            self.vocal_editor.note_no_vocal(reference_shown);
+        } else {
+            self.vocal_editor.note_vocal();
         }
         if let Some(id) = self.selection.track
             && !self
