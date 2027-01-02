@@ -73,12 +73,12 @@ fn song(count: usize, cents: f64) -> VocalAnalysis {
     }
 }
 
-fn melody() -> VocalAnalysis {
+pub(super) fn melody() -> VocalAnalysis {
     song(24, 0.0)
 }
 
 /// 24 個の旋律の高さを `cents` 動かしたもの。
-fn shifted(cents: f64) -> VocalAnalysis {
+pub(super) fn shifted(cents: f64) -> VocalAnalysis {
     song(24, cents)
 }
 

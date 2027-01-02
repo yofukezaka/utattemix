@@ -1,10 +1,10 @@
-//! ボーカル編集の描画 (音高の目盛り、音高のドラッグ中の鍵盤の枠、段の背景、無声区間、ほかの歌ってみたボーカルの半透明の音符、音符、
-//! 手で直した線、目標の高さに合った音符のチェック、ピッチカーブ、再生位置、範囲のドラッグの四角、下端の声の大きさのグラフの欄) と、
+//! ボーカル編集の描画 (音高の目盛り、音高のドラッグ中の鍵盤の枠、段の背景、無声区間、お手本の音符、ほかの歌ってみたボーカルの
+//! 半透明の音符、音符、手で直した線、目標の高さに合った音符のチェック、ピッチカーブ、再生位置、範囲のドラッグの四角、下端の声の大きさのグラフの欄) と、
 //! 音符へのホバーの文。
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
 //! 左の列は、段の塗り・線・音名のあとに鍵盤の枠 (音高のドラッグの間だけ) を描く。
-//! 音符の領域の描く順は、段の背景、無声区間、小節と拍の線、半透明の音符 (表示対象でない歌ってみたボーカルのトラックごと・音符ごとに、塗り、輪郭)、
+//! 音符の領域の描く順は、段の背景、無声区間、小節と拍の線、お手本の音符 (音符ごとに、塗り、輪郭)、半透明の音符 (表示対象でない歌ってみたボーカルのトラックごと・音符ごとに、塗り、輪郭)、
 //! (表示対象の音符ごとに) 塗り、手で直した線、輪郭、チェック (補正をかけた後のトラックの、目標の高さに合った音符)、
 //! ピッチカーブ、音符の始まりの縦線 (「発音位置を直す」が効いている間だけ)、再生位置、範囲のドラッグの四角。 欄は、背景、
 //! グラフ、上端の線、再生位置の順。
@@ -18,12 +18,13 @@ use eframe::egui::{Stroke, StrokeKind};
 use eframe::emath::GuiRounding as _;
 use vox_core::{
     AnalysisFrames, Cents, FrameClass, FrameCount, FrameWindow, Note, NoteId, OutputSpan, Phrase,
-    Seconds, SourceFrame, SourceRange, TrackId, VocalAnalysis, phrase_render_ranges,
+    Seconds, SourceFrame, SourceRange, TrackId, TrackRole, VocalAnalysis, phrase_render_ranges,
     target_pitch_curve_window,
 };
 
 use crate::grid_lines::{GridLine, paint_lines};
 use crate::onset_line::{ONSET_LINE_WIDTH_PX, onset_line};
+use crate::reference_overlay::ReferenceOverlay;
 use crate::theme;
 use crate::time_axis::TimeAxis;
 use crate::track_time::TrackTime;
@@ -73,8 +74,7 @@ const WEAK_NOTE_FILL_ALPHA: u8 = 51;
 /// この値より小さい信頼度の音符は、薄い塗りと破線の輪郭にする。
 const WEAK_CONFIDENCE: f64 = 0.5;
 /// 選んだ音符の輪郭。 2 px の実線 (信頼度の低い音符も破線をやめる)。 色は、音符の橙 (`#FF9F45`) と対になる
-/// 明るい青 (`#5BB8FF`。 `theme::role_color` の元ボーカルの色と同じ値) で、音符の塗り・信頼度の低い音符の輪郭・
-/// ピッチカーブの薄い橙のどれとも見分けられる。
+/// 明るい青 (`#5BB8FF`) で、音符の塗り・信頼度の低い音符の輪郭・ピッチカーブの薄い橙のどれとも見分けられる。
 pub const SELECTED_NOTE_STROKE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
 const SELECTED_NOTE_STROKE_WIDTH: f32 = 2.0;
 /// 音高のドラッグ中に左の列へ描く枠の線の太さ (px)。 色は `SELECTED_NOTE_STROKE`。
@@ -186,7 +186,7 @@ pub struct VocalEditorView<'a> {
     pub show_curve: bool,
     /// 小節と拍の線。 タイムラインと同じ列 (x は右の領域の左端から)。
     pub grid_lines: &'a [GridLine],
-    /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
+    /// 表示対象の解析結果。 表示対象がないか未解析なら `None` (自分の音符、カーブ、声の大きさのグラフを描かない)。
     pub analysis: Option<AnalysisView<'a>>,
     /// 選んでいる音符の識別子 (表示対象のトラックのもの)。
     pub selected: &'a BTreeSet<NoteId>,
@@ -197,6 +197,8 @@ pub struct VocalEditorView<'a> {
     pub checked: Option<&'a HashSet<NoteId>>,
     /// 半透明の音符として重ねるトラック。 描く順 (後のものが前面)。 表示対象がないときは空。
     pub overlays: &'a [OverlayTrack<'a>],
+    /// 重ねるお手本。 重ねる条件を満たさなければ `None`。
+    pub reference: Option<&'a ReferenceOverlay<'a>>,
     /// 音高のドラッグの間、掴んだ音符の今の版の有効な中心音高。 左の列にこの音高を中心とする枠を描く。 ドラッグでないときは `None`。
     pub key_frame: Option<Cents>,
     /// 表示対象の音符の始まりに縦線 (`onset_line`) を描くか。 「発音位置を直す」が効いている間だけ真。
@@ -231,7 +233,7 @@ impl NoteGeometry<'_> {
     }
 }
 
-/// 表示対象があるときのボーカル編集を描く。
+/// ボーカル編集を描く。 表示対象か、重ねるお手本があるときに呼ぶ。
 pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     if let Some(keys) = view.keys {
         let painter = ui.painter().with_clip_rect(keys);
@@ -251,6 +253,7 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
         paint_unvoiced_bands(&painter, view.area, visible);
     }
     paint_lines(&painter, view.area, view.grid_lines);
+    paint_reference_notes(&painter, view);
     paint_overlay_notes(&painter, view);
     if let Some(analysis) = &view.analysis {
         paint_notes(&painter, view, analysis);
@@ -580,6 +583,36 @@ fn paint_loudness_graph(
     }
 }
 
+/// お手本の音符 (`view.reference`): 音符ごとに、オリジナルボーカルの役割の色の塗り (不透明度 0.62) と、同じ色の 1 px の
+/// 輪郭。 使わない (`muted`) 音符は描かない。 信頼度の低さと手で直したことは描き分けず、手で直した線・破線・チェックは
+/// 描かない。
+fn paint_reference_notes(painter: &Painter, view: &VocalEditorView<'_>) {
+    let Some(reference) = view.reference else {
+        return;
+    };
+    let color = theme::role_color(TrackRole::OriginalVocal);
+    let [red, green, blue, _] = color.to_array();
+    let fill = Color32::from_rgba_unmultiplied(red, green, blue, NOTE_FILL_ALPHA);
+    let outline = Stroke::new(NOTE_OUTLINE_WIDTH, color);
+    for (_, body) in reference.visible_bodies(&view.geometry()) {
+        if let Some(rect) = clip_body(view.area, body) {
+            paint_plain_note(painter, rect, fill, outline);
+        }
+    }
+}
+
+/// 飾りのない音符の帯: 塗り (輪郭なし) と、その上の輪郭 (`StrokeKind::Inside`)。
+fn paint_plain_note(painter: &Painter, rect: Rect, fill: Color32, outline: Stroke) {
+    let radius = CornerRadius::same(NOTE_RADIUS);
+    painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
+    painter.add(Shape::Rect(RectShape::stroke(
+        rect,
+        radius,
+        outline,
+        StrokeKind::Inside,
+    )));
+}
+
 /// 半透明の音符 (`view.overlays`): 描く順に、トラックごと、音符ごとに、塗り (輪郭なし)、1 px の輪郭 (`StrokeKind::Inside`) の順。
 /// 本体の形と位置は表示対象の音符と同じ (`note_rect`。 そのトラック自身の `TrackTime` と有効な中心音高)。 無音・信頼度の低さは描き分けず、
 /// 手で直した線・選択の枠・破線・チェックは描かない。
@@ -590,19 +623,12 @@ fn paint_overlay_notes(painter: &Painter, view: &VocalEditorView<'_>) {
         NOTE_OUTLINE_WIDTH,
         Color32::from_rgba_unmultiplied(red, green, blue, OVERLAY_NOTE_OUTLINE_ALPHA),
     );
-    let radius = CornerRadius::same(NOTE_RADIUS);
     for overlay in view.overlays {
         for (note, resolved) in overlay.time.placed_notes(overlay.analysis) {
             let Some(rect) = note_rect(view, &overlay.time, note, resolved.span) else {
                 continue;
             };
-            painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
-            painter.add(Shape::Rect(RectShape::stroke(
-                rect,
-                radius,
-                outline,
-                StrokeKind::Inside,
-            )));
+            paint_plain_note(painter, rect, fill, outline);
         }
     }
 }
@@ -881,9 +907,14 @@ pub fn note_body_rect(
     span: OutputSpan,
 ) -> Rect {
     let (start, end) = time.span_seconds(span);
+    body_rect(geometry, start, end, note.effective_center())
+}
+
+/// 画面の秒の `start`〜`end` と、中心の高さ `center` の、音符の本体の四角 (高さ 16 px)。 領域では切らない。
+pub fn body_rect(geometry: &NoteGeometry<'_>, start: Seconds, end: Seconds, center: Cents) -> Rect {
     let left = geometry.x(start);
     let right = geometry.x(end);
-    let center_y = geometry.area.top() + geometry.axis.cents_to_y(note.effective_center()) as f32;
+    let center_y = geometry.area.top() + geometry.axis.cents_to_y(center) as f32;
     Rect::from_min_max(
         Pos2::new(left, center_y - NOTE_HEIGHT / 2.0),
         Pos2::new(right, center_y + NOTE_HEIGHT / 2.0),
@@ -2049,6 +2080,7 @@ mod tests {
             band: None,
             checked: None,
             overlays: &[],
+            reference: None,
             key_frame: None,
             onset_lines: false,
             snap_line: None,

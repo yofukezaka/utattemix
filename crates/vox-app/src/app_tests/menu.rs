@@ -490,8 +490,9 @@ fn m2_view_menu_items() {
         ])
     );
     // 「ピッチカーブ」は f031 で有効になった (起動直後はチェックあり)。 「声の大きさ」は f056 で足した (起動直後はチェックあり)
-    assert_eq!(fixture.popup_disabled_labels(), ["お手本のピッチ"]);
-    assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::False));
+    // 「お手本のピッチ」は f235 で有効になった (起動直後はチェックあり)
+    assert_eq!(fixture.popup_disabled_labels(), Vec::<String>::new());
+    assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::True));
     assert_eq!(fixture.menu_checked("ピッチカーブ"), Some(Toggled::True));
     assert_eq!(fixture.menu_checked("声の大きさ"), Some(Toggled::True));
 
@@ -1158,7 +1159,7 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 2] = [("編集", "音符を分割"), ("表示", "お手本のピッチ")];
+const DISABLED_ITEMS: [(&str, &str); 1] = [("編集", "音符を分割")];
 
 /// 無効のサブメニューの親の項目と、押しても出てはいけない子の項目の名前。
 const DISABLED_SUBMENU_CHILDREN: [(&str, &[&str]); 0] = [];

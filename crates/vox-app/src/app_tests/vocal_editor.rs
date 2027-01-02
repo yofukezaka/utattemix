@@ -2020,9 +2020,9 @@ fn e10_the_pitch_curve_item_is_enabled_checked_and_toggles_the_curve() {
             .is_some_and(|node| !node.accesskit_node().is_disabled()),
         "「ピッチカーブ」は有効"
     );
-    // 「お手本のピッチ」は無効のまま
-    assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::False));
-    assert_eq!(fixture.popup_disabled_labels(), ["お手本のピッチ"]);
+    // 「お手本のピッチ」も有効で、起動直後はチェックあり
+    assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::True));
+    assert_eq!(fixture.popup_disabled_labels(), Vec::<String>::new());
     fixture.click_menu("表示");
 
     // 押すとカーブが消えてチェックが外れる

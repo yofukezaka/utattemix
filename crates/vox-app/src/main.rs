@@ -56,6 +56,7 @@ mod project_menu;
 mod range_edge;
 mod recent_menu;
 mod recovery_dialog;
+mod reference_overlay;
 mod return_button_guard;
 mod ruler;
 mod scale_slider;

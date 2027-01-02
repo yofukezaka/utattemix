@@ -121,7 +121,7 @@ pub fn role_color(role: TrackRole) -> Color32 {
         TrackRole::CoverVocal => Color32::from_rgb(0xFF, 0x9F, 0x45),
         TrackRole::Karaoke => Color32::from_rgb(0x4F, 0xD1, 0xC5),
         TrackRole::OriginalMix => Color32::from_rgb(0xB7, 0x9C, 0xFF),
-        TrackRole::OriginalVocal => Color32::from_rgb(0x5B, 0xB8, 0xFF),
+        TrackRole::OriginalVocal => Color32::from_rgb(0x72, 0x7E, 0xF4),
         TrackRole::OriginalKaraoke => Color32::from_rgb(0xB8, 0xD4, 0x5A),
     }
 }
@@ -327,7 +327,7 @@ mod tests {
         );
         assert_eq!(
             role_color(TrackRole::OriginalVocal),
-            Color32::from_rgb(0x5B, 0xB8, 0xFF)
+            Color32::from_rgb(0x72, 0x7E, 0xF4)
         );
         assert_eq!(
             role_color(TrackRole::OriginalKaraoke),
