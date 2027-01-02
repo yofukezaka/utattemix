@@ -2191,7 +2191,7 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
     assert_eq!(rig.count(), 1);
     let mut writer = Writer { rig };
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
-    // 前提: 自動保存したファイルの版が 13 で、音符が描いたカーブと境界の印を持つ
+    // 前提: 自動保存したファイルの版が 14 で、音符が描いたカーブと境界の印を持つ
     assert_eq!(read_json(&folder, "project.json")["schema_version"], 14);
     assert_eq!(
         history_header(&folder),
