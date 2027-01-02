@@ -1563,7 +1563,8 @@ impl VoxApp {
 
     /// 下段 (`lower_rect`) に、タブの見出しの行と、中身を描く。 「ボーカル編集」の右の領域は、タイムライン
     /// (`timeline_rect`) と同じ x の範囲にし、左の列 (トラック一覧と同じ幅。 隠していれば幅 0) と合わせて、
-    /// 表示対象があれば目盛り・音符・ピッチカーブなどを描く (`show_vocal_editor`)。 `lower_rect_name_only` は、
+    /// 表示対象か重ねるお手本があれば目盛り・音符などを描く (`show_vocal_editor`。 ピッチカーブなど、表示対象のものは、
+    /// 表示対象があるときだけ)。 `lower_rect_name_only` は、
     /// ステータス表示がプロジェクトの名前の行だけのときの下段の領域。
     fn show_lower_pane(
         &mut self,
@@ -1627,7 +1628,7 @@ impl VoxApp {
                 )
             })
             .filter(|keys| keys.width() > 0.0);
-        // 右の領域の背景は、音符の領域と欄の分まで 1 枚で塗る (表示対象がないときは、欄の分も今の背景のまま)
+        // 右の領域の背景は、音符の領域と欄の分まで 1 枚で塗る (表示対象も重ねるお手本もないときは、欄の分もこの背景のまま)
         let vocal_editor_region =
             vocal_editor_area.map(|area| loudness_graph.map_or(area, |graph| area.union(graph)));
         lower_pane::paint_content(ui, rects.content, vocal_editor_region);

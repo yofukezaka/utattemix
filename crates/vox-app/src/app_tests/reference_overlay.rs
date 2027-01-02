@@ -1149,6 +1149,21 @@ fn t8_with_a_cover_vocal_only_the_band_is_added() {
     fixture.install_analysis_on(0, vec![note_a()], Some(frames_with_loudness(|_| -30.0)));
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
     fixture.assert_reference(&[BASIC_BOX], "帯");
+    // 左の列、声の大きさの欄、欄の左の列
+    let beside_area = |fixture: &Fixture| {
+        let layout = fixture.app().layout();
+        [
+            layout.vocal_editor_keys,
+            layout.loudness_graph,
+            layout.loudness_graph_keys,
+        ]
+        .map(|rect| fixture.shapes_clipped_to(rect))
+    };
+    let shown_beside = beside_area(&fixture);
+    assert!(
+        shown_beside.iter().all(|shapes| !shapes.is_empty()),
+        "前提: 3 か所に描く"
+    );
     let shown = fixture.area_shapes();
     let without_band: Vec<Shape> = shown
         .into_iter()
@@ -1159,6 +1174,7 @@ fn t8_with_a_cover_vocal_only_the_band_is_added() {
         .collect();
     fixture.toggle_reference();
     assert_eq!(without_band, fixture.area_shapes());
+    assert_eq!(shown_beside, beside_area(&fixture), "右の領域の外は同じ");
 }
 
 // ---- T9: 歌ってみたボーカルがない間の縦の位置 ----
