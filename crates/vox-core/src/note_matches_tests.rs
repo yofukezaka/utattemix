@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, Note, NoteId, NoteMatches, OutputSpan, Phrase,
-    SourceFrame, SourceHash, SourceRange, Track, TrackFrame, TrackId, TrackRole, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, Note, NoteId, NoteMatch, NoteMatches, OutputSpan,
+    Phrase, SourceFrame, SourceHash, SourceRange, Track, TrackFrame, TrackId, TrackRole,
+    VocalAnalysis,
 };
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
@@ -990,6 +991,24 @@ fn reanalysis_keeps_the_partners_of_every_cover_vocal_and_only_the_own_rows() {
     }
 }
 
+#[test]
+fn reanalysis_of_an_unused_reference_keeps_the_phrase_of_a_partner() {
+    let mut fx = matching();
+    // T3 は使わないほうのお手本。 相手の P3 は 2 つ目のフレーズ (300..450) にある
+    fx.preset_rows(T1, &[(1, T3, &[P3])]);
+    let used = used_reference_vocal(fx.document(), fx.session.registry());
+    assert_eq!(used.map(|track| track.id), Some(T2));
+    let old = phrases_of(fx.document(), T3);
+
+    let next = reanalyzed(&fx, T3, 3, &[(100, 250), (300, 450)]);
+
+    assert_eq!(
+        notes_of(&next, T3),
+        [(100, 100, 250), (P3, 300, 350), (P4, 400, 450)]
+    );
+    assert!(Arc::ptr_eq(&phrases_of(&next, T3)[1], &old[1]));
+}
+
 /// 2 つの音符の歌声の WAV。 間が 0.3 秒あるので、別のフレーズになる。
 fn two_phrases(cents: [f64; 2]) -> Vec<u8> {
     let samples = note_sequence(
@@ -1042,6 +1061,16 @@ fn a_row_set_while_an_analysis_runs_keeps_its_notes() {
 
         let document = fx.session.committed_document();
         assert_eq!(note_ids(document, target), expected, "{reference_side}");
+        let holder = document.tracks().iter().find(|track| track.id == own);
+        assert_eq!(
+            holder.expect("トラックがある").note_matches.rows(),
+            [NoteMatch {
+                note: NoteId(1),
+                reference,
+                partners: ids(&[2]),
+            }],
+            "{reference_side}"
+        );
     }
 }
 

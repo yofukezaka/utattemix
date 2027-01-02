@@ -8,6 +8,7 @@
 //! 入力の音声ファイルは変更しない。 PCM のキャッシュも書かない (デコードした音はメモリに集める)。 出力のファイルの
 //! 安全の規則 (作業ツリーの中・入力と同じ・すでにあるファイルには書かない、など) は `safe_output` に従う。
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -149,7 +150,7 @@ pub(crate) fn analyze_base_with(
         &output.notes,
         AnalysisHash([0; 32]),
         sample_rate,
-        &std::collections::HashSet::new(),
+        &HashSet::new(),
     )
     .analysis;
     Ok(BaseAnalysis {
