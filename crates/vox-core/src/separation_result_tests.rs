@@ -126,6 +126,7 @@ fn new_result(id: u64, role: TrackRole, byte: u8, name: &str, offset: i64) -> Tr
         offset_by_hand: false,
         follows_original: true,
         key: TrackKey::default(),
+        note_matches: Default::default(),
         analysis: None,
     }
 }

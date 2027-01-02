@@ -98,7 +98,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (13) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (14) までの移行関数を持つ。
 ///
 /// 版 6 → 版 7 の移行関数は恒等である。 版 7 は音符の時刻から開始位置補正を外した版で、その読み替えは JSON の移行ではなく、
 /// モデルへの変換 (`project_format` の `track_from_json`) が、ファイルの版が 7 未満のときに行う。 `history.bin` の JSON は
@@ -122,6 +122,8 @@ pub type MigrationFn = fn(Value) -> Value;
 /// 版 12 → 版 13 は、トラックに連動の設定 (`follows_original: true`)、`document` と `versions[]` に曲の時間の対応なし
 /// (`song_maps: []`)、`project.json` の最上位に試した結果なし (`song_alignments: []`) を足す。 オリジナルの 3 つの役割で
 /// 開始位置補正が 0 でないトラックには、手の印を付ける (付けないと、後から読み込んだカラオケへの自動の位置合わせで動く)。
+///
+/// 版 13 → 版 14 は、トラックに手で決めた対応の空の表 (`note_matches: []`) を足す。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -146,6 +148,7 @@ impl Default for Migrations {
                 migrate_project_v10_to_v11,
                 migrate_project_v11_to_v12,
                 migrate_project_v12_to_v13,
+                migrate_project_v13_to_v14,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
@@ -160,6 +163,7 @@ impl Default for Migrations {
                 migrate_history_v10_to_v11,
                 migrate_history_v11_to_v12,
                 migrate_history_v12_to_v13,
+                migrate_history_v13_to_v14,
             ],
         }
     }
@@ -584,6 +588,33 @@ pub fn migrate_history_v12_to_v13(mut value: Value) -> Value {
     }
     if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
         versions.iter_mut().for_each(set_song_maps_empty);
+    }
+    value
+}
+
+/// トラックの JSON に版 14 の手で決めた対応の空の表 (`note_matches: []`) を置く (版 13 以下では未知のキーだった
+/// `note_matches` があれば空に置き換える)。 オブジェクト以外は変えない (読む側が不正として扱う)。
+fn set_note_matches_empty(track: &mut Value) {
+    if let Some(track) = track.as_object_mut() {
+        track.insert("note_matches".to_string(), Value::Array(Vec::new()));
+    }
+}
+
+/// `project.json` の版 13 → 版 14。
+pub fn migrate_project_v13_to_v14(mut value: Value) -> Value {
+    if let Some(tracks) = value
+        .pointer_mut("/document/tracks")
+        .and_then(Value::as_array_mut)
+    {
+        tracks.iter_mut().for_each(set_note_matches_empty);
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 13 → 版 14。 版が参照するハッシュは変えないので、版どうしの共有は保つ。
+pub fn migrate_history_v13_to_v14(mut value: Value) -> Value {
+    if let Some(tracks) = value.get_mut("tracks").and_then(Value::as_object_mut) {
+        tracks.values_mut().for_each(set_note_matches_empty);
     }
     value
 }
@@ -1208,6 +1239,8 @@ pub struct AnalysisLoad {
 /// 読めない、形式として壊れている、全バイトの blake3 が名前と違う、参照するトラックのソースのサンプルレートと
 /// 違う、のどれかのファイルは使えない。 使えないファイルが 1 つでもあれば、`opened.project.document` でそれを
 /// 参照するトラックを解析結果なしにし、`opened.history` を `None` (編集履歴を読み込めなかった) にする。
+/// 解析結果なしにしたトラックの音符を指す手の対応の行は、自分の側も相手の側も捨てる (解析し直すと音符の識別子が
+/// 1 から振られ、別の音符を指すため)。
 /// 戻り値には、使えたもののうち、結果の `opened.project.document` が参照するものだけを入れる。
 pub fn read_project_analysis(
     dir: &Path,
@@ -1253,7 +1286,7 @@ pub fn read_project_analysis(
         .collect();
     for id in affected {
         if let Some(document) = opened.project.document.with_track_analysis(id, None) {
-            opened.project.document = document;
+            opened.project.document = document.without_matches_of(id);
         }
     }
     // 使えないファイルは、`history` がある場合は必ずどれかの版が参照している

@@ -883,7 +883,7 @@ fn without_an_autosave_session_the_tick_does_nothing() {
 // ---- スキーマバージョンの正本: P1、P2 (f014) ----
 
 #[test]
-fn p1_the_autosave_files_carry_schema_version_13() {
+fn p1_the_autosave_files_carry_schema_version_14() {
     let mut rig = AutosaveRig::new();
     rig.rig.add_track(&[0.25; 4]);
     rig.set_volume(-3.0);
@@ -892,10 +892,10 @@ fn p1_the_autosave_files_carry_schema_version_13() {
 
     assert_eq!(rig.count(), 1);
     let folder = rig.folder();
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 13);
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 14);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 13, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
     );
 }
 
@@ -913,10 +913,10 @@ fn p2_the_autosave_files_carry_the_version_of_the_session_migrations() {
 
     assert_eq!(rig.count(), 1);
     let folder = rig.folder();
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 14);
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 15);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 15, 0, 0, 0]
     );
 }
 

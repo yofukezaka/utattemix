@@ -1,6 +1,6 @@
 //! トラックと、その役割。
 
-use crate::{FrameCount, FrameOffset, SourceHash, TrackKey, VocalAnalysis};
+use crate::{FrameCount, FrameOffset, NoteMatches, SourceHash, TrackKey, VocalAnalysis};
 
 /// トラックの役割。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +72,8 @@ pub struct Track {
     pub follows_original: bool,
     /// このトラックのキー。
     pub key: TrackKey,
+    /// 手で決めた、自分の音符とお手本の音符の対応。 歌ってみたボーカル以外は空。
+    pub note_matches: NoteMatches,
     /// ボーカルの解析結果。 解析していないトラックと、解析結果を持てない役割 (`TrackRole::holds_analysis`) の
     /// トラックは `None`。
     pub analysis: Option<VocalAnalysis>,

@@ -18,11 +18,12 @@ use vox_model::{
     AlignmentOutcome, AnalysisHash, AutoPitchRecord, BeatResolution, Cents, CurveOverride,
     CurveSpan, Document, Estimated, ExpressionTag, FrameCount, FrameOffset, GeneratedFrom,
     KeyChoice, KeyMode, Layered, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, MusicalKey, Note, NoteId,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds,
-    SongAlignmentFound, SongAlignmentRecord, SongKey, SongMap, SongMapPoint, SongTempo, Source,
-    SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection, TempoSections, TimeSignature,
-    TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId, TrackKey, TrackRole,
-    TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
+    NoteMatch, NoteMatches, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash,
+    Seconds, SongAlignmentFound, SongAlignmentRecord, SongKey, SongMap, SongMapPoint, SongTempo,
+    Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection, TempoSections,
+    TimeSignature, TimingLayers, TimingRecord, Track, TrackCorrection, TrackFrame, TrackId,
+    TrackKey, TrackRole, TransposeSemitones, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
+    VocalAlignment, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -200,9 +201,20 @@ struct TrackJson<P> {
     /// トラックのキー (版 8)。 `null` は曲のキーと同じ。 キーは必須。
     #[serde(deserialize_with = "required_option_object")]
     key: Option<KeyChoiceJson>,
+    /// 手で決めた対応 (版 14)。 どの役割にも書く。 キーは必須。
+    #[serde(deserialize_with = "objects")]
+    note_matches: Vec<NoteMatchJson>,
     /// 解析結果のない (`null`) トラックでもキーは必須。
     #[serde(deserialize_with = "required_option_object")]
     analysis: Option<AnalysisJson<P>>,
+}
+
+/// 手で決めた対応の 1 行 (版 14)。 `partners` が空なら「対応させない」。 キーはすべて必須。
+#[derive(Serialize, Deserialize)]
+struct NoteMatchJson {
+    note: i64,
+    reference: i64,
+    partners: Vec<i64>,
 }
 
 /// キーの `mode`。 小文字の `major` か `minor` だけを受け付ける。
@@ -849,6 +861,26 @@ fn analysis_json<P>(
     })
 }
 
+/// 64 bit 符号付き整数に収まらない識別子は書けない (`None`)。
+fn note_matches_json(matches: &NoteMatches) -> Option<Vec<NoteMatchJson>> {
+    let id = |value: u64| i64::try_from(value).ok();
+    matches
+        .rows()
+        .iter()
+        .map(|row| {
+            Some(NoteMatchJson {
+                note: id(row.note.0)?,
+                reference: id(row.reference.0)?,
+                partners: row
+                    .partners
+                    .iter()
+                    .map(|partner| id(partner.0))
+                    .collect::<Option<Vec<_>>>()?,
+            })
+        })
+        .collect()
+}
+
 /// 64 bit 符号付き整数に収まらない識別子とフェードの長さは書けない (`None`)。 `phrase` はフレーズを `P` にする
 /// (`project.json` は `PhraseJson`、`history.bin` はフレーズのハッシュ)。
 fn track_json<P>(
@@ -874,6 +906,7 @@ fn track_json<P>(
             TrackKey::SameAsSong => None,
             TrackKey::Own(choice) => Some(key_choice_json(choice)),
         },
+        note_matches: note_matches_json(&track.note_matches)?,
         analysis: match &track.analysis {
             Some(analysis) => Some(analysis_json(analysis, phrase)?),
             None => None,
@@ -1595,6 +1628,30 @@ fn analysis_from_json<P>(
     })
 }
 
+/// 手で決めた対応の表を読む。 識別子が 1 未満、同じ `note` と `reference` が 2 回ある、`partners` が増える順でない、
+/// 歌ってみたボーカル以外の役割で空でないときは `None`。 音符、相手、お手本のトラックがその版にあるかは確かめない。
+fn note_matches_from_json(items: &[NoteMatchJson], role: TrackRole) -> Option<NoteMatches> {
+    if role != TrackRole::CoverVocal && !items.is_empty() {
+        return None;
+    }
+    let id = |value: i64| u64::try_from(value).ok().filter(|id| *id >= 1);
+    let rows = items
+        .iter()
+        .map(|item| {
+            Some(NoteMatch {
+                note: NoteId(id(item.note)?),
+                reference: TrackId(id(item.reference)?),
+                partners: item
+                    .partners
+                    .iter()
+                    .map(|partner| id(*partner).map(NoteId))
+                    .collect::<Option<Vec<_>>>()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    NoteMatches::new(rows)
+}
+
 /// トラック 1 つを読む。 ソースが `sources` になければ `None`。 範囲の外の値は、そのソースの範囲の端にする。
 /// `file_version` は移行する前のファイルの版で、7 未満なら、切り詰めた後の `offset` を全音符の時刻から引く
 /// (`note_time_shift`)。 解析結果を持てる役割も版で違う (版 10 以下は歌ってみたボーカルだけ、版 11 はオリジナル
@@ -1646,6 +1703,7 @@ fn track_from_json<P>(
         offset_by_hand: json.offset_by_hand,
         follows_original: json.follows_original,
         key,
+        note_matches: note_matches_from_json(&json.note_matches, role)?,
         analysis,
     })
 }

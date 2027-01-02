@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use crate::{
-    AutoPitchRecord, Estimated, FrameCount, FrameOffset, KeyChoice, MusicalKey, Phrase, Seconds,
-    SongKey, SongMap, SongTempo, SourceHash, TempoMap, TempoOrigin, TempoSections, Track, TrackId,
-    TrackKey, TrackRole, TransposeSemitones, VocalAnalysis,
+    AutoPitchRecord, Estimated, FrameCount, FrameOffset, KeyChoice, MusicalKey, NoteMatches,
+    Phrase, Seconds, SongKey, SongMap, SongTempo, SourceHash, TempoMap, TempoOrigin, TempoSections,
+    Track, TrackId, TrackKey, TrackRole, TransposeSemitones, VocalAnalysis,
 };
 
 #[cfg(test)]
@@ -217,6 +217,7 @@ impl Document {
             offset_by_hand: false,
             follows_original: true,
             key: TrackKey::default(),
+            note_matches: NoteMatches::default(),
             analysis: None,
         };
         let mut tempo = self.tempo.clone();
@@ -300,6 +301,30 @@ impl Document {
         self.with_track_replaced(replaced)
     }
 
+    /// トラック `id` の音符を指す行を、自分の側 (`id` の表) と相手の側 (ほかの表の `reference == id` の行) から除いた版。
+    /// 変わらないトラックの `Arc` は共有する。
+    pub fn without_matches_of(&self, id: TrackId) -> Document {
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|track| {
+                let matches = track
+                    .note_matches
+                    .filtered(|row| track.id != id && row.reference != id);
+                if matches == track.note_matches {
+                    return Arc::clone(track);
+                }
+                let mut replaced = Track::clone(track);
+                replaced.note_matches = matches;
+                Arc::new(replaced)
+            })
+            .collect();
+        Document {
+            tracks,
+            ..self.clone()
+        }
+    }
+
     /// `other` と値が等しいか。 `==` と同じ結果を返す。
     ///
     /// トラックと、解析結果の中のフレーズは、`Arc` のポインタが同じならその中を比べずに等しいとする。
@@ -370,6 +395,7 @@ fn same_track_content(left: &Track, right: &Track) -> bool {
         offset_by_hand,
         follows_original,
         key,
+        note_matches,
         analysis,
     } = left;
     *id == right.id
@@ -387,6 +413,7 @@ fn same_track_content(left: &Track, right: &Track) -> bool {
         && *offset_by_hand == right.offset_by_hand
         && *follows_original == right.follows_original
         && *key == right.key
+        && *note_matches == right.note_matches
         && match (analysis, &right.analysis) {
             (Some(left), Some(right)) => same_analysis_content(left, right),
             (None, None) => true,
@@ -431,8 +458,8 @@ mod tests {
     use super::*;
     use crate::analysis::fixtures;
     use crate::{
-        AnalysisHash, Estimated, KeyChoice, KeyMode, NoteId, Phrase, SongMapPoint, TempoOrigin,
-        TempoSection, TempoSections, TimeSignature, TrackCorrection,
+        AnalysisHash, Estimated, KeyChoice, KeyMode, NoteId, NoteMatch, Phrase, SongMapPoint,
+        TempoOrigin, TempoSection, TempoSections, TimeSignature, TrackCorrection,
     };
 
     fn hash(byte: u8) -> SourceHash {
@@ -889,6 +916,129 @@ mod tests {
         }
     }
 
+    /// (音符, お手本) の行を持つ表。 相手は各行の音符と同じ番号 1 つ。
+    fn matches_of(rows: &[(u64, u64)]) -> NoteMatches {
+        let rows = rows
+            .iter()
+            .map(|(note, reference)| NoteMatch {
+                note: NoteId(*note),
+                reference: TrackId(*reference),
+                partners: vec![NoteId(*note)],
+            })
+            .collect();
+        fixtures::expect_some(NoteMatches::new(rows), "表を作れる")
+    }
+
+    fn with_matches(doc: &Document, id: u64, matches: NoteMatches) -> Document {
+        let track = doc.tracks().iter().find(|track| track.id == TrackId(id));
+        let mut track = Track::clone(fixtures::expect_some(track, "トラックがある").as_ref());
+        track.note_matches = matches;
+        fixtures::expect_some(doc.with_track_replaced(track), "置き換える")
+    }
+
+    fn matches_in(doc: &Document) -> Vec<NoteMatches> {
+        doc.tracks()
+            .iter()
+            .map(|track| track.note_matches.clone())
+            .collect()
+    }
+
+    /// 歌ってみた 1 (行 (1, 3)、(2, 4))、歌ってみた 2 (行 (1, 3))、お手本 3 と 4。
+    fn matched_document() -> Document {
+        let doc = Document::new()
+            .with_track_added(TrackRole::CoverVocal, hash(1), "a".to_string())
+            .with_track_added(TrackRole::CoverVocal, hash(2), "b".to_string())
+            .with_track_added(TrackRole::OriginalVocal, hash(3), "c".to_string())
+            .with_track_added(TrackRole::OriginalVocal, hash(4), "d".to_string());
+        let doc = with_matches(&doc, 1, matches_of(&[(1, 3), (2, 4)]));
+        with_matches(&doc, 2, matches_of(&[(1, 3)]))
+    }
+
+    #[test]
+    fn without_matches_of_drops_rows_on_both_sides() {
+        let doc = matched_document();
+        let empty = NoteMatches::default;
+
+        // お手本 3 を指す行は、どちらの歌ってみたからも消える
+        let removed = doc.without_matches_of(TrackId(3));
+        assert_eq!(
+            matches_in(&removed),
+            [matches_of(&[(2, 4)]), empty(), empty(), empty()]
+        );
+        assert!(Arc::ptr_eq(&doc.tracks()[2], &removed.tracks()[2]));
+        assert!(Arc::ptr_eq(&doc.tracks()[3], &removed.tracks()[3]));
+
+        // 歌ってみた 1 で呼ぶと自分の表が空になり、歌ってみた 2 は残る
+        let removed = doc.without_matches_of(TrackId(1));
+        assert_eq!(
+            matches_in(&removed),
+            [empty(), matches_of(&[(1, 3)]), empty(), empty()]
+        );
+        assert!(Arc::ptr_eq(&doc.tracks()[1], &removed.tracks()[1]));
+
+        // お手本 4 を指す行がないトラックは、`Arc` を共有する
+        let removed = doc.without_matches_of(TrackId(4));
+        assert_eq!(
+            matches_in(&removed),
+            [
+                matches_of(&[(1, 3)]),
+                matches_of(&[(1, 3)]),
+                empty(),
+                empty()
+            ]
+        );
+        assert!(Arc::ptr_eq(&doc.tracks()[1], &removed.tracks()[1]));
+
+        assert_eq!(doc, matched_document(), "元の版は変わらない");
+    }
+
+    #[test]
+    fn a_new_track_of_any_role_has_no_note_matches() {
+        for role in [
+            TrackRole::Karaoke,
+            TrackRole::OriginalMix,
+            TrackRole::OriginalVocal,
+            TrackRole::OriginalKaraoke,
+            TrackRole::CoverVocal,
+        ] {
+            let doc = Document::new().with_track_added(role, hash(1), "a".to_string());
+            assert_eq!(
+                doc.tracks()[0].note_matches,
+                NoteMatches::default(),
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn note_matches_stay_through_an_analysis_and_a_removed_reference() {
+        let doc = matched_document();
+        let expected = [
+            matches_of(&[(1, 3), (2, 4)]),
+            matches_of(&[(1, 3)]),
+            NoteMatches::default(),
+            NoteMatches::default(),
+        ];
+        assert_eq!(matches_in(&doc), expected, "前提");
+        let analyzed = fixtures::expect_some(
+            doc.with_track_analysis(TrackId(1), Some(sample_analysis())),
+            "解析結果を置く",
+        );
+        assert_eq!(matches_in(&analyzed), expected);
+        let removed = fixtures::expect_some(
+            doc.with_track_removed(TrackId(3), offsets),
+            "お手本を取り除く",
+        );
+        assert_eq!(
+            matches_in(&removed),
+            [
+                matches_of(&[(1, 3), (2, 4)]),
+                matches_of(&[(1, 3)]),
+                NoteMatches::default(),
+            ]
+        );
+    }
+
     /// 2 番目のトラックを `edit` で変えて新しい `Arc` に置いた版 (ほかのトラックの `Arc` は共有する)。
     fn with_second_track_edited(doc: &Document, edit: impl FnOnce(&mut Track)) -> Document {
         let mut track = (*doc.tracks()[1]).clone();
@@ -958,6 +1108,12 @@ mod tests {
             track.follows_original = !track.follows_original
         });
         assert_same_content_matches_eq(&doc, &not_following, false);
+        let matched = with_second_track_edited(&doc, |track| {
+            track.note_matches = track
+                .note_matches
+                .with(NoteId(1), TrackId(3), vec![NoteId(2)]);
+        });
+        assert_same_content_matches_eq(&doc, &matched, false);
     }
 
     #[test]

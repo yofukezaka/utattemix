@@ -1298,7 +1298,7 @@ fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
     rewrite_json(&s4, "project.json", |json| {
-        json["schema_version"] = 14.into()
+        json["schema_version"] = 15.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();
@@ -2612,11 +2612,11 @@ fn identity_migration(value: Value) -> Value {
     value
 }
 
-/// 既定の移行より 1 つ新しい版 (版 14) を持つ移行関数 (`project.json` と `history.bin` に 13 個ずつ。 既定の現在の版は 13)。
+/// 既定の移行より 1 つ新しい版 (版 15) を持つ移行関数 (`project.json` と `history.bin` に 14 個ずつ。 既定の現在の版は 14)。
 pub(crate) fn newer_than_default_migrations() -> Migrations {
     Migrations {
-        project: vec![identity_migration; 13],
-        history: vec![identity_migration; 13],
+        project: vec![identity_migration; 14],
+        history: vec![identity_migration; 14],
     }
 }
 
@@ -2637,7 +2637,7 @@ fn rewrite_version(dir: &Path, version: u32) {
 }
 
 #[test]
-fn p1_the_default_session_saves_schema_version_13_in_both_files() {
+fn p1_the_default_session_saves_schema_version_14_in_both_files() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
 
@@ -2645,15 +2645,15 @@ fn p1_the_default_session_saves_schema_version_13_in_both_files() {
 
     assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
     let dir = rig.dir("song.voxproj");
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], 13);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 14);
     assert_eq!(
         history_header(&dir),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 13, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
     );
 }
 
 #[test]
-fn p2_a_session_with_migrations_newer_than_the_default_saves_version_14_and_opens_it_again() {
+fn p2_a_session_with_migrations_newer_than_the_default_saves_version_15_and_opens_it_again() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2661,10 +2661,10 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_14_and_open
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    assert_eq!(read_json(&s4, "project.json")["schema_version"], 14);
+    assert_eq!(read_json(&s4, "project.json")["schema_version"], 15);
     assert_eq!(
         history_header(&s4),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 14, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 15, 0, 0, 0]
     );
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
@@ -2676,7 +2676,7 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_14_and_open
 }
 
 #[test]
-fn p2_version_13_is_migrated_and_version_15_is_newer() {
+fn p2_version_14_is_migrated_and_version_16_is_newer() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2684,7 +2684,7 @@ fn p2_version_13_is_migrated_and_version_15_is_newer() {
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    rewrite_version(&s4, 13);
+    rewrite_version(&s4, 14);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(project_events(&events), vec![opened(&s4)]);
@@ -2692,7 +2692,7 @@ fn p2_version_13_is_migrated_and_version_15_is_newer() {
     assert!(rig.session.undo());
     assert_eq!(rig.volume(), 2.0);
 
-    rewrite_version(&s4, 15);
+    rewrite_version(&s4, 16);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(
@@ -3209,8 +3209,8 @@ pub(crate) mod f030 {
         let dir = rig.dir("timing.voxproj");
         assert_eq!(rig.save(&dir), vec![saved(&dir)]);
 
-        assert_eq!(read_json(&dir, "project.json")["schema_version"], 13);
-        assert_eq!(history_header(&dir)[8..], [13, 0, 0, 0]);
+        assert_eq!(read_json(&dir, "project.json")["schema_version"], 14);
+        assert_eq!(history_header(&dir)[8..], [14, 0, 0, 0]);
         let reader = opened_in_new_session(&dir);
         assert_eq!(spans(&reader), written);
     }
