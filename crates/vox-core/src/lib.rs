@@ -81,6 +81,9 @@ mod model_download_job;
 mod model_download_job_tests;
 mod model_transport;
 mod note_edit;
+mod note_matches;
+#[cfg(test)]
+mod note_matches_tests;
 #[cfg(test)]
 mod note_targets_tests;
 #[cfg(test)]
@@ -264,6 +267,7 @@ pub use job::{JobId, JobKind, JobStatus};
 pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
 pub use model_download_job::{ModelDownload, ModelDownloadFailure, ModelDownloadResult};
 pub use model_transport::{ModelTransport, TransportError, TransportResponse};
+pub use note_matches::{NoteMatchRefusal, NoteMatchTarget, plan_note_matches};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use original_group::{OriginalGroup, group_start, is_prepared_original_vocal, original_group};
 pub use original_time::{original_to_output, output_to_original};

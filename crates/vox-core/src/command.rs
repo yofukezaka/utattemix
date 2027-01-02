@@ -13,6 +13,7 @@ use vox_model::{
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
+use crate::note_matches::{NoteMatchTarget, plan_note_matches, reset_note_matches};
 use crate::original_group::{add_track, is_prepared_original_vocal, move_group, original_group};
 use crate::originals_placement::{OriginalsPlacement, place_originals};
 use crate::pitch_correction::{self, ManualEdits, PitchStrength};
@@ -412,6 +413,18 @@ pub enum Command {
     AlignOriginals {
         placement: OriginalsPlacement,
     },
+    /// 歌ってみたボーカルの選んだ音符の、使うお手本への手の対応の行を `target` にする。 お手本は、適用のときの
+    /// `used_reference_vocal` で決まる。 決められないときは何も変えない (理由は、適用の前に `plan_note_matches` で分かる)。
+    SetNoteMatches {
+        track: TrackId,
+        notes: Vec<NoteId>,
+        target: NoteMatchTarget,
+    },
+    /// 歌ってみたボーカルの選んだ音符の、使うお手本への手の対応の行を消す。 ない音符が 1 つでもあれば何も変えない。
+    ResetNoteMatches {
+        track: TrackId,
+        notes: Vec<NoteId>,
+    },
 }
 
 impl Command {
@@ -419,8 +432,8 @@ impl Command {
     /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドと上書きの 2 つのコマンド、
     /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、移調量の手の値の 2 つのコマンド、判定の反映、
     /// トラックのキーの変更、開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動
-    /// (`AlignVocalOffset`)、分離の結果の反映 (`ApplySeparation`)、位置と対応を入れる (`AlignOriginals`) は `None`
-    /// (トランザクションが受けない)。
+    /// (`AlignVocalOffset`)、分離の結果の反映 (`ApplySeparation`)、位置と対応を入れる (`AlignOriginals`)、
+    /// 手の対応の 2 つのコマンドは `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -453,7 +466,9 @@ impl Command {
             | Command::ResetNoteTimings { .. }
             | Command::ResetNotesToAnalysis { .. }
             | Command::ApplySeparation { .. }
-            | Command::AlignOriginals { .. } => None,
+            | Command::AlignOriginals { .. }
+            | Command::SetNoteMatches { .. }
+            | Command::ResetNoteMatches { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -473,7 +488,8 @@ impl Command {
     }
 
     /// このコマンドで版が変わったときに、ステータス表示の歌い出しの結果の行を消すか。 ユーザーの操作は消し、
-    /// 読み込みと、解析・判定・探索・分離・位置合わせの反映では残す。 種類を足したら、どちらかをここで決める (すべての種類を並べる)。
+    /// 読み込みと、解析・判定・探索・分離・位置合わせの反映では残す。 手の対応の 2 つのコマンドは、歌い出しと
+    /// 位置合わせに関係しないので残す。 種類を足したら、どちらかをここで決める (すべての種類を並べる)。
     pub(crate) fn clears_alignment_reports(&self) -> bool {
         match self {
             Command::AddTrack { .. }
@@ -481,7 +497,9 @@ impl Command {
             | Command::ApplyKaraokeAnalysis { .. }
             | Command::AlignVocalOffset { .. }
             | Command::ApplySeparation { .. }
-            | Command::AlignOriginals { .. } => false,
+            | Command::AlignOriginals { .. }
+            | Command::SetNoteMatches { .. }
+            | Command::ResetNoteMatches { .. } => false,
             Command::RemoveTrack { .. }
             | Command::SetName { .. }
             | Command::SetVolume { .. }
@@ -573,6 +591,14 @@ impl Command {
             Command::SetVisible { track, visible } => change(doc, *track, |t| t.visible = *visible),
             Command::SetOffset { track, samples } => set_offset(doc, registry, *track, *samples),
             Command::AlignOriginals { placement } => place_originals(doc, registry, placement).ok(),
+            Command::SetNoteMatches {
+                track,
+                notes,
+                target,
+            } => plan_note_matches(doc, registry, *track, notes, target).ok(),
+            Command::ResetNoteMatches { track, notes } => {
+                reset_note_matches(doc, registry, *track, notes)
+            }
             Command::SetFollowsOriginal { track, on } => {
                 let target = doc.tracks().iter().find(|t| t.id == *track)?;
                 if !is_prepared_original_vocal(target, registry) {
@@ -1132,7 +1158,11 @@ fn normalize_zero(value: f64) -> f64 {
 }
 
 /// 識別子 `id` のトラックに `edit` を施した新しい版を返す。 トラックがない、または変わらなければ `None`。
-fn change(doc: &Document, id: TrackId, edit: impl FnOnce(&mut Track)) -> Option<Document> {
+pub(crate) fn change(
+    doc: &Document,
+    id: TrackId,
+    edit: impl FnOnce(&mut Track),
+) -> Option<Document> {
     let old = doc.tracks().iter().find(|track| track.id == id)?;
     let mut new = (**old).clone();
     edit(&mut new);
