@@ -161,15 +161,6 @@ fn h7_every_feature_not_yet_available_says_the_same_sentence() {
     assert_eq!((enabled, fixture.tooltip_lines(pos)), blocked(NOT_YET));
     fixture.click_menu("再生");
 
-    fixture.open_menu(&["表示"]);
-    let check = fixture.menu_check("お手本のピッチ").map(|node| {
-        let access = node.accesskit_node();
-        (!access.is_disabled(), node.rect().center())
-    });
-    let (enabled, pos) = check.expect("「お手本のピッチ」の項目");
-    assert_eq!((enabled, fixture.tooltip_lines(pos)), blocked(NOT_YET));
-    fixture.click_menu("表示");
-
     fixture.open_guide();
     for (heading, titles) in [
         ("⏵ ② もっと補正", &["オリジナル基準で補正"][..]),

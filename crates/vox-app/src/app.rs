@@ -44,7 +44,9 @@ use crate::availability::Availability;
 use crate::border_press;
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::confirm_dialog::ManualOverwriteTarget;
-use crate::correction_result::{checked_notes, correction_applied, hover_text};
+use crate::correction_result::{
+    checked_notes, correction_applied, hover_text, reference_hover_text,
+};
 use crate::drop_hint;
 use crate::drop_queue::DropQueue;
 use crate::edit_tool::{self, CancelKind, ToolMachine};
@@ -70,6 +72,7 @@ use crate::note_select_tool::{NoteSelectTool, reference_note, selected_notes};
 use crate::os_features::{OsFeatures, SystemOsFeatures};
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::playback_paging::PagingInput;
+use crate::reference_overlay::{ReferenceOverlay, reference_overlay};
 use crate::return_button_guard::ReturnButtonGuard;
 use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
@@ -1704,6 +1707,8 @@ impl VoxApp {
         let hover = analysis_view
             .as_ref()
             .map(|view| (view.analysis, view.time.clone()));
+        let reference =
+            reference_overlay(&self.session, &document, self.vocal_editor.show_reference);
         let overlays = self.overlay_tracks(&document);
         // チェックを付ける音符。 補正の済みのときだけ、描くフレームごとに 1 回、目標の高さを求めて決める。
         // サンプルレートとキーは、補正のコマンドと同じく、音源の登録簿の値とトラックの有効なキー
@@ -1742,6 +1747,7 @@ impl VoxApp {
                 band,
                 checked: checked.as_ref(),
                 overlays: &overlays,
+                reference: reference.as_ref(),
                 key_frame,
                 onset_lines: self.onset_edit_active(),
                 snap_line: self
@@ -1752,9 +1758,8 @@ impl VoxApp {
                     .and_then(|drag| drag.snap_line),
             },
         );
-        if let Some((analysis, time)) = hover {
-            self.show_hover_text(ui, area, analysis, &time, applied);
-        }
+        let hover = hover.as_ref().map(|(analysis, time)| (*analysis, time));
+        self.show_hover_text(ui, area, hover, reference.as_ref(), applied);
         self.show_drag_text(ui.ctx());
     }
 
@@ -1847,15 +1852,16 @@ impl VoxApp {
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
     /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
-    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) と手で決めた
-    /// 高さの有無で形が決まり、手で直した音符、タイミングの自動の値で開始が動いた音符、伸縮比が判定の範囲を外れた音符は
-    /// 行が増える (すべて当てはまれば 4 行)。
+    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 表示対象の音符 (`target` は解析結果と時刻の
+    /// 変換。 未解析なら `None`) に当たればその文を、当たらなければ、当たるお手本の音符の文を出す。 表示対象の文は
+    /// `applied` (補正の済み) と手で決めた高さの有無で形が決まり、手で直した音符、タイミングの自動の値で開始が動いた音符、
+    /// 伸縮比が判定の範囲を外れた音符は行が増える (すべて当てはまれば 4 行)。
     fn show_hover_text(
         &self,
         ui: &egui::Ui,
         area: Rect,
-        analysis: &VocalAnalysis,
-        time: &TrackTime,
+        target: Option<(&VocalAnalysis, &TrackTime)>,
+        reference: Option<&ReferenceOverlay<'_>>,
         applied: bool,
     ) {
         let ctx = ui.ctx();
@@ -1876,28 +1882,41 @@ impl VoxApp {
             time: &self.timeline.viewport,
             axis: &self.vocal_editor.axis,
         };
-        let rects: Vec<(NoteId, Rect)> = time
-            .placed_notes(analysis)
-            .map(|(note, resolved)| {
-                (
-                    note.id,
-                    vocal_editor_view::note_body_rect(&geometry, time, note, resolved.span),
-                )
-            })
-            .collect();
-        let Some(hovered) = vocal_editor_view::hovered_note(&rects, pointer) else {
-            return;
-        };
-        if let Some((note, resolved)) = time
-            .placed_notes(analysis)
-            .find(|(note, _)| note.id == hovered)
-        {
+        let target_text = target.and_then(|(analysis, time)| {
+            let rects: Vec<(NoteId, Rect)> = time
+                .placed_notes(analysis)
+                .map(|(note, resolved)| {
+                    (
+                        note.id,
+                        vocal_editor_view::note_body_rect(&geometry, time, note, resolved.span),
+                    )
+                })
+                .collect();
+            let hovered = vocal_editor_view::hovered_note(&rects, pointer)?;
+            let (note, resolved) = time
+                .placed_notes(analysis)
+                .find(|(note, _)| note.id == hovered)?;
             let stretch_warning = resolved.stretch.is_some_and(|stretch| stretch.out_of_range);
-            vocal_editor_view::paint_hover_text(
-                ctx,
-                pointer,
-                &hover_text(note, applied, time.sample_rate(), stretch_warning),
-            );
+            Some(hover_text(
+                note,
+                applied,
+                time.sample_rate(),
+                stretch_warning,
+            ))
+        });
+        let text = target_text.or_else(|| {
+            let reference = reference?;
+            let (note, _) = reference
+                .visible_bodies(&geometry)
+                .into_iter()
+                .rev()
+                .find(|(_, body)| body.contains(pointer))?;
+            Some(reference_hover_text(note, |cents| {
+                reference.placement.shifted(cents)
+            }))
+        });
+        if let Some(text) = text {
+            vocal_editor_view::paint_hover_text(ctx, pointer, &text);
         }
     }
 

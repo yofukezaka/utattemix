@@ -102,6 +102,17 @@ pub fn hover_text(note: &Note, applied: bool, sample_rate: u32, stretch_warning:
     text
 }
 
+/// お手本の音符のホバーの文。 `お手本 <音名> <ずれ>` の 1 行で、手で直した高さ (`center.manual`) があれば、解析した高さと
+/// 今の高さを `→` でつなぐ。 高さは `shift` (移調) をかけてから書く。
+pub fn reference_hover_text(note: &Note, shift: impl Fn(Cents) -> Cents) -> String {
+    let mut text = format!("お手本 {}", pitch_text(shift(note.center.base)));
+    if note.center.manual.is_some() {
+        text.push_str(" → ");
+        text.push_str(&pitch_text(shift(effective_center(note))));
+    }
+    text
+}
+
 /// 目標の高さに合った音符として、左端にチェックを描くか。 `target` はその音符の目標の高さ (`pitch_target_centers`)。
 /// 手で直した音符は偽。 補正の済みの確認は呼ぶ側が行う (`correction_applied`)。
 pub fn shows_check(note: &Note, target: Cents) -> bool {

@@ -8,7 +8,7 @@ use vox_core::{Command, TrackId, TrackRole};
 use super::VoxApp;
 use super::project_flow::Env;
 use crate::auto_correction::CorrectionRequest;
-use crate::availability::{Availability, NOT_YET};
+use crate::availability::Availability;
 use crate::lower_pane::LowerTab;
 use crate::menu_items::{self, SubmenuEntry};
 use crate::menu_style;
@@ -546,7 +546,7 @@ impl VoxApp {
     }
 
     /// 「表示」メニューの項目を並べ、選ばれた項目を `outcome` に入れる。 下段のタブと右ペインの表示は、
-    /// メニューを開いた時点の状態にチェックを付ける。 「ピッチカーブ」「声の大きさ」「小節と拍の線」と「パネル」のサブメニューの項目は、
+    /// メニューを開いた時点の状態にチェックを付ける。 「お手本のピッチ」「ピッチカーブ」「声の大きさ」「小節と拍の線」と「パネル」のサブメニューの項目は、
     /// 表示を直接切り替える。
     fn view_menu(&mut self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         for tab in [LowerTab::VocalEditor, LowerTab::MixerTab] {
@@ -563,8 +563,13 @@ impl VoxApp {
             }
         }
         menu_style::separator(ui);
-        let reference = Availability::disabled(NOT_YET);
-        menu_items::check_item(ui, "お手本のピッチ", reference, false);
+        // 「お手本のピッチ」は、ボーカル編集に重ねるお手本の音符の表示・非表示 (UI 状態で、保存しない)。 お手本がなくても
+        // 切り替えられる
+        let show_reference = self.vocal_editor.show_reference;
+        if menu_items::check_item(ui, "お手本のピッチ", Availability::ENABLED, show_reference)
+        {
+            self.vocal_editor.show_reference = !self.vocal_editor.show_reference;
+        }
         // 「ピッチカーブ」は、ボーカル編集のカーブの表示・非表示 (UI 状態で、保存しない)。 パネルの項目と同じく直接切り替える
         let show_curve = self.vocal_editor.show_curve;
         if menu_items::check_item(ui, "ピッチカーブ", Availability::ENABLED, show_curve) {
