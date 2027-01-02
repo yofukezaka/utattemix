@@ -1,8 +1,9 @@
-//! 手で決めた、自分の音符とお手本の音符の対応を変える決まりと、選べるかの判定。
+//! 手で決めた、自分の音符とお手本の音符の対応を変える決まりと、選べるかの判定。 分割、結合、解析し直しでの
+//! 行の扱いも置く。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use vox_model::{Document, NoteId, NoteMatches, Track, TrackId, VocalAnalysis};
+use vox_model::{Document, NoteId, NoteMatch, NoteMatches, Track, TrackId, VocalAnalysis};
 
 use crate::command::{change, cover_vocal_analysis, selected_note_set};
 use crate::reference_vocal::used_reference_vocal;
@@ -92,6 +93,73 @@ pub(crate) fn reset_note_matches(
             table.without(note, selection.reference.id)
         });
     change(document, track, |t| t.note_matches = table)
+}
+
+/// `track` の音符のうち、手の対応の行にあるもの。 自分の表の音符と、ほかのトラックの表で `track` を指す行の相手。
+/// 今は効かない行も数える。 解析し直すときは、これを含むフレーズを残す。
+pub(crate) fn matched_notes(document: &Document, track: TrackId) -> HashSet<NoteId> {
+    let mut matched = HashSet::new();
+    for holder in document.tracks() {
+        for row in holder.note_matches.rows() {
+            if holder.id == track {
+                matched.insert(row.note);
+            }
+            if row.reference == track {
+                matched.extend(row.partners.iter().copied());
+            }
+        }
+    }
+    matched
+}
+
+/// 音符 `note` を分けた後の表。 後ろの音符 `back` は、`note` と同じ行を持つ。
+pub(crate) fn split_matches(matches: &NoteMatches, note: NoteId, back: NoteId) -> NoteMatches {
+    matches
+        .rows()
+        .iter()
+        .filter(|row| row.note == note)
+        .fold(matches.clone(), |table, row| {
+            table.with(back, row.reference, row.partners.clone())
+        })
+}
+
+/// 音符を結合した後の表。 `groups` は、まとめた範囲ごとの識別子で、先頭が残る音符。
+///
+/// 行は範囲ごと、お手本のトラックごとに決める。 相手のある行があれば、その相手の和集合。 なければ、範囲のすべての
+/// 音符が「対応させない」のときだけ「対応させない」。 ほかは行なし。
+pub(crate) fn merge_matches(matches: &NoteMatches, groups: &[Vec<NoteId>]) -> NoteMatches {
+    // 範囲の数だけ表を走査しないように、音符から範囲を引いて 1 回で集める
+    let group_of: HashMap<NoteId, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, notes)| notes.iter().map(move |&note| (note, group)))
+        .collect();
+    let mut rows = Vec::with_capacity(matches.rows().len());
+    // (範囲, お手本) ごとの、相手の和集合と「対応させない」の行の数
+    let mut joined: BTreeMap<(usize, TrackId), (BTreeSet<NoteId>, usize)> = BTreeMap::new();
+    for row in matches.rows() {
+        let Some(&group) = group_of.get(&row.note) else {
+            rows.push(row.clone());
+            continue;
+        };
+        let (partners, unmatched) = joined.entry((group, row.reference)).or_default();
+        partners.extend(row.partners.iter().copied());
+        *unmatched += usize::from(row.partners.is_empty());
+    }
+    if joined.is_empty() {
+        return matches.clone();
+    }
+    for ((group, reference), (partners, unmatched)) in joined {
+        let notes = &groups[group];
+        if !partners.is_empty() || unmatched == notes.len() {
+            rows.push(NoteMatch {
+                note: notes[0],
+                reference,
+                partners: partners.into_iter().collect(),
+            });
+        }
+    }
+    NoteMatches::new(rows).expect("範囲の行は先頭の音符にまとめるので、同じ組は 1 つ")
 }
 
 /// 手の対応を変える対象。

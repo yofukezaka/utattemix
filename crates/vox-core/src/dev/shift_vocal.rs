@@ -144,7 +144,14 @@ pub(crate) fn analyze_base_with(
         marks,
     )
     .ok_or_else(|| "ピッチマークが狭義に増えていません".to_string())?;
-    let analysis = merge_analysis(None, &output.notes, AnalysisHash([0; 32]), sample_rate).analysis;
+    let analysis = merge_analysis(
+        None,
+        &output.notes,
+        AnalysisHash([0; 32]),
+        sample_rate,
+        &std::collections::HashSet::new(),
+    )
+    .analysis;
     Ok(BaseAnalysis {
         frames: output.frames,
         pitch_marks,

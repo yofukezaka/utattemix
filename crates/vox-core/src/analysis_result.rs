@@ -1,5 +1,6 @@
 //! 解析の出力 (音符) を、ドキュメントの音符と解析結果に変える。 純粋な関数だけを置く。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
@@ -75,7 +76,8 @@ pub(crate) struct MergedAnalysis {
 
 /// 新しい音符を今の解析結果と合わせた `VocalAnalysis` (解析し直すときの規則)。
 ///
-/// 今の解析結果のフレーズのうち、手で直した値を持つ音符を含むものは残す。 残すフレーズでは、描いたカーブを持たない音符の
+/// 今の解析結果のフレーズのうち、手で直した値を持つ音符か、`matched` の音符 (手の対応の行にある音符。
+/// `matched_notes`) を含むものは残す。 残すフレーズでは、描いたカーブを持たない音符の
 /// 補正の値 (`center.auto`) と、すべての音符のタイミングの自動の値 (`timing.quantize`) を消す (1 つも消さなければ `Arc` を
 /// 共有してそのまま残す)。 捨てるフレーズの値も含め、消えた 2 つの自動の値の数を `cleared_auto` に入れる。
 /// 残すフレーズの元音源上の範囲 (最初の音符の始まりから最後の音符の終わりまで) と重なる新しい音符は捨てる。
@@ -87,13 +89,15 @@ pub(crate) fn merge_analysis(
     new_notes: &[AnalyzedNote],
     frames: AnalysisHash,
     sample_rate: u32,
+    matched: &HashSet<NoteId>,
 ) -> MergedAnalysis {
     // 残すフレーズでは描いたカーブを持たない音符の補正の値と、すべての音符のタイミングの自動の値を消し、
     // 捨てるフレーズではその 2 つの値の数を数える
     let mut cleared_auto = 0;
     let mut kept: Vec<Arc<Phrase>> = Vec::new();
     for phrase in current.iter().flat_map(|analysis| analysis.phrases.iter()) {
-        if phrase.notes().iter().any(Note::has_manual_edit) {
+        let keeps = |note: &Note| note.has_manual_edit() || matched.contains(&note.id);
+        if phrase.notes().iter().any(keeps) {
             let (kept_phrase, cleared) = without_auto_values(phrase);
             cleared_auto += cleared;
             kept.push(kept_phrase);
@@ -204,7 +208,7 @@ fn source_span(phrase: &Phrase) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashSet};
     use std::sync::Arc;
 
     use vox_model::{
@@ -401,6 +405,7 @@ mod tests {
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             hash(0x22),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         assert_eq!(merged.next_note_id, NoteId(3));
@@ -417,6 +422,7 @@ mod tests {
             &[analyzed(0, 4800, 6000.0), analyzed(9599, 14400, 6200.0)],
             hash(0x22),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         assert_eq!(phrase_starts(&merged), [vec![0, 9599]]);
@@ -424,7 +430,7 @@ mod tests {
 
     #[test]
     fn merge_with_zero_new_notes_is_an_empty_analysis() {
-        let merged = merge_analysis(None, &[], hash(0x33), RATE).analysis;
+        let merged = merge_analysis(None, &[], hash(0x33), RATE, &HashSet::new()).analysis;
         assert!(merged.phrases.is_empty());
         assert_eq!(merged.next_note_id, NoteId(1));
         assert_eq!(merged.frames, hash(0x33));
@@ -446,6 +452,7 @@ mod tests {
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             hash(0x44),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         assert_eq!(ids(&merged), [4, 5]);
@@ -471,6 +478,7 @@ mod tests {
             ],
             hash(0x55),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         assert_eq!(merged.phrases.len(), 4);
@@ -510,6 +518,7 @@ mod tests {
             &[analyzed(10000, 15000, 6000.0)],
             hash(0x55),
             RATE,
+            &HashSet::new(),
         );
         assert_eq!(merged.cleared_auto, 2);
         assert_eq!(merged.analysis.phrases.len(), 2);
@@ -569,6 +578,7 @@ mod tests {
             ],
             hash(0x99),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         // 2 つのフレーズは同じ `Arc`・識別子・値で残る
@@ -601,7 +611,7 @@ mod tests {
         // 描いたカーブを持つ音符の補正の値だけなら、消す数は 0 で、`Arc` を共有したままになる
         let curved = phrase(vec![with_auto(curved_note(1, 10000, 15000))]);
         let only_curved = analysis(vec![Arc::clone(&curved)], 2);
-        let merged = merge_analysis(Some(&only_curved), &[], hash(0x99), RATE);
+        let merged = merge_analysis(Some(&only_curved), &[], hash(0x99), RATE, &HashSet::new());
         assert_eq!(merged.cleared_auto, 0);
         assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &curved));
 
@@ -616,7 +626,7 @@ mod tests {
             ],
             4,
         );
-        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE, &HashSet::new());
         assert_eq!(merged.cleared_auto, 2);
         assert_eq!(merged.analysis.phrases.len(), 2);
         assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &curved));
@@ -647,7 +657,7 @@ mod tests {
             vec![phrase(vec![curved.clone()]), phrase(vec![placed.clone()])],
             3,
         );
-        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE, &HashSet::new());
 
         assert_eq!(merged.cleared_auto, 2);
         let mut expected = curved.clone();
@@ -661,7 +671,7 @@ mod tests {
         curved.timing.quantize = None;
         let kept = phrase(vec![curved]);
         let current = analysis(vec![Arc::clone(&kept)], 2);
-        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE, &HashSet::new());
         assert_eq!(merged.cleared_auto, 0);
         assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &kept));
 
@@ -670,9 +680,46 @@ mod tests {
             vec![phrase(vec![with_quantize(plain_note(3, 50000, 51000))])],
             4,
         );
-        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE, &HashSet::new());
         assert_eq!(merged.cleared_auto, 1);
         assert!(merged.analysis.phrases.is_empty());
+    }
+
+    #[test]
+    fn reanalysis_clears_auto_values_of_a_phrase_kept_for_a_matched_note() {
+        let mut matched = plain_note(1, 10000, 15000);
+        matched.center.auto = Some(Cents(6010.0));
+        matched.timing.quantize = Some(OutputSpan {
+            start: TrackFrame(10010),
+            len: FrameCount(5000),
+        });
+        let current = analysis(
+            vec![
+                phrase(vec![matched.clone()]),
+                phrase(vec![plain_note(2, 30000, 31000)]),
+            ],
+            3,
+        );
+        let matched_ids = HashSet::from([NoteId(1)]);
+
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE, &matched_ids);
+
+        assert_eq!(merged.cleared_auto, 2);
+        assert_eq!(merged.analysis.phrases.len(), 1);
+        let mut expected = matched;
+        expected.center.auto = None;
+        expected.timing.quantize = None;
+        assert_eq!(merged.analysis.phrases[0].notes(), [expected]);
+        // 行を持つだけの音符は、手で直した音符にならない
+        assert!(!merged.analysis.phrases[0].notes()[0].has_manual_edit());
+
+        // 消す値がなければ、`Arc` を共有する
+        let kept = phrase(vec![plain_note(1, 10000, 15000)]);
+        let current = analysis(vec![Arc::clone(&kept)], 2);
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE, &matched_ids);
+        assert_eq!(merged.cleared_auto, 0);
+        assert_eq!(merged.analysis.phrases.len(), 1);
+        assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &kept));
     }
 
     #[test]
@@ -705,7 +752,7 @@ mod tests {
             &[],
         );
         assert!(current.is_some());
-        let current = current.unwrap();
+        let current = current.unwrap().analysis;
         // 前提: 分割したフレーズは 2 つの音符 (1 と 5)、結合したフレーズは 1 つの音符 (2)。 ほかの編集値はない
         assert_eq!(ids(&current), [1, 5, 2, 4]);
         assert_eq!(
@@ -731,6 +778,7 @@ mod tests {
             ],
             hash(0x12),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
 
@@ -781,6 +829,7 @@ mod tests {
                 ],
                 hash(0x12),
                 RATE,
+                &HashSet::new(),
             )
             .analysis;
 
@@ -820,6 +869,7 @@ mod tests {
             &[analyzed(94000, 96000, 6000.0)],
             hash(0x55),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         assert_eq!(phrase_starts(&touching), [vec![94000], vec![96000]]);
@@ -830,6 +880,7 @@ mod tests {
             &[analyzed(94000, 96001, 6000.0)],
             hash(0x55),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         assert_eq!(phrase_starts(&overlapping), [vec![96000]]);
@@ -849,6 +900,7 @@ mod tests {
             ],
             hash(0x66),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         // m1 と m2 は 2000 フレームしか離れていない (残すフレーズがなければ同じフレーズ) が、別のフレーズ
@@ -874,6 +926,7 @@ mod tests {
             ],
             hash(0x77),
             RATE,
+            &HashSet::new(),
         )
         .analysis;
         assert_eq!(
@@ -894,7 +947,8 @@ mod tests {
     fn j11_next_note_id_keeps_the_current_value_when_there_are_no_new_notes() {
         let kept = phrase(vec![edited_note(9, 96000, 97000)]);
         let current = analysis(vec![Arc::clone(&kept)], 10);
-        let merged = merge_analysis(Some(&current), &[], hash(0x88), 48000).analysis;
+        let merged =
+            merge_analysis(Some(&current), &[], hash(0x88), 48000, &HashSet::new()).analysis;
         assert_eq!(ids(&merged), [9]);
         assert_eq!(merged.next_note_id, NoteId(10));
     }

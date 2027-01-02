@@ -1,14 +1,23 @@
-//! 手の対応を決める 2 つのコマンドと、選べるかの判定のテスト。
+//! 手の対応を決める 2 つのコマンドと、選べるかの判定のテスト。 分割、結合、解析し直しと、ほかの操作で
+//! 行がどう変わるかのテストも置く。
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
+use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Document, NoteId, NoteMatches, Phrase, Track, TrackId, TrackRole, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, Note, NoteId, NoteMatches, OutputSpan, Phrase,
+    SourceFrame, SourceHash, SourceRange, Track, TrackFrame, TrackId, TrackRole, VocalAnalysis,
 };
+use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
+use crate::analysis_job_tests::{AutoFixture, release_and_wait_idle, wait_started};
 use crate::original_group_tests::{Fixture, fixture};
 use crate::test_support::base_note;
-use crate::{Command, NoteMatchRefusal, NoteMatchTarget, plan_note_matches};
+use crate::{
+    Command, NoteMatchRefusal, NoteMatchTarget, PitchStrength, TimingCorrection,
+    TimingRecordChange, plan_note_matches, used_reference_vocal,
+};
 
 /// 自分の歌。
 const T1: TrackId = TrackId(1);
@@ -60,10 +69,15 @@ fn analysis(phrases: &[&[u64]]) -> VocalAnalysis {
 /// 自分の歌 T1 (元音源での順に音符 1、2、3、5、4)、使うお手本 T2、使わないお手本 T3 (どちらも P1〜P4)、
 /// カラオケ T4、オリジナル音源 T5、オリジナルカラオケ T6、未解析の歌ってみたボーカル T7。 手の対応も履歴もない。
 fn matching() -> Fixture {
+    matching_with(&[])
+}
+
+/// `matching` の、分離の印 `marks` (音源, 分離元) を付けた形。 音源 8 は、どのトラックも使わない。
+fn matching_with(marks: &[(u8, u8)]) -> Fixture {
     let mut fx = fixture(
         "note-matches",
-        &[1, 2, 3, 4, 5, 6, 7].map(|byte| (byte, 48000)),
-        &[],
+        &[1, 2, 3, 4, 5, 6, 7, 8].map(|byte| (byte, 48000)),
+        marks,
         &[
             (TrackRole::CoverVocal, 1),
             (TrackRole::OriginalVocal, 2),
@@ -605,4 +619,545 @@ fn the_commands_are_not_settings_and_keep_the_alignment_reports() {
         assert!(!fx.session.commit_transaction(), "{command:?}");
         assert_eq!(fx.history(), 0, "{command:?}");
     }
+}
+
+// ---- 分割 ----
+
+fn split(note: u64, at: u64) -> Command {
+    Command::SplitNote {
+        track: T1,
+        note: NoteId(note),
+        at: SourceFrame(at),
+        timings: None,
+        quantizes: None,
+        settled: Vec::new(),
+    }
+}
+
+/// `id` のトラックのフレーズ。
+fn phrases_of(document: &Document, id: TrackId) -> Vec<Arc<Phrase>> {
+    let track = document.tracks().iter().find(|track| track.id == id);
+    let analysis = track.expect("トラックがある").analysis.as_ref();
+    analysis.expect("解析結果").phrases.clone()
+}
+
+/// `id` のトラックの音符。 (識別子, 元音源の始まり, 終わり)。
+fn notes_of(document: &Document, id: TrackId) -> Vec<(u64, u64, u64)> {
+    phrases_of(document, id)
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .map(|note| (note.id.0, note.src.start.0, note.src.end.0))
+        .collect()
+}
+
+fn note_ids(document: &Document, id: TrackId) -> Vec<u64> {
+    notes_of(document, id).iter().map(|note| note.0).collect()
+}
+
+#[test]
+fn splitting_a_note_gives_both_halves_the_same_rows() {
+    let mut fx = matching();
+    // 音符 1 は 100..150
+    fx.preset_rows(T1, &[(1, T2, &[P1, P2]), (1, T3, &[])]);
+    let before = fx.document().clone();
+
+    fx.must_apply(split(1, 125));
+
+    assert_eq!(note_ids(fx.document(), T1), [1, 100, 2, 3, 5, 4]);
+    assert_eq!(
+        fx.rows(),
+        [
+            (1, 2, vec![3, 7]),
+            (1, 3, vec![]),
+            (100, 2, vec![3, 7]),
+            (100, 3, vec![]),
+        ]
+    );
+    assert_eq!(fx.history(), 1);
+    assert!(fx.session.undo());
+    assert_eq!(*fx.document(), before);
+}
+
+#[test]
+fn splitting_a_note_without_rows_adds_no_row() {
+    let mut fx = matching();
+    fx.must_apply(split(1, 125));
+    assert_eq!(fx.rows(), []);
+
+    // ほかの音符の行は変わらない
+    let mut other = matching();
+    other.preset_rows(T1, &[(2, T2, &[P2])]);
+    other.must_apply(split(1, 125));
+    assert_eq!(other.rows(), [(2, 2, vec![3])]);
+}
+
+// ---- 結合 ----
+
+impl Fixture {
+    /// 自分の歌を、列ごとに接して並ぶ音符にする (列の間は空く)。 履歴は空にする。
+    fn contiguous(&mut self, runs: &[&[u64]]) {
+        let mut start = 0;
+        let phrases = runs
+            .iter()
+            .map(|run| {
+                start += 100;
+                let notes = run
+                    .iter()
+                    .map(|&id| {
+                        start += 50;
+                        base_note(id, start - 50, start)
+                    })
+                    .collect();
+                Arc::new(Phrase::new(notes).expect("フレーズ"))
+            })
+            .collect();
+        self.edit_track(T1, |track| {
+            track.analysis = Some(VocalAnalysis {
+                frames: AnalysisHash([1; 32]),
+                phrases,
+                next_note_id: NoteId(100),
+            });
+        });
+    }
+}
+
+fn merge(notes: &[u64]) -> Command {
+    Command::MergeNotes {
+        track: T1,
+        notes: ids(notes),
+        timings: Vec::new(),
+        quantizes: Vec::new(),
+        settled: Vec::new(),
+    }
+}
+
+#[test]
+fn merging_notes_joins_their_rows() {
+    // 音符 1 から順の、結合の前の行 (`None` は行なし、空は「対応させない」) と、結合した音符 1 の行
+    type Before = &'static [Option<&'static [u64]>];
+    let cases: [(Before, Option<Vec<u64>>); 13] = [
+        (&[Some(&[3]), Some(&[7])], Some(vec![3, 7])),
+        (&[Some(&[3, 7]), Some(&[7, 9])], Some(vec![3, 7, 9])),
+        (&[Some(&[3]), Some(&[])], Some(vec![3])),
+        (&[Some(&[]), Some(&[3])], Some(vec![3])),
+        (&[Some(&[3]), None], Some(vec![3])),
+        (&[None, Some(&[3])], Some(vec![3])),
+        (&[Some(&[]), Some(&[])], Some(vec![])),
+        (&[Some(&[]), None], None),
+        (&[None, Some(&[])], None),
+        (&[None, None], None),
+        (&[Some(&[3]), None, Some(&[9])], Some(vec![3, 9])),
+        (&[Some(&[]), Some(&[]), Some(&[])], Some(vec![])),
+        (&[Some(&[]), None, Some(&[])], None),
+    ];
+    for (before, expected) in cases {
+        let mut fx = matching();
+        fx.contiguous(&[&[1, 2, 3]]);
+        let notes: Vec<u64> = (1..=before.len() as u64).collect();
+        let rows: Vec<(u64, TrackId, &[u64])> = notes
+            .iter()
+            .zip(before)
+            .filter_map(|(&note, partners)| Some((note, T2, (*partners)?)))
+            .collect();
+        fx.preset_rows(T1, &rows);
+        let document = fx.document().clone();
+
+        fx.must_apply(merge(&notes));
+
+        let kept: &[u64] = if before.len() == 2 { &[1, 3] } else { &[1] };
+        assert_eq!(note_ids(fx.document(), T1), kept, "{before:?}");
+        let expected: Vec<Row> = expected.into_iter().map(|p| (1, 2, p)).collect();
+        assert_eq!(fx.rows(), expected, "{before:?}");
+        assert_eq!(fx.history(), 1, "{before:?}");
+        assert!(fx.session.undo(), "{before:?}");
+        assert_eq!(*fx.document(), document, "{before:?}");
+    }
+}
+
+#[test]
+fn merging_decides_each_reference_and_each_run_separately() {
+    let mut fx = matching();
+    fx.contiguous(&[&[1, 2, 3], &[5, 6]]);
+    // 音符 3 は選ばない
+    fx.preset_rows(
+        T1,
+        &[
+            (1, T2, &[P2]),
+            (1, T3, &[]),
+            (2, T2, &[P1]),
+            (3, T2, &[P3]),
+            (3, T3, &[]),
+            (5, T2, &[]),
+            (6, T2, &[]),
+            (6, T3, &[P3]),
+        ],
+    );
+    let document = fx.document().clone();
+
+    fx.must_apply(merge(&[1, 2, 5, 6]));
+
+    assert_eq!(note_ids(fx.document(), T1), [1, 3, 5]);
+    assert_eq!(
+        fx.rows(),
+        [
+            (1, 2, vec![3, 7]),
+            (3, 2, vec![9]),
+            (3, 3, vec![]),
+            (5, 2, vec![]),
+            (5, 3, vec![9]),
+        ]
+    );
+    assert_eq!(fx.history(), 1);
+    assert!(fx.session.undo());
+    assert_eq!(*fx.document(), document);
+}
+
+#[test]
+fn merging_a_run_cut_by_a_hand_placed_note_joins_the_rows_of_each_piece() {
+    let mut fx = matching();
+    fx.contiguous(&[&[1, 2, 3, 4, 5]]);
+    fx.edit_note(T1, 3, |note| note.timing.manual = Some(note.timing.base));
+    fx.preset_rows(T1, &[(2, T2, &[P2]), (3, T2, &[P1]), (5, T2, &[P3])]);
+
+    fx.must_apply(merge(&[1, 2, 3, 4, 5]));
+
+    assert_eq!(note_ids(fx.document(), T1), [1, 3, 4]);
+    assert_eq!(
+        fx.rows(),
+        [(1, 2, vec![3]), (3, 2, vec![7]), (4, 2, vec![9])]
+    );
+}
+
+// ---- 解析し直し ----
+
+/// 音源の番号が `source` のトラックに、`spans` の範囲の新しい音符を反映した版。
+fn reanalyzed(fx: &Fixture, track: TrackId, source: u8, spans: &[(u64, u64)]) -> Document {
+    let notes = spans
+        .iter()
+        .map(|&(start, end)| AnalyzedNote {
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Cents(6000.0),
+            confidence: 1.0,
+            tags: BTreeSet::new(),
+        })
+        .collect();
+    Command::ApplyAnalysis {
+        track,
+        source: SourceHash([source; 32]),
+        frames: AnalysisHash([2; 32]),
+        notes,
+    }
+    .apply_to(fx.document(), fx.session.registry())
+    .expect("反映できる")
+}
+
+/// (識別子, 始まり, 終わり) の列をフレーズごとに持つ解析結果。
+fn placed(phrases: &[&[(u64, u64, u64)]], next: u64) -> VocalAnalysis {
+    let phrases = phrases
+        .iter()
+        .map(|phrase| {
+            let notes = phrase
+                .iter()
+                .map(|&(id, start, end)| base_note(id, start, end))
+                .collect();
+            Arc::new(Phrase::new(notes).expect("フレーズ"))
+        })
+        .collect();
+    VocalAnalysis {
+        frames: AnalysisHash([1; 32]),
+        phrases,
+        next_note_id: NoteId(next),
+    }
+}
+
+/// 自分の歌の解析し直しの前 (48000 Hz)。 手で直した値はない。
+fn before_reanalysis() -> Fixture {
+    let mut fx = matching();
+    fx.edit_track(T1, |track| {
+        track.analysis = Some(placed(
+            &[&[(1, 0, 4800), (2, 4800, 9600)], &[(3, 14400, 19200)]],
+            4,
+        ));
+    });
+    fx
+}
+
+#[test]
+fn reanalysis_of_own_vocal_keeps_the_phrase_of_a_note_with_a_row() {
+    // 使うお手本への行、「対応させない」の行、別のお手本への行
+    let rows: [(u64, TrackId, &[u64]); 3] = [(2, T2, &[P1]), (2, T2, &[]), (2, T3, &[P1])];
+    // 残すフレーズは 0..9600。 重なる新しい音符は、終わりの 1 フレーム手前からのものも入らない
+    type Spans = &'static [(u64, u64)];
+    type Notes = &'static [(u64, u64, u64)];
+    let cases: [(Spans, Notes); 2] = [
+        (
+            &[(0, 9600), (9600, 12000), (14400, 19200)],
+            &[
+                (1, 0, 4800),
+                (2, 4800, 9600),
+                (4, 9600, 12000),
+                (5, 14400, 19200),
+            ],
+        ),
+        (
+            &[(9599, 12000), (14400, 19200)],
+            &[(1, 0, 4800), (2, 4800, 9600), (4, 14400, 19200)],
+        ),
+    ];
+    for row in rows {
+        for (spans, expected) in cases {
+            let mut fx = before_reanalysis();
+            fx.preset_rows(T1, &[row]);
+            let old = phrases_of(fx.document(), T1);
+            let table = fx.track_ref(T1).note_matches.clone();
+
+            let next = reanalyzed(&fx, T1, 1, spans);
+
+            assert_eq!(notes_of(&next, T1), expected, "{row:?} {spans:?}");
+            assert!(Arc::ptr_eq(&phrases_of(&next, T1)[0], &old[0]), "{row:?}");
+            assert_eq!(next.tracks()[0].note_matches, table, "{row:?}");
+        }
+    }
+}
+
+#[test]
+fn reanalysis_drops_a_new_note_that_overlaps_the_start_of_a_matched_phrase() {
+    let mut fx = before_reanalysis();
+    fx.preset_rows(T1, &[(3, T2, &[P1])]);
+    for (end, expected) in [
+        (14400, vec![(4, 12000, 14400), (3, 14400, 19200)]),
+        (14401, vec![(3, 14400, 19200)]),
+    ] {
+        let next = reanalyzed(&fx, T1, 1, &[(12000, end)]);
+        assert_eq!(notes_of(&next, T1), expected, "{end}");
+    }
+}
+
+#[test]
+fn reanalysis_keeps_the_partners_of_every_cover_vocal_and_only_the_own_rows() {
+    // 歌ってみたボーカル T1・T2 と、お手本 T3
+    const COVER: TrackId = TrackId(2);
+    const REFERENCE: TrackId = TrackId(3);
+    let mut fx = fixture(
+        "note-matches-reanalysis",
+        &[1, 2, 3].map(|byte| (byte, 48000)),
+        &[],
+        &[
+            (TrackRole::CoverVocal, 1),
+            (TrackRole::CoverVocal, 2),
+            (TrackRole::OriginalVocal, 3),
+        ],
+    );
+    for cover in [T1, COVER] {
+        fx.edit_track(cover, |track| {
+            track.analysis = Some(placed(&[&[(1, 0, 4800)], &[(2, 9600, 14400)]], 20));
+        });
+    }
+    // お手本の 2 つ目のフレーズの識別子は、T1 の表の自分の音符と同じ番号
+    fx.edit_track(REFERENCE, |track| {
+        track.analysis = Some(placed(
+            &[&[(11, 0, 4800)], &[(1, 9600, 14400)], &[(12, 19200, 24000)]],
+            20,
+        ));
+    });
+    fx.preset_rows(T1, &[(1, REFERENCE, &[11])]);
+    fx.preset_rows(COVER, &[(2, REFERENCE, &[12])]);
+
+    let old = phrases_of(fx.document(), REFERENCE);
+    let next = reanalyzed(
+        &fx,
+        REFERENCE,
+        3,
+        &[(0, 4800), (9600, 14400), (19200, 24000)],
+    );
+    assert_eq!(
+        notes_of(&next, REFERENCE),
+        [(11, 0, 4800), (20, 9600, 14400), (12, 19200, 24000)]
+    );
+    let new = phrases_of(&next, REFERENCE);
+    assert!(Arc::ptr_eq(&new[0], &old[0]));
+    assert!(Arc::ptr_eq(&new[2], &old[2]));
+
+    for (cover, source, expected) in [
+        (T1, 1, [(1, 0, 4800), (20, 9600, 14400)]),
+        (COVER, 2, [(20, 0, 4800), (2, 9600, 14400)]),
+    ] {
+        let next = reanalyzed(&fx, cover, source, &[(0, 4800), (9600, 14400)]);
+        assert_eq!(notes_of(&next, cover), expected, "{cover:?}");
+    }
+}
+
+/// 2 つの音符の歌声の WAV。 間が 0.3 秒あるので、別のフレーズになる。
+fn two_phrases(cents: [f64; 2]) -> Vec<u8> {
+    let samples = note_sequence(
+        48000,
+        1.3,
+        &[
+            SynthNote {
+                start: 0.1,
+                end: 0.5,
+                cents: cents[0],
+            },
+            SynthNote {
+                start: 0.8,
+                end: 1.2,
+                cents: cents[1],
+            },
+        ],
+    );
+    wav_f32(1, 48000, &samples)
+}
+
+#[test]
+fn a_row_set_while_an_analysis_runs_keeps_its_notes() {
+    // 自分の歌 (行の音符は 1) と、お手本 (相手は 2) を、それぞれ解析し直す
+    for (reference_side, expected) in [(false, [1, 3]), (true, [3, 2])] {
+        let mut fx = AutoFixture::new();
+        let own = fx.load(
+            TrackRole::CoverVocal,
+            "vocal.wav",
+            &two_phrases([6900.0, 7100.0]),
+        );
+        let reference = fx.load(
+            TrackRole::OriginalVocal,
+            "reference.wav",
+            &two_phrases([6000.0, 6400.0]),
+        );
+        assert_eq!(fx.release_and_wait(), []);
+        let target = if reference_side { reference } else { own };
+        assert_eq!(note_ids(fx.session.committed_document(), target), [1, 2]);
+        fx.gate.hold();
+        assert!(fx.session.start_analysis(target).is_some());
+        wait_started(&fx.gate);
+
+        assert!(fx.session.apply(Command::SetNoteMatches {
+            track: own,
+            notes: ids(&[1]),
+            target: NoteMatchTarget::Partners(ids(&[2])),
+        }));
+        assert_eq!(release_and_wait_idle(&fx.gate, &mut fx.session), []);
+
+        let document = fx.session.committed_document();
+        assert_eq!(note_ids(document, target), expected, "{reference_side}");
+    }
+}
+
+// ---- ほかの操作 ----
+
+impl Fixture {
+    /// トラックの音符 `note` を直に変える (履歴は空にする)。
+    fn edit_note(&mut self, id: TrackId, note: u64, edit: impl Fn(&mut Note)) {
+        self.edit_track(id, |track| {
+            let analysis = track.analysis.as_mut().expect("解析結果");
+            for phrase in &mut analysis.phrases {
+                let mut edited = phrase.notes().to_vec();
+                for target in &mut edited {
+                    if target.id.0 == note {
+                        edit(target);
+                    }
+                }
+                *phrase = Arc::new(Phrase::new(edited).expect("フレーズ"));
+            }
+        });
+    }
+
+    /// 音符 1 の高さと音符 2 の時間を手で直して、`kept_rows` の行を置いた形にする。
+    fn hand_edited(mut self) -> Fixture {
+        self.edit_note(T1, 1, |note| note.center.manual = Some(Cents(6100.0)));
+        self.edit_note(T1, 2, |note| note.timing.manual = Some(span(210, 50)));
+        self.preset_rows(T1, &[(1, T2, &[P1]), (2, T2, &[]), (2, T3, &[P3])]);
+        self
+    }
+}
+
+fn span(start: i64, len: u64) -> OutputSpan {
+    OutputSpan {
+        start: TrackFrame(start),
+        len: FrameCount(len),
+    }
+}
+
+/// `hand_edited` が置く行。
+fn kept_rows() -> [Row; 3] {
+    [(1, 2, vec![7]), (2, 2, vec![]), (2, 3, vec![9])]
+}
+
+#[test]
+fn the_other_commands_keep_the_rows() {
+    let commands = [
+        Command::RemoveTrack { track: T2 },
+        Command::ResetNotesToAnalysis {
+            track: T1,
+            notes: ids(&[1, 2]),
+            quantizes: Vec::new(),
+        },
+        Command::OverwriteManualEdits {
+            pitch: PitchStrength::Amount(1.0),
+            timings: Vec::new(),
+        },
+        Command::OverwriteManualEditsOfNotes {
+            track: T1,
+            notes: [NoteId(1), NoteId(2)].into_iter().collect(),
+            amount: 1.0,
+            timing: TimingCorrection {
+                quantizes: Vec::new(),
+                record: TimingRecordChange::Keep,
+            },
+        },
+        Command::SetNotesMuted {
+            track: T1,
+            notes: ids(&[1, 2]),
+            muted: true,
+        },
+        Command::SetNoteCenters {
+            track: T1,
+            centers: vec![(NoteId(1), Cents(6200.0)), (NoteId(2), Cents(6200.0))],
+        },
+        Command::SetNoteTimings {
+            track: T1,
+            timings: vec![(NoteId(1), span(110, 50))],
+        },
+    ];
+    for command in commands {
+        let label = format!("{command:?}");
+        let mut fx = matching().hand_edited();
+        fx.must_apply(command);
+        assert_eq!(fx.rows(), kept_rows(), "{label}");
+    }
+}
+
+#[test]
+fn switching_the_used_reference_keeps_the_rows() {
+    // T2・T3 は分離で作ったもの。 別に用意したボーカル (音源 8) を加えると、使うお手本が替わる
+    let mut fx = matching_with(&[(2, 99), (3, 99)]).hand_edited();
+    let used = |fx: &Fixture| {
+        used_reference_vocal(fx.document(), fx.session.registry()).map(|track| track.id)
+    };
+    assert_eq!(used(&fx), Some(T2));
+
+    fx.must_apply(Command::AddTrack {
+        role: TrackRole::OriginalVocal,
+        source: SourceHash([8; 32]),
+        name: "prepared".to_string(),
+    });
+
+    assert_eq!(used(&fx), Some(TrackId(8)));
+    assert_eq!(fx.rows(), kept_rows());
+}
+
+#[test]
+fn removing_the_own_track_removes_its_rows_and_undo_brings_them_back() {
+    let mut fx = matching().hand_edited();
+
+    fx.must_apply(Command::RemoveTrack { track: T1 });
+
+    let tracks = fx.document().tracks();
+    let remaining: HashSet<TrackId> = tracks.iter().map(|track| track.id).collect();
+    assert!(!remaining.contains(&T1));
+    assert!(tracks.iter().all(|track| track.note_matches.is_empty()));
+    assert!(fx.session.undo());
+    assert_eq!(fx.rows(), kept_rows());
 }
