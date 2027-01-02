@@ -50,7 +50,14 @@ impl NoteMatches {
     }
 
     /// 行を置いた表。 相手は並べ替えて重なりを除く。 今の行は置き換える。
-    pub fn with(&self, note: NoteId, reference: TrackId, mut partners: Vec<NoteId>) -> NoteMatches {
+    ///
+    /// 行の列は、ほかの表と共有しているときだけ複製する。 続けて呼んでも、複製は初めの 1 回までになる。
+    pub fn with(
+        mut self,
+        note: NoteId,
+        reference: TrackId,
+        mut partners: Vec<NoteId>,
+    ) -> NoteMatches {
         partners.sort_unstable();
         partners.dedup();
         let row = NoteMatch {
@@ -58,28 +65,21 @@ impl NoteMatches {
             reference,
             partners,
         };
-        let mut rows = (*self.rows).clone();
-        match self.position(note, reference) {
+        let position = self.position(note, reference);
+        let rows = Arc::make_mut(&mut self.rows);
+        match position {
             Ok(index) => rows[index] = row,
             Err(index) => rows.insert(index, row),
         }
-        NoteMatches {
-            rows: Arc::new(rows),
-        }
+        self
     }
 
-    /// 行を除いた表。 行がなければ同じ表。
-    pub fn without(&self, note: NoteId, reference: TrackId) -> NoteMatches {
-        match self.position(note, reference) {
-            Ok(index) => {
-                let mut rows = (*self.rows).clone();
-                rows.remove(index);
-                NoteMatches {
-                    rows: Arc::new(rows),
-                }
-            }
-            Err(_) => self.clone(),
+    /// 行を除いた表。 行がなければ同じ表。 行の列の複製は `with` と同じ。
+    pub fn without(mut self, note: NoteId, reference: TrackId) -> NoteMatches {
+        if let Ok(index) = self.position(note, reference) {
+            Arc::make_mut(&mut self.rows).remove(index);
         }
+        self
     }
 
     /// `keep` が真の行だけの表。 除く行がなければ同じ表。
@@ -165,29 +165,61 @@ mod tests {
         let empty = NoteMatches::default();
         let ids = |values: &[u64]| values.iter().copied().map(NoteId).collect::<Vec<_>>();
 
-        let set = empty.with(NoteId(1), TrackId(2), ids(&[9, 2, 9]));
+        let set = empty.clone().with(NoteId(1), TrackId(2), ids(&[9, 2, 9]));
         assert_eq!(
             set.partners(NoteId(1), TrackId(2)),
             Some(&[NoteId(2), NoteId(9)][..])
         );
-        assert_eq!(set, empty.with(NoteId(1), TrackId(2), ids(&[2, 9])));
+        assert_eq!(set, empty.clone().with(NoteId(1), TrackId(2), ids(&[2, 9])));
         assert!(empty.rows().is_empty(), "元の表は変わらない");
         // 別の組の行はない
         assert_eq!(set.partners(NoteId(1), TrackId(3)), None);
         assert_eq!(set.partners(NoteId(2), TrackId(2)), None);
 
         // 後から入れた行も、順に並ぶ
-        let two = set.with(NoteId(1), TrackId(1), ids(&[4]));
+        let two = set.clone().with(NoteId(1), TrackId(1), ids(&[4]));
         assert_eq!(two.rows(), [row(1, 1, &[4]), row(1, 2, &[2, 9])]);
 
         let unmatched = two.with(NoteId(1), TrackId(2), Vec::new());
         assert_eq!(unmatched.partners(NoteId(1), TrackId(2)), Some(&[][..]));
         assert_eq!(unmatched.rows(), [row(1, 1, &[4]), row(1, 2, &[])]);
 
-        let removed = unmatched.without(NoteId(1), TrackId(2));
+        let removed = unmatched.clone().without(NoteId(1), TrackId(2));
         assert_eq!(removed.partners(NoteId(1), TrackId(2)), None);
         assert_eq!(removed.rows(), [row(1, 1, &[4])]);
         // ない行を除いても変わらない
-        assert_eq!(removed.without(NoteId(9), TrackId(2)), removed);
+        let kept = removed.clone();
+        assert_eq!(removed.without(NoteId(9), TrackId(2)), kept);
+    }
+
+    #[test]
+    fn a_table_that_is_not_shared_is_changed_without_copying_its_rows() {
+        let partners = |id: u64| vec![NoteId(id)];
+        let table = NoteMatches::default().with(NoteId(1), TrackId(2), partners(5));
+        let table = table.with(NoteId(3), TrackId(2), partners(7));
+        let buffer = table.rows().as_ptr();
+
+        let replaced = table.with(NoteId(1), TrackId(2), partners(6));
+        assert_eq!(replaced.rows(), [row(1, 2, &[6]), row(3, 2, &[7])]);
+        assert_eq!(replaced.rows().as_ptr(), buffer, "置き換え");
+
+        let removed = replaced.without(NoteId(3), TrackId(2));
+        assert_eq!(removed.rows(), [row(1, 2, &[6])]);
+        assert_eq!(removed.rows().as_ptr(), buffer, "除く");
+    }
+
+    #[test]
+    fn a_shared_table_is_copied_only_when_a_row_changes() {
+        let table = NoteMatches::default().with(NoteId(1), TrackId(2), vec![NoteId(5)]);
+
+        let added = table.clone().with(NoteId(3), TrackId(2), vec![NoteId(7)]);
+        assert_eq!(added.rows(), [row(1, 2, &[5]), row(3, 2, &[7])]);
+        let removed = table.clone().without(NoteId(1), TrackId(2));
+        assert!(removed.is_empty());
+        assert_eq!(table.rows(), [row(1, 2, &[5])], "元の表は変わらない");
+
+        // 行がなければ複製しない
+        let same = table.clone().without(NoteId(9), TrackId(2));
+        assert_eq!(same.rows().as_ptr(), table.rows().as_ptr());
     }
 }

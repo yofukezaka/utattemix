@@ -346,6 +346,12 @@ fn a_missing_note_empty_partners_or_an_unknown_partner_changes_nothing() {
 
     // 行のない音符だけを戻す
     fx.assert_ignored(reset(&[2, 3]));
+
+    // 音符を 1 つも選んでいない
+    assert_eq!(fx.judge(&[], &[P2]), UNCHANGED);
+    assert_eq!(fx.plan_on(T1, &[], &NoteMatchTarget::Unmatched), UNCHANGED);
+    fx.assert_ignored(set(&[], &[P2]));
+    fx.assert_ignored(reset(&[]));
 }
 
 #[test]
@@ -360,6 +366,20 @@ fn nothing_changes_without_a_reference_vocal() {
     fx.assert_ignored(unmatched(&[1]));
     fx.assert_ignored(reset(&[1]));
     assert_eq!(fx.rows(), [(1, 2, vec![7])]);
+}
+
+#[test]
+fn an_unanalyzed_reference_still_takes_the_current_partners_unmatched_and_reset() {
+    let mut fx = matching();
+    fx.edit_track(T2, |track| track.analysis = None);
+    fx.preset_rows(T1, &[(1, T2, &[P1])]);
+
+    // 相手に渡せるのは、選んだ音符の今の行にあるものだけ
+    assert_eq!(fx.judge(&[1], &[P2]), INVALID);
+    assert_eq!(fx.judge(&[2], &[P1]), INVALID);
+    assert_eq!(fx.judge(&[1, 2], &[P1]), Ok(()));
+    fx.assert_one_step(unmatched(&[1]), &[(1, 2, vec![])]);
+    fx.assert_one_step(reset(&[1]), &[]);
 }
 
 // ---- もうない相手 ----

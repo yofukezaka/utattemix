@@ -35,6 +35,8 @@ pub enum NoteMatchRefusal {
 ///   使うお手本にも選んだ音符の今の行にもない相手がある
 /// - `Unchanged`: どの行も変わらない
 /// - `Crossed`: 選んでいない音符の行と、順番が入れ替わる
+///
+/// 使うお手本が未解析でも `Invalid` にせず、渡せる相手が今の行にあるものだけになる (「対応させない」は決められる)。
 pub fn plan_note_matches(
     document: &Document,
     registry: &SourceRegistry,
@@ -45,27 +47,30 @@ pub fn plan_note_matches(
     let selection =
         Selection::new(document, registry, track, notes).ok_or(NoteMatchRefusal::Invalid)?;
     let positions = source_positions(selection.reference.analysis.as_ref());
-    let partners: &[NoteId] = match target {
+    let mut partners = match target {
         NoteMatchTarget::Partners(partners) => {
             let kept = selection.current_partners();
             let known = |id| positions.contains_key(id) || kept.contains(id);
             if partners.is_empty() || !partners.iter().all(known) {
                 return Err(NoteMatchRefusal::Invalid);
             }
-            partners
+            partners.clone()
         }
-        NoteMatchTarget::Unmatched => &[],
+        NoteMatchTarget::Unmatched => Vec::new(),
     };
+    // 音符ごとに繰り返さないよう、先に並べ替えて重なりを除く
+    partners.sort_unstable();
+    partners.dedup();
     let reference = selection.reference.id;
     let table = selection
         .notes
         .iter()
         .fold(selection.table.clone(), |table, &note| {
-            table.with(note, reference, partners.to_vec())
+            table.with(note, reference, partners.clone())
         });
     let next =
         change(document, track, |t| t.note_matches = table).ok_or(NoteMatchRefusal::Unchanged)?;
-    if selection.crosses(partners, &positions) {
+    if selection.crosses(&partners, &positions) {
         return Err(NoteMatchRefusal::Crossed);
     }
     Ok(next)

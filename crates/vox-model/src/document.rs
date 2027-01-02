@@ -1109,9 +1109,8 @@ mod tests {
         });
         assert_same_content_matches_eq(&doc, &not_following, false);
         let matched = with_second_track_edited(&doc, |track| {
-            track.note_matches = track
-                .note_matches
-                .with(NoteId(1), TrackId(3), vec![NoteId(2)]);
+            let table = std::mem::take(&mut track.note_matches);
+            track.note_matches = table.with(NoteId(1), TrackId(3), vec![NoteId(2)]);
         });
         assert_same_content_matches_eq(&doc, &matched, false);
     }
