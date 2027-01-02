@@ -186,7 +186,7 @@ pub struct VocalEditorView<'a> {
     pub show_curve: bool,
     /// 小節と拍の線。 タイムラインと同じ列 (x は右の領域の左端から)。
     pub grid_lines: &'a [GridLine],
-    /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
+    /// 表示対象の解析結果。 表示対象がないか未解析なら `None` (自分の音符、カーブ、声の大きさのグラフを描かない)。
     pub analysis: Option<AnalysisView<'a>>,
     /// 選んでいる音符の識別子 (表示対象のトラックのもの)。
     pub selected: &'a BTreeSet<NoteId>,
@@ -233,7 +233,7 @@ impl NoteGeometry<'_> {
     }
 }
 
-/// 表示対象があるときのボーカル編集を描く。
+/// ボーカル編集を描く。 表示対象か、重ねるお手本があるときに呼ぶ。
 pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     if let Some(keys) = view.keys {
         let painter = ui.painter().with_clip_rect(keys);

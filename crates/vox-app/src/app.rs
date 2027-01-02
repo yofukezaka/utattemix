@@ -92,7 +92,7 @@ use crate::track_list::{self, TrackListAction, TrackListView, TrackVolumeSlider}
 use crate::track_time::TrackTime;
 use crate::usage_window::UsageWindow;
 use crate::version_window::VersionWindow;
-use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
+use crate::vocal_editor::{NotesToFit, VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
     self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
 };
@@ -1651,9 +1651,11 @@ impl VoxApp {
         self.layout.loudness_graph_keys = loudness_graph_keys;
     }
 
-    /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
+    /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) の音符の後ろに、重ねる条件を満たすお手本
+    /// (`reference_overlay`) の音符を重ねる。 表示対象もお手本もなければ、背景だけ (描かない)。 表示対象がなくてお手本が
+    /// あれば、左の列、段、小節と拍の線、お手本、再生位置、空の声の大きさの欄を描く。
     /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する
-    /// (`VocalEditorState::prepare`。 置き直すのは、差し替えの後と最初の音符だけ)。 置き直すときは
+    /// (`VocalEditorState::prepare`。 置き直すのは、差し替えの後と、自分の歌かお手本の最初の音符だけ)。 置き直すときは
     /// `centering_height` (ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さ) で合わせる。
     fn show_vocal_editor(
         &mut self,
@@ -1678,56 +1680,67 @@ impl VoxApp {
                 .flat_map(|analysis| analysis.phrases.iter())
                 .flat_map(|phrase| phrase.notes())
         };
+        let reference =
+            reference_overlay(&self.session, &document, self.vocal_editor.show_reference);
         self.vocal_editor.prepare(
             target,
             f64::from(area.height()),
             f64::from(centering_height),
-            notes().count(),
-            || notes().map(Note::effective_center).collect(),
+            NotesToFit {
+                count: notes().count(),
+                centers: || notes().map(Note::effective_center).collect(),
+            },
+            NotesToFit {
+                count: reference
+                    .as_ref()
+                    .map_or(0, |reference| reference.notes().count()),
+                centers: || {
+                    reference
+                        .as_ref()
+                        .map(ReferenceOverlay::centers)
+                        .unwrap_or_default()
+                },
+            },
         );
-        let Some(track) = track else {
+        if track.is_none() && reference.is_none() {
             return;
-        };
+        }
         let band = self.note_select.tool_mut().band();
         // 補正の済み (チェックを描くか。 ホバーの文の補正後の形も同じ値を使う)。 描くフレームごとに 1 回求める
-        let applied = correction_applied(&document, track.id);
+        let applied = track.is_some_and(|track| correction_applied(&document, track.id));
         // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
-        let source = self.session.registry().get(&track.source);
+        let source = track.and_then(|track| self.session.registry().get(&track.source));
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
-        let analysis_view =
-            analysis
-                .zip(source)
-                .zip(self.track_time(track))
-                .map(|((analysis, source), time)| AnalysisView {
-                    time,
-                    source_frames: source.frames,
-                    analysis,
-                    frames: frames.as_deref(),
-                });
+        let analysis_view = analysis
+            .zip(source)
+            .zip(track.and_then(|track| self.track_time(track)))
+            .map(|((analysis, source), time)| AnalysisView {
+                time,
+                source_frames: source.frames,
+                analysis,
+                frames: frames.as_deref(),
+            });
         let hover = analysis_view
             .as_ref()
             .map(|view| (view.analysis, view.time.clone()));
-        let reference =
-            reference_overlay(&self.session, &document, self.vocal_editor.show_reference);
         let overlays = self.overlay_tracks(&document);
         // チェックを付ける音符。 補正の済みのときだけ、描くフレームごとに 1 回、目標の高さを求めて決める。
         // サンプルレートとキーは、補正のコマンドと同じく、音源の登録簿の値とトラックの有効なキー
-        let checked = analysis
-            .zip(source)
-            .filter(|_| applied)
-            .map(|(analysis, source)| {
+        let checked = track.zip(analysis).zip(source).filter(|_| applied).map(
+            |((track, analysis), source)| {
                 checked_notes(
                     analysis,
                     source.sample_rate,
                     track.key.effective(document.key()),
                 )
-            });
+            },
+        );
         // 音高のドラッグの間だけ、掴んだ音符の今の版の有効な中心音高 (左の列の枠)
         let key_frame = self
             .note_select
             .tool()
             .grabbed_note()
-            .filter(|(grabbed_track, _)| *grabbed_track == track.id)
+            .filter(|(grabbed_track, _)| Some(*grabbed_track) == target)
             .and_then(|(_, grabbed)| notes().find(|note| note.id == grabbed))
             .map(Note::effective_center);
         vocal_editor_view::paint(
@@ -1754,7 +1767,7 @@ impl VoxApp {
                     .note_select
                     .tool()
                     .timing_drag()
-                    .filter(|drag| drag.track == track.id)
+                    .filter(|drag| Some(drag.track) == target)
                     .and_then(|drag| drag.snap_line),
             },
         );
@@ -2197,12 +2210,19 @@ impl VoxApp {
 
     /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める
     /// (`refresh_note_selection`)。 歌ってみたボーカルが 1 本もなければ、ボーカル編集の縦の表示位置を、次に音符が
-    /// 表示されたときに合わせ直す状態にする (`note_no_vocal`)。 描画の初めと、元に戻す・やり直すとトラックの削除の
+    /// 表示されたときに合わせ直す状態にする (`note_no_vocal`。 お手本の音符がその時点で出ていれば、お手本には合わせ直さない)。
+    /// あれば、あったことを知らせる (`note_vocal`)。 描画の初めと、元に戻す・やり直すとトラックの削除の
     /// 直後に呼ぶので、「ミキサー」のタブを出している間も、1 回の描画の中で 0 本を経て戻った場合も見逃さない。
     /// 歌ってみたボーカルが消える操作を足すときは、その直後にも呼ぶ。
     fn clear_stale_selection(&mut self) {
-        if vocal_editor_target(None, self.session.document()).is_none() {
-            self.vocal_editor.note_no_vocal();
+        let document = self.session.document();
+        if vocal_editor_target(None, document).is_none() {
+            let reference_shown =
+                reference_overlay(&self.session, document, self.vocal_editor.show_reference)
+                    .is_some_and(|reference| reference.notes().next().is_some());
+            self.vocal_editor.note_no_vocal(reference_shown);
+        } else {
+            self.vocal_editor.note_vocal();
         }
         if let Some(id) = self.selection.track
             && !self

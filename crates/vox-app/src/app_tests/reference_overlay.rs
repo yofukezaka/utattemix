@@ -1,20 +1,23 @@
 //! お手本の音符の重ね表示の画面のテスト (feature doc `docs/superpowers/specs/2026-12-29-f235-reference-overlay.md` の
-//! 検証項目 T1〜T7)。
+//! 検証項目 T1〜T10)。
 //!
 //! 期待値は feature doc と実装計画の literal。 場面は `app_tests/other_vocal_overlay.rs` と同じ (48000 Hz、拡大率
 //! 100 px/秒、19 px/半音、縦の表示位置 880 px)。 位置は右の領域の左上から測った px で書く。 中心 6000 セントの本体は
 //! y 33.5〜49.5 で、1 半音は 19 px。 お手本の音符の基本は 3.0〜4.0 秒、5900 セント (x 300〜400、y 52.5〜68.5)。
 
+use std::collections::BTreeSet;
+
 use egui::accesskit::Toggled;
 use egui::epaint::RectShape;
 use egui::{CornerRadius, PointerButton, Rect, Stroke, StrokeKind};
 use vox_core::{
-    AnalysisFrames, Cents, Command, FrameOffset, GroupPlacement, Note, OriginalsPlacement,
+    AnalysisFrames, Cents, Command, FrameOffset, GroupPlacement, Note, NoteId, OriginalsPlacement,
     OutputSpan, Seconds, SongMap, SongMapPoint, SourceHash, TrackFrame, TrackId, TrackRole,
     TransposeSemitones,
 };
 
 use super::key_difference_guide::{melody, shifted};
+use super::note_selection::ids;
 use super::playback_paging::button_event;
 use super::reference_analysis::make_reference_project;
 use super::vocal_editor::{
@@ -583,8 +586,22 @@ fn t4_the_band_follows_a_group_drag_and_returns_on_undo() {
     fixture.assert_reference(&[[350.0, 52.5, 450.0, 68.5]], "ドラッグ中の仮の版");
     fixture.button_up(to, PointerButton::Primary);
     fixture.harness.run();
+    assert!(!fixture.session().in_transaction(), "前提: 確定した");
+    fixture.assert_reference(&[[350.0, 52.5, 450.0, 68.5]], "離した直後");
     fixture.ctrl_z();
     fixture.assert_reference(&[BASIC_BOX], "元に戻す");
+
+    // ドラッグの途中で取り消すと、元の位置に戻る。 離しても動かない
+    fixture.press_with(from, NONE);
+    fixture.pointer_to(to);
+    fixture.harness.run();
+    fixture.assert_reference(&[[350.0, 52.5, 450.0, 68.5]], "もう一度のドラッグ中");
+    fixture.session_mut().discard_transaction();
+    fixture.harness.run();
+    fixture.assert_reference(&[BASIC_BOX], "途中で取り消した");
+    fixture.button_up(to, PointerButton::Primary);
+    fixture.harness.run();
+    fixture.assert_reference(&[BASIC_BOX], "取り消した後に離した");
 }
 
 /// 右の領域の左端からの x の範囲が `expected` の帯が 1 つ (`None` はなし)。
@@ -938,4 +955,655 @@ fn t7_the_text_is_shown_while_the_target_has_no_analysis() {
     assert!(fixture.track_at(0).analysis.is_none(), "前提: 未解析");
     fixture.assert_reference(&[BASIC_BOX], "表示対象が未解析でも出る");
     assert_eq!(fixture.note_texts_at(350.0, 60.0), ["お手本 B3"]);
+}
+
+// ---- T8: 歌ってみたボーカルがないとき ----
+
+const ROW_WHITE: Color32 = Color32::from_rgb(0x19, 0x1C, 0x22);
+const KEY_WHITE: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
+const LOUDNESS_BACKGROUND: Color32 = Color32::from_rgb(0x0E, 0x10, 0x14);
+
+/// 歌ってみたボーカルがなく、解析済みのオリジナルボーカル (`reference`) が 1 本の場面。 縦の表示位置は 880 px。
+fn reference_only_scene(label: &str, reference: Vec<Note>) -> Fixture {
+    let mut fixture = Fixture::reference_scene(label, 0, 1);
+    fixture.install_analysis_on(0, reference, Some(frames_with_loudness(|_| -30.0)));
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture
+}
+
+impl Fixture {
+    /// `rect` で切って描いた図形。 `rect` がなければ空。
+    fn shapes_clipped_to(&self, rect: Option<Rect>) -> Vec<Shape> {
+        self.clipped_shapes()
+            .into_iter()
+            .filter(|(clip, _)| Some(*clip) == rect)
+            .map(|(_, shape)| shape)
+            .collect()
+    }
+
+    /// ボーカル編集の中身 (右の領域、左の列、声の大きさの欄) の図形の数。
+    fn editor_shape_counts(&self) -> [usize; 4] {
+        let layout = self.app().layout();
+        [
+            layout.vocal_editor_area,
+            layout.vocal_editor_keys,
+            layout.loudness_graph,
+            layout.loudness_graph_keys,
+        ]
+        .map(|rect| self.shapes_clipped_to(rect).len())
+    }
+
+    /// 右の領域の C4 の段 (y 32〜51) の塗りの数と、左の列の C4 の鍵の数。
+    fn c4_row_and_key(&self) -> (usize, usize) {
+        let count = |rect: Option<Rect>, color: Color32| {
+            let area = self.vocal_area();
+            self.shapes_clipped_to(rect)
+                .into_iter()
+                .filter(|shape| {
+                    matches!(shape, Shape::Rect(shape) if shape.fill == color
+                        && (shape.rect.top() - area.top() - 32.0).abs() < 1e-3
+                        && (shape.rect.bottom() - area.top() - 51.0).abs() < 1e-3)
+                })
+                .count()
+        };
+        (
+            count(self.app().layout().vocal_editor_area, ROW_WHITE),
+            count(self.app().layout().vocal_editor_keys, KEY_WHITE),
+        )
+    }
+
+    /// 右の領域の上端から下端まで引いた、小節と拍の線の数。
+    fn editor_grid_lines(&self) -> usize {
+        let area = self.vocal_area();
+        self.grid_segments()
+            .into_iter()
+            .filter(|(points, _, _)| {
+                (points[0].y - area.top()).abs() < 1e-3
+                    && (points[1].y - area.bottom()).abs() < 1e-3
+            })
+            .count()
+    }
+
+    /// 右の領域の再生位置の線の、右の領域の左端からの x。
+    fn editor_playhead(&self) -> Vec<f32> {
+        let area = self.vocal_area();
+        self.shapes_clipped_to(Some(area))
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke }
+                    if stroke.color == crate::timeline::PLAYHEAD_COLOR =>
+                {
+                    Some(points[0].x - area.left())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn t8_without_a_cover_vocal_the_keys_rows_lines_band_and_playhead_are_drawn() {
+    let mut fixture = reference_only_scene("f235-t8-draw", vec![basic_note()]);
+    fixture.set_tempo_120();
+    fixture.session_mut().seek(Seconds(2.0));
+    fixture.harness.run();
+    assert_eq!(fixture.c4_row_and_key(), (1, 1), "段と鍵盤");
+    // 120 BPM、100 px/秒、幅 1000 px: 拍は 50 px ごとに 20 本
+    assert_eq!(fixture.editor_grid_lines(), 20, "小節と拍の線");
+    fixture.assert_reference(&[BASIC_BOX], "お手本の帯");
+    assert_eq!(fixture.editor_playhead(), [200.0], "再生位置");
+}
+
+#[test]
+fn t8_the_hover_wheels_and_middle_click_work_without_a_cover_vocal() {
+    let mut fixture = reference_only_scene("f235-t8-input", vec![basic_note()]);
+    assert_eq!(fixture.note_texts_at(350.0, 60.0), ["お手本 B3"]);
+
+    let pos = fixture.vocal_pos(500.0, 100.0);
+    fixture.click_stepping(pos, PointerButton::Middle);
+    fixture.harness.run();
+    assert_eq!(fixture.app().playhead(), Seconds(5.0), "中クリック");
+
+    fixture.hover(pos);
+    fixture.lines(1.0, NONE);
+    assert_eq!(fixture.app().vocal_editor().axis.scroll_px(), 920.0, "縦");
+    fixture.lines(1.0, ALT);
+    assert_close(
+        fixture.app().vocal_editor().axis.px_per_semitone(),
+        15.2,
+        "Alt",
+    );
+    // 奥へ 4 段 = 2 倍
+    fixture.lines(-4.0, CTRL);
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0, "Ctrl");
+    let before = fixture.app().viewport().start_sec;
+    fixture.lines(1.0, SHIFT);
+    assert!(
+        fixture.app().viewport().start_sec.0 > before.0,
+        "横: {before:?} から {:?}",
+        fixture.app().viewport().start_sec
+    );
+}
+
+#[test]
+fn t8_the_loudness_band_is_empty_and_can_be_hidden() {
+    let mut fixture = reference_only_scene("f235-t8-loudness", vec![basic_note()]);
+    let graph = fixture.app().layout().loudness_graph;
+    let shapes = fixture.shapes_clipped_to(graph);
+    assert!(graph.is_some(), "欄がある");
+    assert!(
+        matches!(shapes.first(), Some(Shape::Rect(rect)) if rect.fill == LOUDNESS_BACKGROUND),
+        "背景: {shapes:?}"
+    );
+    assert!(
+        !shapes.iter().any(|shape| matches!(shape, Shape::Mesh(_))),
+        "グラフは描かない"
+    );
+    assert!(fixture.painted_texts().contains(&"音量".to_string()));
+
+    fixture.choose_menu_check("表示", "声の大きさ");
+    assert_eq!(fixture.app().layout().loudness_graph, None);
+    assert!(!fixture.painted_texts().contains(&"音量".to_string()));
+    fixture.assert_reference(&[BASIC_BOX], "欄を隠しても帯は出る");
+}
+
+#[test]
+fn t8_without_a_condition_the_editor_is_as_without_an_original_vocal() {
+    let mut empty = Fixture::new("f235-t8-empty");
+    empty.calibrate_default(Some(1000.0));
+    assert_eq!(empty.editor_shape_counts(), [0; 4], "前提: 何もない");
+
+    let mut fixture = Fixture::reference_scene("f235-t8-unanalyzed", 0, 1);
+    assert_eq!(fixture.editor_shape_counts(), [0; 4], "未解析");
+    fixture.install_analysis_on(0, vec![basic_note()], None);
+    assert!(
+        fixture.editor_shape_counts().iter().all(|count| *count > 0),
+        "対照: 条件を満たせば 4 か所に描く"
+    );
+    fixture.toggle_reference();
+    assert_eq!(fixture.editor_shape_counts(), [0; 4], "オフ");
+    fixture.toggle_reference();
+    let track = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(Command::SetVisible {
+        track,
+        visible: false,
+    }));
+    fixture.harness.run();
+    assert_eq!(fixture.editor_shape_counts(), [0; 4], "非表示");
+}
+
+#[test]
+fn t8_with_only_unused_reference_notes_the_rows_and_lines_are_drawn() {
+    let mut muted = basic_note();
+    muted.muted = true;
+    let mut fixture = reference_only_scene("f235-t8-muted", vec![muted]);
+    fixture.set_tempo_120();
+    assert_eq!(fixture.c4_row_and_key(), (1, 1), "段と鍵盤");
+    assert_eq!(fixture.editor_grid_lines(), 20, "小節と拍の線");
+    fixture.assert_reference(&[], "帯はない");
+}
+
+#[test]
+fn t8_with_a_cover_vocal_only_the_band_is_added() {
+    let mut fixture = Fixture::overlay_scene("f235-t8-one", vec![basic_note()]);
+    fixture.install_analysis_on(0, vec![note_a()], Some(frames_with_loudness(|_| -30.0)));
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture.assert_reference(&[BASIC_BOX], "帯");
+    let shown = fixture.area_shapes();
+    let without_band: Vec<Shape> = shown
+        .into_iter()
+        .filter(|shape| {
+            !matches!(shape, Shape::Rect(rect)
+                if rect.fill == reference_fill() || rect.stroke == reference_outline())
+        })
+        .collect();
+    fixture.toggle_reference();
+    assert_eq!(without_band, fixture.area_shapes());
+}
+
+// ---- T9: 歌ってみたボーカルがない間の縦の位置 ----
+
+/// ステータス表示がプロジェクトの名前の行だけのときの、ステータス表示の高さ。 歌ってみたボーカルのある画面で測る
+/// (ない画面には、再生のサンプルレートの行が増える)。
+fn name_only_status_height() -> f64 {
+    let mut fixture = Fixture::new("f235-t9-status");
+    fixture.load_wav("cover.wav", RATE, RATE as usize);
+    fixture.status_height()
+}
+
+impl Fixture {
+    /// 音高 `cents` が、合わせる高さの中央にある。 合わせる高さは、ステータス表示がプロジェクトの名前の行だけのときの
+    /// 音符の領域の高さ (`name_only` はそのときのステータス表示の高さ。 f175)。 画面の矩形の丸めの分だけ許す。
+    #[track_caller]
+    fn assert_fitted_to(&self, cents: f64, name_only: f64, what: &str) {
+        let height = f64::from(self.vocal_area().height()) + self.status_height() - name_only;
+        let y = self.app().vocal_editor().axis.cents_to_y(Cents(cents));
+        assert!(
+            (y - height / 2.0).abs() <= 0.0625,
+            "{what}: {cents} セントの y {y}、合わせる高さの中央 {}",
+            height / 2.0
+        );
+    }
+
+    /// 縦にスクロールして、合わせた位置から離す。 返すのは離した後の縦の表示位置。
+    fn scroll_away_by_two_notches(&mut self) -> f64 {
+        let before = self.app().vocal_editor().axis.scroll_px();
+        self.harness
+            .state_mut()
+            .vocal_editor_mut()
+            .axis
+            .scroll_by_notches(2);
+        self.harness.run();
+        let after = self.app().vocal_editor().axis.scroll_px();
+        assert_eq!(after, before + 80.0, "前提: 離した");
+        after
+    }
+
+    #[track_caller]
+    fn assert_scroll(&self, expected: f64, what: &str) {
+        assert_eq!(
+            self.app().vocal_editor().axis.scroll_px(),
+            expected,
+            "{what}: 縦に動いた"
+        );
+    }
+
+    /// `index` 番目のトラックを、行を選んで「トラックを削除」で消す。
+    fn delete_track_at(&mut self, id: TrackId) {
+        self.select_row(id);
+        self.track_menu("トラックを削除");
+        self.harness.run();
+    }
+}
+
+/// 中心 `cents` の、3.0〜4.0 秒の音符 1 個。
+fn one_at(cents: f64) -> Vec<Note> {
+    vec![reference_note(21, 144_000, 48_000, cents)]
+}
+
+/// 歌ってみたボーカルを 1 本、後から読み込む。 返すのはその識別子。
+fn load_cover(fixture: &mut Fixture) -> TrackId {
+    let count = fixture.track_count();
+    fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
+    assert_eq!(fixture.track_at(count).role, TrackRole::CoverVocal, "前提");
+    fixture.track_id(count)
+}
+
+#[test]
+fn t9_the_first_reference_notes_are_fitted_once_and_then_the_position_is_kept() {
+    let name_only = name_only_status_height();
+    let mut fixture = Fixture::reference_scene("f235-t9-once", 0, 1);
+    fixture.assert_scroll(880.0, "前提: お手本が出る前は、そのまま");
+    fixture.install_analysis_on(0, one_at(7200.0), None);
+    fixture.assert_fitted_to(7200.0, name_only, "初めて出た");
+    let kept = fixture.scroll_away_by_two_notches();
+    fixture.toggle_reference();
+    fixture.assert_scroll(kept, "オフ");
+    fixture.toggle_reference();
+    fixture.assert_scroll(kept, "オン");
+    fixture.install_analysis_on(0, one_at(5000.0), None);
+    fixture.assert_scroll(kept, "お手本が替わっても");
+}
+
+#[test]
+fn t9_a_cover_vocal_keeps_the_position_until_its_notes_and_removing_it_keeps_it() {
+    let name_only = name_only_status_height();
+    let mut fixture = Fixture::reference_scene("f235-t9-cover", 0, 1);
+    fixture.install_analysis_on(0, one_at(7200.0), None);
+    fixture.assert_fitted_to(7200.0, name_only, "初めて出た");
+    let kept = fixture.scroll_away_by_two_notches();
+    let cover = load_cover(&mut fixture);
+    fixture.assert_scroll(kept, "音符のないボーカル (C4 に合わせない)");
+    fixture.install_analysis_on(1, one_at(6400.0), None);
+    fixture.assert_fitted_to(6400.0, name_only, "自分の歌の音符が出た");
+
+    let kept = fixture.scroll_away_by_two_notches();
+    fixture.delete_track_at(cover);
+    assert_eq!(fixture.track_count(), 1, "前提: 消した");
+    fixture.assert_scroll(kept, "お手本が出ている間に消した");
+    fixture.toggle_reference();
+    fixture.toggle_reference();
+    fixture.assert_scroll(kept, "後で出直しても");
+
+    fixture.ctrl_z();
+    assert_eq!(fixture.track_count(), 2, "前提: 元に戻した");
+    fixture.assert_fitted_to(6400.0, name_only, "戻った自分の歌に合わせる");
+}
+
+#[test]
+fn t9_removing_the_cover_vocal_while_the_reference_is_off_fits_it_once_later() {
+    let name_only = name_only_status_height();
+    for remove in ["削除", "元に戻す"] {
+        let mut fixture = Fixture::reference_scene(&format!("f235-t9-off-{remove}"), 0, 1);
+        fixture.install_analysis_on(0, one_at(7200.0), None);
+        fixture.toggle_reference();
+        let cover = load_cover(&mut fixture);
+        if remove == "削除" {
+            fixture.install_analysis_on(1, one_at(6400.0), None);
+            fixture.assert_fitted_to(6400.0, name_only, "自分の歌に合わせた");
+        }
+        let kept = fixture.scroll_away_by_two_notches();
+        if remove == "削除" {
+            fixture.delete_track_at(cover);
+        } else {
+            fixture.ctrl_z();
+        }
+        assert_eq!(fixture.track_count(), 1, "前提: 0 本 ({remove})");
+        fixture.assert_scroll(kept, "消した時点では動かさない");
+        fixture.toggle_reference();
+        fixture.assert_fitted_to(7200.0, name_only, remove);
+        let kept = fixture.scroll_away_by_two_notches();
+        fixture.toggle_reference();
+        fixture.toggle_reference();
+        fixture.assert_scroll(kept, "1 回だけ");
+    }
+}
+
+#[test]
+fn t9_a_cover_vocal_loaded_and_removed_on_the_mixer_tab_counts_as_removed() {
+    let name_only = name_only_status_height();
+    let mut fixture = Fixture::reference_scene("f235-t9-mixer", 0, 1);
+    fixture.install_analysis_on(0, one_at(7200.0), None);
+    fixture.toggle_reference();
+    let kept = fixture.scroll_away_by_two_notches();
+    fixture.choose_menu_check("表示", "ミキサー");
+    let cover = load_cover(&mut fixture);
+    fixture.delete_track_at(cover);
+    assert_eq!(fixture.track_count(), 1, "前提: 消した");
+    fixture.choose_menu_check("表示", "ボーカル編集");
+    fixture.assert_scroll(kept, "前提: お手本はオフ");
+    fixture.toggle_reference();
+    fixture.assert_fitted_to(7200.0, name_only, "改めて合わせる");
+}
+
+#[test]
+fn t9_the_reference_is_not_fitted_while_there_is_a_cover_vocal() {
+    let name_only = name_only_status_height();
+    let mut fixture = Fixture::reference_scene("f235-t9-with-cover", 1, 1);
+    // 音符のないボーカルは C4 に合わせる
+    fixture
+        .harness
+        .state_mut()
+        .vocal_editor_mut()
+        .request_recenter();
+    fixture.harness.run();
+    fixture.assert_fitted_to(6000.0, name_only, "前提: C4");
+    let kept = fixture.scroll_away_by_two_notches();
+    fixture.install_analysis_on(1, one_at(7200.0), None);
+    fixture.assert_scroll(kept, "自分の音符がない");
+    fixture.install_analysis_on(0, one_at(6400.0), None);
+    fixture.assert_fitted_to(6400.0, name_only, "自分の歌");
+    let kept = fixture.scroll_away_by_two_notches();
+    fixture.toggle_reference();
+    fixture.toggle_reference();
+    fixture.assert_scroll(kept, "オフとオン");
+}
+
+#[test]
+fn t9_another_project_without_a_cover_vocal_fits_its_reference_once() {
+    let name_only = name_only_status_height();
+    let mut fixture = Fixture::reference_scene("f235-t9-project", 0, 1);
+    fixture.install_analysis_on(0, one_at(7200.0), Some(frames_with_loudness(|_| -30.0)));
+    let reference_only = fixture.save_as("reference_only");
+
+    // 歌ってみたボーカルのあるプロジェクトを開いている状態を作る
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_jobs_and_reopen();
+    load_cover(&mut fixture);
+    fixture.install_analysis_on(0, one_at(6400.0), Some(frames_with_loudness(|_| -30.0)));
+    fixture.assert_fitted_to(6400.0, name_only, "前提: 自分の歌に合わせた");
+    let with_cover = fixture.save_as("with_cover");
+
+    fixture.open_dir(&reference_only);
+    assert_eq!(fixture.track_count(), 1, "前提: 開いた");
+    fixture.assert_fitted_to(7200.0, name_only, "開いた直後");
+    let kept = fixture.scroll_away_by_two_notches();
+    fixture.toggle_reference();
+    fixture.toggle_reference();
+    fixture.assert_scroll(kept, "1 回だけ");
+
+    // お手本のないプロジェクト (新規) を経て、後からお手本が出る場合
+    fixture.open_dir(&with_cover);
+    fixture.assert_fitted_to(6400.0, name_only, "前提: 自分の歌");
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_jobs_and_reopen();
+    let path = fixture.tmp.write(
+        "later.wav",
+        &wav_pcm16(1, RATE, &vec![900i16; RATE as usize * 10]),
+    );
+    fixture.start_load("オリジナルボーカル", &path);
+    fixture.wait_jobs_and_reopen();
+    fixture.install_analysis_on(0, one_at(5000.0), None);
+    fixture.assert_fitted_to(5000.0, name_only, "新規の後に出た");
+}
+
+#[test]
+fn t9_the_fit_counts_only_used_notes_at_their_hand_decided_and_transposed_pitch() {
+    let name_only = name_only_status_height();
+    let mut fixture = Fixture::reference_scene("f235-t9-pitch", 0, 1);
+    fixture.set_transpose(2);
+    let mut muted = reference_note(22, 48_000, 48_000, 5000.0);
+    muted.muted = true;
+    fixture.install_analysis_on(0, vec![muted.clone()], None);
+    fixture.assert_scroll(880.0, "使わない音符だけなら合わせない");
+    // 解析した高さは 6000、手で決めた高さは 7200。 移調量 +2 で 7400
+    let mut decided = reference_note(21, 144_000, 48_000, 6000.0);
+    decided.center.manual = Some(Cents(7200.0));
+    fixture.install_analysis_on(0, vec![muted, decided], None);
+    fixture.assert_fitted_to(7400.0, name_only, "使う音符の今の高さ");
+}
+
+// ---- T10: お手本の上の操作 ----
+
+/// お手本の帯の中と、同じ高さの何もない所 (右の領域の左上からの位置)。
+const ON_REFERENCE: (f32, f32) = (350.0, 60.0);
+const ON_EMPTY: (f32, f32) = (700.0, 60.0);
+
+/// 歌ってみたボーカルが 0 本か 1 本 (音符 A) で、お手本が `basic_note` の場面。
+fn operation_scene(label: &str, covers: usize) -> Fixture {
+    let mut fixture = Fixture::reference_scene(label, covers, 1);
+    if covers == 1 {
+        fixture.install_analysis_on(0, vec![note_a()], None);
+    }
+    fixture.install_analysis_on(covers, vec![basic_note()], None);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture.assert_reference(&[BASIC_BOX], "前提: お手本の帯");
+    fixture
+}
+
+impl Fixture {
+    /// 音符 A (歌ってみたボーカルがあるとき) を選んでから操作するための準備。
+    fn select_note_a(&mut self, covers: usize) {
+        if covers == 1 {
+            let pos = self.vocal_pos(150.0, 41.5);
+            self.click_at(pos);
+            assert_eq!(self.selected_note_ids(), ids(&[1]), "前提: A を選んだ");
+        }
+    }
+
+    /// (選んだトラック、選んだ音符、履歴、再生位置、メニューが開いているか、範囲の四角の数)。
+    fn operation_state(
+        &self,
+    ) -> (
+        Option<TrackId>,
+        BTreeSet<NoteId>,
+        usize,
+        Seconds,
+        bool,
+        usize,
+    ) {
+        (
+            self.app().selected_track(),
+            self.selected_note_ids(),
+            self.history(),
+            self.app().playhead(),
+            egui::Popup::is_any_open(&self.harness.ctx),
+            self.band_shapes().len(),
+        )
+    }
+}
+
+#[test]
+fn t10_a_click_on_a_reference_note_is_a_click_on_empty_space() {
+    for covers in [0, 1] {
+        for (x, y) in [ON_REFERENCE, ON_EMPTY] {
+            let mut fixture = operation_scene(&format!("f235-t10-click-{covers}-{x}"), covers);
+            fixture.select_note_a(covers);
+            let (track, _, history, playhead, _, _) = fixture.operation_state();
+            let pos = fixture.vocal_pos(x, y);
+            fixture.click_at(pos);
+            assert_eq!(
+                fixture.operation_state(),
+                (track, ids(&[]), history, playhead, false, 0),
+                "{covers} 本、x {x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn t10_a_drag_from_a_reference_note_draws_the_band_and_selects_nothing() {
+    for covers in [0, 1] {
+        let mut states = Vec::new();
+        for (x, y) in [ON_REFERENCE, ON_EMPTY] {
+            let mut fixture = operation_scene(&format!("f235-t10-drag-{covers}-{x}"), covers);
+            fixture.select_note_a(covers);
+            let from = fixture.vocal_pos(x, y);
+            let to = fixture.vocal_pos(x + 20.0, y + 20.0);
+            fixture.press_with(from, NONE);
+            fixture.move_to(to);
+            let during = fixture.operation_state();
+            let band = fixture
+                .band_shapes()
+                .first()
+                .map(|(_, shape)| shape.rect.translate(-from.to_vec2()));
+            fixture.release_with(to, NONE);
+            fixture.harness.run();
+            let after = fixture.operation_state();
+            states.push((during, band, after));
+        }
+        assert_eq!(states[0], states[1], "{covers} 本");
+        let (during, band, after) = &states[0];
+        assert_eq!(during.5, 1, "範囲の四角 ({covers} 本)");
+        assert!(band.is_some(), "{covers} 本");
+        assert_eq!(after.1, ids(&[]), "{covers} 本");
+    }
+}
+
+#[test]
+fn t10_a_right_click_on_a_reference_note_opens_no_menu() {
+    for covers in [0, 1] {
+        for (x, y) in [ON_REFERENCE, ON_EMPTY] {
+            let mut fixture = operation_scene(&format!("f235-t10-right-{covers}-{x}"), covers);
+            fixture.select_note_a(covers);
+            let before = fixture.operation_state();
+            let pos = fixture.vocal_pos(x, y);
+            fixture.click_stepping(pos, PointerButton::Secondary);
+            fixture.harness.run();
+            assert_eq!(fixture.operation_state(), before, "{covers} 本、x {x}");
+        }
+    }
+}
+
+#[test]
+fn t10_a_middle_click_on_a_reference_note_moves_the_playhead() {
+    for covers in [0, 1] {
+        for ((x, y), seconds) in [(ON_REFERENCE, 3.5), (ON_EMPTY, 7.0)] {
+            let mut fixture = operation_scene(&format!("f235-t10-middle-{covers}-{x}"), covers);
+            fixture.select_note_a(covers);
+            let (track, notes, history, _, _, _) = fixture.operation_state();
+            let pos = fixture.vocal_pos(x, y);
+            fixture.click_stepping(pos, PointerButton::Middle);
+            fixture.harness.run();
+            assert_eq!(
+                fixture.operation_state(),
+                (track, notes, history, Seconds(seconds), false, 0),
+                "{covers} 本、x {x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn t10_the_range_and_select_all_do_not_take_reference_notes() {
+    for (covers, expected) in [(0, ids(&[])), (1, ids(&[1]))] {
+        let mut fixture = operation_scene(&format!("f235-t10-all-{covers}"), covers);
+        let from = fixture.vocal_pos(50.0, 10.0);
+        let to = fixture.vocal_pos(450.0, 100.0);
+        fixture.drag(from, to);
+        assert_eq!(fixture.selected_note_ids(), expected, "範囲 ({covers} 本)");
+        let empty = fixture.vocal_pos(ON_EMPTY.0, ON_EMPTY.1);
+        fixture.click_at(empty);
+        assert_eq!(fixture.selected_note_ids(), ids(&[]), "前提: 解除");
+        fixture.press_key_in_one_frame(Modifiers::COMMAND, egui::Key::A);
+        assert_eq!(
+            fixture.selected_note_ids(),
+            expected,
+            "Ctrl+A ({covers} 本)"
+        );
+    }
+}
+
+#[test]
+fn t10_selecting_the_original_vocal_changes_neither_the_menus_nor_the_guide() {
+    let items = [
+        ("解析", "テンポと拍子…"),
+        ("解析", "テンポとキーを解析し直す"),
+        ("解析", "歌い出しの位置を解析し直す"),
+        ("解析", "音符を解析し直す"),
+        ("解析", "ボーカルを分離し直す"),
+        ("解析", "お手本の音符を解析し直す"),
+        ("補正", "ボーカルを自動補正"),
+        ("補正", "手で直した音符も補正する…"),
+        ("補正", "補正を取り消す"),
+    ];
+    for covers in [0, 1] {
+        let mut fixture = operation_scene(&format!("f235-t10-menu-{covers}"), covers);
+        let state = |fixture: &mut Fixture| {
+            let menus: Vec<_> = items
+                .iter()
+                .map(|(menu, item)| fixture.menu_shown(menu, item))
+                .collect();
+            let guide: Vec<(egui::accesskit::Role, String, bool)> = fixture
+                .guide_nodes()
+                .into_iter()
+                .map(|(role, label, enabled, _)| (role, label, enabled))
+                .collect();
+            (menus, guide)
+        };
+        let before = state(&mut fixture);
+        assert!(!before.1.is_empty(), "前提: ガイドがある");
+        fixture.click_row(covers);
+        assert_eq!(
+            fixture.app().selected_track(),
+            Some(fixture.track_id(covers)),
+            "前提: オリジナルボーカルを選んだ"
+        );
+        assert_eq!(state(&mut fixture), before, "{covers} 本");
+    }
+}
+
+// ---- 小節と拍の線の順 ----
+
+#[test]
+fn t2_the_grid_lines_are_behind_the_reference() {
+    let mut fixture = Fixture::overlay_scene("f235-t2-lines", vec![basic_note()]);
+    fixture.set_tempo_120();
+    let area = fixture.vocal_area();
+    let shapes = fixture.area_shapes();
+    let last_line = shapes.iter().rposition(|shape| {
+        matches!(shape, Shape::LineSegment { points, stroke }
+            if (stroke.color == crate::grid_lines::BEAT_LINE_COLOR
+                || stroke.color == crate::grid_lines::BAR_LINE_COLOR)
+                && (points[1].y - area.bottom()).abs() < 1e-3)
+    });
+    let first_reference = shapes.iter().position(|shape| {
+        matches!(shape, Shape::Rect(rect)
+            if rect.fill == reference_fill() || rect.stroke == reference_outline())
+    });
+    assert!(
+        last_line.is_some() && first_reference.is_some(),
+        "図形がある"
+    );
+    assert!(last_line < first_reference, "線はお手本より前");
 }

@@ -1,7 +1,7 @@
 //! ボーカル編集に重ねる、使うお手本の音符。 重ねる条件と、お手本の位置と高さの変換。
 //!
-//! 位置は今の版の `original_to_output` (開始位置補正と曲の時間の対応) で決め、高さには移調量を足す。 描画と
-//! ホバーが、どちらもここを読む。
+//! 位置は今の版の `original_to_output` (開始位置補正と曲の時間の対応) で決め、高さには移調量を足す。 描画、
+//! ホバー、縦の位置合わせが、どれもここを読む。
 
 use eframe::egui::Rect;
 use vox_core::{
@@ -53,6 +53,13 @@ impl<'a> ReferenceOverlay<'a> {
             .iter()
             .flat_map(|phrase| phrase.notes())
             .filter(|note| !note.muted)
+    }
+
+    /// 使う音符の、移調量を足した高さ。
+    pub fn centers(&self) -> Vec<Cents> {
+        self.notes()
+            .map(|note| self.placement.shifted(note.effective_center()))
+            .collect()
     }
 
     /// 右の領域に重なる音符と、切らない本体の四角を、描く順に返す。 範囲は `source_position_at` で元音源時刻に直して選ぶ。

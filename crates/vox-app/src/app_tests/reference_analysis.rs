@@ -356,6 +356,8 @@ fn t7_selecting_an_analyzed_original_vocal_keeps_the_editor_target_and_the_gray_
 
         // オリジナルボーカルは 3.0〜4.0 秒の 5900 セント
         fixture.install_analysis_on(covers, vec![note(21, 144_000, 48000, 5900.0, 1.0)], None);
+        // 歌ってみたボーカルがなければ、お手本が初めて出て縦の位置が合うので、そろえ直す (f235)
+        fixture.scroll_vocal_to(SCROLL_NOTCHES);
         fixture.click_row(covers);
         assert_eq!(
             fixture.app().selected_track(),
@@ -365,13 +367,8 @@ fn t7_selecting_an_analyzed_original_vocal_keeps_the_editor_target_and_the_gray_
 
         assert_drawn_notes(&fixture, expected_notes);
         assert_eq!(fixture.overlay_x_ranges(), expected_overlay, "{covers}");
-        // お手本の帯は重ねる (f235)。 歌ってみたボーカルがなければ、今は何も描かない
-        let expected_reference: &[[f32; 4]] = if covers == 2 {
-            &[[300.0, 52.5, 400.0, 68.5]]
-        } else {
-            &[]
-        };
-        fixture.assert_reference(expected_reference, "お手本の帯");
+        // お手本の帯は、歌ってみたボーカルがなくても重ねる (f235)
+        fixture.assert_reference(&[[300.0, 52.5, 400.0, 68.5]], "お手本の帯");
     }
 }
 

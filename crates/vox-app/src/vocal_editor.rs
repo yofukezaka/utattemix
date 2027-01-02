@@ -169,10 +169,16 @@ enum PitchFit {
     Replaced,
     /// 起動か差し替えの後、歌ってみたボーカルがまだ表示されていない (起動時の値)。
     AwaitingVocal,
-    /// まだ音符に合わせていない (C4 に合わせただけか、歌ってみたボーカルが 0 本になった)。
+    /// まだ自分の歌の音符に合わせていない (C4 かお手本に合わせただけか、歌ってみたボーカルが 0 本になった)。
     AwaitingNotes,
-    /// 音符に合わせた後 (半透明の音符のクリックを含む)。
+    /// 自分の歌の音符に合わせた後 (半透明の音符のクリックを含む)。
     Fitted,
+}
+
+/// 縦の表示位置を合わせる相手の音符。 `centers` は合わせるときだけ呼ぶ。
+pub struct NotesToFit<F: FnOnce() -> Vec<Cents>> {
+    pub count: usize,
+    pub centers: F,
 }
 
 /// ボーカル編集の UI 状態。 保存しない。
@@ -198,6 +204,10 @@ pub struct VocalEditorState {
     /// 「発音位置を直す」(右ペインの「詳細」の「音符」の欄)。 扱いは `draw_curve` と同じで、2 つは同時に ON にならない。
     pub edit_onsets: bool,
     fit: PitchFit,
+    /// お手本に合わせたとみなす。 真の間は、お手本には合わせない。
+    reference_fitted: bool,
+    /// 歌ってみたボーカルがあって、まだ `note_no_vocal` で 0 本になったことを知らされていない。
+    had_cover: bool,
 }
 
 impl VocalEditorState {
@@ -213,28 +223,40 @@ impl VocalEditorState {
             draw_curve: false,
             edit_onsets: false,
             fit: PitchFit::AwaitingVocal,
+            reference_fitted: false,
+            had_cover: false,
         }
     }
 
     /// 毎フレームの描く前に呼ぶ。 表示の高さを設定して制限をかけ、縦の表示位置を合わせるか判定する。
-    /// 合わせるのは、次の 2 つの場面だけ。 表示対象 `target` が切り替わっただけでは合わせない。
+    /// 合わせるのは、次の 3 つの場面だけ。 表示対象 `target` が切り替わっただけでは合わせない。
     /// - ドキュメントの差し替え (`request_recenter`) か起動の後、歌ってみたボーカルが初めて表示されたとき。 差し替えの後は、
     ///   表示対象がなくても 1 回合わせる。
-    /// - その後、まだ音符に合わせていない間に、表示対象の音符が 1 個以上になったとき。
+    /// - その後、まだ自分の歌の音符に合わせていない間に、表示対象の音符が 1 個以上になったとき。
+    /// - 表示対象がない間に、お手本の音符 (`reference`) が初めて出たとき。 合わせた後に歌ってみたボーカルが表示されても、
+    ///   その音符が出るまでは動かさない (C4 にも合わせない)。
     ///
-    /// 合わせるときは、`centers` (音符の有効な中心音高。 `note_count` 個) の中央値を `centering_height` の中央に置く
-    /// (`PitchAxis::center_on`)。 音符がなければ 6000 セント。 `centers` は、中央値に合わせるときだけ呼ぶ。
+    /// 合わせるときは、相手の `centers` (音符の高さ。 `count` 個) の中央値を `centering_height` の中央に置く
+    /// (`PitchAxis::center_on`)。 表示対象に音符がなければ 6000 セント。 `centers` は、中央値に合わせるときだけ呼ぶ。
     /// `centering_height` は、ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さで、合わせるときだけ使う。
     pub fn prepare(
         &mut self,
         target: Option<TrackId>,
         view_height: f64,
         centering_height: f64,
-        note_count: usize,
-        centers: impl FnOnce() -> Vec<Cents>,
+        own: NotesToFit<impl FnOnce() -> Vec<Cents>>,
+        reference: NotesToFit<impl FnOnce() -> Vec<Cents>>,
     ) {
         self.axis.set_view_height(view_height);
-        let has_notes = note_count > 0;
+        if target.is_some() {
+            self.had_cover = true;
+        } else if reference.count > 0 && !self.reference_fitted && self.fit != PitchFit::Fitted {
+            self.center_on_median((reference.centers)(), centering_height);
+            self.reference_fitted = true;
+            self.fit = PitchFit::AwaitingNotes;
+            return;
+        }
+        let has_notes = own.count > 0;
         let next = match (self.fit, target) {
             (PitchFit::Replaced, None) => PitchFit::AwaitingVocal,
             (PitchFit::Replaced | PitchFit::AwaitingVocal, Some(_)) if !has_notes => {
@@ -247,14 +269,19 @@ impl VocalEditorState {
             }
             _ => return,
         };
-        let center = if has_notes {
-            median_cents(centers())
+        let centers = if has_notes {
+            (own.centers)()
         } else {
-            None
+            Vec::new()
         };
-        self.axis
-            .center_on(center.unwrap_or(DEFAULT_CENTER_CENTS), centering_height);
+        self.center_on_median(centers, centering_height);
         self.fit = next;
+    }
+
+    /// `centers` の中央値 (空なら 6000 セント) を、`centering_height` の中央に置く。
+    fn center_on_median(&mut self, centers: Vec<Cents>, centering_height: f64) {
+        let center = median_cents(centers).unwrap_or(DEFAULT_CENTER_CENTS);
+        self.axis.center_on(center, centering_height);
     }
 
     /// まだ音符に合わせていなくても、以後は合わせた後とみなす。 半透明の音符のクリックで表示対象を切り替えるときに呼ぶ
@@ -266,11 +293,27 @@ impl VocalEditorState {
         }
     }
 
-    /// 歌ってみたボーカルが 1 本もなくなったときに呼ぶ。 次に音符が表示されたときに改めて合わせる。 この時点では
-    /// 縦の表示位置を動かさない。
-    pub fn note_no_vocal(&mut self) {
+    /// 歌ってみたボーカルが 1 本もない間、毎回呼んでよい。 次に自分の歌の音符が表示されたときに改めて合わせる。 この時点
+    /// では縦の表示位置を動かさない。
+    ///
+    /// 歌ってみたボーカルがなくなった後の最初の 1 回は、お手本についても合わせ直す状態にする。 ただし、その時点で
+    /// お手本の音符が出ていれば (`reference_shown`)、お手本には合わせたとみなす (今の位置のまま見続ける)。
+    pub fn note_no_vocal(&mut self, reference_shown: bool) {
+        if self.had_cover {
+            self.reference_fitted = reference_shown;
+            self.had_cover = false;
+        }
         if self.fit == PitchFit::Fitted {
             self.fit = PitchFit::AwaitingNotes;
+        }
+    }
+
+    /// 歌ってみたボーカルがある間、呼ぶ。 `prepare` が呼ばれない (「ミキサー」のタブを出している) 間に読み込んで消しても、
+    /// `note_no_vocal` で「消した」と分かるようにする。 起動か差し替えの後で、歌ってみたボーカルがまだ表示されていなければ、
+    /// 数えない (次のお手本への位置合わせを妨げない)。
+    pub fn note_vocal(&mut self) {
+        if matches!(self.fit, PitchFit::AwaitingNotes | PitchFit::Fitted) {
+            self.had_cover = true;
         }
     }
 
@@ -278,6 +321,8 @@ impl VocalEditorState {
     /// 拡大率と `show_curve` は変えない。
     pub fn request_recenter(&mut self) {
         self.fit = PitchFit::Replaced;
+        self.reference_fitted = false;
+        self.had_cover = false;
     }
 }
 
@@ -756,7 +801,214 @@ mod tests {
         );
     }
 
+    // ---- お手本への位置合わせ (f235 の T9) ----
+
+    /// 対象と自分の音符と、お手本の音符を渡して `prepare` する (高さ 400)。 返すのは (自分の, お手本の) 中心音高の取得が
+    /// 呼ばれたか。
+    fn prepare_both(
+        state: &mut VocalEditorState,
+        target: Option<TrackId>,
+        own: &[f64],
+        reference: &[f64],
+    ) -> (bool, bool) {
+        let own_called = std::cell::Cell::new(false);
+        let reference_called = std::cell::Cell::new(false);
+        state.prepare(
+            target,
+            400.0,
+            400.0,
+            NotesToFit {
+                count: own.len(),
+                centers: || {
+                    own_called.set(true);
+                    own.iter().copied().map(Cents).collect()
+                },
+            },
+            NotesToFit {
+                count: reference.len(),
+                centers: || {
+                    reference_called.set(true);
+                    reference.iter().copied().map(Cents).collect()
+                },
+            },
+        );
+        (own_called.get(), reference_called.get())
+    }
+
+    /// 歌ってみたボーカルがない描画を 1 回 (`note_no_vocal` の後に `prepare`)。
+    fn frame_without_cover(state: &mut VocalEditorState, reference: &[f64]) {
+        state.note_no_vocal(!reference.is_empty());
+        prepare_both(state, None, &[], reference);
+    }
+
+    #[test]
+    fn the_first_reference_notes_without_a_cover_vocal_are_fitted_once() {
+        let mut state = VocalEditorState::new();
+        frame_without_cover(&mut state, &[]);
+        assert_eq!(state.axis.scroll_px(), 0.0, "お手本が出る前");
+        // 中央値 6200 (平均ではない): (10850 − 6200) ÷ 100 × 19 − 200 = 683.5
+        frame_without_cover(&mut state, &[6000.0, 6200.0, 7000.0]);
+        assert_eq!(state.axis.scroll_px(), 683.5, "初めて出た");
+        state.axis.scroll_by_notches(1);
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 723.5, "スクロールした位置を保つ");
+        frame_without_cover(&mut state, &[]);
+        frame_without_cover(&mut state, &[6000.0]);
+        assert_eq!(state.axis.scroll_px(), 723.5, "消えてまた出ても動かない");
+    }
+
+    #[test]
+    fn the_reference_is_fitted_in_the_centering_height() {
+        let mut state = VocalEditorState::new();
+        state.prepare(
+            None,
+            400.0,
+            200.0,
+            NotesToFit {
+                count: 0,
+                centers: Vec::new,
+            },
+            NotesToFit {
+                count: 1,
+                centers: || vec![Cents(6200.0)],
+            },
+        );
+        // (10850 − 6200) ÷ 100 × 19 − 200 ÷ 2 = 783.5
+        assert_eq!(state.axis.scroll_px(), 783.5);
+    }
+
+    #[test]
+    fn a_cover_vocal_without_notes_keeps_the_reference_fit_until_its_first_notes() {
+        let mut state = VocalEditorState::new();
+        frame_without_cover(&mut state, &[6200.0]);
+        state.axis.scroll_by_notches(1);
+        prepare_both(&mut state, Some(TrackId(1)), &[], &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 723.5, "C4 に合わせない");
+        prepare_both(&mut state, Some(TrackId(1)), &[6000.0], &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 721.5, "自分の歌に合わせる");
+    }
+
+    #[test]
+    fn the_reference_is_not_used_while_there_is_a_target() {
+        // 自分の音符が 0 個でも、お手本には合わせない
+        let mut state = VocalEditorState::new();
+        assert_eq!(
+            prepare_both(&mut state, Some(TrackId(1)), &[], &[6200.0]),
+            (false, false)
+        );
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        // 自分の音符があれば、自分の歌に合わせる
+        let mut state = VocalEditorState::new();
+        assert_eq!(
+            prepare_both(&mut state, Some(TrackId(1)), &[7000.0], &[6200.0]),
+            (true, false)
+        );
+        // (10850 − 7000) ÷ 100 × 19 − 200 = 531.5
+        assert_eq!(state.axis.scroll_px(), 531.5);
+    }
+
+    #[test]
+    fn removing_the_cover_vocals_while_no_reference_is_shown_fits_the_next_one_once() {
+        let mut state = VocalEditorState::new();
+        prepare_both(&mut state, Some(TrackId(1)), &[6000.0], &[]);
+        state.axis.scroll_by_notches(1);
+        frame_without_cover(&mut state, &[]);
+        frame_without_cover(&mut state, &[]);
+        assert_eq!(state.axis.scroll_px(), 761.5, "消した時点では動かさない");
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 683.5, "初めて出た");
+        state.axis.scroll_by_notches(1);
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 723.5, "1 回だけ");
+    }
+
+    #[test]
+    fn removing_the_cover_vocals_while_the_reference_is_shown_keeps_the_position() {
+        let mut state = VocalEditorState::new();
+        prepare_both(&mut state, Some(TrackId(1)), &[6000.0], &[6200.0]);
+        state.axis.scroll_by_notches(1);
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 761.5, "消した時点で出ている");
+        frame_without_cover(&mut state, &[]);
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 761.5, "後で出直しても動かない");
+        // その後の歌ってみたの音符には合わせる
+        prepare_both(&mut state, Some(TrackId(2)), &[7000.0], &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 531.5);
+    }
+
+    #[test]
+    fn a_replacement_fits_the_reference_of_the_new_project_once() {
+        // 前のプロジェクトのボーカルの有無と、差し替えの前後の `note_no_vocal` の順によらない
+        for order in ["差し替えの後だけ", "差し替えの前にも"] {
+            let mut state = VocalEditorState::new();
+            prepare_both(&mut state, Some(TrackId(1)), &[6000.0], &[6000.0]);
+            if order == "差し替えの前にも" {
+                state.note_no_vocal(true);
+            }
+            state.request_recenter();
+            frame_without_cover(&mut state, &[6200.0]);
+            assert_eq!(state.axis.scroll_px(), 683.5, "{order}");
+            state.axis.scroll_by_notches(1);
+            frame_without_cover(&mut state, &[6200.0]);
+            assert_eq!(state.axis.scroll_px(), 723.5, "{order}: 1 回だけ");
+        }
+        // 前のプロジェクトでお手本に合わせていても、次のプロジェクトでまた合わせる
+        let mut state = VocalEditorState::new();
+        frame_without_cover(&mut state, &[6000.0]);
+        state.request_recenter();
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 683.5, "前もお手本");
+    }
+
+    #[test]
+    fn a_replacement_without_reference_notes_centers_c4_and_fits_them_when_they_appear() {
+        let mut state = VocalEditorState::new();
+        prepare_both(&mut state, Some(TrackId(1)), &[6200.0], &[]);
+        state.request_recenter();
+        frame_without_cover(&mut state, &[]);
+        assert_eq!(state.axis.scroll_px(), 721.5, "C4");
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 683.5);
+    }
+
+    /// 「ミキサー」の間は `prepare` が呼ばれないので、歌ってみたボーカルがあったことは `note_vocal` で知らせる。
+    #[test]
+    fn a_cover_vocal_seen_only_by_note_vocal_counts_as_removed() {
+        let mut state = VocalEditorState::new();
+        frame_without_cover(&mut state, &[6200.0]);
+        state.axis.scroll_by_notches(1);
+        // お手本をオフにしてから、ボーカル編集を描かずに、読み込んで消す
+        state.note_vocal();
+        frame_without_cover(&mut state, &[]);
+        frame_without_cover(&mut state, &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 683.5, "改めて合わせる");
+    }
+
+    /// まだボーカル編集を描いていない (起動か差し替えの後の) ボーカルは、消しても数えない。
+    #[test]
+    fn a_cover_vocal_before_the_first_drawing_does_not_count() {
+        let mut state = VocalEditorState::new();
+        state.note_vocal();
+        state.note_no_vocal(true);
+        prepare_both(&mut state, None, &[], &[6200.0]);
+        assert_eq!(state.axis.scroll_px(), 683.5, "起動の後");
+        state.request_recenter();
+        state.note_vocal();
+        state.note_no_vocal(true);
+        prepare_both(&mut state, None, &[], &[6000.0]);
+        assert_eq!(state.axis.scroll_px(), 721.5, "差し替えの後");
+    }
+
     // ---- VocalEditorState::prepare と request_recenter ----
+
+    /// お手本の音符がないときの、`prepare` の引数。
+    fn no_reference() -> NotesToFit<fn() -> Vec<Cents>> {
+        NotesToFit {
+            count: 0,
+            centers: Vec::new,
+        }
+    }
 
     /// `prepare` を、音符の中心音高の取得が呼ばれたかを返す形で呼ぶ。
     fn prepare(
@@ -766,10 +1018,14 @@ mod tests {
         centers: &[f64],
     ) -> bool {
         let called = std::cell::Cell::new(false);
-        state.prepare(target, view_height, view_height, centers.len(), || {
-            called.set(true);
-            centers.iter().copied().map(Cents).collect()
-        });
+        let own = NotesToFit {
+            count: centers.len(),
+            centers: || {
+                called.set(true);
+                centers.iter().copied().map(Cents).collect()
+            },
+        };
+        state.prepare(target, view_height, view_height, own, no_reference());
         called.get()
     }
 
@@ -979,7 +1235,7 @@ mod tests {
         let mut state = VocalEditorState::new();
         prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
         state.axis.scroll_by_notches(3);
-        state.note_no_vocal();
+        state.note_no_vocal(false);
         // その時点では動かさない。 対象なしでも、新しい対象の 0 個でも C4 に合わせない。
         assert!(!prepare(&mut state, None, 400.0, &[]));
         assert_eq!(state.axis.scroll_px(), 803.5);
@@ -993,13 +1249,13 @@ mod tests {
     fn note_no_vocal_before_a_vocal_is_shown_keeps_c4_pending() {
         // 起動の後。
         let mut state = VocalEditorState::new();
-        state.note_no_vocal();
+        state.note_no_vocal(false);
         prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
         assert_eq!(state.axis.scroll_px(), 721.5, "起動の後");
         // 差し替えの後。
         state.axis.scroll_by_notches(3);
         state.request_recenter();
-        state.note_no_vocal();
+        state.note_no_vocal(false);
         prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
         assert_eq!(state.axis.scroll_px(), 721.5, "差し替えの後");
     }
@@ -1010,7 +1266,7 @@ mod tests {
         prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
         state.axis.scroll_by_notches(3);
         state.keep_position();
-        state.note_no_vocal();
+        state.note_no_vocal(false);
         assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6000.0]));
         assert_eq!(state.axis.scroll_px(), 721.5);
     }
@@ -1068,8 +1324,11 @@ mod tests {
             Some(TrackId(1)),
             view_height,
             centering_height,
-            centers.len(),
-            || centers.iter().copied().map(Cents).collect(),
+            NotesToFit {
+                count: centers.len(),
+                centers: || centers.iter().copied().map(Cents).collect(),
+            },
+            no_reference(),
         );
     }
 
