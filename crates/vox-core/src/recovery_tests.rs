@@ -25,9 +25,9 @@ use crate::project_tests::f030::{
 };
 use crate::project_tests::f033::{corrupt_last_byte, path_of};
 use crate::project_tests::{
-    Rig, RigOptions, generated_mark, generated_mark_json, history_header,
-    newer_than_default_migrations, read_json, registered_generated_mark, rewrite_json,
-    saved_generated_mark, song_project, song_results, write_generated_mark,
+    Rig, RigOptions, generated_mark, generated_mark_json, hand_match_versions, history_header,
+    match_by_hand, match_rows, newer_than_default_migrations, read_json, registered_generated_mark,
+    rewrite_json, saved_generated_mark, song_project, song_results, write_generated_mark,
 };
 use crate::test_doubles::autosave_fs::{Op, ScriptAutosaveFs};
 use crate::test_doubles::clock::FakeClock;
@@ -923,6 +923,30 @@ fn t7_recovery_drops_sources_only_the_old_document_used() {
     assert_eq!(recovery_events(&events), vec![recovered(Some(&song))]);
     assert_eq!(app.session().cached_render_sources(), HashSet::from([a, b]));
     assert_eq!(app.session().render_count(), rendered_before + 1);
+}
+
+#[test]
+fn t11_hand_matches_are_recovered_from_the_autosave_with_their_history() {
+    let mut rig = AutosaveRig::new();
+    match_by_hand(&mut rig.rig);
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let base = TempDir::new("recovery-matches");
+    let mut writer = Writer::from_rig(rig);
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    let versions = hand_match_versions();
+    assert_eq!(match_rows(app.session()), versions[3]);
+    for expected in versions[..3].iter().rev() {
+        assert!(app.session().undo());
+        assert_eq!(&match_rows(app.session()), expected);
+    }
 }
 
 #[test]

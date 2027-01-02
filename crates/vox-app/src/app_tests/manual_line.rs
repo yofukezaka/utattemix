@@ -17,8 +17,8 @@ use egui::emath::GuiRounding as _;
 use egui::epaint::{ColorMode, PathShape, PathStroke};
 use egui::{Rect, Stroke, StrokeKind};
 use vox_core::{
-    Cents, Command, FrameCount, FrameOffset, NoteId, NoteScaleKind, OutputSpan, SourceFrame,
-    TrackFrame,
+    Cents, Command, FrameCount, FrameOffset, NoteId, NoteMatchTarget, NoteScaleKind, OutputSpan,
+    SourceFrame, TrackFrame,
 };
 
 use super::note_selection::at;
@@ -1310,4 +1310,56 @@ fn bl3_applying_a_manual_pitch_edit_adds_the_mark() {
     assert!(applied, "音高を手で直せた");
     fixture.harness.run();
     assert_eq!(fixture.line_rects().len(), 1);
+}
+
+// ---- 手の対応の行だけを持つ音符 (#502 の T4) ----
+
+#[test]
+fn t4_a_note_with_only_a_hand_match_has_no_manual_mark() {
+    let mut fixture = Fixture::vocal_fixture("hand-match-mark");
+    // 手の対応は、使うお手本がないと決められない
+    let path = fixture.tmp.write("reference.wav", &silent_wav(10, &[]));
+    fixture.start_load("オリジナルボーカル", &path);
+    fixture.wait_jobs_and_reopen();
+    // 識別子 1 は x 100〜200、2 は x 300〜350、3 は x 400〜500。 3 だけを手で直している
+    let mut edited = note(3, 192_000, 48000, 6000.0, 1.0);
+    edited.center.manual = Some(Cents(6000.0));
+    let notes = vec![
+        note(1, 48000, 48000, 6000.0, 1.0),
+        note(2, 144_000, 24000, 6000.0, 1.0),
+        edited,
+    ];
+    fixture.install_analysis(notes, Some(frames_with_loudness(|_| -30.0)));
+    fixture.install_analysis_on(
+        1,
+        vec![note(1, 48000, 48000, 6000.0, 1.0)],
+        Some(frames_with_loudness(|_| -30.0)),
+    );
+
+    // 1 は相手のある行、2 は「対応させない」の行
+    let track = fixture.track_id(0);
+    for (id, target) in [
+        (1, NoteMatchTarget::Partners(vec![NoteId(1)])),
+        (2, NoteMatchTarget::Unmatched),
+    ] {
+        let applied = fixture.session_mut().apply(Command::SetNoteMatches {
+            track,
+            notes: vec![NoteId(id)],
+            target,
+        });
+        assert!(applied, "手の対応を決められた: {id}");
+    }
+    fixture.harness.run();
+    assert_eq!(fixture.track_at(0).note_matches.rows().len(), 2, "前提");
+
+    let lines = fixture.line_rects();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(fixture.line_at(400.0, 500.0).is_some(), "{lines:?}");
+    for (x, expected) in [
+        (150.0, "元の高さ C4"),
+        (325.0, "元の高さ C4"),
+        (450.0, "元の高さ C4 → C4\n手で直した音符"),
+    ] {
+        assert_eq!(fixture.hover_texts_at(x, 41.5), [expected], "x {x}");
+    }
 }

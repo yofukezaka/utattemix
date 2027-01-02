@@ -27,17 +27,17 @@ use crate::source_cleanup_tests::wait_cleanups;
 use crate::test_doubles::project_fs::{Op, ScriptFs};
 use crate::test_doubles::stop::{StopHandle, StopSignal};
 use crate::test_support::{
-    Capture, L1_SAMPLES, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, long_wav,
+    Capture, L1_SAMPLES, TempDir, WAIT_LIMIT, base_note, config, l1_wav, load_and_wait, long_wav,
     panicking_hook, stopping_hook,
 };
 use crate::{
-    Command, FrameCount, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
-    ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent, TrackId, TrackRole,
-    ViewSettings,
+    Command, FrameCount, JobId, JobKind, Migrations, MissingKind, NoteMatchTarget, ObserverHook,
+    PanelVisibility, ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent,
+    TrackId, TrackRole, ViewSettings,
 };
 use vox_model::{
-    Document, FrameOffset, GeneratedFrom, SongAlignmentFound, SongAlignmentRecord, SongMap,
-    SongMapPoint, SourceHash, Track,
+    Document, FrameOffset, GeneratedFrom, NoteId, Phrase, SongAlignmentFound, SongAlignmentRecord,
+    SongMap, SongMapPoint, SourceHash, Track, VocalAnalysis,
 };
 use vox_testkit::{wav_f32, wav_pcm16};
 
@@ -503,6 +503,136 @@ fn t11_song_results_are_saved_for_the_songs_of_the_history_and_do_not_make_it_un
     assert!(rig.session.undo());
     assert_eq!(**rig.session.document(), before);
     assert_eq!(song_results(&rig.session, &records), stored);
+}
+
+// ---- 手の対応の保存 (#502) ----
+
+/// 手の対応の表の行。 (音符, お手本のトラック, 相手)。
+pub(crate) type MatchRow = (u64, u64, Vec<u64>);
+
+/// 歌ってみたボーカル (1 つ目のトラック) の手の対応の行。
+pub(crate) fn match_rows(session: &Session) -> Vec<MatchRow> {
+    let rows = session.document().tracks()[0].note_matches.rows();
+    rows.iter()
+        .map(|row| {
+            let partners = row.partners.iter().map(|id| id.0).collect();
+            (row.note.0, row.reference.0, partners)
+        })
+        .collect()
+}
+
+/// `match_by_hand` の版ごとの行。 最初の版は行がなく、相手が 1 つ、2 つ (1 つ目と同じ相手を含む)、0 個
+/// (「対応させない」) の行を 1 つずつ足す。
+pub(crate) fn hand_match_versions() -> [Vec<MatchRow>; 4] {
+    let one = (1, 2, vec![1]);
+    let two = (2, 2, vec![1, 2]);
+    let unmatched = (3, 2, vec![]);
+    [
+        vec![],
+        vec![one.clone()],
+        vec![one.clone(), two.clone()],
+        vec![one, two, unmatched],
+    ]
+}
+
+/// `rig` に歌ってみたボーカルとお手本のボーカル (どちらも解析結果の音符 1〜4) を読み込み、その状態を最初の版にして、
+/// 手の対応を 3 回決める (`hand_match_versions`)。
+pub(crate) fn match_by_hand(rig: &mut Rig) {
+    let (_, own) = rig.add_file("own.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+    let path = rig
+        .tmp
+        .write("reference.wav", &wav_f32(1, 48000, &[0.5; 48000]));
+    load_and_wait(&mut rig.session, TrackRole::OriginalVocal, &path);
+    rig.session.insert_analysis_frames(f030::frames_of(f030::F));
+    let phrases: Vec<Arc<Phrase>> = [[1, 2], [3, 4]]
+        .into_iter()
+        .map(|ids| {
+            let notes = ids
+                .into_iter()
+                .map(|id| base_note(id, id * 1000, id * 1000 + 500))
+                .collect();
+            Arc::new(Phrase::new(notes).expect("フレーズ"))
+        })
+        .collect();
+    let mut document = (**rig.session.document()).clone();
+    let reference = document.tracks()[1].id;
+    for track in [own, reference] {
+        let analysis = VocalAnalysis {
+            frames: f030::hash_of(f030::F),
+            phrases: phrases.clone(),
+            next_note_id: NoteId(5),
+        };
+        document = document
+            .with_track_analysis(track, Some(analysis))
+            .expect("トラックがある");
+    }
+    rig.session.reset_for_test(document);
+    for (note, partners) in [(1, &[1][..]), (2, &[1, 2]), (3, &[])] {
+        let target = if partners.is_empty() {
+            NoteMatchTarget::Unmatched
+        } else {
+            NoteMatchTarget::Partners(partners.iter().copied().map(NoteId).collect())
+        };
+        assert!(rig.session.apply(Command::SetNoteMatches {
+            track: own,
+            notes: vec![NoteId(note)],
+            target,
+        }));
+    }
+    assert_eq!(match_rows(&rig.session), hand_match_versions()[3]);
+}
+
+#[test]
+fn t11_hand_matches_are_the_same_after_save_and_open_and_undo() {
+    let mut writer = Rig::new();
+    match_by_hand(&mut writer);
+    let dir = writer.dir("matches.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+    let stored = Arc::clone(writer.session.document());
+
+    let mut rig = Rig::new();
+    assert_eq!(project_events(&rig.open(&dir)), vec![opened(&dir)]);
+
+    let versions = hand_match_versions();
+    assert_eq!(match_rows(&rig.session), versions[3]);
+    assert_eq!(*rig.session.document(), stored);
+    for expected in versions[..3].iter().rev() {
+        assert!(rig.session.undo());
+        assert_eq!(&match_rows(&rig.session), expected);
+    }
+}
+
+#[test]
+fn t11_changing_only_the_hand_matches_makes_the_project_unsaved() {
+    let mut rig = Rig::new();
+    match_by_hand(&mut rig);
+    let dir = rig.dir("matches.voxproj");
+    assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+    assert!(!rig.session.is_dirty());
+
+    let track = TrackId(1);
+    for command in [
+        Command::SetNoteMatches {
+            track,
+            notes: vec![NoteId(4)],
+            target: NoteMatchTarget::Partners(vec![NoteId(3)]),
+        },
+        Command::SetNoteMatches {
+            track,
+            notes: vec![NoteId(1)],
+            target: NoteMatchTarget::Unmatched,
+        },
+        Command::ResetNoteMatches {
+            track,
+            notes: vec![NoteId(2)],
+        },
+    ] {
+        let label = format!("{command:?}");
+        assert!(rig.session.apply(command), "{label}");
+        assert!(rig.session.is_dirty(), "{label}");
+        assert!(rig.session.undo(), "{label}");
+        assert!(!rig.session.is_dirty(), "{label}: undo");
+    }
 }
 
 // ---- 保存: S1、S10、S5、S44、S24、S39 ----
